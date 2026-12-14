@@ -102,7 +102,7 @@ bool isFreshHierarchyAggregate(const MirProgram &program,
   } else {
     return false;
   }
-  return classifyHierarchyStorage(program, producer.info.type).contains();
+  return classifyHierarchyStorage(program, producer.info.type).needsTransfer();
 }
 
 std::optional<MirPlaceId>
@@ -512,6 +512,9 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   // completed sibling is not a cycle; only the current inline path is active.
   std::set<const void *> visiting;
   std::map<const void *, bool> completed;
+  // The recursive answer records demand for specialized transfer. Keep
+  // structural presence even when all inline bases have ordinary copies.
+  bool sawPassive = false;
   const char *reason = nullptr;
   const auto reject = [&](const char *message) -> std::optional<bool> {
     reason = message;
@@ -820,17 +823,20 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
       // Only after checking every inline identity and ruling out storage
       // cycles, distinguish passive inheritance from dispatch-bearing bases.
       if (result && !owner->bases.empty() &&
-          bitwiseGeneratedRecord(program, *owner))
+          bitwiseGeneratedRecord(program, *owner)) {
+        sawPassive = true;
         return false;
+      }
       return result;
     });
   };
   const auto result = visit(visit, type);
   if (!result)
     return {HierarchyStorageOutcome::Kind::Unknown, reason};
-  return {*result ? HierarchyStorageOutcome::Kind::Contains
-                  : HierarchyStorageOutcome::Kind::Excludes,
-          {}};
+  using Kind = HierarchyStorageOutcome::Kind;
+  if (*result)
+    return {Kind::Contains, {}};
+  return {sawPassive ? Kind::Passive : Kind::Excludes, {}};
 }
 
 } // namespace
@@ -909,12 +915,22 @@ HierarchyStorageOutcome classifyHierarchyStorage(const MirProgram &program,
   return result;
 }
 
-bool containsHierarchyStorage(const MirProgram &program,
-                              const SemanticType &type) {
+static HierarchyStorageOutcome
+checkedHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   const auto outcome = classifyHierarchyStorage(program, type);
   if (!outcome.known())
     throw BackendUnsupportedError(std::string(outcome.reason));
-  return outcome.contains();
+  return outcome;
+}
+
+bool containsHierarchyStorage(const MirProgram &program,
+                              const SemanticType &type) {
+  return checkedHierarchyStorage(program, type).contains();
+}
+
+bool needsHierarchyTransfer(const MirProgram &program,
+                            const SemanticType &type) {
+  return checkedHierarchyStorage(program, type).needsTransfer();
 }
 
 bool isPayloadFieldMove(const MirInstruction &stage) {
@@ -1172,7 +1188,7 @@ public:
       relocationShape(owner);
     else
       shape(program, owner, result.kind, true, path);
-    if (!containsHierarchyStorage(program, owner.type))
+    if (!needsHierarchyTransfer(program, owner.type))
       unsupported("LLVM hierarchy transfer requires hierarchy storage");
     if (producer.kind == MirInstructionKind::Construct) {
       if (producer.parameterTypes !=
@@ -1647,7 +1663,7 @@ private:
         producer.constructorKind != ConstructorKind::Ordinary ||
         (!extraction && producer.kind != MirInstructionKind::Move))
       unsupported("LLVM payload relocation excludes additional effects");
-    if (!containsHierarchyStorage(program, type) ||
+    if (!needsHierarchyTransfer(program, type) ||
         mirTypeMoveRelocationKind(program, type) ==
             RelocationKind::Unavailable ||
         (type.kind == SemanticType::Enum && !program.findPayloadEnum(type)))
@@ -2556,7 +2572,7 @@ Placement::Placement(const MirProgram &program, const MirBody &body) {
   for (const auto &block : body.blocks)
     for (const auto &stage : block.instructions) {
       if (!isFreshHierarchyTransferProducer(stage) ||
-          !containsHierarchyStorage(program, stage.info.type))
+          !needsHierarchyTransfer(program, stage.info.type))
         continue;
       std::optional<FreshHierarchyTransfer> transfer;
       try {
@@ -2619,7 +2635,7 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
              (stage.kind == MirInstructionKind::Construct &&
               stage.constructorKind != ConstructorKind::Ordinary) ||
              isPayloadFieldMove(stage)) &&
-            containsHierarchyStorage(*program, stage.info.type);
+            needsHierarchyTransfer(*program, stage.info.type);
         if (!hierarchyTransport)
           producers.emplace(*stage.result, &stage);
       }

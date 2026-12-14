@@ -344,7 +344,7 @@ private:
       if (!owner->bases.empty()) {
         const auto storage =
             native_llvm::classifyHierarchyStorage(program, selected);
-        if (!storage.known() || storage.contains())
+        if (!storage.known() || storage.needsTransfer())
           return false;
       }
       if (crossed.contains(owner->id))
@@ -637,7 +637,7 @@ public:
   bool contains(const SemanticType &type) const {
     // Unknown supplies no dispatch witness or transfer fact. The ordinary
     // inventory still owns rejection of that unsupported representation.
-    return native_llvm::classifyHierarchyStorage(program, type).contains();
+    return native_llvm::classifyHierarchyStorage(program, type).needsTransfer();
   }
   bool referent(const SemanticType &type) const {
     return type.kind == SemanticType::Reference && type.arguments.size() == 1 &&
@@ -5677,15 +5677,22 @@ public:
             native_llvm::nativeAtomicConstructor(program, *constructor)
                 ? std::optional(Shape::NativeAtomicStorage)
                 : std::nullopt);
-      if (owner &&
-          owner->compilerCapability == CompilerCapabilityTypeKind::MutexStorage)
+      if (owner && owner->compilerCapability ==
+                       CompilerCapabilityTypeKind::MutexStorage) {
+        // The mutex witness describes inline storage, even when the
+        // payload's generated relocation has no dispatch state to rebuild.
+        const auto storage =
+            native_llvm::classifyHierarchyStorage(program, owner->type);
         add(Shape::MutexInitialization,
-            native_llvm::nativeMutexConstructor(program, *constructor) &&
+            storage.known() &&
+                    native_llvm::nativeMutexConstructor(program,
+                                                        *constructor) &&
                     mutexShape(owner->type)
-                ? std::optional(dispatchProofs.contains(owner->type)
+                ? std::optional(storage.contains()
                                     ? Shape::NativeHierarchyMutexStorage
                                     : Shape::NativeMutexStorage)
                 : std::nullopt);
+      }
     }
     type(mir.returnType);
     add(mir.returnType.kind == SemanticType::Reference ? Shape::BorrowReturn
