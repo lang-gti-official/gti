@@ -75,8 +75,7 @@ end, { all = true, force = true })
 -- Request only names from the existing server. The project never supplies
 -- a grammar path, query file, directive or executable for Neovim to load.
 function M.discover(client, buffer)
-  local experimental = (client.server_capabilities or {}).experimental
-  if type(experimental) ~= "table" or not experimental.embeddedLanguagesProvider or not configured then return end
+  if not configured then return end
   if vim.b[buffer].gti_treesitter_selected == false then return end
   local uri = vim.uri_from_bufnr(buffer)
   local params = { textDocument = { uri = uri } }
