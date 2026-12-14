@@ -339,13 +339,21 @@ private:
         return true;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           owner->polymorphic || owner->abstract || owner->cOpaqueHandle ||
-          !owner->bases.empty() || !owner->structuralBases.empty())
+          owner->structuralBases != owner->bases)
         return false;
+      if (!owner->bases.empty()) {
+        const auto storage =
+            native_llvm::classifyHierarchyStorage(program, selected);
+        if (!storage.known() || storage.contains())
+          return false;
+      }
       if (crossed.contains(owner->id))
         return true;
       if (!visiting.insert(owner->id).second)
         return false;
       bool valid = true;
+      for (const auto &base : owner->bases)
+        valid = valid && self(self, base.type);
       for (const auto &field : owner->declaredFields)
         valid = valid && self(self, field.type);
       visiting.erase(owner->id);
@@ -2914,13 +2922,14 @@ private:
       if (stage.kind == MirInstructionKind::InitializeBase &&
           address.kind == MirBodyKind::Constructor) {
         const auto *target = program.findConstructorInstance(address.owner);
-        if (!target ||
-            !contains(program.findClassInstance(target->owner)->type) ||
-            !metadata(program.findClassInstance(target->owner)->type) ||
+        const auto *derived =
+            target ? program.findClassInstance(target->owner) : nullptr;
+        if (!derived || derived->bases.empty() ||
+            (contains(derived->type) ? !metadata(derived->type)
+                                     : !natives(derived->type) || !planner()) ||
             (contains(stage.info.type) && !metadata(stage.info.type)))
           return {};
-        if (!target || !stage.destination ||
-            stage.constructorInitializer == 0 ||
+        if (!stage.destination || stage.constructorInitializer == 0 ||
             stage.constructorInitializer > target->initializers.size())
           return {};
         const auto &selected =
@@ -2948,8 +2957,7 @@ private:
                   (!this->body({MirBodyKind::Constructor, base->id}) ||
                    !this->body({MirBodyKind::Constructor, base->id})->shape)))
           return {};
-        if (!session->layouts().findBaseSubobject(
-                program.findClassInstance(target->owner)->type, owner.type))
+        if (!session->layouts().findBaseSubobject(derived->type, owner.type))
           return {};
         return Shape::NativeStaticDispatchStorage;
       }

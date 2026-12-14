@@ -504,6 +504,8 @@ bool uniqueOwnerPointee(const MirProgram &program,
 
 namespace {
 
+bool bitwiseGeneratedRecord(const MirProgram &, const MirClassInstance &);
+
 [[nodiscard]] HierarchyStorageOutcome
 computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   // These keys and results live only for this immutable program query. A
@@ -815,6 +817,11 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
             return std::nullopt;
           result = *answer || result;
         }
+      // Only after checking every inline identity and ruling out storage
+      // cycles, distinguish passive inheritance from dispatch-bearing bases.
+      if (result && !owner->bases.empty() &&
+          bitwiseGeneratedRecord(program, *owner))
+        return false;
       return result;
     });
   };
@@ -986,14 +993,14 @@ const MirBody &ownedTransferBody(const MirProgram &program,
 
 bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type);
 
-// A concrete record whose generated copy and move are exactly its fields'
-// bytes. Every other class, notably one with a base, dispatch state, cleanup
-// or borrowed state, keeps its own class-level generated-member contract.
+// A base subobject is plain storage only when its own generated members
+// meet the same requirements as the complete object. Layouts adds no
+// dispatch pointer or active byte for any record in this graph.
 bool bitwiseGeneratedRecord(const MirProgram &program,
                             const MirClassInstance &owner) {
   return (owner.kind == ClassKind::Class || owner.kind == ClassKind::Struct) &&
          owner.compilerCapability == CompilerCapabilityTypeKind::None &&
-         owner.bases.empty() && owner.structuralBases.empty() &&
+         owner.structuralBases == owner.bases &&
          owner.virtualDispatch.empty() && !owner.polymorphic &&
          !owner.abstract && !owner.cAbiRecord && !owner.cAbiLayout &&
          !owner.cOpaqueHandle && !owner.unionLayout && !owner.destructor &&
@@ -1004,6 +1011,14 @@ bool bitwiseGeneratedRecord(const MirProgram &program,
          owner.copyConstructor == SpecialMemberStatus::Generated &&
          owner.moveConstructor == SpecialMemberStatus::Generated &&
          owner.destructorStatus == SpecialMemberStatus::Generated &&
+         std::all_of(owner.bases.begin(), owner.bases.end(),
+                     [&](const auto &base) {
+                       const auto *parent =
+                           program.findClassInstance(base.instance);
+                       return !base.interface && parent &&
+                              parent->type == base.type &&
+                              bitwiseGeneratedRecord(program, *parent);
+                     }) &&
          std::all_of(owner.declaredFields.begin(), owner.declaredFields.end(),
                      [&](const auto &field) {
                        return bitwiseGeneratedCopy(program, field.type);
@@ -2514,6 +2529,11 @@ private:
 
 void preflightGeneratedHierarchyCopy(const MirProgram &program,
                                      const SemanticType &type) {
+  // A replacement can also name a payload enum. Its alternatives have
+  // class identities, but the enum itself has no class instance.
+  if (type.kind != SemanticType::Class)
+    throw BackendUnsupportedError(
+        "LLVM generated hierarchy copy requires a class source");
   std::set<HirClassInstanceId> path;
   const auto &owner = FreshTransferQuery::instanceOf(program, type);
   if (owner.kind == ClassKind::Interface || owner.abstract)
