@@ -138,6 +138,35 @@ GTI_UNIT_TEST(incremental_module_bodies) {
     return 1;
   }
 
+  // Both halves of an imported module are independent of the editing
+  // unit. An implementation edit must still invalidate the checked prefix.
+  const auto body = root / "body.gti";
+  owner.moduleImplementations = {{"api", {body}}};
+  for (int step : {0, 1, 2, 3}) {
+    const std::string source = "import api; int main() { return read() + " +
+                               std::to_string(step) + "; }";
+    const std::unordered_map<std::string, std::string> inputs{
+        {api.string(), "export module api; export int read();"},
+        {body.string(), step == 2 ? "module api; int read() { return missing; }"
+                                  : "module api; int read() { return 1; }"}};
+    work = {};
+    auto warm =
+        Frontend(options).analyze(main, source, {}, inputs, {}, {owner});
+    auto cold = Frontend(fresh).analyze(main, source, {}, inputs, {}, {owner});
+    if (warm.semanticValid != (step != 2) ||
+        warm.diagnostics != cold.diagnostics ||
+        warm.canGenerateCode() != cold.canGenerateCode() ||
+        (step == 1 && (work.semanticPreambleAdoptions != 1 ||
+                       work.semanticPreambleBuilds != 0))) {
+      std::cerr << "split dependency at step " << step << " adopted "
+                << work.semanticPreambleAdoptions << " built "
+                << work.semanticPreambleBuilds << '\n';
+      for (const auto &d : warm.diagnostics)
+        std::cerr << d.message << '\n';
+      return 1;
+    }
+  }
+  work = {};
   // An implementation can complete a declaration visible to an earlier
   // body. Keep the full check for such graphs.
   owner.moduleImplementations = {{"api", {main}}};
