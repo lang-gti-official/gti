@@ -1060,6 +1060,12 @@ identity. The frontend trace counts executions in `proceduralExecutions`,
 replayed expansions in `proceduralExpansionReuses` and executions with a
 reused program in `proceduralClosureReuses`.
 
+A changed invocation still executes the macro. The editor shares up to
+64 verified staged programs (64 MiB of keys and encoded payloads) across
+snapshots under the compiler's exact staged program keys. Restoration
+rebinds to current HIR. The store is process-local, synchronized and
+discards incomplete-program hints. It holds no caller analysis results.
+
 The process-local frontend cache is a thread-safe LRU. The compiler's generic
 bound is 256 rows and 64 MiB of conservatively estimated input/tree storage;
 the editor's `FrontendSnapshotState` uses 1,024 rows and 512 MiB

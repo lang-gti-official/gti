@@ -2166,6 +2166,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       if (trustedPrefix)
         trustedPrefixSize = preambleDeclarations;
     }
+    if (key.units.size() + 1 != result.sourceGraph.compilationOrder().size())
+      reuseImports = false;
     for (const SourceUnitId unitId : result.sourceGraph.compilationOrder())
       if (const SourceUnit *unit = result.sourceGraph.findUnit(unitId))
         key.graphUnits.emplace_back(unitId, unit->path.string());

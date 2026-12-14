@@ -1,4 +1,5 @@
 #include "frontend_snapshot_state.h"
+#include "staged_macro_store.h"
 
 #include <utility>
 
@@ -11,7 +12,10 @@ FrontendSnapshotState::FrontendSnapshotState(
       sharedInstanceCache(
           std::make_shared<InstanceAnalysisCache>(instanceLimits)),
       sharedMirVerificationCache(std::make_shared<MirVerificationCache>()),
-      sharedIncludeDiscoveryCache(std::make_shared<IncludeDiscoveryCache>()) {}
+      sharedIncludeDiscoveryCache(std::make_shared<IncludeDiscoveryCache>()) {
+  sharedMirVerificationCache->setStagedMacroStore(
+      std::make_shared<EditorMacroStore>());
+}
 
 std::uint64_t
 FrontendSnapshotState::invalidate(std::string_view canonicalPath) {
