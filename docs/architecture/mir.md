@@ -3979,7 +3979,11 @@ conservative, and a produced borrow still needs its independent loan proof.
 Invocation pointers publish no input-to-storage retaining relation. Their
 invocation intrinsic can therefore supply a non-retention effect only alongside
 the independent target-conversion and lambda-boundary checks above; this is not
-a purity claim or permission to ignore result provenance. An unresolved static
+a purity claim or permission to ignore result provenance. A verified invocation
+pointer is a fieldless code address. Its signature contributes no writable
+storage to the containing object's retention analysis, including during
+cleanup of a partially constructed object. Other fields, captured environments
+and unresolved layouts still need their own proofs. An unresolved static
 helper with a mutable destination capable of holding text cannot accept an
 unrepresented text input. Destination capacity is structural: owned byte storage
 is distinct from storage containing borrowed views. Recursive layouts are checked

@@ -1,0 +1,22 @@
+// An invocation address in a control block cannot retain an input view.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.vector;
+
+struct Row {
+  std::shared_ptr<std::string> key;
+  std::shared_ptr<std::string> value;
+  Row(std::string_view a, std::string_view b)
+      : key(std::make_shared<std::string>(a)),
+        value(std::make_shared<std::string>(b)) {}
+};
+
+int main() {
+  mut std::vector<Row> rows{};
+  mut std::string input{"value"};
+  std::string_view label = "key";
+  rows.emplace_back(label, input.view());
+  input.clear();
+  return rows.back().value->size() == 5 ? 0 : 1;
+}
