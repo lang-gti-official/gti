@@ -67,6 +67,40 @@ warning. Query compatibility is checked before enabling structural highlights.
 Separate editor instances can use different grammars; separate LSP clients
 can already use different toolchains within one instance.
 
+### Embedded markup highlighting
+
+Neovim injects `gti_markup` into markup-shaped braced arguments of
+`view!` and `eager_view!`, including their `glazier::` spellings and the
+parenthesized form. This is a lexical hint and works in an unsaved buffer
+before the server has a project snapshot. An unrelated macro with the same
+spelling and a leading tag can receive these colors. The query never decides
+which declaration the compiler resolves.
+
+Both language names use the selected GTI parser binary. A braced template
+is a separate Tree-sitter start shape. The host preserves balanced groups
+and the injection supplies elements, attributes, prose and GTI expressions.
+The expression nodes share GTI's grammar and highlighting queries, including
+lambda bodies and nested macros. The compiler and LSP remain responsible
+for name resolution, type information, diagnostics and navigation. A parser
+without template support keeps its ordinary GTI highlighting.
+When the theme leaves tag attributes or delimiters undefined, the plugin
+links them to `Special` and `Delimiter` for this injection only.
+With `rainbow-delimiters.nvim`, both ends of an element share one nesting
+color, including the name and angle brackets. Self-closing tags use their
+sibling depth. The plugin's configured palette controls the colors, and
+attribute names and string values keep their ordinary theme highlights.
+
+At buffer attachment, the plugin checks the nearest `.gti-format` for
+`MarkupMacros`. `Auto` uses the names above. `None` disables the injection.
+An explicit comma-separated list such as `panel, ui::panel` replaces the
+defaults. Reopen the file after changing it. The plugin reads only this
+option from regular config files up to 64 KiB and performs no project lookup
+while typing. Highlighting loads no executable code from dependencies.
+
+To test live captures after building `gti_tree_sitter`, run
+`nvim --headless -u NONE -i NONE -l test/markup.lua ../build-release/gti.so`
+from `tree-sitter-gti/`.
+
 The LSP is an adapter over compiler-owned semantics:
 
 Typed macro declarations and explicit `name!(...)` calls retain compiler-selected

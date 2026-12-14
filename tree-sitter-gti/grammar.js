@@ -20,8 +20,8 @@ module.exports = grammar({
   name: "gti",
 
   extras: ($) => [/[ \t]|\r?\n/, $.comment],
-  // Raw strings need a matching closing delimiter (src/scanner.c).
-  externals: ($) => [$._raw_string_literal],
+  // Matching raw delimiters and template lookahead (src/scanner.c).
+  externals: ($) => [$._raw_string_literal, $._markup_question, $._template_eof],
   word: ($) => $.identifier,
 
   supertypes: ($) => [$.declaration, $.statement, $.expression],
@@ -57,10 +57,13 @@ module.exports = grammar({
 
   rules: {
     source_file: ($) =>
-      seq(
-        optional($._byte_order_mark),
-        optional($.module_declaration),
-        repeat(choice($.import_declaration, $.declaration)),
+      choice(
+        $.markup_template,
+        seq(
+          optional($._byte_order_mark),
+          optional($.module_declaration),
+          repeat(choice($.import_declaration, $.declaration)),
+        ),
       ),
 
     _byte_order_mark: () => "\uFEFF",
@@ -1430,7 +1433,70 @@ module.exports = grammar({
                            $.payload_reference_pattern)),
           optional(seq(",", $.pack_expansion))))), ")"),
     // Lexical nesting only; the macro library owns its input grammar.
-    syntax_group: ($) => seq("{", repeat($._syntax_item), "}"),
+    syntax_group: ($) =>
+      choice(
+        seq("{", repeat($._syntax_item), "}"),
+        seq("{", $._markup_input, choice("}", $._template_eof)),
+      ),
+
+    // Keep the host boundary even when prose contains apostrophes, //,
+    // unbalanced parentheses or escapes. Interpolations remain token groups.
+    _markup_input: ($) =>
+      seq(
+        alias(token(prec(1, /<[A-Za-z_>][^\s{}"\\]*/)), $.syntax_token),
+        repeat(choice(
+          $.string_literal,
+          $.syntax_group,
+          alias($._unfinished_attribute, $.syntax_token),
+          alias($._markup_word, $.syntax_token),
+        )),
+      ),
+    _unfinished_attribute: () => token(prec(-2, /"[^"{}\r\n]*/)),
+    _markup_word: () => markupWord(/[^\s{}"\\]+/),
+
+    // The editor can reparse an entire braced macro argument as a template.
+    // This start shape is disjoint from a GTI compilation unit. The host's
+    // ordinary expression grammar also handles all nested GTI in this mode.
+    markup_template: ($) => seq("{", $.markup_element, "}"),
+
+    markup_element: ($) =>
+      choice(
+        $.markup_self_closing_tag,
+        seq(
+          $.markup_start_tag,
+          repeat(choice($.markup_element, $.markup_expression,
+                        $.markup_text, $.string_literal)),
+          $.markup_end_tag,
+        ),
+      ),
+
+    markup_start_tag: ($) => seq("<", optional($._markup_head), ">"),
+    markup_end_tag: ($) => seq("</", optional($.markup_name), ">"),
+    markup_self_closing_tag: ($) => seq("<", $._markup_head, "/>"),
+    _markup_head: ($) =>
+      seq($.markup_name, repeat(choice($.markup_attribute, $.markup_spread))),
+    markup_name: () =>
+      /[A-Za-z_][A-Za-z_0-9-]*(::[A-Za-z_][A-Za-z_0-9-]*)*/,
+    markup_attribute: ($) =>
+      seq(
+        field("name", $.markup_attribute_name),
+        optional(seq("=", choice(
+          $.string_literal, $.markup_expression,
+          alias($._unfinished_attribute, $.string_literal),
+        ))),
+      ),
+    markup_attribute_name: () => /[A-Za-z_][A-Za-z_0-9-]*/,
+    markup_spread: ($) => seq("{", "...", $.expression, "}"),
+    markup_expression: ($) =>
+      seq("{", optional(choice($.expression, $.markup_conditional)), "}"),
+    markup_conditional: ($) =>
+      prec.right(PREC.conditional,
+        seq($.expression, alias($._markup_question, "?"),
+            $.markup_element, ":", $.markup_element)),
+    // In prose, URLs and apostrophes are text. Quoted literals and escapes
+    // shield their delimiters. Keep ordinary GTI comments inside expressions.
+    markup_text: () => markupWord(/[^<{}"\\\s]+/),
+
     _syntax_item: ($) => choice(
       $.syntax_group,
       seq("(", repeat($._syntax_item), ")"),
@@ -1697,6 +1763,15 @@ module.exports = grammar({
       ),
   },
 });
+
+// Prefer prose over comment extras here, but keep generic recovery tokens
+// below ordinary GTI identifiers and punctuation in ambiguous error states.
+function markupWord(word) {
+  return choice(
+    token(prec(1, choice("//", "/*"))),
+    token(prec(-3, repeat1(choice(word, /\\[{}"\\]/, /\\/)))),
+  );
+}
 
 function commaSep1(rule) {
   return seq(rule, repeat(seq(",", rule)));
