@@ -1175,6 +1175,7 @@ public:
       // inputs.
       if (!related(producer->info.type))
         return selectingInput(body, *producer, loan) ||
+                       plainReceiverChain(body, *producer, loan) ||
                        (producer->receiver
                             ? borrowedUse(body, *producer->receiver) &&
                                   borrowed(body, *producer->receiver)
@@ -2306,6 +2307,36 @@ private:
                    target->linkage == LanguageLinkage::Gti
                ? target
                : nullptr;
+  }
+  // A member returning a plain reference can itself be the receiver of
+  // another such call. Its address is already selected. Only the lifetime
+  // still refers to the outer hierarchy object. Each parent is checked
+  // independently in the loan inventory, so no recursive proof is needed.
+  bool plainReceiverChain(const MirBody &body, const MirInstruction &call,
+                          const MirLoan &loan) const {
+    if (!call.receiver || call.borrowOrigin != BorrowOriginKind::Receiver ||
+        !loan.parent || loan.parent == loan.id)
+      return false;
+    const auto *input = stagedBorrow(body, *call.receiver);
+    if (!input || input->callInputRole != MirCallInputRole::Receiver)
+      return false;
+    const auto &operand = input->operands.front();
+    if (operand.kind != MirOperandKind::BorrowRead &&
+        operand.kind != MirOperandKind::BorrowWrite)
+      return false;
+    const auto *place = body.findPlace(operand.place);
+    const auto *parent = body.findLoan(loan.parent);
+    if (!place || place->root != MirPlaceRootKind::Loan ||
+        !place->projections.empty() || place->loan != loan.parent || !parent ||
+        parent->source != loan.source || place->access != parent->access ||
+        related(place->type) || place->type != unreference(operand.type))
+      return false;
+    if (loan.access == AccessMode::Mutable &&
+        (parent->access != AccessMode::Mutable ||
+         operand.kind != MirOperandKind::BorrowWrite))
+      return false;
+    const auto *prior = callResult(body, *parent);
+    return prior && prior->info.type == place->type;
   }
   // The hierarchy storage a call selected its result from: its receiver, or
   // an argument borrowed from the loan's own source, as a proved dispatch

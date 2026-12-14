@@ -1,0 +1,31 @@
+// A failing call after pack forwarding drops the captured object once.
+//@ run-fail
+//@ stdout: released 42
+//@ stderr-contains: index_out_of_bounds
+import std.format;
+import std.memory;
+import std.utility;
+
+struct Base {
+  std::shared_ptr<int> value;
+  Base() : value(std::make_shared<int>(42)) {}
+  ~Base() { std::println("released {}", *this.value); }
+};
+struct Buffer : public Base {
+  Buffer() = default;
+};
+
+int invoke<F>(F fn) { return fn(); }
+struct Result {
+  mut int value = 0;
+  Result<F>(F fn) { this.value = invoke(std::move(fn)); }
+};
+
+int main() {
+  Buffer buffer{};
+  auto result = std::make_shared<Result>([saved = std::move(buffer)]() {
+    int[2] values = {1, 2};
+    return values[*saved.value];
+  });
+  return result->value;
+}
