@@ -1261,6 +1261,8 @@ endif()
 install(TARGETS gti_tree_sitter
         LIBRARY DESTINATION "${CMAKE_INSTALL_DATADIR}/gti/parser"
         COMPONENT gti_toolchain)
+install(DIRECTORY "queries" DESTINATION "${CMAKE_INSTALL_DATADIR}/gti/parser"
+        COMPONENT gti_toolchain FILES_MATCHING PATTERN "*.scm")
 install(DIRECTORY "include/gti" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
         COMPONENT gti_toolchain)
 install(DIRECTORY "runtime/include/gti" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"

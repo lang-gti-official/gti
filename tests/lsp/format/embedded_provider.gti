@@ -1,0 +1,40 @@
+// A direct package supplies SQL layout without a formatter process.
+//@ disk-only: provider/api.gti
+//@ format-options: tabSize=4 insertSpaces=true
+//@ formatting: "    return sql! {\n        SELECT name\n        FROM people\n        WHERE active\n    };"
+// --- app/main.gti
+import db;
+int main() {
+return sql! { SELECT name FROM people WHERE active };
+}
+// --- app/gti.toml
+manifest-version = 1
+[package]
+name = "consumer"
+version = "0.1.0"
+[dependencies]
+db = { path = "../provider" }
+[targets.app]
+kind = "executable"
+root = "main.gti"
+// --- provider/gti.toml
+manifest-version = 1
+[package]
+name = "db"
+version = "0.1.0"
+source-root = "."
+[modules]
+main = "api.gti"
+// --- provider/gti-tooling.toml
+[embedded.sql]
+macros = ["sql", "db::query"]
+language = "sql"
+formatter = "lines"
+break-before = ["FROM", "WHERE"]
+
+// --- provider/api.gti
+export module main;
+import std.syntax;
+export #macro(proc) std::syntax::expr sql(std::syntax::source input) {
+  return std::syntax::parse(std::syntax::literal("0", std::syntax::raw_span(input, 0u64, 1u64)));
+}

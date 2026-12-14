@@ -1,0 +1,2 @@
+#!/bin/sh
+sed -e 's/value/wrong/' -e 's/a + b/a+b/'

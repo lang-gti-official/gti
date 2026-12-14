@@ -27,6 +27,10 @@ struct ProcessInvocationOptions {
   // another child. Zero/unset means no deadline.
   std::optional<std::chrono::milliseconds> timeout;
   bool isolateProcessGroup = false;
+  // An explicit input never inherits a caller's stdin (notably LSP traffic).
+  std::optional<std::string> standardInput;
+  // Reject oversized captures before allocating the result buffer.
+  std::optional<std::size_t> captureLimit;
 };
 
 struct ProcessResult {
@@ -84,6 +88,7 @@ private:
   std::optional<ProcessResult> startFailure;
   std::optional<std::chrono::steady_clock::time_point> deadline;
   bool isolatedProcessGroup = false;
+  std::optional<std::size_t> captureLimit;
 };
 
 // Starts a concurrent child with merged stdout/stderr capture, or inherited

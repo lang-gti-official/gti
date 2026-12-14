@@ -8,6 +8,7 @@
 #include "gti/source_graph.h"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,8 +34,12 @@ namespace lang::driver {
 // An unmaterialized or unlocked dependency is reported as a diagnostic rather
 // than acquired.
 
-// Formatter conventions use the nearest valid manifest. This remains
-// available before fetching, without resolving the workspace or running code.
+// Optional package tooling. Only verified, already-present remote
+// dependencies contribute entries. Empty languages suppress collisions.
+[[nodiscard]] std::map<std::string, std::string>
+projectEmbeddedLanguages(const std::filesystem::path &source);
+
+// Use the same discovery for CLI and editor formatting.
 [[nodiscard]] FormatConfigResult
 loadProjectFormatConfig(const std::filesystem::path &source,
                         FormatOptions options);

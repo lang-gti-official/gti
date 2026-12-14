@@ -591,10 +591,18 @@ Keep `gtiup` on Neovim's `PATH`, or set `GTIUP_PATH` to its executable. Managed
 mode resolves `gtiup which gti_lsp` from each LSP project's root, so the manager's
 `GTIUP_TOOLCHAIN`, ancestor `gti-toolchain` file and user default selection apply.
 It never installs a missing channel automatically or falls back to an old
-plugin-local compiler. `:GTIInfo` reports the selected compiler, LSP and parser.
-Restart the LSP after changing a project's selection. Existing `GTI_PATH`,
+plugin-local compiler. `:GTIInfo` reports the selected compiler, LSP, parser
+and query directory.
+Restart the LSP after an LSP-only update. Existing `GTI_PATH`,
 `GTI_LSP_PATH` and `GTI_TREE_SITTER_PATH` overrides remain authoritative; remove
 old overrides when migrating if they should no longer pin a developer build.
+
+Update the GTI Neovim plugin once to enable bundled queries. When changing
+toolchains, restart Neovim to load the selected parser and its matching GTI
+and markup queries. This works with published, source-built and linked
+installs that include `share/gti/parser/queries/`. Older installations use
+the plugin's queries, so the plugin must understand their syntax. Adding a
+new query predicate or a new plugin feature still requires a plugin update.
 
 Old `toolchain/` installations are preserved but ignored in managed mode; the
 plugin no longer prepends their binaries to `PATH`. The editor can launch

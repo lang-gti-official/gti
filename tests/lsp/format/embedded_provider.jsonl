@@ -1,0 +1,18 @@
+// The server advertises passive parser discovery and fails closed on conflicting providers.
+{"send":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}}
+{"expect":{"id":1,"result":{"capabilities":{"experimental":{"embeddedLanguagesProvider":true}}}}}
+{"send":{"jsonrpc":"2.0","method":"initialized","params":{}}}
+{"file":{"name":"main.gti","text":"int main() { return 0; }\n"}}
+{"file":{"name":"gti.toml","text":"manifest-version = 1\n[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n[dependencies]\ndb = { path = \"provider\" }\n[targets.app]\nkind = \"executable\"\nroot = \"main.gti\"\n"}}
+{"file":{"name":"provider/gti.toml","text":"manifest-version = 1\n[package]\nname = \"db\"\nversion = \"0.1.0\"\nsource-root = \".\"\n[modules]\nmain = \"api.gti\"\n"}}
+{"file":{"name":"provider/api.gti","text":"export module main;\nimport std.syntax;\nexport #macro(proc) std::syntax::expr sql(std::syntax::source input) {\n  return std::syntax::parse(std::syntax::literal(\"0\", std::syntax::raw_span(input, 0u64, 1u64)));\n}\n"}}
+{"file":{"name":"provider/gti-tooling.toml","text":"[embedded.sql]\nmacros = [\"sql\", \"db::query\", \"clash\"]\nlanguage = \"sql\"\n[embedded.lua]\nmacros = [\"script\", \"clash\"]\nlanguage = \"lua\"\n"}}
+{"send":{"jsonrpc":"2.0","id":2,"method":"gti/embeddedLanguages","params":{"textDocument":{"uri":"$URI"}}}}
+{"expect":{"id":2,"result":{"sql":"sql","db::query":"sql","script":"lua","clash":""}}}
+{"file":{"name":"gti-tooling.toml","text":"[embedded.self]\nmacros = [\"clash\"]\nlanguage = \"json\"\n"}}
+{"send":{"jsonrpc":"2.0","id":3,"method":"gti/embeddedLanguages","params":{"textDocument":{"uri":"$URI"}}}}
+{"expect":{"id":3,"result":{"sql":"sql","clash":"json"}}}
+{"send":{"jsonrpc":"2.0","id":4,"method":"shutdown","params":null}}
+{"expect":{"id":4,"result":null}}
+{"send":{"jsonrpc":"2.0","method":"exit"}}
+{"exit":0}

@@ -63,6 +63,10 @@ vim.api.nvim_create_autocmd("LspAttach", {
     if not client or client.name ~= "gti_lsp" then
       return
     end
+    local experimental = (client.server_capabilities or {}).experimental
+    if type(experimental) == "table" and experimental.embeddedLanguagesProvider then
+      require("gti.treesitter").discover(client, args.buf)
+    end
     local running = running_toolchains[client.id] or capture_running_toolchain(client)
     running_toolchains[client.id] = running
     local info
@@ -297,6 +301,7 @@ vim.api.nvim_create_user_command("GTIInfo", function()
     "Running LSP: " .. (#active_servers > 0 and table.concat(active_servers, "; ") or "not attached"),
     "Editor profile: " .. (#active_profiles > 0 and table.concat(active_profiles, ", ") or "project default"),
     "Tree-sitter parser: " .. (info.parser or "not found (using regex fallback)"),
+    "Tree-sitter queries: " .. (info.queries or (info.parser and "plugin fallback" or "unavailable")),
     "Status: " .. (#problems == 0 and "versions agree" or table.concat(problems, "; ")),
   }
   local level = #problems == 0 and vim.log.levels.INFO or vim.log.levels.WARN

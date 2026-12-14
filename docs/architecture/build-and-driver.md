@@ -372,8 +372,12 @@ admission (`preview_admission`), submission queue and remote packaging scripts
 were removed; the frozen `preview` branch and GitHub release are left for the
 owner to delete. gtiup refuses to install or update preview and suggests
 nightly, while an already installed preview keeps working until uninstalled.
-Neovim managed mode delegates compiler/LSP/parser selection to gtiup; it installs
-only editor configuration and never an independent language-server version.
+Neovim managed mode delegates compiler/LSP/parser selection to gtiup.
+The `gti_toolchain` install component includes the parser's GTI and markup
+query files under `share/gti/parser/queries/`. The release archive requires
+both sets. They participate in the shared compiler input identity, including
+for LSP-only and source-library reuse. See [query selection](lsp.md#toolchain-selection-in-neovim)
+for editor behavior and compatibility with earlier installations.
 
 ### Independent compatible LSP updates
 
