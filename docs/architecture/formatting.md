@@ -102,6 +102,7 @@ unchanged without examining them.
 | `SpacesBeforeTrailingComments` | integer `0` through `16` | `1` | Spaces before a trailing `//` comment |
 | `SpaceBeforeAssignmentOperators` | `true`, `false` | `true` | Control the space before `=`, `+=`, and `-=` while retaining the space after |
 | `ReferenceAlignment` | `Left`, `Right`, `Middle` | `Left` | Format GTI borrow markers as `T& name`, `T &name`, or `T & name` |
+| `MarkupMacros` | `Auto`, `None`, comma-separated macro names | `Auto` | Select [embedded markup](#embedded-markup) |
 | `DisableFormat` | `true`, `false` | `false` | Return the source unchanged |
 
 `UseTab: ForIndentation` and `UseTab: Always` currently have the same effect.
@@ -360,11 +361,40 @@ Semicolons in nested `for` headers remain inline. Closing call parentheses and
 subscript brackets stay beside the body's closing brace, including empty and
 nested lambda bodies; intervening comments keep their normal placement.
 
-Procedural macro syntax captures retain their exact interior text, including
-whitespace and comments, because that text belongs to the macro's grammar.
-The formatter keeps the written invocation form, using `name! { ... };` or
-`name!({ ... });`. Lexical boundary checks treat the brace-delimited capture as
-opaque even when the small lookbehind window omits the preceding `!`.
+## Embedded markup
+
+Procedural macro captures are opaque by default. The formatter keeps the
+written invocation form, using `name! { ... };` or `name!({ ... });`.
+
+The CLI and LSP use the same project convention for `MarkupMacros: Auto`.
+In Glazier and projects with a direct official Glazier dependency, they select
+`view!`, `eager_view!`, `glazier::view!` and `glazier::eager_view!`. A local
+path dependency named `glazier` also qualifies if its package manifest confirms
+that name. This reads manifests on disk. It requires no download, build, macro
+expansion or execution of project code.
+
+Use `MarkupMacros: None` to keep captures opaque. To replace automatic
+discovery, list the exact names of macros that use the same markup grammar.
+
+```yaml
+MarkupMacros: panel, ui::panel
+```
+
+Matching is lexical and does not resolve imports or aliases. An earlier
+same-file macro declaration suppresses an unqualified match. With a current
+compiler snapshot the LSP also requires a matching source-input prose range.
+Only groups starting with a tag are eligible. Incomplete or unsupported
+markup stays opaque.
+
+Layout indents nested elements by `IndentWidth` and splits attributes onto
+separate lines for multiline values or opening tags over 100 bytes including
+indentation. Whitespace-only runs between children can change. Quoted values
+and runs containing prose retain their bytes, including spaces around
+interpolations. This can keep text beside the closing delimiter of a long
+opening tag. Ordinary braced GTI expressions and handlers use GTI formatting
+and must retain their token spellings. The formatter preserves complex
+interpolations containing comments, nested macro calls or inline markup
+branches. Tag and attribute semantics remain with the library.
 
 ## Dot method chains
 

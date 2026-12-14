@@ -1,0 +1,4 @@
+#macro(proc) std::syntax::expr view(std::syntax::tokens input) {
+    return input;
+}
+auto a = view! {<div  attr = {  value }/>};

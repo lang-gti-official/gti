@@ -158,6 +158,43 @@ void applyEntry(const Entry &entry, FormatConfigResult &result) {
   if (key == "BasedOnStyle") {
     return;
   }
+  if (key == "MarkupMacros") {
+    std::vector<std::string> macros;
+    if (value != "Auto" && value != "None") {
+      const auto identifier = [](std::string_view name) {
+        const auto start = [](char c) {
+          return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        };
+        if (name.empty() || !start(name.front()))
+          return false;
+        for (const auto ch : name)
+          if (!start(ch) && !(ch >= '0' && ch <= '9'))
+            return false;
+        return true;
+      };
+      auto rest = value;
+      for (;;) {
+        const auto comma = rest.find(',');
+        const auto name = trim(rest.substr(0, comma));
+        const auto scope = name.find("::");
+        if (!identifier(name.substr(0, scope)) ||
+            (scope != std::string_view::npos &&
+             !identifier(name.substr(scope + 2)))) {
+          issue(result, entry.line,
+                "MarkupMacros requires Auto, None, or comma-separated macro "
+                "names");
+          return;
+        }
+        macros.emplace_back(name);
+        if (comma == std::string_view::npos)
+          break;
+        rest.remove_prefix(comma + 1);
+      }
+    }
+    result.discoverMarkupMacros = value == "Auto";
+    options.markupMacros = std::move(macros);
+    return;
+  }
   if (key == "IndentWidth") {
     applyUnsigned(key, value, entry.line, 1, 16, options.indentWidth, result);
     return;
@@ -331,6 +368,7 @@ SpacesBeforeTrailingComments: 1
 SpaceBeforeAssignmentOperators: true
 ReferenceAlignment: Left
 DisableFormat: false
+MarkupMacros: Auto
 )";
 }
 

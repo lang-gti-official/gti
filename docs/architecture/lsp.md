@@ -86,9 +86,11 @@ and related locations with the same codes/messages as CLI diagnostics.
 For a source macro the loaded unit records prose byte ranges. Semantic token
 and comment scans skip these bytes, while the position mapper reads the
 original UTF-8. Completion excludes prose and keeps embedded GTI visible.
-Formatting uses the matching document generation and preserves the original
-group bytes. Without a matching snapshot, a divergent group boundary leaves
-the buffer unchanged.
+Formatting uses the same [embedded markup](formatting.md#embedded-markup)
+selection as the CLI. A matching document generation restricts selected
+groups to known source-input ranges. Other groups retain their bytes.
+Without a matching snapshot, a divergent group boundary leaves the buffer
+unchanged.
 A procedural macro's decoded string subspan arrives as a compiler source-byte
 range. The diagnostic adapter converts it with the same UTF-16 position index
 used for any written source range. A
