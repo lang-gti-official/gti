@@ -42,17 +42,23 @@ bool isFreshObjectProducer(const MirProgram &program,
     return !producer.loan && !producer.receiver && !producer.functionTarget &&
            !producer.constructorTarget && !producer.lambdaTarget &&
            !producer.bodyTarget && !producer.threadTaskAdapter;
-  // A consuming member call names its source function like any other call;
-  // only a callable without a function target has another result contract.
   if (producer.kind != MirInstructionKind::Call || producer.loan ||
       producer.intrinsic != IntrinsicKind::None || producer.constructorTarget ||
-      producer.lambdaTarget || producer.bodyTarget ||
-      producer.nativeCalleeType ||
-      (producer.callableInvocation && !producer.functionTarget) ||
-      producer.threadTaskAdapter || producer.nativeCallbackAdapter ||
-      !producer.functionTarget ||
-      (producer.dispatch != CallDispatch::Static &&
-       producer.dispatch != CallDispatch::Virtual))
+      producer.bodyTarget || producer.nativeCalleeType ||
+      producer.threadTaskAdapter || producer.nativeCallbackAdapter)
+    return false;
+  // A synchronous lambda has the same result-destination channel as a GTI
+  // function. Its exact body publishes the result even when an erased
+  // adapter calls it. An async call produces a task, not the body's result.
+  if (producer.lambdaTarget) {
+    const auto *lambda = program.findLambda(*producer.lambdaTarget);
+    return lambda && !lambda->async && !producer.functionTarget &&
+           producer.dispatch == CallDispatch::Static && producer.receiver &&
+           producer.callableInvocation == lambda->capability &&
+           lambda->returnType == producer.info.type;
+  }
+  if (!producer.functionTarget || (producer.dispatch != CallDispatch::Static &&
+                                   producer.dispatch != CallDispatch::Virtual))
     return false;
   const auto *target = program.findFunctionInstance(*producer.functionTarget);
   // The callee's own body publishes into the result destination, wherever it

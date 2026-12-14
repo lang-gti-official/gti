@@ -5310,8 +5310,13 @@ by-value GTI call result published directly in its exact final storage: the
 body's own ABI return destination when every return does so, a fresh whole
 local, or its own full-expression temporary that is only borrowed through its
 value-rooted places (including the verifier-owned argument loan) and dropped
-there. The callee's own returns carry the proof for a call result. Returning a
-named local, by-value arguments and other copies/moves stay `PolymorphicTransfer`.
+there. The callee's own returns carry the proof for a call result. An exact
+synchronous lambda invocation can publish through this same channel, including
+when an erased callback's virtual implementation forwards the result. The
+sealed lambda must match the invocation capability and result type, with a
+receiver and no result loan. Async, native and thread adapters retain their
+own contracts. Only the success edge publishes the result's cleanup. Copies
+and moves still require independent transfer proofs.
 
 Admission first records excluded transfers and complete required-body demand,
 then independently preflights exact uses in an options/snapshot-bound temporary
