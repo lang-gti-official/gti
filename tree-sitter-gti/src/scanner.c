@@ -11,6 +11,8 @@
 
 enum TokenType {
   RAW_STRING_LITERAL,
+  MARKUP_QUESTION,
+  TEMPLATE_EOF,
 };
 
 enum { RAW_STRING_DELIMITER_LIMIT = 16 };
@@ -42,14 +44,34 @@ static bool delimiter_character(int32_t value) {
 bool tree_sitter_gti_external_scanner_scan(void *payload, TSLexer *lexer,
                                            const bool *valid_symbols) {
   (void)payload;
-  if (!valid_symbols[RAW_STRING_LITERAL]) {
+  if (!valid_symbols[RAW_STRING_LITERAL] && !valid_symbols[MARKUP_QUESTION] &&
+      !valid_symbols[TEMPLATE_EOF]) {
     return false;
   }
   while (lexer->lookahead == ' ' || lexer->lookahead == '\t' ||
          lexer->lookahead == '\r' || lexer->lookahead == '\n') {
     lexer->advance(lexer, true);
   }
-  if (lexer->lookahead != 'R') {
+  // Keep the injection range available before the user closes the group.
+  // Never synthesize an end in the parser's all-symbol recovery state.
+  if (valid_symbols[TEMPLATE_EOF] && !valid_symbols[MARKUP_QUESTION] &&
+      lexer->eof(lexer)) {
+    lexer->result_symbol = TEMPLATE_EOF;
+    return true;
+  }
+  // Only take the template branch when the question mark introduces
+  // an element. Leave ordinary GTI ternaries to the expression grammar.
+  if (valid_symbols[MARKUP_QUESTION] && lexer->lookahead == '?') {
+    lexer->advance(lexer, false);
+    lexer->mark_end(lexer);
+    while (lexer->lookahead == ' ' || lexer->lookahead == '\t' ||
+           lexer->lookahead == '\r' || lexer->lookahead == '\n') {
+      lexer->advance(lexer, false);
+    }
+    lexer->result_symbol = MARKUP_QUESTION;
+    return lexer->lookahead == '<';
+  }
+  if (!valid_symbols[RAW_STRING_LITERAL] || lexer->lookahead != 'R') {
     return false;
   }
   lexer->advance(lexer, false);
