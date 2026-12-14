@@ -4205,7 +4205,17 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   if (macroProbe && macroProbeArguments.contains(&expr))
     argumentFlow.emplace(*this);
   std::optional<MacroLookupScope> deferredScope;
-  if (const auto *context = macroContext(expressionToken(expr)))
+  // A call's diagnostic anchor is its parenthesis. A procedural macro may
+  // supply that punctuation around a spliced name (or vice versa). Keep the
+  // callee's imports and namespace active through overload resolution, even
+  // after the nested analysis of the name itself restores its outer scope.
+  const Expr *lookup = &expr;
+  if (const auto *call = exprAs<Call>(&expr)) {
+    const auto *callee = call->callee().get();
+    if (exprAs<Variable>(callee) || exprAs<QualifiedName>(callee))
+      lookup = callee;
+  }
+  if (const auto *context = macroContext(expressionToken(*lookup)))
     deferredScope.emplace(*this, *context);
   ProgramExpressionEffects evaluation{
       .owner = currentProgramEffectOwner,

@@ -1,0 +1,34 @@
+// Generated parentheses preserve the imported name's lookup for overload resolution.
+//@ run-pass
+// --- main.gti
+import "lib.gti";
+import "expand.gti";
+using widget::read;
+
+int main() {
+    if (invoke! { widget::read } != 42) return 1;
+    return invoke! { read } - 42;
+}
+
+// --- lib.gti
+export module widget;
+export namespace widget {
+    int read() { return 42; }
+    int read(int value) { return value; }
+}
+
+// --- expand.gti
+export module expansion;
+import std.syntax;
+import std.string_view;
+
+T wrap<T>(T value) { return value; }
+export #macro(proc) std::syntax::expr invoke(std::syntax::source input) {
+    auto name = std::syntax::lex(input, 0u64, std::syntax::raw_text(input).size());
+    auto at = std::syntax::raw_span(input, 0u64, 1u64);
+    auto open = std::syntax::punctuation("(", at);
+    auto close = std::syntax::punctuation(")", at);
+    auto call = std::syntax::join(name, std::syntax::join(open, close));
+    auto prefix = std::syntax::join(std::syntax::identifier("wrap", at), open);
+    return std::syntax::parse(std::syntax::join(prefix, std::syntax::join(call, close)));
+}
