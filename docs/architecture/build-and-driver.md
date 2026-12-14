@@ -999,6 +999,12 @@ dispatch-table slot. The backend discards temporary candidate metadata for
 optimized dispatch before
 partitioning at `-O0`. The published and imported native names retain their ABI.
 
+At `-O2` and `-O3` each library unit publishes an immutable bitcode snapshot
+after simplification, or restores it with its cached object. Application units
+can start importing once all snapshots are available, while library workers
+finish optimization and machine-code generation in their own LLVM contexts.
+The driver still joins every worker and checks its result before linking.
+
 On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys
 each eligible unit on the compiler configuration, path, exact source bytes and

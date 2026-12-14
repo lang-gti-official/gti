@@ -1784,7 +1784,7 @@ private:
   // actual incoming value and reject expired or unavailable owners.
   [[nodiscard]] bool joinSharedBindingLoans(const BindingLoanState &left,
                                             const BindingLoanState &right,
-                                            BindingLoanState &joined) const {
+                                            BindingLoanState &joined) {
     joined = left;
     const auto joinable = [this](auto id) {
       return joinableSharedDependency(id);
