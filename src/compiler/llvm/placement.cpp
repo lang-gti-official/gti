@@ -1225,12 +1225,14 @@ public:
                                result.kind == ConstructorKind::Copy;
     const bool returnedValue = result.kind == ConstructorKind::Move &&
                                ownedCallResult(*place, producer);
+    const bool capture =
+        result.kind == ConstructorKind::Move && consumingCapture(*place);
     if (unreference(place->type) != owner.type || place->foreignStorage ||
-        place->capture ||
+        (place->capture && !capture) ||
         (place->root != MirPlaceRootKind::Binding &&
          place->root != MirPlaceRootKind::This &&
          place->root != MirPlaceRootKind::Loan && !programSource &&
-         !returnedValue) ||
+         !returnedValue && !capture) ||
         (!packElement(*place) &&
          std::any_of(place->projections.begin(), place->projections.end(),
                      [&](const auto &projection) {
@@ -1455,8 +1457,8 @@ public:
     if (result.kind == ConstructorKind::Move) {
       // A by-value parameter is an owned binding of this body too.
       if (!returnedValue &&
-          (!wholeBinding(*place) || place->type != owner.type || source.loan ||
-           !place->key || !producer.ownership ||
+          ((!wholeBinding(*place) && !capture) || place->type != owner.type ||
+           source.loan || !place->key || !producer.ownership ||
            producer.ownership->kind != OwnershipEventKind::Move ||
            producer.ownership->place != *place->key ||
            producer.ownership->before != OwnershipStateSet::Available ||
@@ -1464,7 +1466,30 @@ public:
            !producer.ownership->reachable))
         unsupported(
             "LLVM move requires its exact whole-binding ownership event");
-      if (!producer.lifecycle.empty()) {
+      if (capture) {
+        // The closure keeps its aggregate obligation. Relocation clears
+        // the source slot's move state and starts the moved value's cleanup.
+        if (!argument || bindingMove || receiverTemporary ||
+            result.publication->callInputRole != MirCallInputRole::Argument)
+          unsupported("LLVM capture move requires a prepared argument");
+        if (!producer.lifecycle.empty()) {
+          const auto &event = producer.lifecycle.front();
+          if (producer.lifecycle.size() != 1 ||
+              event.kind != MirLifecycleEventKind::Initialize || event.source ||
+              !event.target || event.conditional || event.failureCleanup)
+            malformed("LLVM capture move lost its value initialization");
+          result.valueDrop = event.target;
+          const auto &to = drop(result.valueDrop, owner);
+          const auto *temporary = body.findPlace(to.place);
+          if (to.kind != MirDropObligationKind::Value || !temporary ||
+              temporary->root != MirPlaceRootKind::Value ||
+              temporary->value != *producer.result ||
+              !temporary->projections.empty())
+            malformed("LLVM capture move lost its result storage");
+        } else if (owner.requiresActiveCleanup) {
+          malformed("LLVM active capture move has no value obligation");
+        }
+      } else if (!producer.lifecycle.empty()) {
         if (producer.lifecycle.size() != 1)
           malformed("LLVM move has multiple lifecycle transitions");
         const auto &event = producer.lifecycle.front();
@@ -2400,6 +2425,22 @@ private:
     return place.root == MirPlaceRootKind::Binding && place.binding &&
            parameter(place) && place.projections.size() == 1 &&
            place.projections.front().kind == MirProjectionKind::PackElement;
+  }
+  bool consumingCapture(const MirPlace &place) const {
+    if (identity.kind != MirBodyKind::Lambda ||
+        place.root != MirPlaceRootKind::Symbol || !place.capture ||
+        !place.projections.empty() || place.foreignStorage)
+      return false;
+    const auto *lambda = program.findLambda(identity.owner);
+    const auto index = place.capture - 1;
+    return lambda && &lambda->body == &body &&
+           lambda->capability == CallableInvocationCapability::Once &&
+           index < lambda->captureSymbols.size() &&
+           index < lambda->captureTypes.size() &&
+           index < lambda->captureModes.size() &&
+           lambda->captureSymbols[index] == place.symbol &&
+           lambda->captureTypes[index] == place.type &&
+           !isBorrowingCapture(lambda->captureModes[index]);
   }
   bool wholeBinding(const MirPlace &place) const {
     return place.root == MirPlaceRootKind::Binding && place.binding &&

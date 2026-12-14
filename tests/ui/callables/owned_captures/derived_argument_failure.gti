@@ -1,0 +1,36 @@
+// A failed argument after moving a derived capture drops both the argument and the sibling.
+//@ run-fail
+//@ stdout: 1
+//@ stdout: 2
+//@ stderr-contains: index_out_of_bounds
+import std.functional;
+import std.utility;
+
+class Resource {
+public:
+  int value;
+  Resource(int value) : value(value) {}
+  ~Resource() { std::println(this.value); }
+};
+
+class Owned : public Resource {
+public:
+  Owned(int value) : Resource(value) {}
+};
+
+int consume(Owned object, int arg) {
+  return object.value + arg;
+}
+
+int fail(int index) {
+  int[2] data = {1, 2};
+  return data[index];
+}
+
+int main() {
+  std::move_only_function<int() &&> call{
+      [item = Owned(1), sibling = Owned(2)]() -> int {
+        return consume(std::move(item), fail(sibling.value));
+      }};
+  return std::move(call)();
+}

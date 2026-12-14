@@ -5538,6 +5538,12 @@ until construction succeeds. The wrapper can invoke that complete environment
 in place through a direct field of `this`, including a retained receiver in
 a consuming wrapper. Its captures still use the same layout, relocation and
 cleanup checks as a standalone closure.
+A once-callable closure can move a whole owned derived capture into a
+prepared argument. The capture index, symbol, type and mode must identify
+the owned slot in that lambda. Its environment retains aggregate cleanup
+while the moved value starts a separate obligation. If a later argument
+fails, cleanup destroys the moved value and the remaining live captures
+exactly once.
 
 Copies of hierarchy storage use the generated copy and never transport bytes.
 A by-copy capture `[leaf]` of a complete object reads a checked source. If the
