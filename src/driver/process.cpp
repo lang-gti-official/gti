@@ -600,8 +600,9 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
   std::unique_lock launch(launching);
   // Fill before fork. An anonymous file avoids pipe backpressure when an
   // adapter consumes input and writes output in a different order.
-  std::unique_ptr<std::FILE, decltype(&std::fclose)> input(nullptr,
-                                                           &std::fclose);
+  // Keep libc's platform-specific fclose attributes out of the template type.
+  const auto closeInput = [](std::FILE *file) { std::fclose(file); };
+  std::unique_ptr<std::FILE, decltype(closeInput)> input(nullptr, closeInput);
   if (options.standardInput) {
     input.reset(std::tmpfile());
     const auto &text = *options.standardInput;
