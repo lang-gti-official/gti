@@ -1940,6 +1940,12 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
           !record->structuralBases.empty())
         return true;
       switch (record->compilerCapability) {
+      // A verified invocation pointer is a fieldless code address. Its
+      // signature describes call inputs, never storage for those inputs.
+      // Program verification separately checks the exact private shape and
+      // rejects targets that would erase a retaining-input contract.
+      case CompilerCapabilityTypeKind::FunctionPointer:
+        continue;
       case CompilerCapabilityTypeKind::None:
       case CompilerCapabilityTypeKind::UniqueOwner:
       case CompilerCapabilityTypeKind::OptionalStorage:
