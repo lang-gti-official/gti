@@ -4296,14 +4296,26 @@ loan checks. A locally verified producer may include executable MIR for checked
 constexpr functions, constructors, and procedural macros. The consumer verifies
 the restored program and evaluates it with the current arguments and limits.
 A consumer imports these records only with a matching local archive receipt.
-When the package root is present, the complete producer closure must match.
-For direct imports that omit the root, version 6 stores a digest for each
-verified source unit. The consumer walks all imported package units, their
+When the package root is present, its complete import closure must match.
+The package build also verifies independently registered public interfaces.
+Their unit digests cover direct submodule imports both on their own and
+alongside the root. The native entry inventory stays scoped to the root.
+The consumer walks all imported package units, their
 transitive imports, module implementations and the prelude. Every row must
 match, including its source, embedded inputs, configured tokens, owner,
 outgoing edges, implicit roots and compile limits. Missing evidence or a
-path back to the application entry keeps ordinary source checking. The
-producer checks unreachable bodies in transitive source dependencies too.
+path back to the application entry keeps ordinary source checking.
+
+The bounded staged-program section can also hold expanded syntax for calls
+written inside the package. Both the invocation and the macro definition
+must belong to the same authenticated archive and its matching units. The
+key includes both source locations, the grammar, compile limits and written
+token input. The consumer parses the tokens again, rebinds hygiene, charges
+execution and syntax budgets and checks the result in the caller. A cache
+miss executes the macro normally. Staged MIR and syntax encode consecutive
+repeated source names once. Older encodings miss.
+
+The producer checks unreachable bodies in transitive source dependencies too.
 Matching these units covers only that scheduling decision. Their symbols
 and contracts still belong to their respective packages. A dependency with a
 default library, including a source package, is compiled to its own archive

@@ -1,0 +1,2 @@
+export module framework;
+export int extra() { return 2; }

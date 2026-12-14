@@ -5616,6 +5616,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           reuse.mir->restoredProceduralBodyHits();
       result.cache.restoredStagedConstantPrograms =
           reuse.mir->restoredStagedConstantPrograms();
+      result.cache.restoredExpansions += reuse.mir->packageExpansionHits;
       result.cache.restoredStagedMacroPrograms =
           reuse.mir->restoredStagedMacroPrograms();
       result.cache.reusedVerifiedLoanChecks =

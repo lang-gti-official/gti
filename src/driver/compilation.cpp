@@ -72,10 +72,23 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerExecutableRootsOnly = reachedCodeOnly;
   const bool sourceBodies = !artifact || request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
+  // Imported package tables have source IDs scoped to this graph. Detach
+  // them before include-fix trials and on exceptional exit. Producers use
+  // a fresh, write-only table on their private verification cache.
+  struct ExpansionScope {
+    MirVerificationCache *cache = nullptr;
+    void clear() {
+      if (cache)
+        cache->packageExpansions.clear();
+      cache = nullptr;
+    }
+    ~ExpansionScope() { clear(); }
+  } expansions;
   if (sourceBodies || request.applicationBodies())
     inputs.sourceGraph.clearVerifiedPackageBodies(!sourceBodies);
   else if (!inputs.packageFunctionReceipts.empty() ||
            !inputs.packageStagedPrograms.empty() ||
+           !inputs.packageExpansions.empty() ||
            !inputs.packageHirExpressions.empty()) {
     if (!options.hirExpressions)
       options.hirExpressions = std::make_shared<HirExpressionCache>();
@@ -84,6 +97,8 @@ FrontendResult analyze(const CompilationRequest &request,
     if (!options.mirVerificationCache)
       options.mirVerificationCache = std::make_shared<MirVerificationCache>();
     auto &cache = *options.mirVerificationCache;
+    expansions.cache = &cache;
+    cache.packageExpansions = std::move(inputs.packageExpansions);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
@@ -95,6 +110,7 @@ FrontendResult analyze(const CompilationRequest &request,
     cache.setStagedMacroStore(std::move(programs));
   }
   const auto finish = [&](FrontendResult result) {
+    expansions.clear();
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
     // report the same advice without one.

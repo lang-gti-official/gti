@@ -6,6 +6,7 @@
 // from the former compiler_constexpr_tests.cpp; its GTI-source cases became
 // tests/ui/constexpr files.)
 #include "../../src/compiler/staged_closure_journal.h"
+#include "../../src/compiler/staged_dependency_results.h"
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
@@ -2049,6 +2050,32 @@ GTI_UNIT_TEST(staged_closure_journal_limits) {
   value = std::make_shared<const int>(1);
   expect(!journal.reserve(value, 11) && journal.reserve(value, 10),
          "an oversized implementation cannot displace an exact-fit write");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(staged_expansion_sources) {
+  lang::StagedExpansion expansion;
+  const std::string path(512, 'x');
+  auto &tokens = expansion.syntax.tokens;
+  for (int i = 0; i < 32; ++i)
+    tokens.emplace_back(lang::TokenKind::IDENTIFIER, "value", lang::Literal{},
+                        i, 1, i == 9 ? "helper" : path);
+  const auto bytes = lang::encodeStagedExpansion(expansion);
+  const auto restored = lang::decodeStagedExpansion(bytes);
+  expect(!bytes.empty() && bytes.size() < tokens.size() * path.size() / 2,
+         "consecutive tokens share one encoded source name");
+  expect(restored && restored->syntax.tokens.size() == tokens.size(),
+         "decode a multi-source expansion");
+  if (restored && restored->syntax.tokens.size() == tokens.size()) {
+    const auto &decoded = restored->syntax.tokens;
+    for (std::size_t i = 0; i < tokens.size(); ++i)
+      expect(decoded[i].source == tokens[i].source,
+             "token source changes must round trip");
+    expect(&decoded[0].source.text() == &decoded[1].source.text(),
+           "decoded runs share the source string");
+  }
+  expect(!lang::decodeStagedExpansion(bytes.substr(0, bytes.size() / 2)),
+         "a truncated expansion must miss");
   return failures == 0 ? 0 : 1;
 }
 
