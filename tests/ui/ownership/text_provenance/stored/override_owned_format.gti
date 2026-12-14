@@ -1,0 +1,41 @@
+// A consuming call after dynamic dispatch copies both views into owned text.
+//@ run-pass
+import std.format;
+import std.string;
+import std.utility;
+
+struct Node {
+  mut std::string id{"old"};
+  Node() = default;
+  Node label(std::string_view name) && {
+    auto id = std::format("{}#{}", name, this.id.view());
+    this.id = std::move(id);
+    return std::move(this);
+  }
+};
+
+interface Factory { Node build(); };
+interface Page { Node draw(Factory& factory, std::string_view name); };
+class Screen : public Page {
+public:
+  Screen() = default;
+  Node draw(Factory& factory, std::string_view name) override {
+    auto tree = factory.build();
+    return std::move(tree).label(name);
+  }
+};
+
+class Make : public Factory {
+public:
+  Make() = default;
+  Node build() override { return Node(); }
+};
+
+int main() {
+  Screen page{};
+  Make make{};
+  mut std::string owner{"new"};
+  auto tree = page.draw(make, owner.view());
+  owner.clear();
+  return tree.id.view() == "new#old" ? 0 : 1;
+}

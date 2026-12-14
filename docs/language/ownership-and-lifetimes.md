@@ -1424,6 +1424,14 @@ of its element dependencies. Carriers with exclusive reference paths remain
 non-assignable. This revises the earlier blanket restriction on assignment of
 reference-bearing carriers.
 
+A plain struct can supply that constructor through
+[designated construction](static-semantics.md). The generated constructor
+takes a reference parameter for each direct reference field and binds the
+field to that parameter. Omitting a sibling's value default leaves every
+reference bound to the same caller place. For example, a designated
+`mut int&` needs writable storage, and moving the resulting struct transfers
+its exclusive borrow. A local used as a supplier cannot escape with the struct.
+
 A read-only carrier permits copy construction when its ordinary fields are
 copy-constructible, and move construction when they are movable. A copy
 constructs a new carrier shell, copies its ordinary fields independently, and
@@ -2593,6 +2601,32 @@ heterogeneous shared interfaces such as logger sink collections; a public
 `sink_ptr`-style name is an alias or spelling of `shared_ptr<sink>`, not a
 second reference-counted pointer type. Ordinary calls do not perform this
 conversion implicitly.
+
+#### Checked shared downcasts
+
+`base.downcast<Derived>()` borrows a shared handle to a polymorphic public
+base. The requested type must be a storage element publicly derived from
+that base. There is no implicit conversion. A null source or an allocation
+of any other type returns an empty handle without changing either count.
+An intermediate base does not match an allocation of a further derived type.
+
+```gti
+auto slot = std::upcast_shared<Slot, Counter>(std::make_shared<Counter>(1));
+auto counter = slot.downcast<Counter>();
+if (counter != nullptr) { std::println(counter->read()); }
+```
+
+Success retains exactly one strong credit on the original block. The
+caller can release either handle first. A reference through the result
+still borrows that handle. This adds no mutable access, allocation or
+change to destruction. An upgraded weak base handle uses the same check.
+Normal transfer and sharing requirements continue to apply.
+
+Aliases of the same type match. Private declarations in distinct modules,
+different generic type or value arguments and different access modes remain
+distinct. A requested type containing a closure or function item with no
+portable identity is rejected statically. The identity is internal to a
+build and cannot be supplied by the caller.
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference
@@ -3774,6 +3808,19 @@ This path currently excludes classes with user-defined destructors, as described
 under Source-Defined Vector above. Moving a view does not move its owner, and
 conditional expressions cannot erase a dynamic operand's dependency.
 
+A conditional with two `std::string_view` arms can select a dynamic view,
+as in `length(hidden ? "" : path.view())`. Only the selected arm runs.
+The result keeps all possible owners borrowed through its last use, including
+when passed to a read-only reference parameter. A later argument cannot
+consume or mutate a possible owner. The usual escape checks still apply to
+a returned or stored view. A constructor can initialize an owning field
+directly from the selected text, as in `key(page ? path.view() : "")` for
+a `std::string key`. The field constructor must consume the view without
+retaining it. This also permits user-defined destinations proven unable
+to carry the borrow. A conditional that would initialize a view field
+or a wrapper retaining text still receives `GTI-S2051`. The same restriction
+applies to default field initializers and other borrowed result types.
+
 A method that writes a text parameter into its receiver, or through one of its
 receiver's reference members, keeps the caller's text there: the caller's
 owner stays borrowed while the object is used, and a later use after the owner
@@ -3894,6 +3941,17 @@ field's referent. It may outlive `tag` unless the field is `mut`, where it
 borrows through the object that holds it.
 
 ### Owner-tracked view fields
+
+A constructor that stores references and also takes text by value to store
+in a field requires evidence that the text has no local owner (`GTI-S2045`).
+A literal or an immutable static text parameter suffices. This applies to
+declared constructors and designated bindings alike. The stored-reference
+contract cannot yet express a separate dynamic text owner alongside the
+reference suppliers. When storing an entire record or enum, GTI checks the
+field and payload types recursively. A nested ordinary text view can still
+carry a dynamic owner even if a particular instance was created from a
+literal. Declare those nested views with the static text qualifier when
+they are always ownerless. An owning string needs no such proof.
 
 A value may hold a view of a named local owner in a direct text field when
 the value stays in the body that creates it. A constructor whose initializer

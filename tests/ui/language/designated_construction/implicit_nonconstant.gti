@@ -1,0 +1,7 @@
+// Checked fields reject runtime arguments even when supplied by name.
+struct Box { int value; implicit consteval Box(int n) : value(n) {} };
+struct Data { Box box; };
+void check(int n) {
+  Data data{.box = n};  //~ ERROR GTI-S2057
+}
+int main() { return 0; }

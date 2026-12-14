@@ -1,0 +1,13 @@
+// A record cannot hide an independent text owner beside a reference.
+import std.string;
+import std.string_view;
+struct Label { std::string_view value; };
+struct Frame { Label label; int& count; };
+int main() {
+  mut std::string title{"Original"};
+  int x = 1;
+  Label label{.value = title.view()};
+  Frame frame{.label = label, .count = x};  //~ ERROR GTI-S2045
+  title.clear();
+  return frame.label.value.empty() ? 1 : 0;
+}

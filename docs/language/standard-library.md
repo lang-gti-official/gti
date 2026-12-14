@@ -361,6 +361,10 @@ The current implemented foundation includes:
   `std::upcast_shared<Base, Derived>(owner)`.
   An upcast preserves the existing control block and every concrete-typed
   alias; it does not allocate, clone the pointee, or change the strong count.
+  On a polymorphic base handle, `owner.downcast<Derived>()` retains a new
+  shared handle only if the original allocation has exactly type `Derived`.
+  Empty and mismatched handles yield an empty result. See
+  [checked shared downcasts](ownership-and-lifetimes.md#checked-shared-downcasts).
   Last-owner release performs checked cleanup; reference-count synchronization
   does not grant mutable access to the object; and
 - `std.ref_cell` `std::ref_cell<T>` with `std::ref_cell_guard<T>` and

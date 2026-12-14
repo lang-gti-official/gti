@@ -1,0 +1,21 @@
+// Swapping two vectors of empty owners cannot publish a borrow of the guard.
+import std.memory;
+import std.vector;
+interface Slot { int kind(); };
+struct Runtime {
+  mut std::vector<std::shared_ptr<Slot>> live{};
+  Runtime() = default;
+};
+struct Frame {
+  mut Runtime& runtime;
+  mut std::vector<std::shared_ptr<Slot>> pending{};
+  Frame(mut Runtime& runtime) : runtime(runtime) {}
+  void commit() mut { this.runtime.live.swap(this.pending); }
+  ~Frame() {}
+};
+int main() {
+  mut Runtime runtime{};
+  mut Frame frame{runtime};
+  frame.commit();
+  return 0;
+}

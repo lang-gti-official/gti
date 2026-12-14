@@ -1,0 +1,22 @@
+// A moved field can receive an inline generic callback.
+import std.utility;
+struct Event { int n; Event(int v) : n(v) {} };
+struct Window { mut int clicks; Window(int v) : clicks(v) {} };
+concept Click<F> = requires(F& callback, Event event, mut Window& window) {
+  { callback(event, window) } -> void;
+};
+struct Button {
+  Button() = default;
+  Button on_click<F>(mut Window& w, F callback) && requires Click<F> {
+    Event e{42};
+    callback(e, w);
+    return std::move(this);
+  }
+};
+struct Parent { mut Button child; Parent() : child(Button()) {} };
+int main() {
+  mut Window w{0};
+  mut Parent b{};
+  Button c = std::move(b.child).on_click(w, [](event, mut &window) { window.clicks += event.n; });
+  return w.clicks - 42;
+}

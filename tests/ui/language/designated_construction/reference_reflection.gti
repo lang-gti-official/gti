@@ -1,0 +1,13 @@
+// Reflection cannot construct a retained reference from a produced value.
+import std.meta;
+struct Reader { int& value; };
+enum class Error { Bad };
+struct Producer {
+  Producer() = default;
+  expected<int, Error> produce<T, uint64_t I>(std::meta::field<T, I> field) mut { return 1; }
+};
+int main() {
+  mut Producer producer{};
+  auto result = std::meta::construct<Reader, Error, Producer>(producer);  //~ ERROR GTI-S2045
+  return 0;
+}

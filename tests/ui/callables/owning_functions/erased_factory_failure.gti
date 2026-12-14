@@ -1,0 +1,36 @@
+// Failure before a nested callback is returned destroys only the setup's resource.
+//@ run-fail
+//@ stdout: drop 42
+//@ stderr-contains: index_out_of_bounds
+import std.functional;
+import std.format;
+import std.utility;
+
+using Cleanup = std::move_only_function<void() &&>;
+using Setup = std::move_only_function<Cleanup(int) &&>;
+struct Token {
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { std::println("drop {}", this.id); }
+};
+
+void run(int index) {
+  Token token{42};
+  Setup start{[held = std::move(token)](int i) -> Cleanup {
+    int[2] values = {1, 2};
+    int value = values[i];
+    Token result{held.id + value};
+    return Cleanup([owner = std::move(result), value]() {
+      std::println("unexpected {} {}", owner.id, value);
+    });
+  }};
+  auto stop = std::move(start)(index);
+  std::move(stop)();
+}
+
+int main() {
+  run(5);
+  return 0;
+}

@@ -905,7 +905,23 @@ auto SemanticVisitor::Impl::analyzeContextualCallArguments(
   bool deferred = false;
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     const ExprPtr &argument = arguments[index];
-    deferred = deferred || isContextualArrayArgument(argument) ||
+    // A known struct destination can be checked now. In particular a
+    // later argument may still supply an unrelated generic parameter.
+    if (!deferred && isDesignatedArgument(argument) && index < uses.size() &&
+        uses[index]) {
+      const auto &targets = uses[index]->targets;
+      if (!targets.empty() && targets.front().kind == SemanticType::Class &&
+          !containsOpenTypeParameter(targets.front()) &&
+          std::all_of(targets.begin(), targets.end(), [&](const auto &target) {
+            return target == targets.front();
+          })) {
+        result.types.push_back(analyzeInitializer(argument, targets.front()));
+        result.deferred.push_back(false);
+        continue;
+      }
+    }
+    deferred = deferred || isDesignatedArgument(argument) ||
+               isContextualArrayArgument(argument) ||
                isContextualCallableResultArgument(argument);
     // A namespace function name has no evaluation effects. Its selection may
     // wait for the exact signature without postponing later ordinary arguments
@@ -933,7 +949,7 @@ bool SemanticVisitor::Impl::resumeDeferredConstructorArguments(
   bool contextualArrayTail = false;
   for (std::size_t index = 0; index < expr.arguments().size(); ++index) {
     contextualArrayTail =
-        contextualArrayTail ||
+        contextualArrayTail || isDesignatedArgument(expr.arguments()[index]) ||
         isContextualArrayArgument(expr.arguments()[index]) ||
         isContextualCallableResultArgument(expr.arguments()[index]);
     if (!contextualArrayTail && analysis.deferred[index])
@@ -947,6 +963,14 @@ auto SemanticVisitor::Impl::contextualCallArgumentPotentiallyMatches(
     const ExprPtr &expression, bool deferred) const -> bool {
   if (!deferred) {
     return callArgumentMatches(parameter, argument, expression);
+  }
+  // Do not evaluate fields speculatively or use their names to rank
+  // overloads. Only a by-value struct parameter can supply this context.
+  if (isDesignatedArgument(expression)) {
+    const auto *record =
+        parameter.kind == SemanticType::Class ? classInfo(parameter) : nullptr;
+    return record && record->kind == ClassKind::Struct &&
+           record->designatedConstructor.has_value();
   }
   if (isContextualArrayArgument(expression)) {
     const auto *initializer = exprAs<ArrayInitializer>(expression.get());
@@ -998,7 +1022,11 @@ auto SemanticVisitor::Impl::finishContextualCallArguments(
         parameter.arguments.front().kind == SemanticType::FunctionItem &&
         parameter.arguments.front() == analysis.types[index] &&
         isContextualNativeFunctionArgument(arguments[index]);
-    if (isContextualArrayArgument(arguments[index])) {
+    if (isDesignatedArgument(arguments[index])) {
+      analysis.types[index] = analyzeInitializer(arguments[index], parameter);
+      if (analysis.types[index] == SemanticType::Unknown)
+        valid = false;
+    } else if (isContextualArrayArgument(arguments[index])) {
       if (parameter.kind != SemanticType::Array ||
           parameter.arrayLengthParameterId != 0) {
         report(expressionToken(arguments[index]),
@@ -1954,7 +1982,8 @@ auto SemanticVisitor::Impl::analyzeConstructorCall(
         index < arguments.size() ? &arguments[index] : nullptr;
     deferred =
         deferred || (expression != nullptr &&
-                     (isContextualArrayArgument(*expression) ||
+                     (isDesignatedArgument(*expression) ||
+                      isContextualArrayArgument(*expression) ||
                       (argumentTypes[index] == SemanticType::Unknown &&
                        isContextualCallableResultArgument(*expression))));
     if (expression != nullptr &&
@@ -2094,14 +2123,17 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   // std::move(place), its Value category does not request a lifecycle move.
   // Resolve this before converting-constructor overload selection, including
   // deleted/private special members. The producer owns all actual execution.
+  const auto *direct = exprAs<DirectInitializer>(construction);
+  const bool designated = direct && !direct->designators().empty() &&
+                          owner.designatedConstructor &&
+                          !contextualConstruction;
   const ExprPtr *writtenSource = nullptr;
   if (const auto *call = exprAs<Call>(construction);
       call != nullptr && call->arguments().size() == 1)
     writtenSource = &call->arguments().front();
-  else if (const auto *direct = exprAs<DirectInitializer>(construction);
-           direct != nullptr && direct->arguments().size() == 1)
+  else if (direct != nullptr && direct->arguments().size() == 1)
     writtenSource = &direct->arguments().front();
-  if (candidateProbe == nullptr && !requireExactNullParameter &&
+  if (candidateProbe == nullptr && !requireExactNullParameter && !designated &&
       !contextualConstruction && arguments.size() == 1 &&
       arguments.front().type == constructedType &&
       !arguments.front().forwardedPackElement && writtenSource != nullptr &&
@@ -2155,7 +2187,10 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   // std::meta::construct selects the generated designated constructor, which
   // ordinary positional construction never considers.
   std::vector<const ConstructorInfo *> candidates;
-  if (selectingDesignatedConstructor && owner.reversedDesignatedConstructor) {
+  if (designated) {
+    candidates.push_back(&*owner.designatedConstructor);
+  } else if (selectingDesignatedConstructor &&
+             owner.reversedDesignatedConstructor) {
     candidates.push_back(&*owner.reversedDesignatedConstructor);
   } else {
     for (const ConstructorInfo &constructor : owner.constructors) {
@@ -2444,7 +2479,8 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   }
 
   std::optional<ConstructorKind> attemptedSpecial;
-  if (arguments.size() == 1 && arguments.front().type == constructedType) {
+  if (!designated && arguments.size() == 1 &&
+      arguments.front().type == constructedType) {
     std::optional<bool> moving;
     if (arguments.front().forwardedPackElement) {
       moving = !typeTraits(constructedType).copyable;
@@ -2794,7 +2830,11 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
         continue;
       }
       const SemanticType &parameter = selected.parameterTypes[index];
-      if (isContextualArrayArgument(*argument.expression)) {
+      if (isDesignatedArgument(*argument.expression)) {
+        argument.type = analyzeInitializer(*argument.expression, parameter);
+        if (argument.type == SemanticType::Unknown)
+          valid = false;
+      } else if (isContextualArrayArgument(*argument.expression)) {
         if (parameter.kind != SemanticType::Array ||
             parameter.arrayLengthParameterId != 0) {
           report(expressionToken(*argument.expression),
@@ -2927,6 +2967,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                 selected.constructor->declaration->parameters(),
                 arguments.size());
   recordDefaultArgumentDependencies(defaultArguments);
+  const auto storedPaths = storedReferencePaths(constructedType);
   std::vector<BorrowedFieldOrigin> textOrigins;
   if (selected.constructor != nullptr) {
     const auto textInputs = ownerlessTextConstructorInputs(
@@ -2957,6 +2998,21 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       }
       if (argument == nullptr || !*argument)
         continue;
+      const bool conditionalText =
+          index < selected.parameterTypes.size() &&
+          selected.parameterTypes[index].kind == SemanticType::TypeParameter;
+      // A retained reference and a by-value text view use separate origin
+      // contracts. Never discard an unproven text owner when the reference
+      // contract occupies the result. This applies to both written and
+      // generated constructors, including aliases of an owner's view.
+      if (!storedPaths.empty() && !conditionalText &&
+          !ownerlessTextOrigin(argument->get())) {
+        report(expressionToken(**argument),
+               "A value storing references cannot also retain a text view "
+               "without proof that the text is static.",
+               "GTI-S2045");
+        continue;
+      }
       // A class formal whose text field the constructor stores re-roots the
       // argument's owner dependency at that field to the stored path, and
       // one it stores whole nests every path under it (L-OWN-02).
@@ -2981,9 +3037,6 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
           }
         continue;
       }
-      const bool conditionalText =
-          index < selected.parameterTypes.size() &&
-          selected.parameterTypes[index].kind == SemanticType::TypeParameter;
       if (!conditionalText && !potentialPackView &&
           !isOwnerDependentTextExpression(*argument)) {
         noteLocalTextEscape(*argument, LocalTextEscapeKind::Storage,
@@ -3093,12 +3146,10 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                                 ? AccessMode::ReadOnly
                                 : selected.constructor->borrowAccess;
   std::vector<std::size_t> storedParameters;
-  const auto storedPaths = storedReferencePaths(constructedType);
   const bool conditionalFields =
       std::any_of(storedPaths.begin(), storedPaths.end(),
                   [](const auto &path) { return !path.conditions.empty(); });
-  if (const auto paths = storedReferencePaths(constructedType);
-      !paths.empty() && !conditionalFields &&
+  if (!storedPaths.empty() && !conditionalFields &&
       selected.kind == ConstructorKind::Ordinary) {
     storedParameters = selected.constructor == nullptr
                            ? std::vector<std::size_t>{}
@@ -3119,7 +3170,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       return;
     }
   }
-  if (storedReferencePaths(constructedType).size() <= 1) {
+  if (storedPaths.size() <= 1) {
     storedParameters.clear();
   }
   std::vector<BorrowedFieldOrigin> storedFields;
@@ -3161,6 +3212,9 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       .borrowFields = std::move(storedFields),
       .generatedDefault = selected.generatedDefault,
       .kind = selected.kind};
+  if (designated)
+    for (const auto &argument : arguments)
+      resolved.designatedArguments.push_back(argument.expression->get());
   // A constructor parameter written `static` requires a static argument.
   if (selected.constructor != nullptr &&
       selected.constructor->declaration != nullptr) {
@@ -6855,16 +6909,8 @@ auto SemanticVisitor::Impl::storedCarrierReturnProvenance(
           semanticModel.findConstruction(*expression);
       construction != nullptr &&
       construction->borrowOrigin == BorrowOriginKind::Argument) {
-    const ExprPtr *source = nullptr;
-    if (const auto *call = exprAs<Call>(expression);
-        call != nullptr &&
-        construction->borrowArgument < call->arguments().size()) {
-      source = &call->arguments()[construction->borrowArgument];
-    } else if (const auto *initializer = exprAs<DirectInitializer>(expression);
-               initializer != nullptr &&
-               construction->borrowArgument < initializer->arguments().size()) {
-      source = &initializer->arguments()[construction->borrowArgument];
-    }
+    const ExprPtr *source = constructionArguments(expression, construction)
+                                .argument(construction->borrowArgument);
     if (source != nullptr && construction->directInitialization)
       return storedCarrierReturnProvenance(*source, parameter, visiting);
     if (source != nullptr) {
@@ -8949,12 +8995,60 @@ auto SemanticVisitor::Impl::prepareInstanceAnalysis() -> void {
   currentReturnType = SemanticType::Unknown;
 }
 
+void SemanticVisitor::Impl::finishInstanceResult(
+    const InstanceAnalysisKey &key, SemanticInstanceAnalysis &result) {
+  preserveInvalidProgramEffectDiagnostics(key, result);
+  if (!lateDemandResultClean || lateDemandFailed || !result.valid())
+    return;
+  for (const auto &[declaration, info] : result.model.lambdas) {
+    if (info.specialization || semanticModel.findLambda(info.id) ||
+        !info.type.hasLambdaShape() || containsOpenTypeParameter(info.type))
+      continue;
+    // A dependent constexpr branch can first introduce its lambda in this
+    // instance. Export only the call contract, never AST pointers, capture
+    // bindings or a body. The complete type distinguishes enclosing arguments.
+    auto &calls = requestSession.instanceLambdaCalls;
+    if (!calls)
+      calls = std::make_shared<RequestSessionContext::InstanceLambdaCalls>();
+    else if (calls.use_count() != 1)
+      calls =
+          std::make_shared<RequestSessionContext::InstanceLambdaCalls>(*calls);
+    calls->insert_or_assign(
+        info.type,
+        LambdaInfo{.id = info.id,
+                   .inferredParameters = info.inferredParameters,
+                   .type = info.type,
+                   .returnType = info.returnType,
+                   .parameterTypes = info.parameterTypes,
+                   .capability = info.capability,
+                   .returnBorrowOrigin = info.returnBorrowOrigin,
+                   .returnBorrowParameter = info.returnBorrowParameter,
+                   .returnBorrowAccess = info.returnBorrowAccess,
+                   .async = info.async,
+                   .returnBorrowParameters = info.returnBorrowParameters,
+                   .capturedTextResult = info.capturedTextResult});
+  }
+}
+
+auto SemanticVisitor::Impl::lambdaCallRecord(const SemanticType &type) const
+    -> const LambdaInfo * {
+  if (const auto *written = semanticModel.findLambda(type.lambdaId))
+    return written;
+  if (instanceBaseModel)
+    if (const auto *written = instanceBaseModel->findLambda(type.lambdaId))
+      return written;
+  if (const auto &calls = requestSession.instanceLambdaCalls) {
+    const auto found = calls->find(type);
+    if (found != calls->end())
+      return &found->second;
+  }
+  return nullptr;
+}
+
 auto SemanticVisitor::Impl::lambdaInfoFor(const SemanticType &type) const
     -> std::optional<LambdaInfo> {
-  const LambdaInfo *written = semanticModel.findLambda(type.lambdaId);
-  if (written == nullptr && instanceBaseModel != nullptr)
-    written = instanceBaseModel->findLambda(type.lambdaId);
-  if (written == nullptr)
+  const LambdaInfo *written = lambdaCallRecord(type);
+  if (!written)
     return std::nullopt;
   LambdaInfo result = *written;
   if (!type.hasLambdaShape() || written->type == type)

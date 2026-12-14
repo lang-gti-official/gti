@@ -1,0 +1,10 @@
+// Branch-local lambdas with equal signatures retain enclosing value arguments.
+//@ run-pass
+import std.utility;
+int apply<G>(G g) { return g(); }
+int wrap<uint64_t N>() {
+  if constexpr (N > 0u64) {
+    return apply([]() { return int(N); });
+  } else { return 0; }
+}
+int main() { return wrap<19u64>() + wrap<23u64>() - 42; }

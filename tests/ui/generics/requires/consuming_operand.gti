@@ -1,0 +1,8 @@
+// A moved argument in a requirement does not prove an unmoved argument.
+import std.utility;
+P wrong<P, T>(P p, T item) requires requires(P parent, T child) {
+  { std::move(parent).add(std::move(child)) } -> P;
+} {
+  return std::move(p).add(item);  //~ ERROR GTI-S2029
+}
+int main() { return 0; }

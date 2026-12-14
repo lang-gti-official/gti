@@ -1,0 +1,12 @@
+// A generic designated reference keeps its actual owner across a return.
+//@ run-pass
+struct Read<T> { int mode = 1; T& source; };
+Read<int> capture(int& value) {
+  Read<int> result{.source = value};
+  return result;
+}
+int main() {
+  int n = 41;
+  auto view = capture(n);
+  return view.source + view.mode - 42;
+}

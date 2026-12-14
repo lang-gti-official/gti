@@ -56,7 +56,7 @@ auto SemanticVisitor::Impl::reportMissingLambdaCapture(const Token &use)
   if (lambdaUncapturedLocals.empty()) {
     return false;
   }
-  const auto found = lambdaUncapturedLocals.back().find(use.lexeme);
+  const auto found = lambdaUncapturedLocals.back().find(localSymbolKey(use));
   if (found == lambdaUncapturedLocals.back().end()) {
     return false;
   }
@@ -2015,29 +2015,24 @@ auto SemanticVisitor::Impl::holdsText(const SemanticType &type) const -> bool {
          type.kind == SemanticType::CString || nestedTextClass(type);
 }
 
-auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
-                                            std::size_t depth,
-                                            bool includePolymorphic) const
-    -> bool {
-  const ClassInfo *owner =
-      type.kind == SemanticType::Class ? classInfo(type) : nullptr;
+auto SemanticVisitor::Impl::mayRetainText(const SemanticType &type,
+                                          TextStorageCheck check,
+                                          std::size_t depth) const -> bool {
+  const bool conservative = check != TextStorageCheck::Publication;
+  const bool includePolymorphic = check == TextStorageCheck::Polymorphic;
   if (depth > 8)
-    return includePolymorphic;
-  if (owner == nullptr)
-    return includePolymorphic;
-  if (!includePolymorphic && !textPublicationOwner(type))
-    return false;
+    return conservative;
   const auto text = [&](const auto &self, const SemanticType &candidate,
                         std::size_t level) -> bool {
     if (candidate.kind == SemanticType::StringView ||
         candidate.kind == SemanticType::CString)
       return true;
     if (level > 8)
-      return includePolymorphic;
+      return conservative;
     if (candidate.kind == SemanticType::Array &&
         candidate.arguments.size() == 1)
       return self(self, candidate.arguments.front(), level + 1);
-    if (includePolymorphic && candidate.kind == SemanticType::Enum) {
+    if (conservative && candidate.kind == SemanticType::Enum) {
       const auto enumeration = enumTypeFor(candidate);
       if (!enumeration)
         return true;
@@ -2067,8 +2062,17 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
       return self(self, pointee, level + 1);
     }
     return candidate.kind == SemanticType::Class &&
-           nestedTextClass(candidate, level + 1, includePolymorphic);
+           mayRetainText(candidate, check, level + 1);
   };
+  if (check == TextStorageCheck::StoredValue &&
+      type.kind != SemanticType::Class)
+    return text(text, type, depth);
+  const ClassInfo *owner =
+      type.kind == SemanticType::Class ? classInfo(type) : nullptr;
+  if (owner == nullptr)
+    return conservative;
+  if (!conservative && !textPublicationOwner(type))
+    return false;
   for (const FieldInfo &field : owner->fields) {
     const auto member =
         field.declaration == nullptr
@@ -2084,6 +2088,8 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
         substituteType(member->second.symbol.type, classSubstitution(type));
     if (text(text, fieldType, depth))
       return true;
+    if (conservative)
+      continue; // The recursive walk already visited every enum payload.
     const auto enumeration = enumTypeFor(fieldType);
     if (!enumeration || containsBorrowedState(fieldType))
       continue;
@@ -2097,10 +2103,10 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
                  depth))
           return true;
   }
-  if (includePolymorphic)
+  if (conservative)
     if (const auto *base = concreteBase(*owner))
-      return nestedTextClass(
-          substituteType(base->type, classSubstitution(type)), depth + 1, true);
+      return mayRetainText(substituteType(base->type, classSubstitution(type)),
+                           check, depth + 1);
   return false;
 }
 
@@ -3755,6 +3761,9 @@ auto SemanticVisitor::Impl::ownerlessTextOrigin(const Expr *expression) const
   if (symbol->variableDeclaration != nullptr &&
       symbol->variableDeclaration->isThreadLocal())
     return true;
+  if (symbol->parameterDeclaration && !symbol->assignable &&
+      staticTextDeclaration(symbol->parameterDeclaration->type, symbol->type))
+    return true;
   return (symbol->bindingKind == SemanticBindingKind::LocalVariable ||
           symbol->bindingKind == SemanticBindingKind::LambdaCapture) &&
          symbol->ownerlessText;
@@ -4704,6 +4713,12 @@ auto SemanticVisitor::Impl::ownerlessTextConstructorInputs(
   ScopedLookupValue classContext(currentClass,
                                  std::optional<ClassId>(owner->id));
   ScopedLookupValue namespaceContext(currentNamespace, owner->namespaceScope);
+  // A reference-bearing result cannot publish an independent text
+  // dependency. Check retained storage recursively, including a whole
+  // enum or record with a destructor, without following pointer targets.
+  const auto storageCheck = containsBorrowedState(type)
+                                ? TextStorageCheck::StoredValue
+                                : TextStorageCheck::Publication;
   const auto textType = [](const SemanticType &candidate) {
     return candidate.kind == SemanticType::StringView ||
            candidate.kind == SemanticType::CString ||
@@ -4713,6 +4728,8 @@ auto SemanticVisitor::Impl::ownerlessTextConstructorInputs(
   // never in a caller's lexical scope and never by the public spelling.
   const auto moveCall = [&](const Call &call,
                             const std::vector<std::string> &scope) {
+    if (designatedMoves.contains(&call))
+      return true;
     const auto *name = exprAs<QualifiedName>(call.callee().get());
     if (name == nullptr || call.arguments().size() != 1)
       return false;
@@ -4821,7 +4838,8 @@ auto SemanticVisitor::Impl::ownerlessTextConstructorInputs(
       const SymbolId symbol =
           symbolForDeclaration(member->second.symbol.declaration);
       // A field of a publishable class type holds text paths of its own.
-      return directTextField(formalType, symbol) || nestedTextClass(stored)
+      return directTextField(formalType, symbol) ||
+                     mayRetainText(stored, storageCheck)
                  ? std::optional{symbol}
                  : std::nullopt;
     };
@@ -4929,7 +4947,7 @@ auto SemanticVisitor::Impl::ownerlessTextConstructorInputs(
     }
     // A class formal stored whole nests every text path of its argument
     // under the field (L-OWN-02); so does a class field of a formal.
-    if (nestedTextClass(fieldType)) {
+    if (mayRetainText(fieldType, storageCheck)) {
       if (const auto index = formalOf(initializer.arguments.front(), fieldType))
         result.push_back({.parameter = *index,
                           .initializer = &initializer,
@@ -4939,7 +4957,8 @@ auto SemanticVisitor::Impl::ownerlessTextConstructorInputs(
         result.push_back({.parameter = relay->first,
                           .initializer = &initializer,
                           .sourceField = relay->second});
-      continue;
+      if (fieldType.kind != SemanticType::Enum)
+        continue;
     }
     // A payload construction of the field's own enum stores each formal it
     // takes at that payload. The enum is resolved from the declaration's
@@ -4980,7 +4999,8 @@ auto SemanticVisitor::Impl::ownerlessTextConstructorInputs(
     for (std::size_t index = 0; index < call->arguments().size(); ++index) {
       const auto payloadType =
           substituteType(variant->payloadTypes[index], substitution);
-      const bool nested = nestedTextClass(payloadType);
+      const bool nested =
+          !textType(payloadType) && mayRetainText(payloadType, storageCheck);
       if (!textType(payloadType) && !nested)
         continue;
       if (const auto formal = formalOf(call->arguments()[index], payloadType))
@@ -6652,6 +6672,47 @@ auto SemanticVisitor::Impl::storedCarrierConstructorParameters(
   return result;
 }
 
+// Constructor borrow and effect summaries index parameters, not just the
+// fields written in a designated list. Use the selected schedule so an
+// omitted default never shifts the supplier of a later field.
+auto SemanticVisitor::Impl::constructionArguments(
+    const Expr *expression, const ResolvedConstructionInfo *construction) const
+    -> ResolvedCallArguments {
+  if (const auto *call = exprAs<Call>(expression))
+    return ResolvedCallArguments(call->arguments());
+  const auto *direct = exprAs<DirectInitializer>(expression);
+  if (!direct)
+    return {};
+  const auto &written = direct->arguments();
+  if (!construction || construction->designatedArguments.empty() ||
+      std::equal(written.begin(), written.end(),
+                 construction->designatedArguments.begin(),
+                 construction->designatedArguments.end(),
+                 [](const auto &arg, const Expr *value) {
+                   return arg.get() == value;
+                 }))
+    return ResolvedCallArguments(written);
+  const auto &fields = classInfo(construction->constructedType.classId).fields;
+  std::vector<const ExprPtr *> ordered;
+  ordered.reserve(fields.size());
+  for (const Expr *value : construction->designatedArguments) {
+    const auto input =
+        std::find_if(written.begin(), written.end(),
+                     [value](const auto &arg) { return arg.get() == value; });
+    if (input != written.end()) {
+      ordered.push_back(&*input);
+    } else {
+      const auto &fallback =
+          fields.at(ordered.size()).declaration->initializer();
+      if (fallback.get() != value)
+        throw std::logic_error(
+            "designated construction lost its field default");
+      ordered.push_back(&fallback);
+    }
+  }
+  return ResolvedCallArguments(std::move(ordered));
+}
+
 auto SemanticVisitor::Impl::storedCarrierConstructorBindings(
     const SemanticType &type, const ConstructorDecl *constructor,
     std::span<const SemanticType> parameterTypes) const
@@ -7019,20 +7080,22 @@ auto SemanticVisitor::Impl::storedFieldSymbols(
       const auto *lambda = type.hasLambdaShape()
                                ? semanticModel.findLambda(type.lambdaId)
                                : nullptr;
-      if (lambda == nullptr)
+      if (lambda == nullptr || lambda->declaration == nullptr)
         return {};
-      const auto capture =
-          std::find_if(lambda->captures.begin(), lambda->captures.end(),
-                       [&](const auto &candidate) {
-                         return candidate.capture.lexeme == field.name().lexeme;
-                       });
-      if (capture == lambda->captures.end() || capture->bindingSymbol == 0)
+      // Stored paths carry the original capture declaration. Two distinct
+      // fields may have the same spelling in a generated environment.
+      const auto &declarations = lambda->declaration->captures();
+      const auto capture = std::find_if(
+          declarations.begin(), declarations.end(),
+          [&](const auto &candidate) { return &candidate == field.capture; });
+      if (capture == declarations.end())
         return {};
-      const auto index = std::size_t(capture - lambda->captures.begin());
+      const auto index = std::size_t(capture - declarations.begin());
       const auto types = type.lambdaCaptureTypes();
-      if (index >= types.size())
+      if (index >= types.size() || index >= lambda->captures.size() ||
+          lambda->captures[index].bindingSymbol == 0)
         return {};
-      result.push_back(capture->bindingSymbol);
+      result.push_back(lambda->captures[index].bindingSymbol);
       // The capture view aliases type's payload; copy before replacing it.
       type = SemanticType(types[index]);
       continue;
@@ -8195,6 +8258,8 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
     if (scope.front() != "gti_internal") {
       return IntrinsicKind::None;
     }
+    if (name == "object_type_identity")
+      return IntrinsicKind::MetaTypeIdentity;
     if (name == "erase_reference")
       return IntrinsicKind::EraseReference;
     if (name == "erase_reference_mut")
@@ -8834,29 +8899,10 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
       construction != nullptr && construction->dependentTextPublication) {
     // Each published text field designates its argument's sole owner. A
     // designated list names its inputs in field order.
-    const auto *call = exprAs<Call>(expression);
-    const auto *direct = exprAs<DirectInitializer>(expression);
-    const auto *arguments = call != nullptr     ? &call->arguments()
-                            : direct != nullptr ? &direct->arguments()
-                                                : nullptr;
-    const auto argument = [&](std::size_t parameter) -> const ExprPtr * {
-      if (arguments == nullptr)
-        return nullptr;
-      if (construction->designatedArguments.empty())
-        return parameter < arguments->size() ? &(*arguments)[parameter]
-                                             : nullptr;
-      if (parameter >= construction->designatedArguments.size())
-        return nullptr;
-      const auto found = std::find_if(
-          arguments->begin(), arguments->end(), [&](const ExprPtr &written) {
-            return written.get() ==
-                   construction->designatedArguments[parameter];
-          });
-      return found == arguments->end() ? nullptr : &*found;
-    };
+    const auto arguments = constructionArguments(expression, construction);
     std::vector<SemanticLoanDependency> dependencies;
     for (const auto &mapping : construction->borrowFields) {
-      const ExprPtr *input = argument(mapping.parameter);
+      const ExprPtr *input = arguments.argument(mapping.parameter);
       if (input == nullptr)
         return {};
       auto sources = storedBorrowDependencies(*input);
@@ -8899,24 +8945,17 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
                                         construction->declaration,
                                         construction->parameterTypes)
            .empty()) {
-    const auto *call = exprAs<Call>(expression);
-    const auto *initializer = exprAs<DirectInitializer>(expression);
-    const auto *arguments = call != nullptr          ? &call->arguments()
-                            : initializer != nullptr ? &initializer->arguments()
-                                                     : nullptr;
-    if (arguments == nullptr) {
-      return {};
-    }
+    const auto arguments = constructionArguments(expression, construction);
     std::vector<SemanticLoanDependency> dependencies;
     const auto bindings = storedCarrierConstructorBindings(
         construction->constructedType, construction->declaration,
         construction->parameterTypes);
     for (const auto &binding : bindings) {
       const auto parameter = binding.parameter;
-      if (parameter >= arguments->size()) {
+      if (parameter >= arguments.size()) {
         return {};
       }
-      auto sources = storedBorrowDependencies((*arguments)[parameter]);
+      auto sources = storedBorrowDependencies(arguments[parameter]);
       if (sources.empty()) {
         return {};
       }
@@ -9254,16 +9293,8 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
       semanticModel.findConstruction(*expression);
   if (construction != nullptr &&
       construction->borrowOrigin == BorrowOriginKind::Argument) {
-    if (const auto *call = exprAs<Call>(expression)) {
-      return construction->borrowArgument < call->arguments().size()
-                 ? &call->arguments()[construction->borrowArgument]
-                 : nullptr;
-    }
-    if (const auto *initializer = exprAs<DirectInitializer>(expression)) {
-      return construction->borrowArgument < initializer->arguments().size()
-                 ? &initializer->arguments()[construction->borrowArgument]
-                 : nullptr;
-    }
+    return constructionArguments(expression, construction)
+        .argument(construction->borrowArgument);
   }
   const auto *call = exprAs<Call>(expression);
   if (call == nullptr) {
@@ -9715,18 +9746,9 @@ auto SemanticVisitor::Impl::retainedDependencySource(
       semanticModel.findConstruction(*expression);
   if (construction != nullptr &&
       construction->borrowOrigin == BorrowOriginKind::Argument) {
-    if (const auto *call = exprAs<Call>(expression)) {
-      return construction->borrowArgument < call->arguments().size()
-                 ? retainedDependencySource(
-                       call->arguments()[construction->borrowArgument])
-                 : std::nullopt;
-    }
-    if (const auto *initializer = exprAs<DirectInitializer>(expression)) {
-      return construction->borrowArgument < initializer->arguments().size()
-                 ? retainedDependencySource(
-                       initializer->arguments()[construction->borrowArgument])
-                 : std::nullopt;
-    }
+    const ExprPtr *source = constructionArguments(expression, construction)
+                                .argument(construction->borrowArgument);
+    return source ? retainedDependencySource(*source) : std::nullopt;
   }
   const auto *call = exprAs<Call>(expression);
   if (call == nullptr) {
@@ -10142,16 +10164,8 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
           semanticModel.findConstruction(*expression);
       resolved != nullptr &&
       resolved->borrowOrigin == BorrowOriginKind::Argument) {
-    const ExprPtr *source = nullptr;
-    if (const auto *call = exprAs<Call>(expression);
-        call != nullptr &&
-        resolved->borrowArgument < call->arguments().size()) {
-      source = &call->arguments()[resolved->borrowArgument];
-    } else if (const auto *initializer = exprAs<DirectInitializer>(expression);
-               initializer != nullptr &&
-               resolved->borrowArgument < initializer->arguments().size()) {
-      source = &initializer->arguments()[resolved->borrowArgument];
-    }
+    const ExprPtr *source = constructionArguments(expression, resolved)
+                                .argument(resolved->borrowArgument);
     if (source == nullptr) {
       return std::nullopt;
     }
@@ -10402,23 +10416,14 @@ auto SemanticVisitor::Impl::appendTransientMutationPlaces(
 
   if (const ResolvedConstructionInfo *resolved =
           semanticModel.findConstruction(*expression)) {
-    const ExprList *arguments = nullptr;
-    if (const auto *call = exprAs<Call>(expression.get())) {
-      arguments = &call->arguments();
-    } else if (const auto *initializer =
-                   exprAs<DirectInitializer>(expression.get())) {
-      arguments = &initializer->arguments();
-    }
-    if (arguments != nullptr) {
-      const std::size_t count =
-          std::min(resolved->parameterTypes.size(), arguments->size());
-      for (std::size_t index = 0; index < count; ++index) {
-        if (resolved->parameterTypes[index].kind == SemanticType::Reference &&
-            resolved->parameterTypes[index].referenceAccess ==
-                AccessMode::Mutable) {
-          appendLoanPlaces(places, (*arguments)[index], true);
-        }
-      }
+    const auto arguments = constructionArguments(expression.get(), resolved);
+    const std::size_t count =
+        std::min(resolved->parameterTypes.size(), arguments.size());
+    for (std::size_t index = 0; index < count; ++index) {
+      if (resolved->parameterTypes[index].kind == SemanticType::Reference &&
+          resolved->parameterTypes[index].referenceAccess ==
+              AccessMode::Mutable)
+        appendLoanPlaces(places, arguments[index], true);
     }
   }
 
@@ -11540,10 +11545,7 @@ auto SemanticVisitor::Impl::storedArgumentShell(const Expr *expression) const
     }
     if (call)
       return resolvedCallArgument(*call, resolved, index);
-    const auto *initializer = exprAs<DirectInitializer>(expression);
-    return initializer && index < initializer->arguments().size()
-               ? &initializer->arguments()[index]
-               : nullptr;
+    return constructionArguments(expression, construction).argument(index);
   };
   return construction ? select(*construction, construction->constructedType)
                       : select(*resolved, resolved->returnType);
@@ -11905,12 +11907,9 @@ auto SemanticVisitor::Impl::recordRetainedBorrow(const VariableDecl &binding,
     std::vector<BindingDependencyRef> entryReferenceInputs;
     if (construction != nullptr ||
         (resolved != nullptr && resolved->intrinsic == IntrinsicKind::None)) {
-      const auto *initializer = exprAs<DirectInitializer>(expression);
       const ResolvedCallArguments arguments =
           call != nullptr ? ResolvedCallArguments(*call, resolved)
-          : initializer != nullptr
-              ? ResolvedCallArguments(initializer->arguments())
-              : ResolvedCallArguments{};
+                          : constructionArguments(expression, construction);
       auto parameters = construction != nullptr ? construction->borrowArguments
                                                 : resolved->borrowArguments;
       const auto &fields = construction != nullptr ? construction->borrowFields
@@ -12608,9 +12607,7 @@ auto SemanticVisitor::Impl::exactThreadTaskEntry(const SemanticType &type,
         !type.lambdaParameterTypes().empty()) {
       return std::nullopt;
     }
-    const LambdaInfo *lambda = semanticModel.findLambda(type.lambdaId);
-    if (lambda == nullptr && instanceBaseModel != nullptr)
-      lambda = instanceBaseModel->findLambda(type.lambdaId);
+    const LambdaInfo *lambda = lambdaCallRecord(type);
     return ResolvedThreadTaskEntry{
         .lambda = type.lambdaId,
         .capability = lambda == nullptr ? CallableInvocationCapability::Read
@@ -13404,6 +13401,7 @@ metaQueryShape(IntrinsicKind intrinsic) {
   case IntrinsicKind::MetaFieldIsPublic:
   case IntrinsicKind::MetaFieldHasDefault:
     return MetaQueryShape{.indices = 1, .result = SemanticType::Bool};
+  case IntrinsicKind::MetaTypeIdentity:
   case IntrinsicKind::MetaTypeName:
     return MetaQueryShape{.result = SemanticType::StringView};
   case IntrinsicKind::MetaTypeKind:
@@ -13537,6 +13535,115 @@ auto SemanticVisitor::Impl::metaQueryAcceptsOpenSubject(
   // class specializations must retain their primary's class/struct kind.
   // Unknown/computed projections still have no category proof.
   return metaTypeKind(subject) != 0;
+}
+
+// Rebinding an erased address requires equality of complete types. Display
+// names, hashes and per-analysis symbol ordinals are not such a proof. Encode
+// declaration provenance with unambiguous lengths and no digest. A type
+// without a reproducible recipe gets no key.
+std::string
+SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
+  std::string key = "T1";
+  auto number = [&](auto value) {
+    key += std::to_string(static_cast<std::uint64_t>(value));
+    key += ':';
+  };
+  auto text = [&](std::string_view value) {
+    number(value.size());
+    key += value;
+  };
+  auto nominal = [&](const auto &info) {
+    const auto *unit =
+        sourceGraph ? sourceGraph->findUnit(info.sourceUnit) : nullptr;
+    if (!unit || !info.declaration || info.name.generated ||
+        info.name.expansion)
+      return false;
+    if (unit->standardLibraryName) {
+      key += 'S';
+      text(*unit->standardLibraryName);
+    } else if (unit->packageIdentity && unit->packageRelativePath) {
+      key += 'P';
+      text(*unit->packageIdentity);
+      text(*unit->packageRelativePath);
+    } else if (unit->moduleDeclaration) {
+      const auto *module = sourceGraph->findModule(unit->moduleId);
+      if (!module)
+        return false;
+      key += 'M';
+      text(module->ownerIdentity);
+      text(module->name);
+    } else {
+      if (unit->path.empty())
+        return false;
+      key += 'F';
+      text(unit->path.generic_string());
+    }
+    number(info.name.position);
+    text(qualifiedName(info.namespaceScope, info.name.lexeme));
+    return true;
+  };
+  auto append = [&](const auto &self, const SemanticType &type) -> bool {
+    // Reconstruct the supported shape and require full semantic equality.
+    // In particular never collapse different lambda or function identities.
+    SemanticType expected(type.kind);
+    number(type.kind);
+    switch (type.kind) {
+    case SemanticType::Unknown:
+    case SemanticType::TypeName:
+    case SemanticType::TypeParameter:
+    case SemanticType::TypePack:
+    case SemanticType::Function:
+    case SemanticType::FunctionItem:
+    case SemanticType::Lambda:
+      return false;
+    case SemanticType::Class: {
+      const auto *info = classInfo(type);
+      if (!info || !nominal(*info))
+        return false;
+      expected.classId = type.classId;
+      break;
+    }
+    case SemanticType::Enum:
+      if (!type.enumId || type.enumId > enums.size() ||
+          !nominal(enums[type.enumId - 1]))
+        return false;
+      expected.enumId = type.enumId;
+      break;
+    case SemanticType::RawPointer:
+      number(expected.pointerAccess = type.pointerAccess);
+      break;
+    case SemanticType::Reference:
+      number(expected.referenceAccess = type.referenceAccess);
+      break;
+    case SemanticType::Array:
+      number(expected.arrayLength = type.arrayLength);
+      break;
+    case SemanticType::FunctionSignature:
+      number(expected.signatureReceiver = type.signatureReceiver);
+      break;
+    default:
+      number(expected.nativeCScalar = type.nativeCScalar);
+      break;
+    }
+    expected.arguments = type.arguments;
+    expected.valueArguments = type.valueArguments;
+    if (type != expected)
+      return false;
+    number(type.arguments.size());
+    for (const auto &arg : type.arguments)
+      if (!self(self, arg))
+        return false;
+    number(type.valueArguments.size());
+    for (const auto &arg : type.valueArguments) {
+      if (arg != CompileTimeValue::uint64(arg.value))
+        return false;
+      number(arg.value);
+    }
+    return true;
+  };
+  if (!append(append, subject))
+    return {};
+  return key;
 }
 
 // The constant a concrete reflection query denotes, or nullopt when the field
@@ -13771,6 +13878,8 @@ auto SemanticVisitor::Impl::metaQueryConstant(
     return unsignedConstant(metaFieldCount(subject));
   case IntrinsicKind::MetaTypeKind:
     return unsignedConstant(metaTypeKind(subject));
+  case IntrinsicKind::MetaTypeIdentity:
+    return ConstantValue{objectTypeIdentity(subject)};
   case IntrinsicKind::MetaTypeName:
     return ConstantValue{typeSpelling(subject)};
   case IntrinsicKind::MetaFieldName:
@@ -15193,6 +15302,19 @@ auto SemanticVisitor::Impl::noteCaptureConsumption(const Symbol &symbol)
 auto SemanticVisitor::Impl::analyzeMoveCall(
     const Call &expr, const CallableCandidate *declaration,
     bool immediateReceiver) -> void {
+  // Signature discovery replays the enclosing statement after the real
+  // receiver or an earlier argument has already moved. Reuse only that
+  // exact checked AST node. A different move of the same place must still
+  // see its consumed state, as must the real closure's capture checks.
+  if (!lambdaReplayEvents.empty() &&
+      std::ranges::find(lambdaReplayEvents, &expr) !=
+          lambdaReplayEvents.end()) {
+    if (const auto *prior = semanticModel.findCall(expr);
+        prior && prior->intrinsic == IntrinsicKind::Move) {
+      currentType = prior->returnType;
+      return;
+    }
+  }
 
   for (const TypeRef &argument : expr.typeArguments()) {
     validateType(argument);
@@ -16368,7 +16490,8 @@ auto SemanticVisitor::Impl::inlinePolymorphicPayload(
   const SemanticTypeTraits traits = typeTraits(model);
   const SemanticTypeTraits erased = typeTraits(interface);
   return traits.movable && traits.relocation != RelocationKind::Unavailable &&
-         !traits.containsBorrowedState && !nestedTextClass(model, 0, true) &&
+         !traits.containsBorrowedState &&
+         !mayRetainText(model, TextStorageCheck::Polymorphic) &&
          !storesTextLambda(model) && !requiresActiveCleanupFor(model) &&
          (traits.transferCapable || !erased.transferCapable) &&
          (traits.shareCapable || !erased.shareCapable);

@@ -67,6 +67,40 @@ warning. Query compatibility is checked before enabling structural highlights.
 Separate editor instances can use different grammars; separate LSP clients
 can already use different toolchains within one instance.
 
+### Embedded markup highlighting
+
+Neovim injects `gti_markup` into markup-shaped braced arguments of
+`view!` and `eager_view!`, including their `glazier::` spellings and the
+parenthesized form. This is a lexical hint and works in an unsaved buffer
+before the server has a project snapshot. An unrelated macro with the same
+spelling and a leading tag can receive these colors. The query never decides
+which declaration the compiler resolves.
+
+Both language names use the selected GTI parser binary. A braced template
+is a separate Tree-sitter start shape. The host preserves balanced groups
+and the injection supplies elements, attributes, prose and GTI expressions.
+The expression nodes share GTI's grammar and highlighting queries, including
+lambda bodies and nested macros. The compiler and LSP remain responsible
+for name resolution, type information, diagnostics and navigation. A parser
+without template support keeps its ordinary GTI highlighting.
+When the theme leaves tag attributes or delimiters undefined, the plugin
+links them to `Special` and `Delimiter` for this injection only.
+With `rainbow-delimiters.nvim`, both ends of an element share one nesting
+color, including the name and angle brackets. Self-closing tags use their
+sibling depth. The plugin's configured palette controls the colors, and
+attribute names and string values keep their ordinary theme highlights.
+
+At buffer attachment, the plugin checks the nearest `.gti-format` for
+`MarkupMacros`. `Auto` uses the names above. `None` disables the injection.
+An explicit comma-separated list such as `panel, ui::panel` replaces the
+defaults. Reopen the file after changing it. The plugin reads only this
+option from regular config files up to 64 KiB and performs no project lookup
+while typing. Highlighting loads no executable code from dependencies.
+
+To test live captures after building `gti_tree_sitter`, run
+`nvim --headless -u NONE -i NONE -l test/markup.lua ../build-release/gti.so`
+from `tree-sitter-gti/`.
+
 The LSP is an adapter over compiler-owned semantics:
 
 Typed macro declarations and explicit `name!(...)` calls retain compiler-selected
@@ -86,9 +120,11 @@ and related locations with the same codes/messages as CLI diagnostics.
 For a source macro the loaded unit records prose byte ranges. Semantic token
 and comment scans skip these bytes, while the position mapper reads the
 original UTF-8. Completion excludes prose and keeps embedded GTI visible.
-Formatting uses the matching document generation and preserves the original
-group bytes. Without a matching snapshot, a divergent group boundary leaves
-the buffer unchanged.
+Formatting uses the same [embedded markup](formatting.md#embedded-markup)
+selection as the CLI. A matching document generation restricts selected
+groups to known source-input ranges. Other groups retain their bytes.
+Without a matching snapshot, a divergent group boundary leaves the buffer
+unchanged.
 A procedural macro's decoded string subspan arrives as a compiler source-byte
 range. The diagnostic adapter converts it with the same UTF-16 position index
 used for any written source range. A
@@ -1012,6 +1048,23 @@ while checking an unrelated broken body. Trace fields `applicationBodyHits`
 and `applicationInstanceBodyHits` count ordinary and concrete return trees
 restored in that analysis. Diagnostics, references and definitions are
 published from the current snapshot under the usual generation checks.
+
+A complete imported-module preamble also identifies the definitions
+available to procedural macros. A clean, verified application generation
+can retain portable expansions under that preamble identity in the
+bounded frontend cache. A new preamble or different written arguments
+require fresh evaluation. Replay rebinds syntax locations and hygiene,
+charges the original evaluation and syntax budgets, and checks the result
+in the current caller. A shorter fallback preamble cannot supply this
+identity. The frontend trace counts executions in `proceduralExecutions`,
+replayed expansions in `proceduralExpansionReuses` and executions with a
+reused program in `proceduralClosureReuses`.
+
+A changed invocation still executes the macro. The editor shares up to
+64 verified staged programs (64 MiB of keys and encoded payloads) across
+snapshots under the compiler's exact staged program keys. Restoration
+rebinds to current HIR. The store is process-local, synchronized and
+discards incomplete-program hints. It holds no caller analysis results.
 
 The process-local frontend cache is a thread-safe LRU. The compiler's generic
 bound is 256 rows and 64 MiB of conservatively estimated input/tree storage;

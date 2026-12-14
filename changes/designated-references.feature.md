@@ -1,0 +1,1 @@
+Plain structs with public reference fields now support designated construction such as `Reader r{.source = value};`. GTI checks reference lifetimes and exclusive access just as it does for a declared constructor. Constructors that store references and a separate text view reject text whose owner cannot be proved to outlive the value.

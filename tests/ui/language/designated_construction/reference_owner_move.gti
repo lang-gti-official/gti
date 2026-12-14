@@ -1,0 +1,13 @@
+// A noncopyable owner cannot move out from under a designated reference.
+struct Box {
+  int n;
+  Box(int x) : n(x) {}
+  ~Box() {}
+};
+struct Reader { Box& value; };
+int main() {
+  Box owner{3};
+  Reader reader{.value = owner};
+  auto moved = std::move(owner);  //~ ERROR GTI-S2017
+  return reader.value.n;
+}

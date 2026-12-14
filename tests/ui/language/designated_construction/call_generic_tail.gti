@@ -1,0 +1,5 @@
+// A fixed struct parameter leaves a later argument available for generic deduction.
+//@ run-pass
+struct Point { int x; };
+T choose<T>(Point point, T value) { return value; }
+int main() { return choose({.x = 1}, 42) - 42; }

@@ -441,6 +441,8 @@ enum class IntrinsicKind {
   MetaFieldIsPublic,
   MetaFieldHasDefault,
   MetaTypeName,
+  // Exact type identity for checked erasure, empty if unavailable.
+  MetaTypeIdentity,
   MetaTypeKind,
   MetaFieldAttributeCount,
   MetaFieldHasAttribute,
@@ -1535,6 +1537,9 @@ struct ResolvedConstructionInfo {
   // Designated struct construction supplies every field in declaration order,
   // including declaration defaults. These are caller-side MIR inputs.
   std::vector<const Expr *> designatedArguments;
+  // Parameter indices in evaluation order. Empty is the identity schedule.
+  [[nodiscard]] std::vector<std::size_t>
+  designatedEvaluationOrder(const DirectInitializer &initializer) const;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
@@ -1714,21 +1719,30 @@ public:
   ResolvedCallArguments(std::span<const ExprPtr> arguments)
       : written_(arguments) {}
   ResolvedCallArguments(const ExprList &arguments) : written_(arguments) {}
+  explicit ResolvedCallArguments(std::vector<const ExprPtr *> ordered)
+      : ordered_(std::move(ordered)) {}
   ResolvedCallArguments(const Call &call, const ResolvedCallInfo *resolved)
       : call_(&call), resolved_(resolved) {}
   [[nodiscard]] std::size_t size() const {
-    return call_ ? resolvedCallArgumentCount(*call_, resolved_)
-                 : written_.size();
+    return call_              ? resolvedCallArgumentCount(*call_, resolved_)
+           : ordered_.empty() ? written_.size()
+                              : ordered_.size();
   }
   [[nodiscard]] const ExprPtr &operator[](std::size_t index) const {
-    return call_ ? *resolvedCallArgument(*call_, resolved_, index)
-                 : written_[index];
+    return call_              ? *resolvedCallArgument(*call_, resolved_, index)
+           : ordered_.empty() ? written_[index]
+                              : *ordered_[index];
+  }
+
+  [[nodiscard]] const ExprPtr *argument(std::size_t index) const {
+    return index < size() ? &(*this)[index] : nullptr;
   }
 
 private:
   const Call *call_ = nullptr;
   const ResolvedCallInfo *resolved_ = nullptr;
   std::span<const ExprPtr> written_;
+  std::vector<const ExprPtr *> ordered_;
 };
 
 // A lexical unsafe raw dereference returned under an explicit declaration
@@ -2808,6 +2822,9 @@ public:
   [[nodiscard]] std::size_t placeSelection(const Expr &expression) const;
 
   [[nodiscard]] std::size_t ownershipEventCount() const;
+  [[nodiscard]] std::span<const Expr *const> ownershipEventExpressions() const {
+    return ownershipEventOrder;
+  }
 
   [[nodiscard]] CompilerCapabilityTypeKind
   compilerCapabilityType(const TypeRef &type) const;

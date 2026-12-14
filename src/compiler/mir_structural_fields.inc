@@ -6,7 +6,7 @@ MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection, tables)
 MIR_LABELED_RECORD(MirCarrierRoot, MIR_CARRIER_ROOT_MEMBERS)
 #undef MIR_CARRIER_ROOT_MEMBERS
 MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
-                   unknownReadsAfterEnd,
+                   unknownReadsAfterEnd, requiresClassInventory,
                    receiverReads, argumentReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
                    stores, storeInputs, storeTargets, storeInputsByTarget,
@@ -143,7 +143,8 @@ MIR_LABELED_RECORD(MirFullExpression, MIR_FULL_EXPRESSION_MEMBERS)
       idOf(Symbol, threadLocalStorage), idOf(Value, hirValue),                 \
       idOf(Statement, hirStatement), idOf(Value, callSite),                    \
       constructorInitializer, callInputRole, callInputIndex, callInputKind,    \
-      retainedOwnerPlace, defaultArgument, preparedParameterDrop,              \
+      designatedOrdinal, retainedOwnerPlace, defaultArgument,                 \
+      preparedParameterDrop,                                                  \
       successResultDrop, successResultDestination, unsafeOperation,            \
       rawMemoryAccess, result, destination, receiver, operands,                \
       parameterTypes, closureCaptureTypes, closureCaptureModes, loan,          \

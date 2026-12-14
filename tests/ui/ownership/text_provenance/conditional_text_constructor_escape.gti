@@ -1,0 +1,20 @@
+// A field constructor that publishes its input must still reject either dynamic source.
+import std.string;
+
+mut std::string_view kept = "";
+
+struct Sink {
+  int size;
+  implicit Sink(std::string_view value) : size(int(value.size())) { kept = value; }
+};
+
+struct Plan {
+  Sink sink;
+  Plan(std::string& path, bool page) : sink(page ? path.view() : "") {}  //~ ERROR GTI-S2045
+};
+
+int main() {
+  std::string path{"text"};
+  Plan plan{path, true};
+  return 0;
+}

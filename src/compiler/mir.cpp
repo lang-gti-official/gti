@@ -3587,14 +3587,32 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
            program->immutableStaticData(source->symbol);
   };
   std::unordered_set<MirLoanId> replacedDependencies;
-  std::unordered_set<MirLoanId> directSubviewStores;
+  std::unordered_set<MirLoanId> conditionalViewDependencies;
   for (const auto &block : body.blocks)
     for (const auto &instruction : block.instructions) {
       if (instruction.tombstone ||
-          (instruction.kind != MirInstructionKind::Assign &&
+          (instruction.kind != MirInstructionKind::Initialize &&
+           instruction.kind != MirInstructionKind::Assign &&
            instruction.kind != MirInstructionKind::Call))
         continue;
       const auto inputs = carried.storeInputs.find(instruction.id);
+      // A conditional initializes a view temporary once per completing arm.
+      // Prove the shared inputs from the stores, independently of lowering.
+      // Like a direct subview, this permits join and cleanup, never reissue.
+      if (instruction.kind == MirInstructionKind::Initialize &&
+          instruction.destination && inputs != carried.storeInputs.end() &&
+          inputs->second) {
+        const auto *target = body.findPlace(*instruction.destination);
+        if (target && target->root == MirPlaceRootKind::Temporary &&
+            target->projections.empty() &&
+            target->type.kind == SemanticType::StringView &&
+            target->traits.containsBorrowedState)
+          for (const auto id : *inputs->second)
+            if (mirPlainSharedDependency(body.findLoan(id), false))
+              conditionalViewDependencies.insert(id);
+      }
+      if (instruction.kind == MirInstructionKind::Initialize)
+        continue;
       if (inputs == carried.storeInputs.end() || !inputs->second) {
         // Even when a called owner has unknown contents, the value stored
         // here carries the exact shared loan published by its SSA producer.
@@ -3612,7 +3630,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             const auto *producer = mir_detail::definitionFor(body, input.value);
             if (producer && producer->kind == MirInstructionKind::Call &&
                 producer->loan && plainSharedDependency(*producer->loan))
-              directSubviewStores.insert(*producer->loan);
+              conditionalViewDependencies.insert(*producer->loan);
           }
         }
         continue;
@@ -6246,7 +6264,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         }
         const MirLoanFlowState before = active[loan - 1];
         const bool conditional = replacedDependencies.contains(loan) ||
-                                 directSubviewStores.contains(loan) ||
+                                 conditionalViewDependencies.contains(loan) ||
                                  (conditionalDependencies.contains(loan) &&
                                   !body.loans[loan - 1].entry &&
                                   body.loans[loan - 1].carriers.empty());
@@ -8271,7 +8289,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     const auto validJoin = [&](MirLoanId loan, MirLoanFlowState before,
                                MirLoanFlowState incoming) {
       const bool sharedStore = replacedDependencies.contains(loan) ||
-                               directSubviewStores.contains(loan);
+                               conditionalViewDependencies.contains(loan);
       return before == incoming ||
              ((conditionalDependencies.contains(loan) || sharedStore) &&
               !isParkedLoan(before) && !isParkedLoan(incoming) &&
@@ -14273,6 +14291,10 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           !successResultDestination->projections.empty() ||
           successResultDestination->type != instruction.info.type)) ||
         (!callInput && instruction.callInputIndex != 0) ||
+        (instruction.designatedOrdinal &&
+         (!callInput ||
+          instruction.callInputRole != MirCallInputRole::Argument ||
+          !instruction.callSite || instruction.defaultArgument)) ||
         (!callInput && instruction.callInputRole) ||
         (instruction.kind != MirInstructionKind::CallInput &&
          instruction.kind != MirInstructionKind::Call &&
@@ -14877,6 +14899,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                     referent.kind == SemanticType::StringView)
               ? findMirTemporaryCarrierDependency(body, *place)
               : MirTemporaryCarrierDependency{};
+      const bool borrowed = captureDependency ||
+                            (place && mirJoinedView(*place, materialization));
       const bool callableConstruction =
           producer && producer->kind == MirInstructionKind::Compute &&
           ((referent.kind == SemanticType::Lambda &&
@@ -14955,8 +14979,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           source->sourceValue != input.hirValue ||
           source->info.type != referent ||
           source->info.category != ValueCategory::Value ||
-          source->info.traits.containsBorrowedState !=
-              bool(captureDependency) ||
+          source->info.traits.containsBorrowedState != borrowed ||
           loan->storedDependency !=
               (captureDependency ? captureDependency.loan->id : 0) ||
           !sameCallInputTraits(place->traits, source->info.traits) ||
@@ -14964,8 +14987,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           producer->hirValue != input.hirValue ||
           producer->info.type != referent ||
           producer->info.category != ValueCategory::Value ||
-          producer->info.traits.containsBorrowedState !=
-              bool(captureDependency) ||
+          producer->info.traits.containsBorrowedState != borrowed ||
           !sameCallInputTraits(producer->info.traits, source->info.traits) ||
           (!ordinaryConstruction && !generatedDefault && !ordinaryCall &&
            !mir_detail::taskTake(*producer) && !scalarComputation &&
@@ -15880,12 +15902,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       // inside the branch names that exact materialization.
       // An explicitly moved local is materialized the same way, in its own
       // hidden slot.
+      const auto materialization =
+          source && source->root == MirPlaceRootKind::Temporary
+              ? findMirTemporaryMaterialization(body, *source,
+                                                source->sourceValue)
+              : MirTemporaryMaterialization{};
       const bool hiddenSlot =
           source != nullptr && source->root == MirPlaceRootKind::Temporary &&
-          (bool(findMirTemporaryMaterialization(body, *source,
-                                                source->sourceValue)) ||
-           bool(findMirMovedTemporaryMaterialization(body, *source,
-                                                     source->sourceValue)));
+          (bool(materialization) || bool(findMirMovedTemporaryMaterialization(
+                                        body, *source, source->sourceValue)));
       if (loan.parent != 0 || loan.entry || loan.escapes ||
           (!receiver && loan.access != AccessMode::ReadOnly) ||
           loan.producedBy == 0 || !loan.carriers.empty() ||
@@ -15898,7 +15923,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
            source->type.kind != SemanticType::Lambda &&
            source->type.kind != SemanticType::StringView) ||
           source->access != AccessMode::Mutable ||
-          source->traits.containsBorrowedState != receiver ||
+          source->traits.containsBorrowedState !=
+              (receiver || mirJoinedView(*source, materialization)) ||
           (!receiver && loan.storedDependency != 0)) {
         return failure(body, owner,
                        "call-argument loan " + std::to_string(loan.id) +
@@ -19237,6 +19263,28 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
         }
         inputs.push_back(argument);
       }
+      // Parameter positions above prove the ABI mapping independently of
+      // the strict preparation chain. A reordered constructor must supply
+      // every ordinal exactly once, including slots filled by defaults.
+      if (std::any_of(inputs.begin(), inputs.end(), [](const auto *input) {
+            return input->designatedOrdinal != 0;
+          })) {
+        if (invocation.kind != MirInstructionKind::Construct ||
+            invocation.constructorKind != ConstructorKind::Ordinary ||
+            !invocation.constructorTarget || invocation.receiver)
+          return failure(body, owner,
+                         "designated input outside an ordinary constructor",
+                         block.id, invocation.id);
+        std::vector<const MirInstruction *> ordered(inputs.size());
+        for (const auto *input : inputs) {
+          const auto ordinal = input->designatedOrdinal;
+          if (!ordinal || ordinal > ordered.size() || ordered[ordinal - 1])
+            return failure(body, owner, "invalid designated preparation order",
+                           block.id, invocation.id);
+          ordered[ordinal - 1] = input;
+        }
+        inputs.swap(ordered);
+      }
       const MirInstruction *previous = nullptr;
       std::unordered_set<MirDropObligationId> preparedDrops;
       const bool preparedConstructor =
@@ -19508,8 +19556,22 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       if (invocation.receiver) {
         addPriorStage(callInputFor(*invocation.receiver));
       }
-      for (std::size_t prior = 0; prior < index; ++prior) {
-        addPriorStage(callInputFor(invocation.operands[prior]));
+      if (argument->designatedOrdinal) {
+        // Earlier prepared owners can have higher parameter indices.
+        // The verified ordinal permutation is the rollback schedule.
+        std::vector<const MirInstruction *> prior(argument->designatedOrdinal -
+                                                  1);
+        for (const auto &operand : invocation.operands) {
+          const auto *input = callInputFor(operand);
+          if (input && input->designatedOrdinal &&
+              input->designatedOrdinal < argument->designatedOrdinal)
+            prior[input->designatedOrdinal - 1] = input;
+        }
+        for (const auto *input : prior)
+          addPriorStage(input);
+      } else {
+        for (std::size_t prior = 0; prior < index; ++prior)
+          addPriorStage(callInputFor(invocation.operands[prior]));
       }
       if (!context.priorPreparedDrops.empty() ||
           (detector.kind == MirInstructionKind::Construct &&

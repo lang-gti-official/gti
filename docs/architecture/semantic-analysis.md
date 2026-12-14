@@ -93,8 +93,11 @@ predictably. Executor carriers are private transient values, checked against the
 request's exact syntax types and handle table. Builders retain diagnostic spans
 separately from lookup authority. Call-site tokens keep caller lookup, generated
 identifiers use definition lookup, and fresh binding/reference pairs receive
-unique contexts from the existing `MacroLookupContext` registry. Generated local
-declarations retain their lookup unit independently of their caller-facing
+unique contexts from the existing `MacroLookupContext` registry. Lambda capture lists use
+the same local binding keys for duplicate checks, initial analysis and
+specialization. Stored borrow paths identify the exact capture declaration,
+so fresh names with identical spelling retain independent loans. Generated
+local declarations retain their lookup unit independently of their caller-facing
 source span, including types used inside generated lambda bodies.
 For generated tokens, `MacroLookupContext` records the invocation's evaluation
 order separately from the definition's declaration order. A generated closing
@@ -1538,7 +1541,13 @@ The enclosing return context is restored after a nested body. The resulting
 annotated lambda. A dependent compile-time branch can defer this signature
 until instantiation. Local and capture symbols then carry the existing
 instance-dependent marker while the symbolic scope retains the callable
-shape. HIR, MIR and LLVM use the existing callable paths.
+shape. A directly returned lambda expression supplies its own concrete
+type when the environment is movable and passes structural borrow-capacity
+and owned callable checks. Only stored captures participate in those checks.
+The callable signature may itself take a reference. Other closure-bearing
+results still require a checked transport contract. HIR, MIR and LLVM use
+the existing callable paths, with ordinary value return and cleanup, no
+implicit type erasure or new allocation.
 
 `meta_callable_return_type` projects the exact logical result already recorded
 on a function item, native function pointer, function signature or lambda.
@@ -2066,6 +2075,18 @@ constructor roots match the generated HIR schedule by its generated-default
 identity and exact owner, rather than the explicit source declaration ID; this
 preserves compile-time construction when replacing an implicit default.
 
+For a struct with public direct reference fields and no declared constructor,
+stored-reference validation and generated constructor registration use the
+same eligibility check. A generated reference initializer names its exact
+reference parameter directly. Only value parameters use a generated move.
+Designated lists for these structs go through ordinary constructor argument
+selection, including place exclusivity, lifetime requirements and the checked
+field-to-parameter mapping. Semantic borrow and effect queries project written
+expressions and declaration defaults onto the same parameter order that HIR
+lowers. Ordinary MIR constructor and stored-loan verification own execution.
+No reverse-order reflection constructor is generated for a reference-bearing
+struct, and declaration attributes still require value fields.
+
 `SemanticAnalysisSeal` binds the stable `Program` snapshot, full `TargetInfo`,
 active-statement preorder, and exact ordered source-graph/prelude provenance.
 HIR copies that seal and must match the same program and target before
@@ -2330,6 +2351,15 @@ the selected parameter types. `ResolvedCallInfo` and
 the concrete fixed-array parameter types. Braces never acquire an independent
 semantic type.
 
+For designated arguments a known, common struct target permits immediate
+analysis. Otherwise the argument and its effectful suffix wait for selection
+of a concrete by-value destination. Selection never probes field expressions
+to distinguish struct overloads. Value fields use the ordinary implicit
+argument conversion check. Reference fields bind places directly. The model
+maps each input back to its field by identity for ownership and provenance.
+The evaluation permutation fills explicit slots in written order and leaves
+omitted default slots fixed.
+
 A written integer literal argument is analyzed at its default type and may
 match a candidate's integer parameter of another type as a
 `CallArgumentMatchKind::ContextualIntegerLiteral` when its mathematical value
@@ -2422,8 +2452,11 @@ symbol. Reaching the function replays its original diagnostic before lowering.
   compiler-trusted and not the entry unit; their declarations are a prefix of
   the program's declaration list. For bounded editor analysis the prefix can
   include imported module interfaces when the entry comes last, source
-  ownership is known, no implementation units participate, and every
-  untrusted import declares a named module without visibility of the entry.
+  ownership is known, and every untrusted import belongs to a named
+  module without visibility of the entry. An interface and its separate
+  implementations can be checked together inside the prefix. The key
+  records these pairs. If the entry is either half, the frontend checks
+  the module with the entry instead.
   These modules retain ordinary body checking and can demand trusted bodies.
   If checking this prefix fails, construction retries the leading trusted
   declarations and adoption checks the remaining declarations normally.
@@ -2721,7 +2754,12 @@ instance-dependent `auto` rather than selecting an arbitrary concrete type.
 An omitted lambda parameter type creates a separate deduction position.
 The signature query uses an isolated semantic model to discover argument types
 from a call or a structural requirement. Only the type tuple returns to the
-declaration. When discovery revisits a procedural call whose result is being
+declaration. The worker inherits the move state at the lambda. On its
+first statement only, it reuses the checked type of a move already recorded
+in that statement's ownership events. Matching uses the exact expression
+node. Another move of the same place still observes its consumed state,
+and the ordinary analysis checks captures, loans and subsequent uses.
+When discovery revisits a procedural call whose result is being
 checked, it analyzes the same sealed expression in the isolated model. The
 active invocation and selected function identify that expression. This keeps
 the original hygiene domains and lambda identity without expanding twice.
@@ -2744,6 +2782,17 @@ reanalysis retains the selected expanded argument index and access, so HIR
 and MIR consume the same contract. This extends direct and generic lambda
 invocation without changing named-function inference or the existing
 signature-erased invocation-pointer contract.
+
+A dependent `if constexpr` can introduce a lambda only while checking a
+concrete instance. A later instance calling that value still needs its
+signature, invocation capability and result borrow facts. After late demand
+and effect checks, a successful instance supplies these facts to a request-local
+table keyed by the complete concrete lambda type. This includes the enclosing
+type and value arguments. Lexical records retain priority. The table contains
+no body, capture bindings or declaration pointers, so it cannot authorize a
+new specialization or stand in for the producing instance in HIR. Speculative
+workers see a copy-on-write snapshot. Failed instances publish nothing and
+a fresh request starts empty.
 
 A lambda type separates physical closure shape from concrete identity. Its
 ordinary type arguments hold the result, parameters, and captures; dedicated
@@ -3329,6 +3378,16 @@ are established. This lets a required owned result compose with the existing
 temporary read-borrow rules without recognizing library names. HIR rejects a
 remaining provisional marker, even if other target fields are populated;
 neither it nor MIR treats the open-body signature as executable proof.
+
+A direct member query that moves its owned receiver retains an optional
+operand move mask on the structural pattern and its expansion. Presence
+distinguishes consuming calls even at arity zero. Only the move intrinsic
+can introduce this fact. Named concepts, substitution, disjunction and
+implication preserve both the receiver mode and the operand transfers.
+An open body matches the exact moved call against those facts after ordinary
+move analysis and records a provisional consuming receiver. This proof
+grants no read or mutable capability. The existing concrete member selection,
+MIR transfer and cleanup machinery own execution without extra runtime state.
 
 Query recursion is bounded to 64 active checks. Re-entering the same in-flight query
 with identical syntax, resolved argument types and exact type/value-generic

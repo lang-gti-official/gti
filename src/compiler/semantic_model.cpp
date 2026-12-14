@@ -3433,6 +3433,34 @@ void SemanticModel::record(const ClassDecl &declaration,
   classLifecycles.insert_or_assign(&declaration, std::move(info));
 }
 
+std::vector<std::size_t> ResolvedConstructionInfo::designatedEvaluationOrder(
+    const DirectInitializer &initializer) const {
+  // Use the resolved input identities. Keep omitted defaults at their
+  // declaration positions and fill only explicit slots in written order.
+  const auto &written = initializer.arguments();
+  if (written.size() < 2)
+    return {};
+  std::vector<std::size_t> order;
+  for (const auto &expr : written) {
+    const auto field = std::find(designatedArguments.begin(),
+                                 designatedArguments.end(), expr.get());
+    if (field == designatedArguments.end())
+      throw std::logic_error("designated field lost its selected input");
+    order.push_back(field - designatedArguments.begin());
+  }
+  if (std::is_sorted(order.begin(), order.end()))
+    return {};
+  if (order.size() == designatedArguments.size())
+    return order;
+  std::vector<std::size_t> slots(designatedArguments.size());
+  for (const auto field : order)
+    slots[field] = 1;
+  auto next = order.begin();
+  for (std::size_t i = 0; i < slots.size(); ++i)
+    slots[i] = slots[i] ? *next++ : i;
+  return slots;
+}
+
 void SemanticModel::record(const Expr &expression,
                            ResolvedConstructionInfo info) {
   noteConstruction(info.declaration);

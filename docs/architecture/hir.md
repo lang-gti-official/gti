@@ -474,10 +474,10 @@ full-field construction declaration that is not a source-callable overload.
 Its transfers use the same ownership analysis as explicit moves, by retained
 compiler-generated expression identity rather than a public spelling match.
 HIR receives declaration-ordered, exactly typed inputs; omitted generic field
-defaults are concretely reanalyzed in their declaring class context. MIR uses
-the existing prepared-argument and `Construct` schedule, including rollback
-if evaluation of a later input fails. The C++ backend consumes those MIR slots
-and does not interpret designator names or AST field lists.
+defaults are concretely reanalyzed in their declaring class context.
+`HirCallPlan::designatedOrder` is a verified permutation of parameter indices
+in evaluation order, empty for identity. MIR uses this order when staging
+inputs and rolling back, retaining declaration order for `Construct` operands.
 
 Contextual collection lists retain a `ResolvedCollectionInfo`: the exact
 collection/element types and the selected `collection_init` and

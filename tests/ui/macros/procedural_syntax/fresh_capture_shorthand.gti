@@ -1,0 +1,26 @@
+// Copy and borrow capture shorthand preserve a generated local distinct from its caller.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  int saved = 10;
+  return fresh!({ [](int A) {
+    auto copy = [A]() { return A; };
+    auto borrow = [&A]() { return A; };
+    return copy() + borrow();
+  }(21) }) - 42;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr fresh(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto a = std::syntax::reference(std::syntax::fresh("saved", at));
+  mut auto out = std::syntax::slice(input, 0u64, 0u64);
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(input); i++) {
+    auto token = std::syntax::slice(input, i, i + 1u64);
+    if (std::syntax::text(token) == "A") out = std::syntax::join(out, a);
+    else out = std::syntax::join(out, token);
+  }
+  return std::syntax::parse(out);
+}

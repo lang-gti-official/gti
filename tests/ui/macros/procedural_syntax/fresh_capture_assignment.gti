@@ -1,0 +1,27 @@
+// Moving between two distinct same-spelled generated captures is not self-move.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  mut auto get = fresh!({ [mut A = 1, B = 42]() -> int {
+    A = std::move(B);
+    return A;
+  } });
+  return std::move(get)() - 42;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr fresh(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto a = std::syntax::reference(std::syntax::fresh("saved", at));
+  auto b = std::syntax::reference(std::syntax::fresh("saved", at));
+  mut auto out = std::syntax::slice(input, 0u64, 0u64);
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(input); i++) {
+    auto token = std::syntax::slice(input, i, i + 1u64);
+    if (std::syntax::text(token) == "A") out = std::syntax::join(out, a);
+    else if (std::syntax::text(token) == "B") out = std::syntax::join(out, b);
+    else out = std::syntax::join(out, token);
+  }
+  return std::syntax::parse(out);
+}

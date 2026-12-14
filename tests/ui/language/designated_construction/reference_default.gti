@@ -1,0 +1,6 @@
+// Default construction cannot invent a referent.
+struct Reader { int& value; };
+int main() {
+  Reader reader{};  //~ ERROR GTI-S2012
+  return 0;
+}

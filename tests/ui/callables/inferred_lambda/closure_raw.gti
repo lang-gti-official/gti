@@ -1,0 +1,7 @@
+// By-value captures do not authorize escape of a raw address.
+int main() {
+  auto make = [](int* ptr) {
+    return [ptr]() { return ptr; };  //~ ERROR GTI-S2027
+  };
+  return 0;
+}

@@ -1,0 +1,14 @@
+// Reusing a caller-owned entry still forbids overlapping mutable accesses.
+import std.vector;
+struct Frame {
+  mut std::vector<int>& values;
+  Frame(mut std::vector<int>& values) : values(values) {}
+  void draw() mut {
+    for (mut auto& item : this.values) item++;
+    for (mut auto& item : this.values) {
+      this.values.clear();  //~ ERROR GTI-S2017
+      item++;
+    }
+  }
+};
+int main() { return 0; }

@@ -1,0 +1,24 @@
+// A second mutable borrow of the iterated field still conflicts.
+import std.vector;
+enum class Kind { A, B };
+struct Item {
+  Kind kind = Kind::A;
+  mut int value = 0;
+  Item() = default;
+};
+struct Root {
+  mut std::vector<Item> rows{};
+  Root() = default;
+};
+struct Frame {
+  mut Root& root;
+  mut std::vector<Item> other{};
+  Frame(mut Root& root) : root(root) {}
+  void update() mut {
+    for (mut auto& row : this.root.rows) {
+      mut auto& peer = this.root.rows[0u64];  //~ ERROR GTI-S2017
+      peer.value += row.value;
+    }
+  }
+};
+int main() { return 0; }

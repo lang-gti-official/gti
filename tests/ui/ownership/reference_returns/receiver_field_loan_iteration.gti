@@ -1,0 +1,33 @@
+// Indexing an owned sibling does not borrow the disjoint field under traversal.
+//@ run-pass
+import std.vector;
+enum class Kind { A, B };
+struct Item {
+  Kind kind = Kind::A;
+  mut int value = 0;
+  Item() = default;
+};
+struct Root {
+  mut std::vector<Item> rows{};
+  Root() = default;
+};
+struct Frame {
+  mut Root& root;
+  mut std::vector<Item> other{};
+  Frame(mut Root& root) : root(root) {}
+  void update() mut {
+    for (mut auto& row : this.root.rows) {
+      mut auto& peer = this.other[0u64];
+      peer.value += row.value;
+    }
+  }
+};
+int check() {
+  mut Root root{};
+  root.rows.emplace_back().value = 42;
+  mut Frame frame{root};
+  frame.other.emplace_back();
+  frame.update();
+  return frame.other[0u64].value - 42;
+}
+int main() { return check(); }

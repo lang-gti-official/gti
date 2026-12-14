@@ -1,0 +1,19 @@
+// An intermediate public base is not the original concrete type.
+//@ run-pass
+import std.memory;
+interface Root { int read(); };
+struct Base : public Root {
+  int n;
+  Base(int n) : n(n) {}
+  int read() override { return this.n; }
+};
+struct Leaf : public Base {
+  Leaf(int n) : Base(n) {}
+};
+int main() {
+  auto base = std::upcast_shared<Base, Leaf>(std::make_shared<Leaf>(7));
+  auto root = std::upcast_shared<Root, Base>(base.clone());
+  if (root.downcast<Base>() != nullptr || root.use_count() != 2) return 1;
+  auto exact = root.downcast<Leaf>();
+  return exact != nullptr && exact->read() == 7 ? 0 : 2;
+}

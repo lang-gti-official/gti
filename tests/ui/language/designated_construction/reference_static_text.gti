@@ -1,0 +1,12 @@
+// Ownerless text and a stored reference coexist in a designated value.
+import std.string_view;
+struct Tag { std::string_view label; int& id; };
+Tag make(std::string_view<static> label, int& id) {
+  Tag t{.label = label, .id = id};
+  return t;
+}
+int main() {
+  int id = 42;
+  auto tag = make("Save", id);
+  return tag.label.size() == 4 && tag.id == 42 ? 0 : 1;
+}

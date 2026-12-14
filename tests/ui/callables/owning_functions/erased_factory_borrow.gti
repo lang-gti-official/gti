@@ -1,0 +1,11 @@
+// The returned erased callback may not retain a reference to a factory local.
+import std.functional;
+
+using Cleanup = std::move_only_function<int() &&>;
+int main() {
+  auto factory = []() -> Cleanup {
+    int local = 7;
+    return Cleanup([&local]() { return local; });  //~ ERROR GTI-S2018
+  };
+  return 0;
+}

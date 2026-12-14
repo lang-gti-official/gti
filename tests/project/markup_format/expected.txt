@@ -1,0 +1,59 @@
+View App() {
+    auto value = 42;
+    return view! {
+        <main class="a">
+            <text>Don't dismiss Café // https://demo/ {value + 1}!</text>
+            <button
+                onClick={[selected = selected.clone()]() {
+                    selected.update([](mut &id) {
+                        id++;
+                    });
+                }}
+                class="btn"
+            >Next person</button>
+            <Button disabled variant="outline"/>
+            <button
+                onClick={[visible = visible.clone()]() {
+                    visible.update([](mut &show) {
+                        show = !show;
+                    });
+                }}
+            >
+                {visible.get() ? "Hide" : "Show"}
+            </button>
+        </main>
+    };
+}
+auto x = eager_view!({ <ui::Button data-id={2 + 3}/> });
+auto y = glazier::view! {
+    <div>
+        <img alt="a > b" src="img"/>
+        <text>Hi  {x}!  </text>
+    </div>
+};
+auto z = view! {
+    <div>
+        <text>"{x}"</text>
+        {/* Keep me. */}
+        {ready ? <A/> : <B/>}
+    </div>
+};
+auto w = view! {
+    <button
+        class="rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"
+        disabled
+        data-id="content"
+    />
+};
+auto a = other::view! {<div  attr = {  value }/>};
+auto b = custom! {<div  attr = {  value }/>};
+auto c = view! { <div><malformed a = "b"></div> };
+auto d = view! { <T>{  value }</T> <U/> };
+auto bad = view! { <Input  value = {obj.}/> };
+auto other = view! { <X>\{x\} "quoted"{y}</X> };
+auto cond = view! { <X>{ ready ? <Yes/> : <No/> }</X> };
+auto counter = view! {
+    <button>
+        Count {count.get()}
+    </button>
+};

@@ -170,10 +170,14 @@ std::optional<SourceText> readSource(const std::string &text,
   // The loader takes a module's header.
   auto parsed = result.tokens;
   const std::size_t exported = parsed.front().kind == TokenKind::EXPORT;
-  if (exported < parsed.size() && parsed[exported].kind == TokenKind::MODULE)
-    parsed.erase(parsed.begin(),
-                 std::next(std::ranges::find(parsed, TokenKind::SEMICOLON,
-                                             &Token::kind)));
+  if (exported < parsed.size() && parsed[exported].kind == TokenKind::MODULE) {
+    const auto end =
+        std::ranges::find(parsed, TokenKind::SEMICOLON, &Token::kind);
+    if (end == parsed.end())
+      return std::nullopt;
+    result.moduleEnd = end->position + 1;
+    parsed.erase(parsed.begin(), std::next(end));
+  }
   Parser parser(std::move(parsed), text);
   const auto program = parser.parse();
   if (parser.hadError())

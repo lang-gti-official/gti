@@ -5,7 +5,60 @@ local configured_parser
 local managed_registered = false
 local reported_parsers = {}
 
+-- Read explicit overrides once when attaching. Automatic highlighting is
+-- deliberately lexical, so it also works on new files before a project loads.
+local function markup_names(buffer)
+  local file = vim.api.nvim_buf_get_name(buffer)
+  if file == "" or vim.bo[buffer].buftype ~= "" then return end
+  local config = vim.fs.find(".gti-format", { path = vim.fs.dirname(file), upward = true })[1]
+  if not config then return end
+  local stat = vim.uv.fs_stat(config)
+  if not stat or stat.type ~= "file" or stat.size > 65536 then return end
+  local ok, lines = pcall(vim.fn.readfile, config)
+  if not ok then return end
+  for _, line in ipairs(lines) do
+    local value = line:gsub("#.*", ""):match("^%s*MarkupMacros%s*:%s*(.-)%s*$")
+    if value == "Auto" then return end
+    if value == "None" then return {} end
+    if value then
+      local names = {}
+      for _, item in ipairs(vim.split(value, ",", { plain = true })) do
+        local name = vim.trim(item)
+        if not name:match("^[%a_][%w_]*$") and not name:match("^[%a_][%w_]*::[%a_][%w_]*$") then return {} end
+        names[name] = true
+      end
+      return names
+    end
+  end
+end
+
+-- Match exact names, never project-provided patterns or executable code.
+vim.treesitter.query.add_predicate("gti-markup?", function(match, _, source, predicate)
+  local names = type(source) == "number" and vim.b[source].gti_markup_names
+  local node = match[predicate[2]][1]
+  local name = vim.treesitter.get_node_text(node, source)
+  if names then return names[name] == true end
+  for i = 3, #predicate do
+    if predicate[i] == name then return true end
+  end
+  return false
+end, { all = true, force = true })
+
+-- Without explicit links Neovim falls back to @tag for the entire tag.
+-- Fill the gaps for this language only, retaining theme and user overrides.
+local function markup_highlights()
+  for capture, fallback in pairs({
+    ["@tag.attribute"] = "Special",
+    ["@tag.delimiter"] = "Delimiter",
+  }) do
+    if not next(vim.api.nvim_get_hl(0, { name = capture, create = false })) then
+      vim.api.nvim_set_hl(0, capture .. ".gti_markup", { default = true, link = fallback })
+    end
+  end
+end
+
 local function start_buffer(buffer)
+  vim.b[buffer].gti_markup_names = markup_names(buffer)
   local ok = pcall(vim.treesitter.start, buffer, "gti")
   if not ok then
     return
@@ -114,6 +167,21 @@ function M.setup(toolchain, opts)
       )
     end)
     return false
+  end
+
+  -- A second language name selects the markup queries for injected ranges.
+  -- Both use the same parser so expressions and lambdas keep GTI's grammar.
+  -- Older toolchains still have working GTI queries and skip the injection.
+  local has_query, injections = pcall(vim.treesitter.query.get, "gti", "injections")
+  if has_query and injections and injections.captures
+      and vim.list_contains(injections.captures, "injection.content")
+      and pcall(vim.treesitter.query.parse, "gti", "(markup_template) @template") then
+    vim.treesitter.language.add("gti_markup", { path = parser, symbol_name = "gti" })
+    markup_highlights()
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = vim.api.nvim_create_augroup("gti_markup_highlights", { clear = true }),
+      callback = markup_highlights,
+    })
   end
 
   configured = true

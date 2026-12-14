@@ -120,6 +120,7 @@ consumers = [
 area = "formatter"
 paths = [
   "src/compiler/formatter.cpp",
+  "src/compiler/markup_format.h",
   "src/compiler/format_config.cpp",
   "include/gti/formatter.h",
   "include/gti/format_config.h",
@@ -144,6 +145,7 @@ paths = [
   "src/compiler/standard_library.cpp",
   "src/compiler/frontend.cpp",
   "src/compiler/frontend_cache.cpp",
+  "src/compiler/application_body_cache.h",
   "src/compiler/instance_analysis_cache.cpp",
   "include/gti/source_loader.h",
   "include/gti/source_graph.h",
@@ -1076,6 +1078,8 @@ consumers = [
 area = "stdlib-memory-resources"
 paths = [
   "stdlib/std/memory.gti",
+  "tests/fixtures/shared_ownership_upcast.gti",
+  "tests/fixtures/weak_ownership_failure.gti",
   "stdlib/std/ref_cell.gti",
   "stdlib/std/resource.gti",
   "stdlib/std/resource_vector.gti",
@@ -1178,6 +1182,10 @@ paths = [
   "include/gti/persistent_declaration.h",
   "src/compiler/compiled_interface_types.cpp",
   "src/compiler/compiled_scalar_unit.cpp",
+  "src/compiler/application_functions.cpp",
+  "include/gti/application_functions.h",
+  "src/compiler/instance_identities.cpp",
+  "include/gti/instance_identities.h",
   "src/compiler/compiled_template_body.cpp",
   "src/compiler/project_template.cpp",
   "include/gti/project_template.h",

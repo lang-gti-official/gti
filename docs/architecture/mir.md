@@ -28,6 +28,12 @@ arguments require provenance from a checked GTI definition. This fact is
 distinct from the proof of no ambient storage access and is excluded from
 staged archives. The ordinary producer, loan and result checks still apply.
 
+An override can need a helper's proof of no external stores even when
+the mapping of stored inputs is incomplete. For a function taking text
+views or C strings by value with a partial relation and no mapped stores,
+the package keeps the body available to verify that proof at the call site.
+An empty partial relation alone establishes neither safety nor return origins.
+
 MIR records absence of ambient storage access only for an entry whose
 producer proved it for the complete call graph. A checked entry that touches
 package scalar globals carries its transitive read and write set instead.
@@ -957,7 +963,17 @@ traverse the complete chain, and access authority is capped at each edge;
 retaining an outer shell cannot lose protection for an intermediate shell or
 the ultimate owner. Reference formals and receivers seed an abstract
 `Stored` entry naming their concrete reference-field paths, separate from the
-physical reference loan. Program verification independently binds function,
+physical reference loan. When a method borrows an owned field of a local
+carrier, the carrier's stored group cannot parent the physical result if
+every designated path diverges from the selected field. The same test keeps
+an unrelated receiver entry from becoming the stored dependency of a
+reference into a sibling field of `this`. Both checks require exact named
+field projections and compare the primary and all additional paths. An
+unknown path, a shared prefix without a divergence, or an intervening
+dereference retains the ordinary dependency rules. The selected field
+remains protected for the lifetime of the result.
+
+Program verification independently binds function,
 lambda and constructor-reference-formal entries to the exact formal (or the
 function/lambda receiver) and checks field access against
 the concrete class layout. Concrete parameter packs retain a separate entry for
@@ -1527,10 +1543,16 @@ in the existing Temporary-rooted join rather than inventing a second value slot.
 Verification requires one exact same-typed, source-identified Move transport
 from that temporary, and binds final publication to that SSA result. Prefix
 `?` error returns use the same pending-return protocol as explicit returns.
-Failure cleanup without lifecycle-bound loans drains temporary, lexical, and
-pending-return obligations together in reverse construction order; those
-lifetimes can interleave when an initializer publishes a binding before its
-older full-expression temporaries are retired.
+Failure cleanup drains temporary, lexical and pending-return obligations in
+reverse construction order. A binding can be initialized before destruction
+of its initializer's older temporaries. If a temporary destructor fails, the
+newer binding is destroyed before the remaining older temporaries. With
+lifecycle-bound loans, lowering merges overlapping lexical drops into the
+temporary cleanup sequence. At each such drop the inner and declaring
+scopes release ordinary aliases child-first, keeping dependencies of live
+temporaries. Each observing binding retains its loans through
+its own destructor and is then excluded from the remaining scope cleanup.
+Uncarried lifecycle loans still end after the last temporary.
 Program v71/body v61 retain zero-based capture projections in aggregate
 cleanup recipes. A closure recipe contains each active capture exactly once
 in reverse capture order; its source-destructor targets contribute to normal
@@ -1590,6 +1612,24 @@ MIR verifies each concrete payload's fields and bases hold no borrow, so
 invocation-only reference parameters do not count as stored state. An opaque
 native handle pointer is address-only; it contributes no checked borrow to a
 containing value. A separate view or reference field still contributes one.
+
+For a read after a local loan ends, or an initialization or assignment to
+represented storage, an abstract view may have no implementations in the
+program. A complete base graph proves the selection empty. The view's own
+fields, bases and type arguments still require proof. Known expired reads
+still reject. In particular, cloning an empty shared handle from a vector
+requires no dummy implementation, and swapping two such vectors does not
+store a borrow of the object that owns them.
+
+The loan receipt records when a read or store depends on that class inventory.
+A package or incremental client can introduce an implementation that holds
+borrowed state even if all existing implementations are borrow-free.
+Such reads, stores and their transitive callers stay available for
+source verification. The reverse direction matters too. Bodies that mention
+an implementation with checked dependencies or its abstract view cannot
+hide that implementation from the client. The dependency follows callback
+and function pointer formation as well as calls, without counting the
+deferred target's storage effects as an immediate invocation.
 
 For an owned initialization, a proof that the exact completed source type
 cannot hold a borrow makes the stored dependency set empty, including in
@@ -2285,6 +2325,12 @@ therefore survive through each iteration's last use, break, continue, return
 and defined-failure cleanup. Mutable iteration retains its existing direct
 exclusive parent/element contract; no shared access is widened.
 
+When retiring a reborrow, the child-first endpoint calculation folds in
+uncarried temporary ancestors up to the first entry loan. A reference field
+on a receiver can have no local carrier and still belong to the caller.
+Its entry survives a loop's cleanup so another traversal can borrow it.
+Explicit entry endpoints and independent verifier checks are unchanged.
+
 Targetless generated move construction preserves the source carrier's complete
 dependency set: origin places, permissions, ancestry and destination field
 paths. Its reference-shaped special-member formal does not describe an ordinary
@@ -2482,12 +2528,20 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   through virtual calls, whose overrides keep only what the named method
   declares. Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
+  When checking an override's static helper, an incomplete source mapping
+  with no known retaining writes can still have a complete, empty set of
+  caller-visible store targets. That independent proof discharges only the
+  dispatch store check. Unknown targets and known writes remain obligations,
+  and the proof supplies no information about the returned owners.
 - A read of a value that can hold a borrow, whose owners the carrier flow
   does not know, at a point where one of the body's local loans has
   ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
   hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
   polymorphic classes judged by their own members, and a polymorphic object
-  held by value, which is exactly its class) has an empty fact. Syntax text
+  held by value, which is exactly its class) has an empty fact. The same
+  rule applies at each nested unique-owner edge. An owned polymorphic
+  callable's invocation parameters add no stored dependencies. Its fields,
+  bases and the enclosing object's other fields are still inspected. Syntax text
   of a procedural request and a caller's source file and function names hold
   no owner.
 - An erased function pointer's target may not keep one input's borrows in
@@ -3023,6 +3077,12 @@ schedule for concrete ordinary constructor invocations with supported
 arguments. A scheduled constructor has
 one exact constructor target, no receiver, source-ordered argument checkpoints,
 and a final `Construct` that consumes only those one-use prepared values.
+A reordered designated construction marks prepared stages with a one-based
+`designatedOrdinal`. The verifier checks a complete evaluation sequence
+independently of parameter indices and checks rollback against that sequence.
+The final operands retain field order. Staged package format GTI-STAGED-MIR-3
+carries the new ordering data and rejects older records.
+
 Version 12 added exact global/static borrow-origin places to function summaries
 and call instructions. Version 11 added exact class-copy and class-move
 parameter checkpoints to the
@@ -6519,6 +6579,13 @@ gain a general suspended-parent exception. This supports read-only nested
 container references and unrelated source-defined accessors without changing
 overload selection, escape rules, IR serialization or runtime loan tracking.
 
+For a field or element projected from a fresh accessor result through a
+shared local alias, lowering retains the checked call-result chain before
+considering a shared join with the alias. In `auto& x = path[i].item`, the
+accessor publishes the row address, the projection selects `item`, and the
+ancestor loan still protects `path`. Joining the ancestor alone would leave
+the field address without its typed base.
+
 A reference binding that retains a borrowed call result keeps that call
 result's own loan and adds itself as a carrier, whether the loan is a root or
 already hangs from a parent. Lowering does
@@ -6875,6 +6942,15 @@ early dependency retirement or transfer of the ephemeral receiver obligation;
 ordinary returned/stored carriers keep their independently verified transfer
 rules. Program verification checks the exact ordinary producer and selected
 non-borrowing method, and the backend consumes this same verified schedule.
+
+For a conditional `std::string_view`, lowering keeps the union of the arms'
+stored loans on the loaded result. Each completing arm initializes the same
+hidden slot. The verifier reconstructs the possible shared groups from the
+initialization operands. This permits conditional join and cleanup only.
+A read-only call argument can borrow that exact slot through its matching
+copy load and full-expression drop. The argument aliases the slot, so carrier
+flow observes its current and expired contents again at invocation. The shell
+loan has no single external owner to stand in for the arm set.
 
 Calls inside conditional and short-circuit arms retain these dependencies
 through the arm's existing conditional value drop. Only dependencies proven

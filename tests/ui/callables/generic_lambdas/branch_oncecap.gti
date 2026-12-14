@@ -1,0 +1,18 @@
+// Moving from a capture makes a branch-local callback unsuitable for repeated calls.
+import std.utility;
+struct Token { Token() = default; ~Token() {} };
+mut int count = 0;
+void apply<G>(G g) {
+  g(1);  //~ ERROR GTI-S2046
+}
+concept Empty<F> = requires(F& callback) { { callback() } -> void; };
+void wrap<F>(F f) {
+  if constexpr (Empty<F>) {
+    Token t{};
+    apply([t = std::move(t), f = std::move(f)](int x) { auto moved = std::move(t); f(); count += x; });
+  } else { panic("bad"); }
+}
+int main() {
+  wrap([]() { count += 42; });
+  return count - 43;
+}

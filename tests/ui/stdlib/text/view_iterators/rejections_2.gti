@@ -16,7 +16,7 @@ class ValueCursor { public: int operator->() { return 1; }  public: ValueCursor(
 }
 
 namespace case_borrowed_value_dereference {
-struct Borrowed { int& value; }; class ValueCursor { public: Borrowed operator*();  public: ValueCursor() = default; }; int entry() { return 0; }  //~ ERROR GTI-S2045 //~ ERROR GTI-S2022
+struct Borrowed { int& value; }; class ValueCursor { public: Borrowed operator*();  public: ValueCursor() = default; }; int entry() { return 0; }  //~ ERROR GTI-S2022
 }
 
 namespace case_move_only_value_dereference {

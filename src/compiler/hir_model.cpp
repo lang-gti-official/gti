@@ -2859,6 +2859,26 @@ verifyHirProgramPlans(const SemanticModel &semantics,
             "HIR call terminal/caller contract differs from its selected "
             "declaration or semantic source origin");
       }
+      if (value.callPlan && !value.callPlan->designatedOrder.empty()) {
+        const auto &plan = *value.callPlan;
+        bool exact = value.designatedConstruction && value.constructorTarget &&
+                     !plan.receiver &&
+                     plan.arguments.size() == plan.designatedOrder.size() &&
+                     plan.arguments.size() == value.operands.size();
+        std::vector<bool> seen(plan.arguments.size());
+        for (const auto index : plan.designatedOrder) {
+          if (!exact || index >= seen.size() || seen[index] ||
+              plan.arguments[index].parameterIndex != index ||
+              plan.arguments[index].value != value.operands[index]) {
+            exact = false;
+            break;
+          }
+          seen[index] = true;
+        }
+        if (!exact)
+          result.errors.emplace_back(
+              "invalid designated constructor preparation order");
+      }
       std::unordered_set<HirValueId> sequenced;
       for (const HirValueId inputId : value.sequencedInputs) {
         const HirValue *input = body.findValue(inputId);

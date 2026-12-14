@@ -5183,6 +5183,7 @@
       "source": "stdlib/std/detail/memory_capabilities.gti",
       "status": "executable",
       "operations": [
+        "gti_internal::object_type_identity",
         "gti_internal::runtime::gti_rt_realloc_v1",
         "gti_internal::shared_owner",
         "gti_internal::uninitialized_storage",
@@ -7143,6 +7144,7 @@
       "source": "stdlib/std/memory.gti",
       "status": "executable",
       "operations": [
+        "std::shared_ptr::downcast",
         "std::shared_ptr::upcast",
         "std::upcast_shared"
       ],
@@ -7150,7 +7152,8 @@
         "shared-ptr-upcast"
       ],
       "required_instantiations": [
-        "public polymorphic Base/Derived sharing one control block"
+        "public polymorphic Base/Derived sharing one control block",
+        "exact type recovery with an independent strong credit and mismatched target"
       ],
       "evidence": [
         "tests/fixtures/shared_ownership_upcast.gti",

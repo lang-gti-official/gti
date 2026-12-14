@@ -1,0 +1,28 @@
+// A range reborrow ends at the loop while the stored parent remains usable.
+//@ run-pass
+import std.vector;
+
+struct Tree {
+  Tree() = default;
+  mut std::vector<int> values{};
+};
+
+struct Frame {
+  mut Tree& tree;
+  Frame(mut Tree& tree) : tree(tree) {}
+  void draw() mut {
+    for (mut auto& v : this.tree.values) v++;
+    for (mut auto& v : this.tree.values) v++;
+  }
+};
+
+int inspect() {
+  mut Tree tree{};
+  tree.values.push_back(1);
+  {
+    mut Frame frame{tree};
+    frame.draw();
+  }
+  return tree.values[0] - 3;
+}
+int main() { return inspect(); }

@@ -2685,8 +2685,14 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
   struct RestoreTail {
     std::span<const StmtPtr> &tail;
     std::span<const StmtPtr> previous;
-    ~RestoreTail() { tail = previous; }
-  } restoreTail{lambdaStatementTail, lambdaStatementTail};
+    std::size_t &eventStart;
+    std::size_t previousStart;
+    ~RestoreTail() {
+      tail = previous;
+      eventStart = previousStart;
+    }
+  } restoreTail{lambdaStatementTail, lambdaStatementTail,
+                lambdaStatementEventStart, lambdaStatementEventStart};
   bool reachable = true;
   bool hasUnreachableTail = false;
   ScopeStack reachableScopes;
@@ -2705,6 +2711,7 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
     loanFlow.currentOrder = statementOffset + index + 1;
     loanFlow.currentStatement = statement.get();
     lambdaStatementTail = std::span(statements).subspan(index);
+    lambdaStatementEventStart = semanticModel.ownershipEventCount();
     const auto statementStart = measureStatements
                                     ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
@@ -2910,6 +2917,11 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
                                 sourceInfo->access);
   };
 
+  if (const auto *join = exprAs<ConditionalExpr>(&expr);
+      join && type.kind == SemanticType::StringView &&
+      (isOwnerDependentTextExpression(join->thenExpression()) ||
+       isOwnerDependentTextExpression(join->elseExpression())))
+    return ownerDependentTextInfo(std::move(type));
   if (kind == ExprKind::Grouping) {
     return preserveCategory(*static_cast<const Grouping &>(expr).expression());
   }
@@ -3893,6 +3905,7 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::MetaFieldIsPublic:
         case IntrinsicKind::MetaFieldHasDefault:
         case IntrinsicKind::MetaTypeName:
+        case IntrinsicKind::MetaTypeIdentity:
         case IntrinsicKind::MetaTypeKind:
         case IntrinsicKind::MetaFieldAttributeCount:
         case IntrinsicKind::MetaFieldHasAttribute:
@@ -9234,6 +9247,15 @@ auto SemanticVisitor::Impl::freshTemporaryBorrowValue(
     result.failure = FreshTemporaryValueFailure::UnsupportedProducer;
     return result;
   }
+  // The conditional materializes one view. Its arm loans are independently
+  // checked through the call, just like a directly produced view.
+  if (allowFullExpressionOwners &&
+      result.type.kind == SemanticType::StringView &&
+      exprAs<ConditionalExpr>(producer)) {
+    result.eligible = true;
+    result.failure = FreshTemporaryValueFailure::None;
+    return result;
+  }
   bool ordinaryProducer = false;
   const auto *construction =
       semanticModel.findContextualConstruction(*expression);
@@ -12349,7 +12371,7 @@ auto SemanticVisitor::Impl::rawProducedFields(
   const ResolvedCallArguments arguments =
       invocation ? ResolvedCallArguments(invocation->arguments)
       : call     ? ResolvedCallArguments(*call, resolved)
-      : direct   ? ResolvedCallArguments(direct->arguments())
+      : direct   ? constructionArguments(direct, construction)
                  : ResolvedCallArguments{};
   const std::size_t argumentCount = contextual ? 1 : arguments.size();
   const auto actualArgument = [&](std::size_t index) -> const Expr * {
@@ -12529,7 +12551,8 @@ auto SemanticVisitor::Impl::rawCallPointerOrigins(const Expr &expression,
         addReference(member->object());
     }
   } else if (const auto *direct = exprAs<DirectInitializer>(&expression)) {
-    arguments = ResolvedCallArguments(direct->arguments());
+    arguments = constructionArguments(
+        direct, semanticModel.findConstruction(expression));
   }
   if (const auto *construction = semanticModel.findConstruction(expression))
     parameters = &construction->parameterTypes;
@@ -12850,7 +12873,7 @@ auto SemanticVisitor::Impl::applyRawCallWrites(const Expr &expression,
   const ResolvedCallArguments arguments =
       invocation ? ResolvedCallArguments(invocation->arguments)
       : call     ? ResolvedCallArguments(*call, resolved)
-      : direct   ? ResolvedCallArguments(direct->arguments())
+      : direct   ? constructionArguments(direct, construction)
                  : ResolvedCallArguments{};
   const auto span =
       tokenSpan(invocation ? invocation->site : expressionToken(expression));

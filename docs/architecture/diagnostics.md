@@ -1087,7 +1087,10 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   unavailable-assignment diagnostic. Do not suggest changing `mut` as a
   mechanical fix because that changes aliasing and API semantics.
   Storing a view of a local owner in static storage, including a
-  `std::string_view<static>` field, uses `GTI-S2045`.
+  `std::string_view<static>` field, uses `GTI-S2045`. For an implicit
+  constructor, the frontend locates the initializer through the HIR
+  contextual construction record when the synthesized call has no source
+  expression of its own.
 - MIR reports `GTI-S2017` for a view whose owner expires before use, a
   nonstatic store that outlives the owner, and a callable that loses a
   required retention contract. A returned field lacking a supplier in the

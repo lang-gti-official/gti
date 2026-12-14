@@ -1501,6 +1501,7 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
             pattern.kind = fact->kind;
             pattern.memberName = fact->memberName;
             pattern.mutableReceiver = fact->mutableReceiver;
+            pattern.consumingOperands = fact->consumingOperands;
             pattern.requiresUnsafe = fact->requiresUnsafe;
             pattern.borrowSource = fact->borrowSource;
             pattern.freeCallQuery = fact->freeCallQuery;
@@ -1627,6 +1628,7 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
         mapped.kind = pattern.kind;
         mapped.memberName = pattern.memberName;
         mapped.mutableReceiver = pattern.mutableReceiver;
+        mapped.consumingOperands = pattern.consumingOperands;
         mapped.requiresUnsafe = pattern.requiresUnsafe;
         mapped.borrowSource = pattern.borrowSource;
         mapped.freeCallQuery = pattern.freeCallQuery;
@@ -8024,7 +8026,8 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
       continue;
     }
     if (dependencies.size() > 1) {
-      if (owner.constructors.empty()) {
+      if (owner.constructors.empty() &&
+          !canGenerateDesignatedConstructor(owner)) {
         report(owner.name,
                "A composed borrowed value requires a declared constructor "
                "that explicitly binds every borrowed field.",
@@ -8145,7 +8148,8 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
       continue;
     }
     const StoredReferenceInfo &stored = *owner.storedReference;
-    if (owner.constructors.empty()) {
+    if (owner.constructors.empty() &&
+        !canGenerateDesignatedConstructor(owner)) {
       report(stored.field->name(),
              "A stored reference field requires a declared constructor "
              "that binds it from a reference parameter.",
@@ -10074,34 +10078,42 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
   }
 }
 
+// Stored-reference validation runs before lifecycle registration. Both
+// stages must agree on whether a generated field binding will exist.
+bool SemanticVisitor::Impl::canGenerateDesignatedConstructor(
+    const ClassInfo &owner) const {
+  if (owner.kind != ClassKind::Struct || owner.compilerPrivate ||
+      owner.cAbiRecord || owner.cOpaqueHandle || !owner.bases.empty() ||
+      !std::all_of(owner.constructors.begin(), owner.constructors.end(),
+                   requestsStructuralDefaultConstruction) ||
+      owner.copyConstructor || owner.moveConstructor || owner.fields.empty())
+    return false;
+  for (const FieldInfo &entry : owner.fields) {
+    const auto member = owner.members.find(entry.declaration->name().lexeme);
+    if (member == owner.members.end() ||
+        member->second.access != AccessModifier::Public ||
+        entry.deferredArrayElement)
+      return false;
+    const SemanticType &type = member->second.symbol.type;
+    if (type.kind == SemanticType::Reference) {
+      if (!owner.constructors.empty() || entry.declaration->initializer() ||
+          owner.attributeType || type.arguments.size() != 1 ||
+          type.arguments.front() == SemanticType::Unknown)
+        return false;
+    } else if (type.kind == SemanticType::Array ||
+               containsBorrowedState(type)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
   if (registrationFloor.classes == 0)
     designatedMoves.clear();
   for (ClassInfo &owner : registering(classes, registrationFloor.classes)) {
-    if (owner.kind != ClassKind::Struct || owner.compilerPrivate ||
-        owner.cAbiRecord || owner.cOpaqueHandle || !owner.bases.empty() ||
-        !std::all_of(owner.constructors.begin(), owner.constructors.end(),
-                     requestsStructuralDefaultConstruction) ||
-        owner.copyConstructor || owner.moveConstructor ||
-        owner.fields.empty()) {
+    if (!canGenerateDesignatedConstructor(owner))
       continue;
-    }
-    bool eligible = true;
-    for (const FieldInfo &entry : owner.fields) {
-      const auto member = owner.members.find(entry.declaration->name().lexeme);
-      if (member == owner.members.end() ||
-          member->second.access != AccessModifier::Public ||
-          member->second.symbol.type.kind == SemanticType::Reference ||
-          entry.deferredArrayElement ||
-          member->second.symbol.type.kind == SemanticType::Array ||
-          containsBorrowedState(member->second.symbol.type)) {
-        eligible = false;
-        break;
-      }
-    }
-    if (!eligible) {
-      continue;
-    }
     // One generated constructor per parameter order: declaration order for
     // designated construction, reverse order for std::meta::construct. Field
     // initializers stay in declaration order; only the parameter list moves.
@@ -10118,7 +10130,11 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
             (reversed ? "__gti_reversed_" : "__gti_designated_") +
             parameter.lexeme;
         parameter.generated = true;
-        parameters.emplace_back(field.type(), parameter);
+        parameters.emplace_back(field.type(), parameter,
+                                member->second.symbol.type.kind ==
+                                        SemanticType::Reference
+                                    ? field.mutability()
+                                    : Mutability::Immutable);
         types.push_back(member->second.symbol.type);
       };
       if (reversed) {
@@ -10151,6 +10167,14 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
             (reversed ? "__gti_reversed_" : "__gti_designated_") +
             parameter.lexeme;
         parameter.generated = true;
+        if (owner.members.at(field.name().lexeme).symbol.type.kind ==
+            SemanticType::Reference) {
+          ExprList binding;
+          binding.push_back(std::make_unique<Variable>(parameter));
+          initializers.push_back({.target = TypeRef(field.name()),
+                                  .arguments = std::move(binding)});
+          continue;
+        }
         Token stdName = parameter;
         stdName.lexeme = "std";
         Token moveName = parameter;
@@ -10183,6 +10207,15 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
                            .parameterTypes = std::move(types),
                            .requiredParameterCount =
                                owner.fields.size() + (reversed ? 1 : 0)};
+      if (owner.storedReference) {
+        for (std::size_t i = 0; i < info.parameterTypes.size(); ++i)
+          if (info.parameterTypes[i].kind == SemanticType::Reference)
+            info.borrowParameters.push_back(i);
+        info.borrowParameter = info.borrowParameters.front();
+        info.borrowAccess = owner.storedReference->access;
+        if (info.borrowParameters.size() == 1)
+          info.borrowParameters.clear();
+      }
       constructorGenericParameters.emplace(declaration.get(),
                                            std::vector<GenericParameterInfo>{});
       ClassLifecycleInfo lifecycle =
@@ -10193,7 +10226,9 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
       return info;
     };
     owner.designatedConstructor = generate(false);
-    owner.reversedDesignatedConstructor = generate(true);
+    // Reflection produces values, never places to retain as references.
+    if (!owner.storedReference)
+      owner.reversedDesignatedConstructor = generate(true);
   }
 }
 

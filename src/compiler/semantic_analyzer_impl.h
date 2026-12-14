@@ -847,6 +847,9 @@ public:
     stagedWorker = {};
   }
 
+  void finishInstanceResult(const InstanceAnalysisKey &key,
+                            SemanticInstanceAnalysis &result);
+
   template <typename Analyze>
   [[nodiscard]] SemanticInstanceAnalysis
   analyzeReusableInstance(InstanceAnalysisKey key, Analyze analyze) {
@@ -855,7 +858,7 @@ public:
         !prepareInstanceReuse()) {
       recordInstanceWork(WorkKind::InstanceUnavailable);
       auto result = withLateDemand(analyze);
-      preserveInvalidProgramEffectDiagnostics(key, result);
+      finishInstanceResult(key, result);
       return result;
     }
     // Keep trusted queries in the session tier, so fresh analyses still
@@ -866,7 +869,7 @@ public:
       if (workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseIneligible;
       SemanticInstanceAnalysis result = withLateDemand(analyze);
-      preserveInvalidProgramEffectDiagnostics(key, result);
+      finishInstanceResult(key, result);
       reserveInstanceRange(result.model);
       return result;
     }
@@ -878,7 +881,7 @@ public:
     SemanticInstanceAnalysis result =
         withLateDemand(analyze, &consulted, &reuse);
     journalNextInstance = false;
-    preserveInvalidProgramEffectDiagnostics(key, result);
+    finishInstanceResult(key, result);
     if (reuse.hit) {
       if (!privateTier && workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseHits;
@@ -1334,6 +1337,9 @@ private:
     std::string memberName;
     bool mutableReceiver = false;
     bool requiresUnsafe = false;
+    // Present only for a moved receiver. Each operand retains whether the
+    // requirement explicitly moved it, including an empty list for f().
+    std::optional<std::vector<bool>> consumingOperands;
     // Index in arguments: receiver=0, result=1 (never an origin), operands>=2.
     std::optional<std::size_t> borrowSource;
     // Free calls retain their declaration-site query and lookup scope. Their
@@ -2108,6 +2114,9 @@ private:
       std::string memberName;
       bool mutableReceiver = false;
       bool requiresUnsafe = false;
+      // Present only for a moved receiver. Each operand retains whether the
+      // requirement explicitly moved it, including an empty list for f().
+      std::optional<std::vector<bool>> consumingOperands;
       std::optional<std::size_t> borrowSource;
       const MemberRequirement *freeCallQuery = nullptr;
       std::vector<std::string> freeCallScope;
@@ -2848,14 +2857,16 @@ private:
   // text field: a class without borrowed state, bases or a destructor, so no
   // code outside the creating body reads the field as ownerless text.
   [[nodiscard]] bool textPublicationOwner(const SemanticType &type) const;
-  // A publishable class with a text path under it: a text field, a text
-  // payload of a payload-enum field, or such a class in a field or payload.
-  // A dependent value of it nests its paths (L-OWN-02 phase 3). The
-  // polymorphic-storage guard also walks arrays and pointer pointees before
-  // erasing a model whose fields may retain a borrow.
-  [[nodiscard]] bool nestedTextClass(const SemanticType &type,
-                                     std::size_t depth = 0,
-                                     bool includePolymorphic = false) const;
+  // Publication follows passive classes that can carry a text origin.
+  // StoredValue also checks all by-value storage of a mixed reference
+  // result. Polymorphic checks pointer pointees before erasing the model.
+  enum class TextStorageCheck { Publication, StoredValue, Polymorphic };
+  [[nodiscard]] bool mayRetainText(const SemanticType &type,
+                                   TextStorageCheck check,
+                                   std::size_t depth = 0) const;
+  [[nodiscard]] bool nestedTextClass(const SemanticType &type) const {
+    return mayRetainText(type, TextStorageCheck::Publication);
+  }
   // Whether a payload or field of `type` holds text: it is text, or a
   // nested text class.
   [[nodiscard]] bool holdsText(const SemanticType &type) const;
@@ -4145,8 +4156,9 @@ private:
   };
   mutable std::vector<ActiveMemberRequirement> activeMemberRequirements;
   [[nodiscard]] std::optional<SemanticType>
-  symbolicReadMemberReturnType(const SemanticType &receiver,
-                               std::string_view member) const;
+  symbolicMemberReturnType(const SemanticType &receiver,
+                           std::string_view member,
+                           bool includeConsuming = false) const;
   [[nodiscard]] TypeSubstitution
   conceptSubstitution(const RegisteredConcept &conceptInfo,
                       std::span<const SemanticType> arguments) const;
@@ -4656,6 +4668,10 @@ private:
     candidates = std::move(retained);
   }
 
+  [[nodiscard]] static bool isDesignatedArgument(const ExprPtr &expression) {
+    const auto *init = exprAs<DirectInitializer>(expression.get());
+    return init && !init->designators().empty();
+  }
   [[nodiscard]] bool isContextualArrayArgument(const ExprPtr &expression) const;
 
   [[nodiscard]] static bool
@@ -5192,6 +5208,11 @@ private:
 
   void prepareInstanceAnalysis();
 
+  // A lexical record or an exact instance-only invocation contract. Only
+  // lexical records can grant access to syntax for further specialization.
+  [[nodiscard]] const LambdaInfo *
+  lambdaCallRecord(const SemanticType &type) const;
+
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
   [[nodiscard]] std::optional<LambdaInfo>
@@ -5450,6 +5471,8 @@ private:
   void
   registerConstraintPredicateDeclarations(const StmtList &statements,
                                           std::vector<std::string> scope = {});
+  [[nodiscard]] const ConstraintPredicateDeclaration *
+  constraintCallDeclaration(const Call &expression) const;
   void recordConstraintPredicateUses(
       const std::vector<ConceptApplication> &requirements);
   [[nodiscard]] std::optional<PredicateCapability>
@@ -6104,6 +6127,11 @@ private:
   void resolveFunctionBorrowSummaries();
 
   void recordClassLifecycles();
+  [[nodiscard]] bool
+  canGenerateDesignatedConstructor(const ClassInfo &owner) const;
+  [[nodiscard]] ResolvedCallArguments
+  constructionArguments(const Expr *expression,
+                        const ResolvedConstructionInfo *construction) const;
   void registerDesignatedConstructors();
   void analyzeDesignatedInitializer(const DirectInitializer &expr);
 
@@ -6260,6 +6288,9 @@ private:
   [[nodiscard]] SourceUnitId statementSourceUnit(const Stmt &statement) const;
 
   std::span<const StmtPtr> lambdaStatementTail;
+  std::size_t lambdaStatementEventStart = 0;
+  // Only the worker replaying the suspended statement sees this prefix.
+  std::span<const Expr *const> lambdaReplayEvents;
   std::vector<std::pair<SemanticType, LambdaId>> lambdaSpecializations;
   void analyze(const StmtList &statements);
   void analyzeStatementsInRegion(const StmtList &statements, std::size_t region,
@@ -6463,6 +6494,8 @@ private:
                               const SemanticType &subject) const;
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
+  [[nodiscard]] std::string
+  objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>
   metaQueryConstant(IntrinsicKind intrinsic, const SemanticType &subject,
                     const std::optional<SemanticType> &attribute,
@@ -8403,6 +8436,12 @@ private:
       std::vector<SemanticType> arguments;
     };
     std::shared_ptr<LambdaSignatureQuery> lambdaQuery;
+    // Calls in another concrete body can refer to a lambda that never
+    // appeared during symbolic analysis. Forks read a snapshot until a
+    // completed instance contributes new checked signatures.
+    using InstanceLambdaCalls =
+        std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
+    std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;

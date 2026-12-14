@@ -1,0 +1,15 @@
+// A helper can return a reference borrowed through an instance-only lambda.
+import std.utility;
+struct Owner { mut int n; Owner(int n) : n(n) {} ~Owner() {} };
+concept Tag<T> = requires(T t) { { t + t } -> int; };
+Owner&<a> apply<G, lifetime a>(G f, Owner&<a> arg) {
+  return f(arg);
+}
+int wrap<T>(T t) {
+  if constexpr (Tag<T>) {
+    mut Owner n{42};
+    Owner& shared = apply([](Owner& v) -> Owner& { return v; }, n);
+    return shared.n;
+  } else { return 0; }
+}
+int main() { return wrap(42); }

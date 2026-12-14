@@ -1,0 +1,20 @@
+// A user-defined constructor can consume the chosen view without retaining it.
+//@ run-pass
+import std.string;
+
+struct Length {
+  uint64_t size;
+  implicit Length(std::string_view text) : size(text.size()) {}
+};
+
+struct Plan {
+  Length length;
+  Plan(std::string& path, bool blank) : length((blank ? "" : path.view())) {}
+};
+
+int main() {
+  std::string path{"hello"};
+  Plan a{path, false};
+  Plan b{path, true};
+  return a.length.size == 5 && b.length.size == 0 ? 0 : 1;
+}
