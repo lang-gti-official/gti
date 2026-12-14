@@ -101,6 +101,20 @@ To test live captures after building `gti_tree_sitter`, run
 `nvim --headless -u NONE -i NONE -l test/markup.lua ../build-release/gti.so`
 from `tree-sitter-gti/`.
 
+For [package-provided languages](formatting.md#package-provided-languages),
+the server advertises `experimental.embeddedLanguagesProvider`. The plugin
+requests `gti/embeddedLanguages` with a `textDocument.uri` on attach.
+The response maps written macro names to installed Tree-sitter language
+names. An empty value suppresses a conflicting binding. No parser paths,
+queries or commands come from the package. Install the desired parser and
+highlight queries separately. Missing parsers leave ordinary GTI highlighting.
+For languages other than the bundled markup parser, injection covers the
+inside of a complete brace group, including in `name!({ ... })`. Edits to
+invocations use the live buffer. Reattach the client after editing package
+metadata. Run `nvim --headless -u NONE -i NONE -n -l
+tree-sitter-gti/test/embedded.lua build-release` from the repository root
+for an end-to-end example using Neovim's Lua parser.
+
 The LSP is an adapter over compiler-owned semantics:
 
 Typed macro declarations and explicit `name!(...)` calls retain compiler-selected

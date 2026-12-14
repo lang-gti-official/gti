@@ -1,0 +1,23 @@
+auto a = sql! {
+  SELECT name
+  FROM people
+  WHERE status = 'FROM here'
+};
+auto b = db::query!({
+  SELECT id
+  FROM people
+});
+auto c = script! { local a=5 };
+auto d = ignored! { SELECT name FROM people };
+auto e = invalid! { SELECT name FROM people };
+auto f = other! { SELECT name FROM people };
+auto g = sql! { SELECT * FROM people WHERE id = {user.id} };
+auto h = sql! { SELECT * FROM people -- WHERE
+};
+auto i = bad! { value };
+auto j = corrupt! { SELECT {a + b} };
+auto k = glazier::view! {
+  <div>
+    <x/>
+  </div>
+};

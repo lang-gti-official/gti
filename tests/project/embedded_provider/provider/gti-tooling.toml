@@ -1,0 +1,31 @@
+[embedded.sql]
+macros = ["sql", "db::query"]
+language = "sql"
+formatter = "lines"
+break-before = ["FROM", "WHERE"]
+
+[embedded.script]
+macros = ["script"]
+language = "lua"
+formatter = "script-format"
+
+[embedded.invalid]
+macros = ["invalid"]
+language = "../anything"
+formatter = "lines"
+break-before = ["FROM"]
+
+[embedded.ignored]
+macros = ["ignored"]
+language = "sql"
+formatter = "./formatter"
+
+[embedded.bad]
+macros = ["bad", "corrupt"]
+language = "lua"
+formatter = "bad-format"
+
+[embedded.gsx]
+macros = ["view", "eager_view", "glazier::view", "glazier::eager_view"]
+language = "gti_markup"
+formatter = "markup"

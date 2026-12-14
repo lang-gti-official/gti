@@ -3,44 +3,24 @@
 #include <algorithm>
 #include <utility>
 
+#include "embedded_tools.h"
+
 namespace lang::driver {
 
-static std::vector<std::string>
-projectMarkupMacros(const std::filesystem::path &source) {
-  const auto config = discoverProjectManifest(source.has_parent_path()
-                                                  ? source.parent_path()
-                                                  : std::filesystem::path("."));
-  if (!config.succeeded())
-    return {};
-  const auto loaded = loadProjectManifest(*config.path);
-  if (!loaded.succeeded())
-    return {};
-
-  // Conventions belong to tooling. The formatter only sees configured names
-  // and the generic markup grammar. Do not fall back to a dependency alias
-  // when the manifest explicitly identifies a different package.
-  const auto &project = *loaded.manifest;
-  const auto usesMarkup = [](const ProjectDependency &dep) {
-    if (dep.registry)
-      return dep.registry->registry == "official" &&
-             dep.registry->package == "glazier";
-    if (dep.packageRoot.empty() || dep.alias != "glazier")
-      return false;
-    const auto local = loadProjectManifest(dep.packageRoot / "gti.toml");
-    return local.succeeded() && local.manifest->package().name == "glazier";
-  };
-  if (project.package().name == "glazier" ||
-      std::any_of(project.dependencies().begin(), project.dependencies().end(),
-                  usesMarkup))
-    return {"view", "eager_view", "glazier::view", "glazier::eager_view"};
-  return {};
+std::map<std::string, std::string>
+projectEmbeddedLanguages(const std::filesystem::path &source) {
+  std::map<std::string, std::string> result;
+  for (const auto &[name, provider] : embedded::discover(source))
+    result.emplace(name, provider.language);
+  return result;
 }
 
 FormatConfigResult loadProjectFormatConfig(const std::filesystem::path &source,
                                            FormatOptions options) {
   auto result = loadFormatConfig(source, std::move(options));
-  if (result.discoverMarkupMacros && !result.options.disableFormat)
-    result.options.markupMacros = projectMarkupMacros(source);
+  if (!result.options.disableFormat)
+    embedded::configure(result.options, embedded::discover(source),
+                        result.discoverMarkupMacros);
   return result;
 }
 

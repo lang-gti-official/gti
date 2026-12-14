@@ -1,0 +1,9 @@
+manifest-version = 1
+[package]
+name = "db"
+version = "0.1.0"
+source-root = "."
+[dependencies]
+dep = {path = "../transitive"}
+[modules]
+main = "api.gti"
