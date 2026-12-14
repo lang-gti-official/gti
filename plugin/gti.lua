@@ -301,6 +301,7 @@ vim.api.nvim_create_user_command("GTIInfo", function()
     "Running LSP: " .. (#active_servers > 0 and table.concat(active_servers, "; ") or "not attached"),
     "Editor profile: " .. (#active_profiles > 0 and table.concat(active_profiles, ", ") or "project default"),
     "Tree-sitter parser: " .. (info.parser or "not found (using regex fallback)"),
+    "Tree-sitter queries: " .. (info.queries or (info.parser and "plugin fallback" or "unavailable")),
     "Status: " .. (#problems == 0 and "versions agree" or table.concat(problems, "; ")),
   }
   local level = #problems == 0 and vim.log.levels.INFO or vim.log.levels.WARN

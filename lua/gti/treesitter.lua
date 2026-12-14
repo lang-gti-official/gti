@@ -126,6 +126,39 @@ local function start_buffer(buffer)
   end
 end
 
+-- Bundled queries are data, never a plugin search path. Neovim resolves
+-- ; inherits via runtime files even after query.set, so expand the single
+-- inheritance edge in the GTI query set against the installed base instead.
+local query_kinds = { "highlights", "injections", "indents", "folds", "locals", "rainbow-delimiters" }
+
+local function select_queries(dir)
+  if not dir then
+    -- Older releases and loose development parsers rely on plugin queries.
+    return vim.treesitter.query.get("gti", "highlights")
+  end
+
+  local function read(lang, kind)
+    local path = vim.fs.joinpath(dir, lang, kind .. ".scm")
+    local text = table.concat(vim.fn.readfile(path), "\n")
+    assert(text:find("%S"), "empty query: " .. path)
+    return text
+  end
+
+  for _, kind in ipairs(query_kinds) do
+    local base = read("gti", kind)
+    local markup = read("gti_markup", kind)
+    local body, inherits = (markup .. "\n"):gsub("^; inherits: gti[ \t]*\n", "")
+    assert(inherits == 1, "expected GTI inheritance for markup " .. kind)
+    -- The two languages use the same grammar. Validate all consumers,
+    -- including indentation and rainbow delimiters, before enabling them.
+    local combined = base .. "\n" .. body
+    vim.treesitter.query.parse("gti", base)
+    vim.treesitter.query.parse("gti", combined)
+    vim.treesitter.query.set("gti", kind, base)
+    vim.treesitter.query.set("gti_markup", kind, combined)
+  end
+end
+
 function M.setup(toolchain, opts)
   if toolchain.managed() and not opts then
     if not managed_registered then
@@ -190,24 +223,32 @@ function M.setup(toolchain, opts)
     return false
   end
 
-  local loaded, problem = pcall(vim.treesitter.language.add, "gti", { path = parser })
-  if not loaded then
+  local ok, loaded, problem = pcall(vim.treesitter.language.add, "gti", { path = parser })
+  if not ok or not loaded then
     vim.schedule(function()
-      vim.notify("Could not load the GTI Tree-sitter parser: " .. tostring(problem), vim.log.levels.WARN)
+      vim.notify("Could not load the GTI Tree-sitter parser: " .. tostring(problem or loaded), vim.log.levels.WARN)
     end)
     return false
   end
 
   configured_parser = parser
 
-  -- The parser comes from the released toolchain while the queries come from
-  -- this checkout, so an update can leave the two disagreeing until Neovim
-  -- restarts. Parse the queries against the parser we just registered instead
-  -- of letting the first renderer discover the mismatch: `query.get` is
-  -- memoized, so an unchecked stale pair surfaces as an opaque node-type error
-  -- inside whichever plugin draws a GTI buffer first.
-  local usable, query_problem = pcall(vim.treesitter.query.get, "gti", "highlights")
+  local dir = toolchain.query_dir and toolchain.query_dir(parser)
+  local usable, query_problem = pcall(select_queries, dir)
   if not usable then
+    if dir then
+      -- A partially installed bundle must never borrow missing queries from
+      -- a newer plugin, even if another FileType consumer asks for them.
+      for _, kind in ipairs(query_kinds) do
+        vim.treesitter.query.set("gti", kind, "")
+        vim.treesitter.query.set("gti_markup", kind, "")
+      end
+      vim.schedule(function()
+        vim.notify("Cannot load GTI Tree-sitter queries from " .. dir .. "; using regex syntax. "
+          .. tostring(query_problem), vim.log.levels.WARN)
+      end)
+      return false
+    end
     local expected = toolchain.expected_version() or "unknown"
     local installed = toolchain.installed_version() or "unknown"
     vim.schedule(function()
