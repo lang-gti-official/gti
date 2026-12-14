@@ -472,9 +472,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     // inputs to an independently compiled definition may cross builds. The
     // current invocation still supplies lookup, scopes, budgets and hygiene.
     const auto &effects = requestSession.programConcreteEffects;
-    const auto cache = proceduralVerificationCache
-                           ? proceduralVerificationCache->stagedDependencies
-                           : nullptr;
+    const auto cache =
+        adoptedPreamble && applicationBodies && applicationBodies->macros
+            ? applicationBodies->macros
+        : proceduralVerificationCache
+            ? proceduralVerificationCache->stagedDependencies
+            : nullptr;
     const bool independent =
         reuseConstantEvaluations && portable && cache &&
         cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
