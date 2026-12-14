@@ -879,7 +879,11 @@ that an expression denotes construction. Lowering returns
 the producer's existing value rather than adding an Identity/Construct value
 and competing drop obligation. Full-expression roots, initialization plans and
 range plans resolve these aliases with `HirBody::valueForSource`; the public
-source-value index also retains every wrapper. HIR verification rejects a
+source-value index also retains every wrapper. When the producer is a
+checked expression alias such as a procedural macro invocation, the body
+must map that non-executing source to the same value ID that the program
+indexes for both the invocation and the executable expansion. This also
+covers expansions that contain their own grouping. HIR verification rejects a
 missing/retyped producer, a forged selected-construction decision, a transfer
 disguised as fresh construction, and a mismatched shared value identity. An
 ordinary/lambda/deferred invocation or executable outer value cannot be erased

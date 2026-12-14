@@ -1472,6 +1472,28 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     std::unordered_set<const Expr *> executableSources;
     for (const auto &value : body.values)
       executableSources.insert(value.source);
+    // A checked expression alias (e.g. an expression macro) has no
+    // executable source of its own. Lowering records the final value ID
+    // even when its expansion itself contains further wrappers.
+    const auto matchesProducer = [&](const Expr *producer,
+                                     const HirValue *value) {
+      if (!producer || !value)
+        return false;
+      if (value->source == producer)
+        return true;
+      if (!value->source || executableSources.contains(producer))
+        return false;
+      const auto published = [&](const Expr &source) {
+        const auto &ids = program.valueIdsForSource(source);
+        return std::find(ids.begin(), ids.end(), value->id) != ids.end();
+      };
+      return published(*producer) && published(*value->source) &&
+             std::any_of(body.sourceAliases.begin(), body.sourceAliases.end(),
+                         [&](const auto &entry) {
+                           return entry.source == producer &&
+                                  entry.value == value->id;
+                         });
+    };
     std::unordered_set<const Expr *> seen;
     for (const auto &alias : body.directInitializations) {
       const auto *value = findValue(alias.value);
@@ -1548,8 +1570,9 @@ verifyHirProgramPlans(const SemanticModel &semantics,
                                value->functionTarget.has_value());
       if (alias.source == nullptr || !seen.insert(alias.source).second ||
           input == nullptr || input != alias.producer || value == nullptr ||
-          value->source != producer || alias.type.kind != SemanticType::Class ||
-          !sequencedLeft || value->info.type != alias.type ||
+          !matchesProducer(producer, value) ||
+          alias.type.kind != SemanticType::Class || !sequencedLeft ||
+          value->info.type != alias.type ||
           value->info.category != ValueCategory::Value ||
           (!grouping && (!fresh || value->intrinsic == IntrinsicKind::Move)) ||
           !semanticMatch || ids == nullptr ||
