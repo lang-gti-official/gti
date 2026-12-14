@@ -181,7 +181,7 @@ llvm::Value *Places::load(llvm::Value *address, const SemanticType &type) {
 void Places::store(llvm::Value *value, llvm::Value *address,
                    const SemanticType &type) {
   if (addressValue(session.program().mir(), type)) {
-    if (containsHierarchyStorage(session.program().mir(), type))
+    if (needsHierarchyTransfer(session.program().mir(), type))
       throw BackendUnsupportedError(
           "LLVM hierarchy storage requires its exact fresh destination, not "
           "object-byte transport");

@@ -143,3 +143,47 @@ GTI_UNIT_TEST(llvm_hierarchy_outcomes) {
   }
   return 0;
 }
+
+GTI_UNIT_TEST(llvm_passive_hierarchy_transfer) {
+  MirProgram program;
+  auto &classes =
+      const_cast<std::vector<MirClassInstance> &>(program.classInstances());
+  MirClassInstance base;
+  base.id = base.declaration = 1;
+  base.type = SemanticType::classType(1);
+  base.copyConstructor = base.moveConstructor = SpecialMemberStatus::Generated;
+  auto derived = base;
+  derived.id = derived.declaration = 2;
+  derived.type = SemanticType::classType(2);
+  derived.bases = {{.instance = base.id, .type = base.type}};
+  derived.structuralBases = derived.bases;
+  classes = {base, derived};
+  {
+    HierarchyStorageScope scope(program);
+    require(containsHierarchyStorage(program, derived.type) &&
+                !needsHierarchyTransfer(program, derived.type) &&
+                scope.cachedTypes() == 1,
+            "passive base lost its structural identity or ordinary transfer");
+  }
+  classes[0].requiresActiveCleanup = true;
+  require(needsHierarchyTransfer(program, derived.type),
+          "active base lost specialized transfer");
+  classes[0] = base;
+  auto mixed = base;
+  mixed.id = mixed.declaration = 3;
+  mixed.type = SemanticType::classType(3);
+  auto active = base;
+  active.id = active.declaration = 4;
+  active.type = SemanticType::classType(4);
+  active.polymorphic = true;
+  mixed.declaredFields = {{.type = derived.type}, {.type = active.type}};
+  classes.push_back(mixed);
+  classes.push_back(active);
+  // A sibling with active dispatch must dominate a passive hierarchy.
+  require(needsHierarchyTransfer(program, mixed.type),
+          "passive child hid a sibling dispatch pointer");
+  classes[1].bases[0].instance = 2;
+  unknown(program, derived.type,
+          "LLVM hierarchy exclusion lost an exact base identity");
+  return 0;
+}

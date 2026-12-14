@@ -127,7 +127,7 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
     // the shared cleanup planner proves and emits its owner, closure or
     // payload schedule, and preflights hierarchy pointees at owned edges.
     if (&selected != &recipe &&
-        !containsHierarchyStorage(session.program().mir(), selected.type))
+        !needsHierarchyTransfer(session.program().mir(), selected.type))
       return;
     // A payload field step names one exact field of one alternative, and a
     // capture step one owned capture of its closure; its own recipe is that
@@ -1738,8 +1738,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
     // state, before publishing any helper. Recursive edges reuse that proof.
     // Replacing an owner retires its allocation; it does not replace a
     // hierarchy object in-place inside a still-live enclosing object.
-    if (&selected != &recipe &&
-        containsHierarchyStorage(program, selected.type))
+    if (&selected != &recipe && needsHierarchyTransfer(program, selected.type))
       preflightCleanup(session, dispatch, selected,
                        replacement && ownerDepth == 0);
 
@@ -1767,7 +1766,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
 
   // `prove` checks static hierarchy schedules at every owned child edge, not
   // only at the root. Dynamic-owner recipes remain independently unsupported.
-  const bool inlineHierarchy = containsHierarchyStorage(program, recipe.type);
+  const bool inlineHierarchy = needsHierarchyTransfer(program, recipe.type);
   const auto canonical = mirUniqueCleanupType(program, recipe.type);
   CleanupProof proof;
   if (canonical) {
