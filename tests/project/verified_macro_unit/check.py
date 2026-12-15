@@ -51,6 +51,14 @@ assert producer(changed(main, "{7}", "{23}", main), 2) == key
 # Changing only the input to an existing captured spelling skips execution.
 assert producer(changed(main, "{7}", "{local}", main)) == key
 assert producer(changed(main, "int main()", "int unrelated() {return 0;}\n\nint main()", main), 2) == key
+# Shift the application's class, source and function numbering.
+Path("unrelated.gti").write_text(
+    "export module unrelated; export struct Extra { int field; }; "
+    "export int irrelevant(int x) { return x; }"
+)
+more = changed(main, 'import "library.gti";',
+               'import "unrelated.gti";\nimport "library.gti";', main)
+assert producer(more, 2) == key
 assert producer(changed(library, "value * 3", "value * 4", main, failure="bad arithmetic"), 2) != key
 assert producer(compile_unit(main, "-O2"), 2) != key
 changed(main, "{local}", "{missing}", main, failure="Undefined name 'missing'")
@@ -83,4 +91,4 @@ cleanup = changed(graph, "guard{3}", "guard{-1}", failure="Division by zero")
 assert "graph.gti:19:63: note: Evaluation stopped here." in cleanup, cleanup
 
 lazy = changed(graph, "constexpr int hidden()", "int hidden()")
-assert "restrictions=1" in lazy and producer(lazy) != base
+assert "macro-restriction unavailable-function" in lazy and producer(lazy) != base

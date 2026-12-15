@@ -90,9 +90,8 @@ std::optional<TokenKind> operatorToken(MirOperation operation) {
 
 class Evaluation {
 public:
-  Evaluation(const MirProgram &program, MirConstantLimits limits,
-             MirProceduralRequest *procedural = nullptr)
-      : program(program), limits(limits), procedural(procedural) {}
+  Evaluation(const MirProgram &program, MirConstantLimits limits)
+      : program(program), limits(limits) {}
 
   Evaluation(const StagedMirProgram &staged, MirConstantLimits limits)
       : Evaluation(staged.program(), limits) {
@@ -101,8 +100,9 @@ public:
 
   Evaluation(const VerifiedMacroUnit &unit, MirConstantLimits limits,
              MirProceduralRequest &request)
-      : Evaluation(unit.program(), limits, &request) {
+      : Evaluation(unit.program(), limits) {
     verified = true;
+    procedural = &request;
   }
 
   MirProceduralEvaluation runProcedural(HirFunctionInstanceId root) {
@@ -4495,12 +4495,15 @@ StagedMirProgram::lower(const HirProgram &source,
       new StagedMirProgram(std::move(result.program)));
 }
 
-std::unique_ptr<StagedMirProgram> StagedMirProgram::prepareCached(
-    const HirProgram &hir, const FailureMetadata &metadata,
-    const SourceGraph &graph, const SemanticModel &model,
-    MirVerificationCache &cache, mir_detail::VerificationSession &reuse,
-    bool canRetryPending, bool procedural,
-    std::vector<MirLoweringError> &errors, std::string *reference) {
+std::unique_ptr<StagedMirProgram>
+StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
+  const auto &[hir, metadata, graph, model, errors, session, stored,
+               canRetryPending] = input;
+  if (!stored || !session)
+    return lower(hir, metadata, session, errors);
+  auto &cache = *stored;
+  auto &reuse = *session;
+  const bool procedural = reference != nullptr;
   const auto *store = cache.stagedMacroStore();
   if (!store)
     return lower(hir, metadata, &reuse, errors);
@@ -4514,7 +4517,7 @@ std::unique_ptr<StagedMirProgram> StagedMirProgram::prepareCached(
   }();
   constexpr std::string_view pendingHint =
       "retry-incomplete-procedural-closure-v1";
-  if (reference && procedural && !key.empty()) {
+  if (reference && !key.empty()) {
     mir_detail::MacroInvocation invocation{.key = key};
     *reference = mir_detail::StagedProgramCodec::reference(invocation);
   }

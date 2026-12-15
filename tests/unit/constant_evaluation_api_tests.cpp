@@ -2299,31 +2299,30 @@ export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
   if (!metadata.valid())
     return {};
   std::vector<MirLoweringError> errors;
-  auto extract = [&](auto verified, std::size_t rootId, const auto &syntax) {
+  auto extract = [&](const FailureMetadata &map, std::size_t rootId,
+                     const auto &syntax) {
+    std::string reference;
+    bool restored = false;
     return VerifiedMacroUnit::extract(
-        std::move(verified), hir.program, frontend.sourceGraph, model, rootId,
-        syntax, [](const SemanticType &t) {
+        {hir.program, map, frontend.sourceGraph, model, errors}, rootId, syntax,
+        [](const SemanticType &t) {
           return VerifiedMacroUnit::Layout{.type = t};
-        });
-  };
-  auto lower = [&] {
-    return StagedMirProgram::lower(hir.program, metadata.metadata, nullptr,
-                                   errors);
+        },
+        reference, restored);
   };
   // A missing failure map must not turn verified instruction bodies into
   // an executable unit. A pending root cannot produce the witness either.
-  if (StagedMirProgram::lower(hir.program, FailureMetadata{}, nullptr,
-                              errors) ||
+  if (extract(FailureMetadata{}, 1, types) ||
       HirLowerer(target)
           .lowerConstantFunction(model, provider, entry, {})
           .valid())
     return {};
   auto wrong = types;
   std::swap(wrong[0], wrong[1]);
-  if (extract(nullptr, 1, types) || extract(lower(), 2, types) ||
-      extract(lower(), 1, wrong))
+  if (extract(metadata.metadata, 2, types) ||
+      extract(metadata.metadata, 1, wrong))
     return {};
-  return extract(lower(), 1, types);
+  return extract(metadata.metadata, 1, types);
 }
 } // namespace
 
@@ -2333,6 +2332,11 @@ GTI_UNIT_TEST(verified_macro_unit) {
       !verifyMirProgram(unit->program()).valid() ||
       unit->producerIdentity().size() != 64 ||
       unit->functionName(2) != "recurse" ||
+      std::ranges::none_of(unit->dependencies(),
+                           [](const auto &dep) {
+                             return dep.path.ends_with("library.gti") &&
+                                    !dep.imports.empty();
+                           }) ||
       !unit->intrinsics().contains(IntrinsicKind::SyntaxSlice)) {
     std::cerr << "missing independent verified producer\n";
     return 1;

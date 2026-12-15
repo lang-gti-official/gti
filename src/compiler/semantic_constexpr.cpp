@@ -1767,11 +1767,68 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       return std::nullopt;
     }
     std::vector<MirLoweringError> mirErrors;
-    auto staged = [&] {
+    MirBodyAddress root;
+    if (construction) {
+      for (const auto &candidate : hir.program.constructorInstances()) {
+        const auto *owner =
+            candidate.owner &&
+                    candidate.owner <= hir.program.classInstances().size()
+                ? &hir.program.classInstances()[candidate.owner - 1]
+                : nullptr;
+        // Structural defaults retain a source declaration in semantic
+        // selection, but HIR gives the generated field schedule its canonical
+        // zero identity.
+        const bool selected =
+            construction->generatedDefault
+                ? candidate.generatedDefault
+                : candidate.declaration == construction->constructor;
+        if (selected && owner && owner->type == construction->constructedType &&
+            candidate.typeArguments == construction->typeArguments &&
+            candidate.valueArguments == construction->valueArguments) {
+          root = {MirBodyKind::Constructor, candidate.id};
+          break;
+        }
+      }
+    } else {
+      for (const auto &candidate : hir.program.functionInstances()) {
+        if (candidate.declaration == info->id) {
+          root = {MirBodyKind::Function, candidate.id};
+          break;
+        }
+      }
+    }
+    auto lowered = std::make_shared<StagedConstantResults::Closure>();
+    const auto prepare = [&](mir_detail::VerificationSession *reuse = nullptr,
+                             MirVerificationCache *cache = nullptr,
+                             bool retry = false) {
+      const StagedMirInput input{hir.program,  metadata.metadata,
+                                 *sourceGraph, stagingModel,
+                                 mirErrors,    reuse,
+                                 cache,        retry};
+      if (!context.procedural) {
+        lowered->staged = StagedMirProgram::prepareConstant(input);
+        return lowered->staged != nullptr;
+      }
+      lowered->macro = VerifiedMacroUnit::extract(
+          input, root.owner, context.procedural->types,
+          [this](const SemanticType &type) {
+            const auto layout = evaluateLayout(type);
+            VerifiedMacroUnit::Layout fact{.type = type};
+            if (layout) {
+              fact.object = ObjectLayout{.size = layout.sizeBytes,
+                                         .alignment = layout.abiAlignmentBytes};
+              fact.native = layout.nativeRepresentation;
+            }
+            return fact;
+          },
+          context.procedural->programReference,
+          context.restoredProceduralProgram);
+      return lowered->macro != nullptr;
+    };
+    const bool prepared = [&] {
       const PhaseTimeScope mirScope("constexpr-staged-mir-lower");
       if (!reuseConstantEvaluations)
-        return StagedMirProgram::lower(hir.program, metadata.metadata, nullptr,
-                                       mirErrors);
+        return prepare();
       MirVerificationCache facts;
       std::optional<FrontendWorkMetrics> measured;
       if (workMetrics)
@@ -1810,23 +1867,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 return pending != pendingMacroDefinitions.end() &&
                        bodyContext->pending(pending->second);
               });
-      auto result =
-          stored
-              ? StagedMirProgram::prepareCached(
-                    hir.program, metadata.metadata, *sourceGraph, stagingModel,
-                    *stagedConstants->proceduralVerificationCache, reuse,
-                    canRetryPending, projectMacro, mirErrors,
-                    projectMacro ? &context.procedural->programReference
-                                 : nullptr)
-              : StagedMirProgram::lower(hir.program, metadata.metadata, &reuse,
-                                        mirErrors);
+      const bool result = prepare(
+          &reuse,
+          stored ? stagedConstants->proceduralVerificationCache.get() : nullptr,
+          canRetryPending);
       if (measured) {
         workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
         workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;
       }
       return result;
     }();
-    if (!staged) {
+    if (!prepared) {
       needPendingCallees();
       if (expressionRoot &&
           std::any_of(
@@ -1844,67 +1895,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "program storage.");
       return std::nullopt;
     }
-    MirBodyAddress root;
-    if (construction) {
-      for (const auto &candidate : hir.program.constructorInstances()) {
-        const auto *owner =
-            candidate.owner &&
-                    candidate.owner <= hir.program.classInstances().size()
-                ? &hir.program.classInstances()[candidate.owner - 1]
-                : nullptr;
-        // Structural defaults retain a source declaration in semantic
-        // selection, but HIR gives the generated field schedule its canonical
-        // zero identity.
-        const bool selected =
-            construction->generatedDefault
-                ? candidate.generatedDefault
-                : candidate.declaration == construction->constructor;
-        if (selected && owner && owner->type == construction->constructedType &&
-            candidate.typeArguments == construction->typeArguments &&
-            candidate.valueArguments == construction->valueArguments) {
-          root = {MirBodyKind::Constructor, candidate.id};
-          break;
-        }
-      }
-    } else {
-      for (const auto &candidate : hir.program.functionInstances()) {
-        if (candidate.declaration == info->id) {
-          root = {MirBodyKind::Function, candidate.id};
-          break;
-        }
-      }
-    }
-    auto lowered = std::make_shared<StagedConstantResults::Closure>();
     lowered->root = root;
-    lowered->requiresMir = stagedClosureRequiresMir(staged->program());
+    lowered->requiresMir =
+        context.procedural || stagedClosureRequiresMir(lowered->program());
     lowered->steps = context.work->steps - stepsBefore;
     lowered->depth = depth;
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
-    if (context.procedural) {
-      const PhaseTimeScope extractionScope("procedural-host-extract");
-      context.restoredProceduralProgram = staged->restored();
-      lowered->macro = VerifiedMacroUnit::extract(
-          std::move(staged), hir.program, *sourceGraph, stagingModel,
-          root.owner, context.procedural->types,
-          [this](const SemanticType &type) {
-            const auto layout = evaluateLayout(type);
-            VerifiedMacroUnit::Layout fact{.type = type};
-            if (layout) {
-              fact.object = ObjectLayout{.size = layout.sizeBytes,
-                                         .alignment = layout.abiAlignmentBytes};
-              fact.native = layout.nativeRepresentation;
-            }
-            return fact;
-          });
-      if (!lowered->macro) {
-        needPendingCallees();
-        return std::nullopt;
-      }
-    } else {
+    if (!context.procedural)
       lowered->hir = std::move(hir.program);
-      lowered->staged = std::move(staged);
-    }
     // Like a result, a closure lowered while a layout query exhausted its
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||

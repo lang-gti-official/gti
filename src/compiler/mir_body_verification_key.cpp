@@ -66,15 +66,13 @@ namespace {
 // determines the stream. Instance and local MIR indices already belong to the
 // single-root deterministic lowering, independent of the application.
 struct ProducerEvidence {
-  const SourceGraph &graph;
   const SemanticModel &model;
   std::unordered_map<SymbolId, const SymbolRecord *> concrete;
   std::map<ReceiptSpace, std::unordered_map<std::size_t, std::size_t>> numbers;
   std::vector<SourceUnitId> sources;
   llvm::BLAKE3 hash;
-  ProducerEvidence(const SourceGraph &graph, const SemanticModel &model,
-                   const HirProgram &hir)
-      : graph(graph), model(model) {
+  ProducerEvidence(const SemanticModel &model, const HirProgram &hir)
+      : model(model) {
     for (const auto &s : hir.instanceSymbols())
       concrete.emplace(s.id, &s);
   }
@@ -847,13 +845,14 @@ VerificationSession::identitiesFor(const MirBody &body) const {
   return identities.get();
 }
 
-// Use absolute IDs and a common snapshot to preserve cross-body links.
-// Decompose even private fields exhaustively to make format changes explicit.
+// Both projections decompose private fields exhaustively. The archived HIR
+// input retains absolute IDs for rebinding. The independent host producer
+// instead names declarations and renumbers external references.
 struct StagedProgramIdentity {
   static void seal(VerifiedMacroUnit &unit, const HirProgram &hir,
                    const SourceGraph &graph, const SemanticModel &model) {
     const auto &program = unit.mir;
-    ProducerEvidence evidence(graph, model, hir);
+    ProducerEvidence evidence(model, hir);
     BodyKeyWriter w(program.module(), &program);
     w.producer = &evidence;
     w.maxBytes = std::numeric_limits<std::size_t>::max();
@@ -910,19 +909,26 @@ struct StagedProgramIdentity {
       w.write(s != nullptr);
       if (!s)
         continue;
-      unit.sources.push_back(s->path.generic_string());
-      w.fields(unit.sources.back(), s->role, s->packageIdentity,
-               s->packageRelativePath, s->standardLibraryName,
-               graph.isCompilerTrusted(id), s->inactiveSpans);
+      auto &dependency = unit.sources.emplace_back(
+          VerifiedMacroUnit::Dependency{id,
+                                        s->path.generic_string(),
+                                        s->packageIdentity,
+                                        s->packageRelativePath,
+                                        graph.isCompilerTrusted(id),
+                                        {}});
+      w.fields(dependency.path, s->role, dependency.package,
+               dependency.relativePath, s->standardLibraryName,
+               dependency.compilerTrusted, s->inactiveSpans);
       for (const auto &edge : graph.dependencyEdges()) {
         if (edge.source != id)
           continue;
         const auto *targetUnit = graph.findUnit(edge.target);
-        if (targetUnit)
+        if (targetUnit) {
+          dependency.imports.push_back(targetUnit->path.generic_string());
           w.fields(true, edge.kind, edge.includeSpelling,
-                   targetUnit->path.generic_string(),
-                   targetUnit->packageIdentity,
+                   dependency.imports.back(), targetUnit->packageIdentity,
                    targetUnit->packageRelativePath);
+        }
       }
       w.write(false);
     }

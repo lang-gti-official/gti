@@ -1,5 +1,6 @@
 #include "verified_macro_unit.h"
 #include "gti/source_graph.h"
+#include "gti/support.h"
 #include "staged_mir_program.h"
 
 #include <algorithm>
@@ -59,16 +60,47 @@ bool hasProceduralService(IntrinsicKind kind) {
     return false;
   }
 }
+const char *restrictionName(VerifiedMacroUnit::Restriction reason) {
+  using enum VerifiedMacroUnit::Restriction;
+  switch (reason) {
+  case UnavailableFunction:
+    return "unavailable-function";
+  case UnavailableConstructor:
+    return "unavailable-constructor";
+  case UnavailableDestructor:
+    return "unavailable-destructor";
+  case IndirectCall:
+    return "indirect-call";
+  case UnavailableLayout:
+    return "unavailable-layout";
+  case UnsupportedIntrinsic:
+    return "unsupported-intrinsic";
+  case RuntimeOperation:
+    return "runtime-operation";
+  }
+  return "unknown";
+}
 } // namespace
 
-std::unique_ptr<const VerifiedMacroUnit> VerifiedMacroUnit::extract(
-    std::unique_ptr<StagedMirProgram> verified, const HirProgram &hir,
-    const SourceGraph &graph, const SemanticModel &model,
-    HirFunctionInstanceId entry, const SyntaxTypes &syntax,
-    const QueryLayout &query) {
-  if (!verified || !hir.valid() || !query ||
-      !hir.analysisSeal().activeStatements.empty() || entry != 1)
+std::unique_ptr<const VerifiedMacroUnit>
+VerifiedMacroUnit::extract(const StagedMirInput &input,
+                           HirFunctionInstanceId entry,
+                           const SyntaxTypes &syntax, const QueryLayout &query,
+                           std::string &programReference, bool &restored) {
+  const auto &hir = input.hir;
+  const auto &model = input.model;
+  // This is the only constructor path. A caller cannot pair another
+  // lowering's verified bodies with this unit's origins or layout requests.
+  programReference.clear();
+  restored = false;
+  if (!hir.valid() || !query || !hir.analysisSeal().activeStatements.empty() ||
+      entry != 1)
     return nullptr;
+  auto verified = StagedMirProgram::prepare(input, &programReference);
+  if (!verified)
+    return nullptr;
+  const PhaseTimeScope extractionScope("procedural-host-extract");
+  restored = verified->restored_;
   const auto &program = verified->program();
   const auto *fn = program.findFunctionInstance(entry);
   const auto *source = hir.findFunctionInstance(entry);
@@ -137,7 +169,7 @@ std::unique_ptr<const VerifiedMacroUnit> VerifiedMacroUnit::extract(
         unit->layouts.end())
       return;
     auto fact = query(type);
-    if (!fact.object)
+    if (!fact.object || !fact.object->valid)
       blocked.insert(Restriction::UnavailableLayout);
     if (fact.type != type)
       throw std::logic_error("Mismatched macro layout query");
@@ -193,7 +225,7 @@ std::unique_ptr<const VerifiedMacroUnit> VerifiedMacroUnit::extract(
   for (const auto &lambda : hir.lambdaInstances())
     capture(lambda.body);
   std::ranges::sort(unit->origins, {}, &Origin::value);
-  unit->sealIdentity(hir, graph, model);
+  unit->sealIdentity(hir, input.graph, model);
   if (std::getenv("GTI_TRACE_MACRO_UNITS")) {
     std::fprintf(stderr,
                  "macro-unit %s %s %s functions=%zu constructors=%zu "
@@ -202,6 +234,8 @@ std::unique_ptr<const VerifiedMacroUnit> VerifiedMacroUnit::extract(
                  grammar == SyntaxCategory::Source ? "source" : "tokens",
                  unit->names.size(), mir.constructorInstances().size(),
                  mir.destructorInstances().size(), blocked.size());
+    for (auto reason : blocked)
+      std::fprintf(stderr, "macro-restriction %s\n", restrictionName(reason));
     for (const auto &name : unit->names)
       std::fprintf(stderr, "macro-member %s\n", name.c_str());
   }
@@ -236,9 +270,17 @@ std::size_t VerifiedMacroUnit::retainedBytes() const {
               origins.capacity() * sizeof(Origin);
   for (const auto &origin : origins)
     size += origin.token.lexeme.capacity();
-  for (const auto *strings : {&names, &sources})
-    for (const auto &s : *strings)
-      size += sizeof(s) + s.capacity();
+  for (const auto &name : names)
+    size += sizeof(name) + name.capacity();
+  for (const auto &source : sources) {
+    size += sizeof(source) + source.path.capacity();
+    if (source.package)
+      size += source.package->capacity();
+    if (source.relativePath)
+      size += source.relativePath->capacity();
+    for (const auto &path : source.imports)
+      size += sizeof(path) + path.capacity();
+  }
   return size;
 }
 } // namespace lang

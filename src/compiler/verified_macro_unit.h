@@ -6,7 +6,7 @@
 #include <set>
 
 namespace lang {
-class StagedMirProgram;
+struct StagedMirInput;
 
 // Compiler-private, pre-optimization input. Only the staging verifier can
 // provide the owning proof consumed by extract. No AST, semantic queries,
@@ -18,6 +18,16 @@ public:
     SemanticType type;
     std::optional<ObjectLayout> object;
     bool native = false;
+  };
+  // IDs resolve references inside this MIR only. Paths and package provenance
+  // are the portable observations used by the producer digest.
+  struct Dependency {
+    SourceUnitId id;
+    std::string path;
+    std::optional<std::string> package;
+    std::optional<std::string> relativePath;
+    bool compilerTrusted;
+    std::vector<std::string> imports;
   };
   enum class Restriction {
     UnavailableFunction,
@@ -31,9 +41,8 @@ public:
 
   using QueryLayout = std::function<Layout(const SemanticType &)>;
   [[nodiscard]] static std::unique_ptr<const VerifiedMacroUnit>
-  extract(std::unique_ptr<StagedMirProgram> verified, const HirProgram &,
-          const SourceGraph &, const SemanticModel &, HirFunctionInstanceId,
-          const SyntaxTypes &, const QueryLayout &);
+  extract(const StagedMirInput &, HirFunctionInstanceId, const SyntaxTypes &,
+          const QueryLayout &, std::string &programReference, bool &restored);
 
   [[nodiscard]] const MirProgram &program() const { return mir; }
   [[nodiscard]] HirFunctionInstanceId entry() const { return root; }
@@ -80,6 +89,6 @@ private:
   std::set<IntrinsicKind> services;
   std::set<Restriction> restrictions;
   std::string identity;
-  std::vector<std::string> sources;
+  std::vector<Dependency> sources;
 };
 } // namespace lang

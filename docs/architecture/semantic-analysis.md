@@ -160,7 +160,7 @@ demanded entry. Its instance worklist discovers resolved targets, including
 untaken branches, generic substitutions, lifecycle operations and required
 storage. Recursive edges reuse existing instance IDs. The existing body
 scheduler resolves pending definitions and reports cycles. Signature-only
-edges still fail only when execution reaches them. The staged grammar
+edges still fail only when execution reaches them. The staged HIR pass
 currently rejects lambda bodies before MIR construction.
 
 `VerifiedMacroUnit::extract` consumes the verified staging result by ownership
@@ -185,7 +185,11 @@ comparison, never authority to execute or restore code. Set
 per-invocation identities and step counts. Known runtime-only edges,
 indirect calls, unavailable bodies or layouts and unaudited services block
 future native admission. An empty restriction set is not a native proof.
-The interpreter remains the only engine.
+The interpreter remains the only engine. The old raw-program procedural
+evaluation entry point has been removed. Ordinary constant evaluation still
+has its own verified MIR entry points.
+
+### Typed expansion and caller lookup
 
 `semantic_macro.cpp` owns typed `#macro` expansion independently of public
 library names. The declaration's macro identity, not an attribute or public
