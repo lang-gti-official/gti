@@ -2380,7 +2380,7 @@ private:
       if (!destructor ||
           destructor->definitionKind != MirDefinitionKind::Source || !value)
         return fail(caller, ConstantEvaluationFailure::UnsupportedExpression,
-                    "Constant destruction requires an available source body.");
+                    procedural::unavailableDestructor);
       auto result = executeBody(destructor->body,
                                 {MirBodyKind::Destructor, destructor->id},
                                 SemanticType::Void, {}, {}, {}, depth + 1,

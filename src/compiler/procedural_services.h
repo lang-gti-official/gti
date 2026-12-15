@@ -3,6 +3,8 @@
 #include <algorithm>
 
 namespace lang::procedural {
+inline constexpr char unavailableDestructor[] =
+    "Constant destruction requires an available source body.";
 // A staged signature may be reachable but not callable at compile time.
 // Its arguments still execute before the call reports RuntimeOnlyCall.
 inline bool runtimeOnly(const MirFunctionInstance &fn, bool macro) {

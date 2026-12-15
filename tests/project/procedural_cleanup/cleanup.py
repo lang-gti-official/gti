@@ -35,8 +35,30 @@ compare("depth", 44, 4, "main.gti:2:31", "call depth exceeded", "--constexpr-dep
 compare("step", 43, 4, "main.gti:2:31", "execution-step limit", "--constexpr-steps", "60")
 compare("ok", 57, 0, "", "", "--constexpr-depth", "3")
 guard, main = Path("guard.gti"), Path("main.gti")
-guard.write_text(guard.read_text().replace("guard{3}", "guard{-1}"))
+original = guard.read_text()
+guard.write_text(original.replace("guard{3}", "guard{-1}"))
 compare("destructor", 59, 7, "guard.gti:6:63", "Division by zero")
 # An earlier syntax failure stops evaluation before the failing destructor.
 main.write_text(main.read_text().replace("{7}", "{7,8}"))
 compare("first", 49, 5, "guard.gti:11:81", "bad execution")
+
+# Both fields use the same destructor. The second field runs first, so
+# moving the failure between fields must change the amount of charged work.
+main.write_text(main.read_text().replace("{7,8}", "{7}"))
+nested = original.replace("export #macro", """struct Container {
+  Guard a;
+  Guard b;
+  constexpr Container(int n) : a(Guard(n)), b(Guard(3)) {}
+};
+export #macro""").replace("Guard guard", "Container guard")
+guard.write_text(nested)
+compare("fields", 109, 0, "", "", "--constexpr-depth", "4")
+compare("field-depth", 81, 4, "main.gti:2:31", "call depth exceeded", "--constexpr-depth", "3")
+for limit, steps in [(98, 80), (111, 93)]:
+    compare(f"field-{limit}", steps, 1, "main.gti:2:31",
+            "Constant destruction requires an available source body.", "--constexpr-steps", str(limit))
+guard.write_text(nested.replace("guard{3}", "guard{-1}"))
+compare("field-a", 111, 7, "guard.gti:6:63", "Division by zero")
+guard.write_text(nested.replace("a(Guard(n)), b(Guard(3))", "a(Guard(3)), b(Guard(n))")
+                .replace("guard{3}", "guard{-1}"))
+compare("field-b", 98, 7, "guard.gti:6:63", "Division by zero")

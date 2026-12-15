@@ -156,6 +156,8 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
 void ProceduralWork::enter(const FunctionAbi &abi,
                            std::span<const ParameterLane> parameters,
                            const SemanticType *type) {
+  if (address.kind == MirBodyKind::Destructor)
+    receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
   if (type && address.kind == MirBodyKind::Function) {
     receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
     budget.debit(0, 0, exact(*type, self), ReceiverBudget);
@@ -416,16 +418,46 @@ void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
   caller.set(2, op);
   req.write(Depth, ir.CreateAdd(depth, ir.getInt64(1)));
 }
-// A destruction recipe is a logical depth level of its own. It has
-// no GTI call site. Keep the drop site twice while executing the
-// destructor so the caller can verify both levels and report one call.
-void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op) {
+// Recipe traversal contributes one logical level per selected object.
+// Only a source call can fail inside another body. Keep that entire path
+// in the bounded trace while the body runs, using its single drop site.
+void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op,
+                                   size_t level) {
   Request req{ir, request};
   debit(block, op, 1, ValueBudget);
-  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(1)),
+  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(level + 1)),
                           req.read(DepthLimit)),
          block, op, CleanupDepthBudget);
-  push(block, op, true);
+}
+void ProceduralFrame::pushDestructor(MirBlockId block, MirInstructionId op,
+                                     size_t level) {
+  Request req{ir, request};
+  // Reading a projected receiver charges once per field. Constant
+  // destruction diagnoses a failed read before entering the source body.
+  if (level) {
+    auto *steps = req.read(Steps);
+    auto *limit = req.read(StepLimit);
+    auto *failed = llvm::BasicBlock::Create(ir.getContext(), "drop.unavailable",
+                                            ir.GetInsertBlock()->getParent());
+    auto *ready = llvm::BasicBlock::Create(ir.getContext(), "drop.ready",
+                                           ir.GetInsertBlock()->getParent());
+    ir.CreateCondBr(
+        ir.CreateICmpULT(ir.CreateSub(limit, steps), ir.getInt64(level)),
+        failed, ready);
+    ir.SetInsertPoint(failed);
+    req.write(Steps, limit);
+    locate(block, op, ConstantEvaluationFailure::UnsupportedExpression);
+    req.set(Detail, level);
+    ir.CreateRet(ir.getFalse());
+    ir.SetInsertPoint(ready);
+    req.write(Steps, ir.CreateAdd(steps, ir.getInt64(level)));
+  }
+  ir.CreateStore(ir.getInt64(level),
+                 ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()));
+  // Reserve instruction zero for implicit recipe levels, so repeated
+  // calls through a recursive destructor cannot coalesce into one edge.
+  for (size_t i = 0; i <= level; ++i)
+    push(block, 0, true);
   push(block, op, true);
 }
 void ProceduralFrame::pop() {

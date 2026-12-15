@@ -36,6 +36,22 @@ const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
   invalid();
 }
 
+// A drop consumes one level per active recipe, then another for the
+// selected source body. Implicit levels name the block with no instruction.
+bool cleanupAt(const MirDropType *item, size_t depth,
+               std::optional<HirDestructorInstanceId> expected = {},
+               bool source = false) {
+  if (!item || !item->requiresActiveCleanup || !depth)
+    return false;
+  if (depth == 1)
+    return (!source || item->destructor) &&
+           (!expected || item->destructor == expected);
+  for (auto &child : item->aggregate)
+    if (cleanupAt(&child, depth - 1, expected, source))
+      return true;
+  return false;
+}
+
 MirConstantEvaluation decode(const ProceduralLowering &plan,
                              std::span<const uint64_t> req, uint32_t status) {
   MirConstantEvaluation result;
@@ -108,12 +124,24 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                ((req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
                  !origin) ||
                 (req[Detail] == CleanupDepthBudget &&
-                 req[Depth] + 1 == req[DepthLimit] && origin &&
-                 plan.cleanup(result.body, *origin)))) {
+                 req[Depth] < req[DepthLimit] && origin &&
+                 cleanupAt(plan.cleanup(result.body, *origin),
+                           req[DepthLimit] - req[Depth])))) {
       result.exhaustedLimit = &CompileLimits::constexprDepth;
       result.detail = "The constexpr call depth exceeded the compiler limit.";
     } else
       invalid();
+  } else if (req[Failure] ==
+             static_cast<unsigned>(
+                 ConstantEvaluationFailure::UnsupportedExpression)) {
+    const auto level = req[Detail];
+    if (!origin || req[Site] || !level || level > maxSyntaxDepth() ||
+        req[Depth] + level + 1 >= req[DepthLimit] ||
+        result.steps != req[StepLimit] || result.steps < level + 2 ||
+        !cleanupAt(plan.cleanup(result.body, *origin), level + 1, {}, true))
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.detail = procedural::unavailableDestructor;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::RuntimeOnlyCall)) {
     if (!origin || !plan.refusesCall(*origin) || req[Site] || req[Detail] ||
@@ -163,10 +191,18 @@ void validateProceduralCallers(const ProceduralLowering &plan,
         invalid();
     } else if (callee.kind == MirBodyKind::Destructor) {
       const auto *recipe = plan.cleanup(plan.address(frame[0]), *call);
-      if (!recipe || recipe->destructor != callee.owner || i < 2 ||
-          !std::equal(frame, frame + 3, frame - 3))
+      size_t levels = 0;
+      while (i > 1) {
+        const auto *marker = frame - 3 * (levels + 1);
+        if (marker[2])
+          break;
+        if (marker[0] != frame[0] || marker[1] != frame[1])
+          invalid();
+        ++levels;
+        --i;
+      }
+      if (!cleanupAt(recipe, levels, callee.owner))
         invalid();
-      --i;
     } else if (callee.kind != MirBodyKind::Constructor ||
                call->kind != MirInstructionKind::Construct ||
                call->constructorTarget != callee.owner)

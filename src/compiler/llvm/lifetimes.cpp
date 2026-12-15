@@ -726,6 +726,72 @@ llvm::Function *Lifetimes::mutexTransfer(const SemanticType &type) {
   return function;
 }
 
+void Lifetimes::sourceDestructor(
+    llvm::IRBuilder<> &ir, const MirDropType &recipe,
+    const SemanticType &objectType, llvm::Value *address, llvm::Value *scratch,
+    const DestructorCall &call,
+    const std::function<void(llvm::Value *)> &observe) {
+  auto *function = ir.GetInsertBlock()->getParent();
+  const auto *target = session.mir().findDestructorInstance(*recipe.destructor);
+  if (!target || objectType.kind != SemanticType::Class)
+    throw std::logic_error("LLVM cleanup lost its selected destructor");
+  const auto index = session.layouts().activeIndex(objectType);
+  const auto inactive = session.layouts().inactivePointerIndex(objectType);
+  if (!index && !inactive)
+    throw std::logic_error(
+        "LLVM source destructor has no active-state representation");
+  auto *state = ir.CreateStructGEP(session.layouts().get(objectType).storage,
+                                   address, inactive ? *inactive : *index);
+  auto *run = llvm::BasicBlock::Create(session.context(), "body", function);
+  auto *done =
+      llvm::BasicBlock::Create(session.context(), "body.done", function);
+  auto *isActive = inactive
+                       ? ir.CreateIsNotNull(
+                             ir.CreateLoad(session.layouts().pointer(), state))
+                       : ir.CreateICmpNE(ir.CreateLoad(ir.getInt8Ty(), state),
+                                         ir.getInt8(0));
+  ir.CreateCondBr(isActive, run, done);
+  ir.SetInsertPoint(run);
+  if (!inactive)
+    ir.CreateStore(ir.getInt8(0), state);
+  const auto abi = session.abi().gti(SemanticType::Void, {},
+                                     target->mayRaiseDefinedFailure, true);
+  std::vector<llvm::Value *> arguments;
+  if (abi.failureDestination)
+    arguments.push_back(scratch);
+  arguments.push_back(address);
+  auto *callee = findBody({MirBodyKind::Destructor, target->id});
+  auto *status = call(callee, arguments, inactive.has_value());
+  abi.applyTo(*status);
+  // Preserve the original receiver and its field observations throughout
+  // the source body. Cleanup owns exclusive access and writable backing
+  // storage until it finishes. Retire before any failure propagation or
+  // enclosing cleanup can revisit this subobject.
+  if (inactive)
+    active(ir, address, objectType, false);
+  if (abi.statusResult)
+    observe(status);
+  ir.CreateBr(done);
+  ir.SetInsertPoint(done);
+}
+
+llvm::Value *Lifetimes::childAddress(llvm::IRBuilder<> &ir,
+                                     const MirDropType &recipe,
+                                     const MirDropType &selected,
+                                     llvm::Value *address) {
+  unsigned index;
+  if (selected.uniqueOwnerField)
+    index =
+        session.layouts().fieldIndex(recipe.type, selected.uniqueOwnerField);
+  else if (selected.uniqueOwnerBase)
+    index = session.layouts().baseIndex(recipe.type, *selected.uniqueOwnerBase);
+  else
+    throw BackendUnsupportedError(
+        "LLVM cleanup subobject requires its later capability milestone");
+  return ir.CreateStructGEP(session.layouts().get(recipe.type).storage, address,
+                            index);
+}
+
 void Lifetimes::active(llvm::IRBuilder<> &ir, llvm::Value *address,
                        const SemanticType &type, bool value) {
   if (type.kind != SemanticType::Class)
@@ -2256,57 +2322,20 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
         throw std::logic_error(
             "LLVM closure cleanup has no concrete lambda identity");
       if (recipe.destructor) {
-        const auto *target =
-            session.mir().findDestructorInstance(*recipe.destructor);
-        if (!target || objectType.kind != SemanticType::Class)
-          throw std::logic_error("LLVM cleanup lost its selected destructor");
-        const auto index = session.layouts().activeIndex(objectType);
-        const auto inactive =
-            session.layouts().inactivePointerIndex(objectType);
-        if (!index && !inactive)
-          throw std::logic_error(
-              "LLVM source destructor has no active-state representation");
-        auto *state =
-            ir.CreateStructGEP(session.layouts().get(objectType).storage,
-                               address, inactive ? *inactive : *index);
-        auto *run =
-            llvm::BasicBlock::Create(session.context(), "body", function);
-        auto *done =
-            llvm::BasicBlock::Create(session.context(), "body.done", function);
-        auto *isActive =
-            inactive ? ir.CreateIsNotNull(
-                           ir.CreateLoad(session.layouts().pointer(), state))
-                     : ir.CreateICmpNE(ir.CreateLoad(ir.getInt8Ty(), state),
-                                       ir.getInt8(0));
-        ir.CreateCondBr(isActive, run, done);
-        ir.SetInsertPoint(run);
-        if (!inactive)
-          ir.CreateStore(ir.getInt8(0), state);
-        const auto abi = session.abi().gti(
-            SemanticType::Void, {}, target->mayRaiseDefinedFailure, true);
-        std::vector<llvm::Value *> arguments;
-        if (abi.failureDestination)
-          arguments.push_back(scratch);
-        arguments.push_back(address);
-        auto *callee = findBody({MirBodyKind::Destructor, target->id});
+        sourceDestructor(
+            ir, recipe, objectType, address, scratch,
+            [&](llvm::Function *callee, std::vector<llvm::Value *> &arguments,
+                bool inactive) {
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
-        auto *status =
-            evaluationCall(callee, arguments, inactive ? address : nullptr,
-                           inactive ? &objectType : nullptr);
+              return evaluationCall(callee, arguments,
+                                    inactive ? address : nullptr,
+                                    inactive ? &objectType : nullptr);
 #else
-        auto *status = ir.CreateCall(callee, arguments);
+              (void)inactive;
+              return ir.CreateCall(callee, arguments);
 #endif
-        abi.applyTo(*status);
-        // Preserve the original receiver and its field observations throughout
-        // the source body. Cleanup owns exclusive access and writable backing
-        // storage until it finishes. Retire before any failure propagation or
-        // enclosing cleanup can revisit this subobject.
-        if (inactive)
-          active(ir, address, objectType, false);
-        if (abi.statusResult)
-          observe(status);
-        ir.CreateBr(done);
-        ir.SetInsertPoint(done);
+            },
+            observe);
       }
       for (const auto &selected : recipe.aggregate) {
         if (unique) {
@@ -2318,19 +2347,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
           child(selected, address);
           continue;
         }
-        unsigned index;
-        if (selected.uniqueOwnerField)
-          index = session.layouts().fieldIndex(recipe.type,
-                                               selected.uniqueOwnerField);
-        else if (selected.uniqueOwnerBase)
-          index = session.layouts().baseIndex(recipe.type,
-                                              *selected.uniqueOwnerBase);
-        else
-          throw BackendUnsupportedError(
-              "LLVM cleanup subobject requires its later capability milestone");
-        child(selected,
-              ir.CreateStructGEP(session.layouts().get(recipe.type).storage,
-                                 address, index));
+        child(selected, childAddress(ir, recipe, selected, address));
       }
     }
     if (unique) {

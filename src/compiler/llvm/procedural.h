@@ -19,7 +19,8 @@ public:
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
   void push(MirBlockId, MirInstructionId, bool macro);
-  void beginCleanup(MirBlockId, MirInstructionId);
+  void beginCleanup(MirBlockId, MirInstructionId, size_t);
+  void pushDestructor(MirBlockId, MirInstructionId, size_t);
   void pop();
   void failure(MirBlockId, const MirInstruction &, DefinedFailureOutcome);
 

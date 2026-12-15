@@ -1,5 +1,6 @@
 #include "procedural_lowering.h"
 #include "gti/backend.h"
+#include "gti/mir_effects.h"
 #include "mir_verification_queries.h"
 #include "procedural_services.h"
 #include "verified_macro_unit.h"
@@ -256,6 +257,19 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   }
 }
 
+bool ordinaryCleanup(const MirDropType &item) {
+  if (!item.requiresActiveCleanup)
+    return true;
+  if (!item.classInstance || item.fixedArray || item.polymorphicCleanup ||
+      item.recursiveCleanup || item.type.kind != SemanticType::Class ||
+      (!item.destructor && item.aggregate.empty()))
+    return false;
+  return std::ranges::all_of(item.aggregate, [](const auto &child) {
+    return child.uniqueOwnerField && !child.uniqueOwnerBase &&
+           !child.captureIndex && ordinaryCleanup(child);
+  });
+}
+
 void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
            std::vector<Site> &services) {
   auto local = [&](const SemanticType &t) { return supported(t, plan); };
@@ -317,12 +331,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
          drop.kind != MirDropObligationKind::Value &&
          drop.kind != MirDropObligationKind::ConstructionRollback &&
          drop.kind != MirDropObligationKind::ReturnResult) ||
-        !local(drop.dropType.type) ||
-        (drop.dropType.requiresActiveCleanup &&
-         (!drop.dropType.destructor || !drop.dropType.classInstance ||
-          !drop.dropType.aggregate.empty() || drop.dropType.fixedArray ||
-          drop.dropType.polymorphicCleanup || drop.dropType.recursiveCleanup ||
-          drop.dropType.type.kind != SemanticType::Class)))
+        !local(drop.dropType.type) || !ordinaryCleanup(drop.dropType))
       reject("unsupported cleanup obligation");
   // EndBorrow also retires verifier-only dependencies on borrowed text.
   // The admitted scalar and handle cells have request-long backing.
@@ -519,8 +528,9 @@ ProceduralLowering::ProceduralLowering(
     };
     auto first = pending.size();
     for (const auto &drop : findMirBody(mir(), address)->dropObligations)
-      if (drop.dropType.requiresActiveCleanup && drop.dropType.destructor)
-        enqueue({MirBodyKind::Destructor, *drop.dropType.destructor});
+      if (drop.dropType.requiresActiveCleanup)
+        for (auto target : mirDropDestructorTargets(drop.dropType))
+          enqueue({MirBodyKind::Destructor, target});
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
         if (op.functionTarget && !refusesCall(op))

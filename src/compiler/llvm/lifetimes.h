@@ -55,6 +55,16 @@ public:
   // cleanup. Callers must already possess MIR authority for relocation to fresh
   // storage.
   [[nodiscard]] llvm::Function *generatedRelocation(const SemanticType &type);
+  // Application and constant cleanup share object activation, selection,
+  // ABI and retirement. The caller supplies its channel and failure policy.
+  using DestructorCall = std::function<llvm::CallBase *(
+      llvm::Function *, std::vector<llvm::Value *> &, bool)>;
+  void sourceDestructor(llvm::IRBuilder<> &, const MirDropType &,
+                        const SemanticType &, llvm::Value *address,
+                        llvm::Value *channel, const DestructorCall &,
+                        const std::function<void(llvm::Value *)> &observe);
+  llvm::Value *childAddress(llvm::IRBuilder<> &, const MirDropType &,
+                            const MirDropType &, llvm::Value *);
   void active(llvm::IRBuilder<> &ir, llvm::Value *address,
               const SemanticType &type, bool value);
   void moved(llvm::IRBuilder<> &ir, llvm::Value *address,

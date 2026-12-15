@@ -2163,26 +2163,39 @@ private:
       ir.SetInsertPoint(run);
     }
     if (auto *plan = session.procedural()) {
-      if (plan->cleanup(this->address, instruction) != recipe ||
-          !recipe->destructor)
+      if (plan->cleanup(this->address, instruction) != recipe)
         throw std::logic_error("unsealed procedural cleanup");
       ProceduralFrame frame(ir, failureDestination, plan->frame(this->address));
-      frame.beginCleanup(current->id, instruction.id);
-      MirBodyAddress target{MirBodyKind::Destructor, *recipe->destructor};
-      auto *status = ir.CreateCall(
-          findFunction(target),
-          {failureDestination, memory.address(obligation->place)});
-      bodyAbi(target).applyTo(*status);
-      auto *failed =
-          llvm::BasicBlock::Create(session.context(), "drop.failed", &function);
-      auto *success = llvm::BasicBlock::Create(session.context(),
-                                               "drop.success", &function);
-      Failures::branchOnSuccess(ir, status, success, failed);
-      ir.SetInsertPoint(failed);
-      ir.CreateRet(ir.getFalse());
-      ir.SetInsertPoint(success);
-      frame.pop();
-      frame.pop();
+      const auto destroy = [&](auto &visit, const MirDropType &item,
+                               llvm::Value *storage, size_t level) -> void {
+        if (!item.requiresActiveCleanup)
+          return;
+        frame.beginCleanup(current->id, instruction.id, level);
+        if (item.destructor)
+          lifetimes.sourceDestructor(
+              ir, item, item.type, storage, failureDestination,
+              [&](llvm::Function *callee, std::vector<llvm::Value *> &args,
+                  bool) {
+                frame.pushDestructor(current->id, instruction.id, level);
+                return ir.CreateCall(callee, args);
+              },
+              [&](llvm::Value *status) {
+                auto *failed = llvm::BasicBlock::Create(
+                    session.context(), "drop.failed", &function);
+                auto *success = llvm::BasicBlock::Create(
+                    session.context(), "drop.success", &function);
+                Failures::branchOnSuccess(ir, status, success, failed);
+                ir.SetInsertPoint(failed);
+                ir.CreateRet(ir.getFalse());
+                ir.SetInsertPoint(success);
+                for (size_t i = 0; i < level + 2; ++i)
+                  frame.pop();
+              });
+        for (auto &field : item.aggregate)
+          visit(visit, field, lifetimes.childAddress(ir, item, field, storage),
+                level + 1);
+      };
+      destroy(destroy, *recipe, memory.address(obligation->place), 0);
       ir.CreateBr(done);
       ir.SetInsertPoint(done);
       return;
