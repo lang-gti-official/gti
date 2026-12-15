@@ -70,7 +70,10 @@ HIR does not ask a backend to evaluate generic arithmetic or synthesize missing
 field initialization.
 `HirProgram::instanceSymbols` retains the exact ordered semantic symbol records
 introduced only by those concrete analyses. Their request-wide IDs are disjoint
-from primary and other instance symbols. HIR checks concrete binding types and
+from primary and other instance symbols. When a local initializer introduces
+an owner-dependent text view, semantics records its refined traits on both
+the binding and its own symbol, including in a selected generic branch.
+An instance cannot change an inherited declaration. HIR checks concrete binding types and
 access against these records; lowered-program construction copies them into the
 ordinary symbol inventory. The backend never discovers missing locals from AST
 or fabricates their types. Different substitutions and shadowed branch locals

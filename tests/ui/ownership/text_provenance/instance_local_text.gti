@@ -1,0 +1,16 @@
+// A selected generic branch keeps the initializer's text provenance on both kinds of local.
+import std.meta;
+import std.string;
+int read<T>(std::string& owner) {
+  if constexpr (std::meta::is_same<T, bool>()) {
+    return 1;
+  } else {
+    auto inferred = owner.view();
+    std::string_view declared = owner.view();
+    return inferred == declared ? 0 : 2;
+  }
+}
+int main() {
+  std::string owner{"name"};
+  return read<int>(owner);
+}
