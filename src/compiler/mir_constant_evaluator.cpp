@@ -679,6 +679,7 @@ private:
         result.body = caller.address;
         result.block = caller.block;
         result.instruction = caller.instruction;
+        result.entered = true;
         return result;
       }
     }
@@ -3811,8 +3812,11 @@ private:
       std::size_t serial;
       ~FrameExit() { live.erase(serial); }
     } frameExit{liveFrames, frame.serial};
-    if (depth >= limits.callDepth)
-      return depthLimitFailure(frame);
+    if (depth >= limits.callDepth) {
+      auto failure = depthLimitFailure(frame);
+      failure.entered = false;
+      return failure;
+    }
     for (const auto &obligation : body.dropObligations) {
       frame.liveDrops[obligation.id] = obligation.initiallyActive;
       if (!storageType(obligation.dropType.type)) {

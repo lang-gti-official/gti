@@ -1,4 +1,5 @@
 // Consteval: immediate construction stays bounded by the request's step limit.
+//@ constexpr-steps: 1048576
 struct Checked {
   int value;
   implicit consteval Checked(int value) : value(value) { while (true) {} }

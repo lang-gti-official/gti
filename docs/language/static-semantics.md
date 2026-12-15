@@ -2894,7 +2894,7 @@ invocation its expansion produces. `constexpr for` limits apply per statement
 
 | Limit | Bounds | Guaranteed minimum | Default | Largest setting |
 | --- | --- | ---: | ---: | ---: |
-| `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 1048576 | 4294967295 |
+| `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 33554432 | 4294967295 |
 | `constexpr-depth` | Nested constant-evaluation calls per request, including staging | 512 | 512 | 16384 |
 | `macro-depth` | Nested macro invocations | 1024 | 1024 | 4096 |
 | `macro-expansions` | Macro bodies expanded by one outermost invocation | 4096 | 8192 | 32768 |
@@ -2915,8 +2915,11 @@ shared `constexpr-steps` budget. Nested expansions and successful cache replay
 consume the same logical limits; a cache hit cannot make an over-budget program
 acceptable. No syntax capacity is refunded during an outer expansion.
 
-The defaults of the two constant-evaluation limits are Clang's
-`-fconstexpr-steps` and `-fconstexpr-depth` defaults. A step is one unit of
+The default depth is Clang's `-fconstexpr-depth` default. The default step
+limit, 2^25, is 32 times Clang's `-fconstexpr-steps` default and well below
+GCC's `-fconstexpr-ops-limit` default of 2^33. It leaves room for procedural
+macros that read and parse package files, such as a theme, in every
+invocation. The guaranteed minimum stays at Clang's 2^20. A step is one unit of
 evaluator work: one executed MIR instruction or terminator, or one expression
 or statement of the compatibility interpreter, with bulk charges for copying
 and traversing aggregate storage. The count is deterministic for a compiler

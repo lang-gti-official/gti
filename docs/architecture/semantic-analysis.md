@@ -4696,7 +4696,11 @@ unchanged. Constructor-body edits require the canonical explicit field-write
 schedule. Unsupported executed operations in a mutation-capable staged closure
 are authoritative failures, not an invitation to retry a value-copy AST
 interpretation. The failure is mapped back through HIR to the executing source
-expression, including helpers in another unit.
+expression, including helpers in another unit. A failure on a block terminator
+with no source of its own, such as step exhaustion on a loop's back edge, maps
+to the last located instruction of that block, else to the condition of the
+statement the jump continues to. A call-depth failure on entry to a body ran
+none of it and keeps the requesting site, with the entering calls as notes.
 An AST compatibility caller cannot independently stage a mutable callee: its
 snapshots do not retain writable origins. The enclosing body must run as MIR.
 Existing reflection expansion

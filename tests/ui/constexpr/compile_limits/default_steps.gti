@@ -1,4 +1,4 @@
-// Compile limits: the default per-request step limit (1048576, Clang's -fconstexpr-steps) admits work far beyond 4096 steps.
+// Compile limits: the default per-request step limit (33554432, 2^25) admits work beyond Clang's 1048576-step -fconstexpr-steps default.
 //@ check-pass
 struct Tally {
   uint64_t count;
@@ -15,5 +15,5 @@ constexpr Tally accumulate(uint64_t n, uint64_t seed) {
   return Tally(count, sum);
 }
 constexpr uint64_t spin(uint64_t n) { return accumulate(n, uint64_t(0)).count; }
-static_assert(spin(uint64_t(5000)) == uint64_t(5000));
+static_assert(spin(uint64_t(70000)) == uint64_t(70000));
 int main() { return 0; }
