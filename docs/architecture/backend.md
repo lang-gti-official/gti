@@ -4703,6 +4703,14 @@ and function with the same instance number remain distinguishable during
 failure propagation. The emitter charges validation of each selected value
 and field path. A refused bulk field append leaves its entire cost unspent.
 
+A live record with a source destructor and no child cleanup uses the
+ordinary MIR obligation and live flag. The emitter disarms the flag before
+calling the verified destructor through the private failure channel. The
+recipe costs one step and one depth level in addition to the body call.
+The parent checks both trace entries against the same drop and records a
+single caller. Constant execution stops on the first failure, including
+during cleanup. A request already in failure skips application unwinding.
+
 For passive payload enums, the production tag and field layout select the
 live case for both execution and cost accounting. The entry allocates
 private scratch for the receiver, reference return, reference arguments and

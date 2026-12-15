@@ -104,8 +104,12 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail =
           "Constant argument does not have the exact parameter type.";
-    } else if (req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
-               !origin && result.steps <= req[StepLimit]) {
+    } else if (result.steps <= req[StepLimit] &&
+               ((req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
+                 !origin) ||
+                (req[Detail] == CleanupDepthBudget &&
+                 req[Depth] + 1 == req[DepthLimit] && origin &&
+                 plan.cleanup(result.body, *origin)))) {
       result.exhaustedLimit = &CompileLimits::constexprDepth;
       result.detail = "The constexpr call depth exceeded the compiler limit.";
     } else
@@ -157,6 +161,12 @@ void validateProceduralCallers(const ProceduralLowering &plan,
       if (call->kind != MirInstructionKind::Call ||
           call->functionTarget != callee.owner)
         invalid();
+    } else if (callee.kind == MirBodyKind::Destructor) {
+      const auto *recipe = plan.cleanup(plan.address(frame[0]), *call);
+      if (!recipe || recipe->destructor != callee.owner || i < 2 ||
+          !std::equal(frame, frame + 3, frame - 3))
+        invalid();
+      --i;
     } else if (callee.kind != MirBodyKind::Constructor ||
                call->kind != MirInstructionKind::Construct ||
                call->constructorTarget != callee.owner)

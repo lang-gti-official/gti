@@ -40,8 +40,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
     if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
       auto *item = record(plan.mir(), type);
       return item && item->bases.empty() && !item->polymorphic &&
-             !item->requiresActiveCleanup && !item->unionLayout &&
-             !item->cOpaqueHandle && !item->destructor &&
+             !item->unionLayout && !item->cOpaqueHandle &&
              item->compilerCapability == CompilerCapabilityTypeKind::None &&
              std::ranges::all_of(item->declaredFields, [&](const auto &field) {
                return field.type.kind != SemanticType::Reference &&
@@ -284,6 +283,13 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       if (matches != 1)
         reject("missing field initializer");
     }
+  } else if (address.kind == MirBodyKind::Destructor) {
+    auto *dtor = plan.mir().findDestructorInstance(address.owner);
+    auto *owner = dtor ? plan.mir().findClassInstance(dtor->owner) : nullptr;
+    if (!plan.isMacro() || !owner || !local(owner->type) ||
+        plan.isHandle(owner->type) || owner->destructor != dtor->id ||
+        dtor->definitionKind != MirDefinitionKind::Source)
+      reject("unsupported destructor");
   } else {
     if (address.kind != MirBodyKind::Function)
       reject("unsupported body");
@@ -311,7 +317,12 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
          drop.kind != MirDropObligationKind::Value &&
          drop.kind != MirDropObligationKind::ConstructionRollback &&
          drop.kind != MirDropObligationKind::ReturnResult) ||
-        !local(drop.dropType.type) || drop.dropType.requiresActiveCleanup)
+        !local(drop.dropType.type) ||
+        (drop.dropType.requiresActiveCleanup &&
+         (!drop.dropType.destructor || !drop.dropType.classInstance ||
+          !drop.dropType.aggregate.empty() || drop.dropType.fixedArray ||
+          drop.dropType.polymorphicCleanup || drop.dropType.recursiveCleanup ||
+          drop.dropType.type.kind != SemanticType::Class)))
       reject("unsupported cleanup obligation");
   // EndBorrow also retires verifier-only dependencies on borrowed text.
   // The admitted scalar and handle cells have request-long backing.
@@ -370,10 +381,17 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
                      }) ||
          (block.terminator.kind != MirTerminatorKind::PropagateFailure &&
           (!plan.isMacro() ||
-           block.terminator.kind != MirTerminatorKind::ContinueFailure))))
+           (block.terminator.kind != MirTerminatorKind::ContinueFailure &&
+            block.terminator.kind != MirTerminatorKind::Invoke &&
+            block.terminator.kind !=
+                MirTerminatorKind::TerminateCleanupFailure)))))
       reject("requires propagation-only failure edges");
     switch (block.terminator.kind) {
     case MirTerminatorKind::Return:
+      break;
+    case MirTerminatorKind::TerminateCleanupFailure:
+      if (!block.activeFailure || !plan.isMacro())
+        reject("requires an active cleanup failure");
       break;
     case MirTerminatorKind::Switch:
       if (!plan.isMacro())
@@ -480,7 +498,8 @@ ProceduralLowering::ProceduralLowering(
   // Discover each verified body once, including back edges. Only the
   // scalar helper ABI requires a finite static bound on the call graph.
   const size_t count = mir().functionInstances().size() +
-                       mir().constructorInstances().size() + 1;
+                       mir().constructorInstances().size() +
+                       mir().destructorInstances().size() + 1;
   std::vector<bool> seen(count);
   std::vector<std::vector<uint32_t>> edges(macro ? 0 : count);
   std::vector<MirBodyAddress> pending{{MirBodyKind::Function, root}};
@@ -499,6 +518,9 @@ ProceduralLowering::ProceduralLowering(
         edges[id].push_back(frame(target));
     };
     auto first = pending.size();
+    for (const auto &drop : findMirBody(mir(), address)->dropObligations)
+      if (drop.dropType.requiresActiveCleanup && drop.dropType.destructor)
+        enqueue({MirBodyKind::Destructor, *drop.dropType.destructor});
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
         if (op.functionTarget && !refusesCall(op))
@@ -576,6 +598,8 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.value = true;
     return result;
   }
+  if (cleanup(id, *op))
+    result.value = true;
   for (auto &arg : op->operands)
     input(arg);
   if (op->receiver)
@@ -592,23 +616,42 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
   }
   return result;
 }
+const MirDropType *ProceduralLowering::cleanup(MirBodyAddress address,
+                                               const MirInstruction &op) const {
+  if (isMacro() && op.kind == MirInstructionKind::Drop)
+    for (const auto &event : op.lifecycle)
+      if (event.kind == MirLifecycleEventKind::Drop && event.source) {
+        auto *drop =
+            findMirBody(mir(), address)->findDropObligation(event.source);
+        if (drop && drop->dropType.requiresActiveCleanup)
+          return &drop->dropType;
+      }
+  return nullptr;
+}
 uint32_t ProceduralLowering::frame(MirBodyAddress body) const {
   const auto n = mir().functionInstances().size();
-  if (!body.owner || n > UINT32_MAX ||
-      mir().constructorInstances().size() > UINT32_MAX - n)
+  const auto c = mir().constructorInstances().size();
+  if (!body.owner || n > UINT32_MAX || c > UINT32_MAX - n ||
+      mir().destructorInstances().size() > UINT32_MAX - n - c)
     reject("invalid frame");
   if (body.kind == MirBodyKind::Function && body.owner <= n)
     return body.owner;
   if (isMacro() && body.kind == MirBodyKind::Constructor &&
       body.owner <= mir().constructorInstances().size())
     return n + body.owner;
+  if (isMacro() && body.kind == MirBodyKind::Destructor &&
+      body.owner <= mir().destructorInstances().size())
+    return n + c + body.owner;
   reject("unavailable frame");
 }
 MirBodyAddress ProceduralLowering::address(uint64_t id) const {
   const auto n = mir().functionInstances().size();
-  auto body = id <= n
-                  ? MirBodyAddress{MirBodyKind::Function, size_t(id)}
-                  : MirBodyAddress{MirBodyKind::Constructor, size_t(id - n)};
+  auto body = id <= n ? MirBodyAddress{MirBodyKind::Function, size_t(id)}
+              : id - n <= mir().constructorInstances().size()
+                  ? MirBodyAddress{MirBodyKind::Constructor, size_t(id - n)}
+                  : MirBodyAddress{
+                        MirBodyKind::Destructor,
+                        size_t(id - n - mir().constructorInstances().size())};
   if (frame(body) != id || std::ranges::find(bodies_, body) == bodies_.end())
     reject("frame outside procedural profile");
   return body;

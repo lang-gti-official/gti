@@ -2162,6 +2162,31 @@ private:
       ir.CreateCondBr(active, run, done);
       ir.SetInsertPoint(run);
     }
+    if (auto *plan = session.procedural()) {
+      if (plan->cleanup(this->address, instruction) != recipe ||
+          !recipe->destructor)
+        throw std::logic_error("unsealed procedural cleanup");
+      ProceduralFrame frame(ir, failureDestination, plan->frame(this->address));
+      frame.beginCleanup(current->id, instruction.id);
+      MirBodyAddress target{MirBodyKind::Destructor, *recipe->destructor};
+      auto *status = ir.CreateCall(
+          findFunction(target),
+          {failureDestination, memory.address(obligation->place)});
+      bodyAbi(target).applyTo(*status);
+      auto *failed =
+          llvm::BasicBlock::Create(session.context(), "drop.failed", &function);
+      auto *success = llvm::BasicBlock::Create(session.context(),
+                                               "drop.success", &function);
+      Failures::branchOnSuccess(ir, status, success, failed);
+      ir.SetInsertPoint(failed);
+      ir.CreateRet(ir.getFalse());
+      ir.SetInsertPoint(success);
+      frame.pop();
+      frame.pop();
+      ir.CreateBr(done);
+      ir.SetInsertPoint(done);
+      return;
+    }
     const auto &term = current->terminator;
     const bool checked = term.kind == MirTerminatorKind::Invoke &&
                          term.invokeInstruction == instruction.id;
@@ -3644,7 +3669,8 @@ private:
         return true;
       }
     };
-    if (std::any_of(input.blocks.begin(), input.blocks.end(),
+    if ((!session.procedural() || !session.procedural()->isMacro()) &&
+        std::any_of(input.blocks.begin(), input.blocks.end(),
                     observesCleanup)) {
       // A defined-failure chain cannot rejoin normal execution. One token
       // spans that invocation's cleanup, with no TLS work on successful paths.
@@ -3982,6 +4008,13 @@ private:
     for (auto id : order) {
       current = input.findBlock(id);
       ir.SetInsertPoint(blocks.at(id));
+      // Constant execution stops at the first checked failure. The
+      // request already holds its origin. Application unwinding, including
+      // any secondary failure during cleanup, does not run in this profile.
+      if (work && session.procedural()->isMacro() && current->activeFailure) {
+        ir.CreateRet(ir.getFalse());
+        continue;
+      }
       if (auto *debug = session.debugInfo(); debug && id != input.entry)
         debug->point(ir, {id, 0, false, true}, values);
       for (const auto &row : current->instructions) {

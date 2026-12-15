@@ -66,7 +66,8 @@ enum Limit : std::uint64_t {
   ReceiverBudget,
   ValueBudget,
   FieldBudget,
-  PathBudget
+  PathBudget,
+  CleanupDepthBudget
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -93,6 +94,7 @@ public:
   const auto &literals() const { return literals_; }
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
+  const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
   bool refusesCall(const MirInstruction &) const;
   struct LayoutFact {
     ObjectLayout object;

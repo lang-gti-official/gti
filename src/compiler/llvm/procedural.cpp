@@ -416,6 +416,18 @@ void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
   caller.set(2, op);
   req.write(Depth, ir.CreateAdd(depth, ir.getInt64(1)));
 }
+// A destruction recipe is a logical depth level of its own. It has
+// no GTI call site. Keep the drop site twice while executing the
+// destructor so the caller can verify both levels and report one call.
+void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op) {
+  Request req{ir, request};
+  debit(block, op, 1, ValueBudget);
+  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(1)),
+                          req.read(DepthLimit)),
+         block, op, CleanupDepthBudget);
+  push(block, op, true);
+  push(block, op, true);
+}
 void ProceduralFrame::pop() {
   Request req{ir, request};
   req.write(Depth, ir.CreateSub(req.read(Depth), ir.getInt64(1)));
