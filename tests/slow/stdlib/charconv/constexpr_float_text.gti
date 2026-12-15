@@ -2,6 +2,7 @@
 // (std/detail/float_text.gti); the same calls at run time use the native
 // runtime. Every constexpr result here must equal the run-time one bit for
 // bit, and to_chars must spell what std::format("{}") prints.
+//@ slow
 //@ run-pass
 import std.charconv;
 import std.format;
