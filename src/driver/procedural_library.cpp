@@ -241,17 +241,21 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   } else if (storage &&
              req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::InvalidOperands)) {
+    const bool restore = origin->intrinsic == IntrinsicKind::RestoreReference;
     const bool comparison =
         (origin->operation == MirOperation::Equal ||
          origin->operation == MirOperation::NotEqual) &&
         origin->operands.size() == 2 &&
         origin->operands[0].type.kind == SemanticType::RawPointer &&
         origin->operands[1].type.kind == SemanticType::RawPointer;
-    if (!comparison && !offset && !region && !plan.localAccess(*origin) &&
+    if (!restore && !comparison && !offset && !region &&
+        !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)
       invalid();
-    if (req[Detail] == OccupiedSlot && relocation)
+    if (restore && !req[Detail])
+      result.detail = procedural::wrongRestoration;
+    else if (req[Detail] == OccupiedSlot && relocation)
       result.detail =
           "Relocation requires a live source and vacant destination.";
     else if (req[Detail] == OccupiedSlot && region &&

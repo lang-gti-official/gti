@@ -13,7 +13,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 10;
+inline constexpr std::uint64_t syntaxVersion = 11;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
@@ -46,7 +46,10 @@ enum class Storage : uint64_t {
   CheckOwner,
   DestroyOwner,
   ArrayElement,
-  Difference
+  Difference,
+  Erase,
+  Restore,
+  ErasedNodes
 };
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
@@ -139,6 +142,8 @@ public:
   const auto &literals() const { return literals_; }
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
+  bool erasedObject(const SemanticType &) const;
+  size_t referentTag(const MirInstruction &) const;
   const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
   size_t fieldCount(SymbolId) const;
   bool referenceField(SymbolId symbol) const {
@@ -188,6 +193,7 @@ private:
   std::set<SymbolId> referenceFields_;
   bool macro_;
   bool owners_ = false;
+  std::vector<SemanticType> referents_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;

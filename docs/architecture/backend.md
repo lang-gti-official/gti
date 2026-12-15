@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 10 syntax entry accepts both token and source
+is in progress. The version 11 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4749,6 +4749,12 @@ The accounting code retains the path selected by that same loan across
 record copies and moves. Selecting through a reference charges for the
 field and resumes at the referent. These extra words are private to
 native macro execution and do not affect the application layout.
+
+Read-only erased references retain the original projection, an exact
+type identifier from the verified unit and the cost of the live value.
+That information follows the same argument, result and stored-field
+paths as a typed loan. The native restore checks the type before making
+the result available. Equal layout is insufficient.
 
 Floating-point arithmetic uses the application scalar lowering, including
 the checked conversion to integers. An unused address selecting an array

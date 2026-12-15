@@ -3150,8 +3150,7 @@ private:
         if (origin.erased != restoring || !origin.type ||
             *origin.type != exactType)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands,
-                      "Constant restoration requires the exact original "
-                      "referent type.");
+                      procedural::wrongRestoration);
         origin.erased = !restoring;
         origin.access = AccessMode::ReadOnly;
         evaluated.value = arguments.front();

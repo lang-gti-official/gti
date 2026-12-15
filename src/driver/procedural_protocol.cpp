@@ -523,6 +523,14 @@ struct RequestStorage {
   // nested mutable loans share all common prefixes within this request.
   std::map<std::pair<Word, Word>, Word> indexes;
   std::vector<std::pair<Word, Word>> paths{{0, 0}};
+  // An erased immutable borrow preserves its ordered path and exact
+  // type witness through argument, return and stored-reference lanes.
+  // The low word continues to count projections. No pointer is serialized.
+  struct Erased {
+    Word path, tag, nodes;
+  };
+  std::vector<Erased> erased;
+  static constexpr Word erasedTag = Word{1} << 63;
   Word allocations = 0, units = 0;
   const MirConstantLimits limits{};
   Region *region(Word id) {
@@ -635,13 +643,31 @@ struct RequestStorage {
       return Success;
     };
     switch (operation) {
+    case S::Erase: {
+      require(value / stride < paths.size() && type && aux &&
+              erased.size() < maxBytes / sizeof(Erased) &&
+              erased.size() < p[StepLimit]);
+      p[Answer] = erasedTag | (erased.size() * stride) | offset(value);
+      erased.push_back({value, type, aux});
+      return Success;
+    }
+    case S::Restore:
+    case S::ErasedNodes: {
+      require(value & erasedTag);
+      auto &item = erased.at((value ^ erasedTag) / stride);
+      require(offset(item.path) == offset(value));
+      if (operation == S::Restore && item.tag != type)
+        return fail(F::InvalidOperands);
+      p[Answer] = operation == S::Restore ? item.path : item.nodes;
+      return Success;
+    }
     case S::Project: {
       require(type && value / stride < paths.size() &&
               offset(value) < UINT32_MAX);
       auto key = std::pair{value / stride, type};
       auto [it, added] = indexes.try_emplace(key, paths.size());
       if (added) {
-        require(paths.size() < stride && paths.size() <= p[StepLimit]);
+        require(paths.size() < stride / 2 && paths.size() <= p[StepLimit]);
         paths.push_back(key);
       }
       p[Answer] = it->second * stride + offset(value) + 1;

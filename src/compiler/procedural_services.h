@@ -5,6 +5,8 @@
 namespace lang::procedural {
 inline constexpr char outsideProfile[] =
     "This operation is outside the procedural constant-execution profile.";
+inline constexpr char wrongRestoration[] =
+    "Constant restoration requires the exact original referent type.";
 inline constexpr char unavailableDestructor[] =
     "Constant destruction requires an available source body.";
 // A staged signature may be reachable but not callable at compile time.

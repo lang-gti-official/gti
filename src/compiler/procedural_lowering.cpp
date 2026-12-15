@@ -40,8 +40,11 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan,
     if (type == SemanticType::NullPtr ||
         (type.kind == SemanticType::RawPointer && type.arguments.size() == 1))
       return true;
-    if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
+    if (type.kind == SemanticType::Reference && type.arguments.size() == 1) {
+      if (plan.erasedObject(type.arguments.front()))
+        return type.referenceAccess == AccessMode::ReadOnly;
       return supported(type.arguments.front(), plan, &current);
+    }
     if (type.kind == SemanticType::Array ||
         type.kind == SemanticType::UniqueOwner)
       return type.arguments.size() == 1 &&
@@ -231,7 +234,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.kind == MirInstructionKind::Borrow ||
        op.kind == MirInstructionKind::EndBorrow) &&
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
-       op.unsafeOperation == UnsafeOperationKind::RawDereference) &&
+       op.unsafeOperation == UnsafeOperationKind::RawDereference ||
+       op.unsafeOperation == UnsafeOperationKind::ErasedReferenceRestore) &&
       op.loan;
   // Loading the checked referent of an unsafe call retains the marker
   // of the producing call. This gives no permission to dereference raw storage.
@@ -253,6 +257,11 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
   const bool storage = plan.isMacro() && plan.storageCall(op);
+  const bool erased =
+      plan.isMacro() &&
+      (op.intrinsic == IntrinsicKind::EraseReference ||
+       op.intrinsic == IntrinsicKind::RestoreReference) &&
+      mir_detail::erasedReferenceResultLoan(plan.mir(), body, op);
   const bool unique = plan.isMacro() && op.kind == MirInstructionKind::Call &&
                       !op.receiver && !op.functionTarget &&
                       (op.intrinsic == IntrinsicKind::AllocateUniqueOwner ||
@@ -296,11 +305,11 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.tracksCaller && !plan.isMacro()) ||
       (op.rawMemoryAccess && !localAccess) ||
       (!boundary && !text && !readLoan && !projectedLoan && !narrow &&
-       !refusal && !localAccess && !direct && !storage && !pointerArithmetic &&
-       op.unsafeOperation != UnsafeOperationKind::None) ||
+       !erased && !refusal && !localAccess && !direct && !storage &&
+       !pointerArithmetic && op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
-       !text && op.intrinsic != IntrinsicKind::None) ||
+       !text && !erased && op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() ||
@@ -317,14 +326,14 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.kind == MirInstructionKind::Call) !=
           (op.functionTarget.has_value() || syntax || size || layout ||
            narrow || bounds || arithmetic || query || storage || checked ||
-           numeric || unique || text) ||
+           numeric || unique || erased || text) ||
       (syntax && op.functionTarget))
     reject(("unsupported operation or non-static dependency at instruction " +
             std::to_string(op.id) + " (intrinsic " +
             std::to_string(static_cast<unsigned>(op.intrinsic)) + ")")
                .c_str());
   for (const auto &operand : op.operands)
-    if (!supported(operand.type, plan))
+    if (!supported(operand.type, plan) && !plan.erasedObject(operand.type))
       reject("unsupported operand type");
   switch (op.kind) {
   case MirInstructionKind::CleanupBeforeAssign:
@@ -658,11 +667,16 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
                                         p.kind ==
                                             MirProjectionKind::Dereference;
                                }))) ||
-        !local(place.type) || place.foreignStorage)
+        (!local(place.type) && !(place.access == AccessMode::ReadOnly &&
+                                 plan.erasedObject(place.type))) ||
+        place.foreignStorage)
       reject("requires admitted local storage");
   }
   for (const auto &value : body.values)
-    if (!local(value.info.type))
+    if (!local(value.info.type) &&
+        !(value.info.category == ValueCategory::Place &&
+          value.info.access == AccessMode::ReadOnly &&
+          plan.erasedObject(value.info.type)))
       reject("unsupported value type");
   for (const auto &block : body.blocks) {
     if (!block.parameters.empty() ||
@@ -870,6 +884,22 @@ bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
   auto *fn = mir().findFunctionInstance(*op.functionTarget);
   return fn && procedural::runtimeOnly(*fn, true);
 }
+bool ProceduralLowering::erasedObject(const SemanticType &type) const {
+  auto *item = isMacro() ? record(mir(), type) : nullptr;
+  return item &&
+         item->compilerCapability == CompilerCapabilityTypeKind::ErasedObject;
+}
+static const SemanticType &referent(const MirInstruction &op) {
+  return op.intrinsic == IntrinsicKind::EraseReference
+             ? op.parameterTypes.at(0).arguments.at(0)
+             : op.info.type;
+}
+size_t ProceduralLowering::referentTag(const MirInstruction &op) const {
+  auto found = std::ranges::find(referents_, referent(op));
+  if (found == referents_.end())
+    reject("missing erased referent");
+  return 1 + size_t(found - referents_.begin());
+}
 bool ProceduralLowering::isHandle(const SemanticType &t) const {
   const auto &types = unit_->syntaxTypes();
   return macro_ && t.kind == SemanticType::Class &&
@@ -947,6 +977,10 @@ ProceduralLowering::ProceduralLowering(
       for (const auto &op : block.instructions) {
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
           owners_ = true;
+        if ((op.intrinsic == IntrinsicKind::EraseReference ||
+             op.intrinsic == IntrinsicKind::RestoreReference) &&
+            std::ranges::find(referents_, referent(op)) == referents_.end())
+          referents_.push_back(referent(op));
         if (op.elementCleanup && op.elementCleanup->requiresActiveCleanup)
           for (auto target : mirDropDestructorTargets(*op.elementCleanup))
             enqueue({MirBodyKind::Destructor, target});

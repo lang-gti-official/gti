@@ -282,6 +282,14 @@ void ProceduralWork::enter(const FunctionAbi &abi,
       ir.CreateStore(ir.CreateLoad(ir.getInt64Ty(), slot(2 + arg.sourceIndex)),
                      binding);
       bindings[lane.binding] = binding;
+      if (plan.erasedObject(lane.type.arguments.at(0))) {
+        llvm::Value *args[] = {
+            ir.getInt64(static_cast<uint64_t>(Storage::ErasedNodes)),
+            ir.CreateLoad(ir.getInt64Ty(), binding)};
+        units = ir.CreateAdd(
+            units, budget.service(0, args, nullptr, nullptr, body.entry, 0));
+        continue;
+      }
     }
     units = ir.CreateAdd(units, exact(lane.type, fn->getArg(i)));
   }
@@ -643,6 +651,20 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       values[*row.result] = length;
     if (row.loan)
       loans[*row.loan] = length;
+  }
+  if (row.intrinsic == IntrinsicKind::EraseReference ||
+      row.intrinsic == IntrinsicKind::RestoreReference) {
+    const bool erase = row.intrinsic == IntrinsicKind::EraseReference;
+    auto *origin = path(row.operands.front(), true, true);
+    llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                               erase ? Storage::Erase : Storage::Restore)),
+                           origin, ir.getInt64(plan.referentTag(row))};
+    auto *nodes =
+        erase ? exact(row.parameterTypes.front().arguments.front(), result)
+              : nullptr;
+    auto *selected = budget.service(0, args, nodes, nullptr, id, row.id);
+    values[*row.result] = selected;
+    loans[*row.loan] = selected;
   }
   // Only a successful checked borrow publishes the selected path.
   if (row.kind == MirInstructionKind::Borrow && row.loan) {
