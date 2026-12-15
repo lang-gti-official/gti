@@ -4,6 +4,7 @@
 #include "gti/object_layout.h"
 #include <map>
 #include <memory>
+#include <set>
 
 namespace lang {
 class VerifiedMacroUnit;
@@ -129,6 +130,9 @@ public:
   bool isHandle(const SemanticType &) const;
   const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
   size_t fieldCount(SymbolId) const;
+  bool referenceField(SymbolId symbol) const {
+    return referenceFields_.contains(symbol);
+  }
   bool canRebuild(size_t remaining) const {
     return maxRebuildWidth > remaining;
   }
@@ -168,6 +172,7 @@ private:
                      HirFunctionInstanceId, bool);
   size_t arguments_ = 0;
   std::map<SymbolId, size_t> storage_;
+  std::set<SymbolId> referenceFields_;
   bool macro_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;

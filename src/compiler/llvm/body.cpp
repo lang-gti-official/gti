@@ -4172,8 +4172,8 @@ private:
                                         : macro_abi::Storage::Resolve,
                      current->id, stage->id, pointer, type.kind);
       };
-      work.emplace(session, ir, failureDestination, address, input, thisAddress,
-                   values);
+      work.emplace(session, ir, failureDestination, address, input, memory,
+                   thisAddress, values);
       work->enter(abi, parameters, receiverType ? &*receiverType : nullptr);
     }
     if (asyncFrame) {

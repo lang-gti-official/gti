@@ -25,6 +25,7 @@ public:
   std::function<llvm::Value *(llvm::Value *, const SemanticType &)> resolveRaw;
   void allocate(const std::map<SymbolId, llvm::GlobalVariable *> &globals);
   [[nodiscard]] llvm::Value *address(MirPlaceId id);
+  [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections);
   [[nodiscard]] llvm::Value *loan(MirLoanId id);
   void publish(MirLoanId id, llvm::Value *address);
   void parameter(const ParameterLane &lane, llvm::Value *argument,

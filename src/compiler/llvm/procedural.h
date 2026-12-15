@@ -45,10 +45,11 @@ struct FunctionAbi;
 struct ParameterLane;
 // Side information only: a path counts selections, never an address or
 // an evaluated GTI value. Calls transport counts in entry-local scratch.
+class Places;
 class ProceduralWork final {
 public:
   ProceduralWork(Session &, llvm::IRBuilder<> &, llvm::Value *, MirBodyAddress,
-                 const MirBody &, llvm::Value *,
+                 const MirBody &, Places &, llvm::Value *,
                  const std::vector<llvm::Value *> &);
   void enter(const FunctionAbi &, std::span<const ParameterLane>,
              const SemanticType *);
@@ -63,6 +64,7 @@ private:
   const ProceduralLowering &plan;
   MirBodyAddress address;
   const MirBody &body;
+  Places &memory;
   const std::vector<llvm::Value *> &operands;
   ProceduralFrame budget;
   llvm::Value *pendingWrite = nullptr;

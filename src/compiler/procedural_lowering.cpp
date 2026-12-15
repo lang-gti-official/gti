@@ -50,12 +50,16 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
     }
     if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
       auto *item = record(plan.mir(), type);
-      return item && item->bases.empty() && !item->polymorphic &&
+      return item && item->bases.empty() && item->structuralBases.empty() &&
+             !item->polymorphic && !item->lifecycleBoundBorrowCarrier &&
              !item->unionLayout && !item->cOpaqueHandle &&
              item->compilerCapability == CompilerCapabilityTypeKind::None &&
              std::ranges::all_of(item->declaredFields, [&](const auto &field) {
-               return field.type.kind != SemanticType::Reference &&
-                      supported(field.type, plan);
+               // As in storageTypeUncached, an indirection ends layout
+               // recursion. The selected referent is admitted on access.
+               if (field.type.kind == SemanticType::Reference)
+                 return field.type.arguments.size() == 1;
+               return supported(field.type, plan);
              });
     }
   }
@@ -180,11 +184,18 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       reject("invalid object layout query");
     (void)plan.layout(*op.objectLayoutType);
   }
-  const bool size = plan.isMacro() &&
-                    (op.intrinsic == IntrinsicKind::StringViewSize ||
-                     op.intrinsic == IntrinsicKind::StringViewEmpty) &&
-                    op.receiver && op.operands.empty() &&
-                    op.receiver->type == SemanticType::StringView;
+  const bool arrayEndpoint = plan.isMacro() && op.receiver &&
+                             op.operands.empty() &&
+                             op.receiver->type.kind == SemanticType::Array &&
+                             supported(op.receiver->type, plan) &&
+                             (op.intrinsic == IntrinsicKind::ArraySize ||
+                              op.intrinsic == IntrinsicKind::ArrayRangeBegin);
+  const bool size =
+      arrayEndpoint || (plan.isMacro() &&
+                        (op.intrinsic == IntrinsicKind::StringViewSize ||
+                         op.intrinsic == IntrinsicKind::StringViewEmpty) &&
+                        op.receiver && op.operands.empty() &&
+                        op.receiver->type == SemanticType::StringView);
   if (op.receiver && !size) {
     auto *method = op.functionTarget
                        ? plan.mir().findFunctionInstance(*op.functionTarget)
@@ -456,8 +467,16 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       auto matches = std::ranges::count_if(ctor->initializers, [&](auto &init) {
         return init.kind == ConstructorInitializerTargetKind::Field &&
                init.field == field.symbol && !init.generatedDefault &&
-               !init.storesReference && !init.constructorTarget;
+               init.storesReference ==
+                   (field.type.kind == SemanticType::Reference) &&
+               !init.constructorTarget;
       });
+      if (field.type.kind == SemanticType::Reference &&
+          std::ranges::count_if(body.loans, [&](const auto &loan) {
+            return loan.kind == MirLoanKind::Stored &&
+                   loan.storedField == field.symbol;
+          }) != 1)
+        reject("missing checked reference publication");
       if (matches != 1)
         reject("missing field initializer");
     }
@@ -786,6 +805,17 @@ ProceduralLowering::ProceduralLowering(
              entry->parameterTypes.front() != SemanticType::Int32 ||
              entry->returnType != SemanticType::Int32)
     reject("private entry requires int(int)");
+  if (macro) {
+    for (auto &instance : mir().classInstances())
+      for (auto &field : instance.declaredFields)
+        if (field.type.kind == SemanticType::Reference)
+          referenceFields_.insert(field.symbol);
+    for (auto &instance : mir().classInstances())
+      for (auto &field : instance.declaredFields)
+        if (field.type.kind != SemanticType::Reference &&
+            referenceField(field.symbol))
+          reject("ambiguous stored reference");
+  }
   // Discover each verified body once, including back edges. Only the
   // scalar helper ABI requires a finite static bound on the call graph.
   const size_t count = mir().functionInstances().size() +
@@ -922,6 +952,14 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
     input(arg);
   if (op->receiver)
     input(*op->receiver);
+  if (op->kind == MirInstructionKind::Borrow && op->loan &&
+      id.kind == MirBodyKind::Constructor) {
+    auto *loan = body.findLoan(*op->loan);
+    if (loan && loan->kind == MirLoanKind::Stored && loan->storedField) {
+      result.value = true;
+      result.bulk = fieldCount(loan->storedField);
+    }
+  }
   if (op->operation == MirOperation::Aggregate) {
     result.bulk = op->info.type.arrayLength;
     result.value = true;

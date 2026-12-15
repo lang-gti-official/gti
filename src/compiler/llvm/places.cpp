@@ -397,13 +397,18 @@ llvm::Value *Places::index(llvm::Value *address, const SemanticType &type,
       "LLVM checked indexing requires an array or text view");
 }
 llvm::Value *Places::address(MirPlaceId id) {
+  return addressPrefix(id, body.findPlace(id)->projections.size());
+}
+llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
   const auto &place = *body.findPlace(id);
   const auto element = packElement(place);
+  if (count > place.projections.size() || (element && !count))
+    throw std::logic_error("missing LLVM place prefix");
   const Root selected =
       element ? packElements.at({place.binding, *element}) : root(place);
   auto [address, type] = selected;
-  const auto projections = element ? std::span(place.projections).subspan(1)
-                                   : std::span(place.projections);
+  const auto projections =
+      std::span(place.projections).first(count).subspan(element ? 1 : 0);
   for (const auto &projection : projections) {
     switch (projection.kind) {
     case MirProjectionKind::PackElement:

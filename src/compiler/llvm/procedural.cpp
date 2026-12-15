@@ -4,6 +4,7 @@
 #include "failure.h"
 #include "parameter_packs.h"
 #include "payloads.h"
+#include "places.h"
 
 namespace lang::native_llvm {
 using namespace macro_abi;
@@ -140,10 +141,12 @@ void ProceduralFrame::enter(MirBlockId entry) {
 }
 ProceduralWork::ProceduralWork(Session &s, llvm::IRBuilder<> &builder,
                                llvm::Value *request, MirBodyAddress id,
-                               const MirBody &body, llvm::Value *self,
+                               const MirBody &body, Places &memory,
+                               llvm::Value *self,
                                const std::vector<llvm::Value *> &operands)
     : session(s), ir(builder), plan(*s.procedural()), address(id), body(body),
-      operands(operands), budget(ir, request, plan.frame(id)), self(self) {
+      memory(memory), operands(operands), budget(ir, request, plan.frame(id)),
+      self(self) {
   if (plan.isMacro())
     scratch =
         ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
@@ -169,7 +172,9 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
           auto *pointer = ir.CreateStructGEP(
               session.layouts().get(type).storage, storage,
               session.layouts().fieldIndex(type, field.symbol));
-          count = ir.CreateAdd(count, exact(field.type, pointer));
+          count = ir.CreateAdd(count, field.type.kind == SemanticType::Reference
+                                          ? ir.getInt64(1)
+                                          : exact(field.type, pointer));
         }
         return count;
       }
@@ -310,24 +315,48 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     case MirPlaceRootKind::Temporary:
       break;
     }
-    for (auto &projection : place->projections)
-      if (projection.kind != MirProjectionKind::Dereference &&
-          projection.kind != MirProjectionKind::RawDereference)
-        ++length;
   } else if (arg.kind == MirOperandKind::Loan)
     loan(arg.loan);
   else if (arg.kind == MirOperandKind::Value)
     value(arg.value);
   auto *count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
-  if (locate) {
+  if (locate)
     budget.debit(block, op, count, PathBudget);
-    if (place)
-      budget.debit(block, op, place->projections.size(), ValueBudget);
-  }
-  if (!retain)
-    return ir.CreateAdd(count, ir.getInt64(length));
+  size_t charged = 0;
   if (place)
-    for (auto &p : place->projections) {
+    for (size_t i = 0; i < place->projections.size(); ++i) {
+      auto &p = place->projections[i];
+      if (p.kind == MirProjectionKind::Field && plan.referenceField(p.field)) {
+        // A field selects the reference shell. Dereferencing it switches
+        // to the original path, not the field inside the carrier.
+        auto *shell = memory.addressPrefix(place->id, i + 1);
+        if (i + 1 < place->projections.size()) {
+          if (place->projections[++i].kind != MirProjectionKind::Dereference)
+            throw BackendUnsupportedError(
+                "invalid stored reference projection");
+        }
+        if (locate) {
+          budget.debit(block, op, i + 1 - charged, ValueBudget);
+          charged = i + 1;
+          budget.debit(block, op, ir.CreateAdd(count, ir.getInt64(length + 1)),
+                       ValueBudget);
+        }
+        base = ir.CreateLoad(
+            ir.getInt64Ty(),
+            ir.CreateStructGEP(session.layouts().proceduralReference(), shell,
+                               1));
+        count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
+        if (locate)
+          budget.debit(block, op, ir.CreateAdd(count, ir.getInt64(1)),
+                       PathBudget);
+        length = 0;
+        continue;
+      }
+      if (p.kind != MirProjectionKind::Dereference &&
+          p.kind != MirProjectionKind::RawDereference)
+        ++length;
+      if (!retain)
+        continue;
       if (p.kind == MirProjectionKind::Field)
         base = budget.project(block, op, base, plan.fieldCount(p.field));
       else if (p.kind == MirProjectionKind::Index &&
@@ -353,7 +382,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
                  p.kind == MirProjectionKind::PackElement)
         base = ir.CreateAdd(base, ir.getInt64(1));
     }
-  return base;
+  if (place && locate && place->projections.size() > charged)
+    budget.debit(block, op, place->projections.size() - charged, ValueBudget);
+  return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
 llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
                                             llvm::Value *work) {
@@ -505,8 +536,27 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       loans[*row.loan] = length;
   }
   // Only a successful checked borrow publishes the selected path.
-  if (row.kind == MirInstructionKind::Borrow && row.loan)
-    loans[*row.loan] = path(row.operands.front(), true, true);
+  if (row.kind == MirInstructionKind::Borrow && row.loan) {
+    auto *selected = path(row.operands.front(), true, true);
+    loans[*row.loan] = selected;
+    auto *loan = body.findLoan(*row.loan);
+    if (address.kind == MirBodyKind::Constructor &&
+        loan->kind == MirLoanKind::Stored && loan->storedField) {
+      auto *ctor = plan.mir().findConstructorInstance(address.owner);
+      auto &owner = *plan.mir().findClassInstance(ctor->owner);
+      unsigned index =
+          session.layouts().fieldIndex(owner.type, loan->storedField);
+      if (owner.declaredFields.at(index).type.kind == SemanticType::Reference) {
+        budget.debit(id, row.id, 1, ValueBudget);
+        budget.debit(id, row.id, index + 1, FieldBudget);
+        auto *ptr = ir.CreateStructGEP(
+            session.layouts().get(owner.type).storage, self, index);
+        ir.CreateStore(selected,
+                       ir.CreateStructGEP(
+                           session.layouts().proceduralReference(), ptr, 1));
+      }
+    }
+  }
   if (row.operation == MirOperation::Aggregate) {
     budget.debit(id, row.id, row.info.type.arrayLength, FieldBudget);
     budget.debit(id, row.id, row.info.type.arrayLength - row.operands.size(),

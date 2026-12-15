@@ -4718,6 +4718,14 @@ allocations. An earlier failure retains its original site and charges.
 Fixed-size aggregate copies in the procedural profile use inline LLVM
 memory intrinsics to keep the private image free of external imports.
 
+In the procedural profile, a reference field holds its checked address
+followed by the request-local path used to account for the referent.
+The ordinary constructor publishes the address through its stored loan.
+The accounting code retains the path selected by that same loan across
+record copies and moves. Selecting through a reference charges for the
+field and resumes at the referent. These extra words are private to
+native macro execution and do not affect the application layout.
+
 Scalar fixed arrays retain their concrete length in native layouts and in
 the path that a checked loan returns to its caller. Constructing an array
 charges its width in bulk, then each omitted default element. The checked

@@ -456,7 +456,10 @@ TypeLayout Layouts::record(const SemanticType &type) {
     for (const auto &base : instance.bases)
       fields.push_back(get(base.type).storage);
     for (const auto &field : instance.declaredFields)
-      fields.push_back(get(field.type).storage);
+      fields.push_back(session.procedural() &&
+                               field.type.kind == SemanticType::Reference
+                           ? proceduralReference()
+                           : get(field.type).storage);
     if (instance.requiresActiveDropState && !instance.inactiveDropPointerField)
       fields.push_back(llvm::Type::getInt8Ty(session.context()));
     if (dispatchIndex(type))
@@ -603,6 +606,16 @@ const MirClassInstance &Layouts::instance(const SemanticType &type) const {
     throw BackendUnsupportedError(
         "LLVM class requires an exact concrete instance");
   return *result;
+}
+// The private worker carries the logical path beside the physical
+// referent. Both follow copies and moves. The pointer remains at offset
+// zero, so the ordinary checked field projection still sees the referent.
+llvm::StructType *Layouts::proceduralReference() const {
+  if (!session.procedural())
+    throw std::logic_error("missing procedural layout");
+  return llvm::StructType::get(session.context(),
+                               {llvm::PointerType::getUnqual(session.context()),
+                                llvm::Type::getInt64Ty(session.context())});
 }
 unsigned Layouts::fieldIndex(const SemanticType &type, SymbolId symbol) const {
   const auto &owner = instance(type);
