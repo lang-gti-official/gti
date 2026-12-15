@@ -449,6 +449,12 @@ evaluateConstantComparison(TokenKind operation, const ConstantValue &left,
     }
   } else if (const auto *leftString = constantText(left)) {
     if (const auto *rightString = constantText(right)) {
+      // Equality can reject different lengths and accept identical slices
+      // without visiting their common prefix. Ordering remains lexical.
+      if (operation == TokenKind::EQUAL_EQUAL ||
+          operation == TokenKind::BANG_EQUAL)
+        return {.value =
+                    (left == right) == (operation == TokenKind::EQUAL_EQUAL)};
       ordering = leftString->compare(*rightString);
     }
   } else if (const auto *leftCharacter = std::get_if<CharacterLiteral>(&left)) {

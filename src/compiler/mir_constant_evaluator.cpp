@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <llvm/ADT/SmallVector.h>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2081,7 +2082,7 @@ private:
   }
 
   ConstantEvaluation arrayValue(const SemanticType &type,
-                                const std::vector<ConstantValue> &values) {
+                                std::span<const ConstantValue> values) {
     if (!storageType(type) || type.kind != SemanticType::Array)
       return {.failure = ConstantEvaluationFailure::UnsupportedType};
     if (values.size() > type.arrayLength)
@@ -2142,7 +2143,7 @@ private:
   }
 
   ConstantEvaluation compute(Frame &frame, const MirInstruction &instruction,
-                             const std::vector<ConstantValue> &values) {
+                             std::span<const ConstantValue> values) {
     const auto &type = instruction.info.type;
     if (instruction.operation == MirOperation::PayloadConstruct &&
         instruction.enumVariant) {
@@ -2150,7 +2151,7 @@ private:
                              .identity = type.enumId,
                              .exactType =
                                  std::make_shared<const SemanticType>(type),
-                             .elements = values,
+                             .elements = {values.begin(), values.end()},
                              .variant = *instruction.enumVariant};
       const auto value = makeConstantAggregate(std::move(node));
       return exactValue(value, type);
@@ -2683,7 +2684,10 @@ private:
         return {};
       }
     }
-    std::vector<ConstantValue> arguments;
+    // Inline the common unary and binary operand lists, including text
+    // indexing. The scratch space is local to this instruction across calls.
+    llvm::SmallVector<ConstantValue, 2> arguments;
+    arguments.reserve(instruction.operands.size());
     for (const auto &input : instruction.operands) {
       auto value = operand(frame, input);
       if (instruction.operation == MirOperation::PayloadExtract &&
@@ -3134,10 +3138,12 @@ private:
           failed.runtimeCallee = callee->id;
           return failed;
         }
-        std::vector<std::optional<Location>> origins(arguments.size());
+        std::vector<std::optional<Location>> origins;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
           if (callee->parameterTypes[index].kind != SemanticType::Reference)
             continue;
+          if (origins.empty())
+            origins.resize(arguments.size());
           Location location;
           const auto located =
               locateOperand(frame, instruction.operands[index], location);
@@ -4252,7 +4258,7 @@ private:
     return std::get<T>(found->second);
   }
   ConstantEvaluation executeSyntax(const MirInstruction &instruction,
-                                   const std::vector<ConstantValue> &args) {
+                                   std::span<const ConstantValue> args) {
     auto &arena = procedural->arena;
     const auto &types = procedural->types;
     const SemanticType tokensType = types[0], exprType = types[1],
