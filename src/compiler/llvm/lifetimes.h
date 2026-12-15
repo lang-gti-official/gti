@@ -57,6 +57,11 @@ public:
   [[nodiscard]] llvm::Function *generatedRelocation(const SemanticType &type);
   // Application and constant cleanup share object activation, selection,
   // ABI and retirement. The caller supplies its channel and failure policy.
+  // Both profiles select the live payload fields and visit fixed arrays
+  // in reverse order. The caller owns the child call and failure policy.
+  using ChildCleanup = std::function<void(const MirDropType &, llvm::Value *)>;
+  void aggregateCleanup(llvm::IRBuilder<> &, const MirDropType &, llvm::Value *,
+                        const ChildCleanup &);
   using DestructorCall = std::function<llvm::CallBase *(
       llvm::Function *, std::vector<llvm::Value *> &, bool)>;
   void sourceDestructor(llvm::IRBuilder<> &, const MirDropType &,

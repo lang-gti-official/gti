@@ -252,6 +252,64 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
   visit(visit, recipe, false);
 }
 
+void Lifetimes::aggregateCleanup(llvm::IRBuilder<> &ir,
+                                 const MirDropType &recipe,
+                                 llvm::Value *address,
+                                 const ChildCleanup &child) {
+  auto *function = ir.GetInsertBlock()->getParent();
+  if (recipe.type.kind == SemanticType::Enum &&
+      session.mir().findPayloadEnum(recipe.type)) {
+    const auto &layout = session.layouts().payload(recipe.type);
+    auto *tagAddress = payloadTagAddress(ir, layout, address);
+    auto *tag = ir.CreateLoad(ir.getInt32Ty(), tagAddress);
+    ir.CreateStore(ir.getInt32(PayloadLayout::inactive), tagAddress);
+    auto *done =
+        llvm::BasicBlock::Create(session.context(), "payload.done", function);
+    auto *dispatch = ir.CreateSwitch(tag, done);
+    for (std::size_t variant = 0; variant < layout.variants.size(); ++variant) {
+      auto *run =
+          llvm::BasicBlock::Create(session.context(), "payload", function);
+      dispatch->addCase(ir.getInt32(variant), run);
+      ir.SetInsertPoint(run);
+      for (const auto &selected : recipe.aggregate)
+        if (selected.payloadVariant == variant) {
+          if (!selected.payloadField)
+            throw std::logic_error("LLVM payload cleanup lost its exact field");
+          child(selected, payloadFieldAddress(ir, layout, address, variant,
+                                              *selected.payloadField));
+        }
+      ir.CreateBr(done);
+    }
+    ir.SetInsertPoint(done);
+  } else if (recipe.fixedArray) {
+    if (recipe.type.kind != SemanticType::Array ||
+        recipe.aggregate.size() > 1 ||
+        (recipe.aggregate.empty() && recipe.requiresActiveCleanup))
+      throw std::logic_error(
+          "LLVM array cleanup lost its sealed element recipe");
+    const auto count = recipe.type.arrayLength;
+    if (count && !recipe.aggregate.empty()) {
+      auto *entry = ir.GetInsertBlock();
+      auto *loop =
+          llvm::BasicBlock::Create(session.context(), "elements", function);
+      auto *done =
+          llvm::BasicBlock::Create(session.context(), "done", function);
+      ir.CreateBr(loop);
+      ir.SetInsertPoint(loop);
+      auto *remaining = ir.CreatePHI(ir.getInt64Ty(), 2);
+      remaining->addIncoming(ir.getInt64(count), entry);
+      auto *index = ir.CreateSub(remaining, ir.getInt64(1));
+      child(recipe.aggregate.front(),
+            ir.CreateGEP(session.layouts().get(recipe.type).storage, address,
+                         {ir.getInt64(0), index}));
+      remaining->addIncoming(index, ir.GetInsertBlock());
+      ir.CreateCondBr(ir.CreateICmpNE(index, ir.getInt64(0)), loop, done);
+      ir.SetInsertPoint(done);
+    }
+  } else
+    throw std::logic_error("missing aggregate cleanup schedule");
+}
+
 llvm::Function *Lifetimes::cleanupObservation(const MirDropType &recipe) {
   for (const auto &[previous, function] : observations)
     if (previous == recipe)
@@ -2234,57 +2292,10 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
       Mutexes(session, ir).destroyShell(address, recipe.type);
       ir.CreateBr(done);
       ir.SetInsertPoint(done);
-    } else if (recipe.type.kind == SemanticType::Enum &&
-               session.mir().findPayloadEnum(recipe.type)) {
-      const auto &layout = session.layouts().payload(recipe.type);
-      auto *tagAddress = payloadTagAddress(ir, layout, address);
-      auto *tag = ir.CreateLoad(ir.getInt32Ty(), tagAddress);
-      ir.CreateStore(ir.getInt32(PayloadLayout::inactive), tagAddress);
-      auto *done =
-          llvm::BasicBlock::Create(session.context(), "payload.done", function);
-      auto *dispatch = ir.CreateSwitch(tag, done);
-      for (std::size_t variant = 0; variant < layout.variants.size();
-           ++variant) {
-        auto *run =
-            llvm::BasicBlock::Create(session.context(), "payload", function);
-        dispatch->addCase(ir.getInt32(variant), run);
-        ir.SetInsertPoint(run);
-        for (const auto &selected : recipe.aggregate)
-          if (selected.payloadVariant == variant) {
-            if (!selected.payloadField)
-              throw std::logic_error(
-                  "LLVM payload cleanup lost its exact field");
-            child(selected, payloadFieldAddress(ir, layout, address, variant,
-                                                *selected.payloadField));
-          }
-        ir.CreateBr(done);
-      }
-      ir.SetInsertPoint(done);
-    } else if (recipe.fixedArray) {
-      if (recipe.type.kind != SemanticType::Array ||
-          recipe.aggregate.size() > 1 ||
-          (recipe.aggregate.empty() && recipe.requiresActiveCleanup))
-        throw std::logic_error(
-            "LLVM array cleanup lost its sealed element recipe");
-      const auto count = recipe.type.arrayLength;
-      if (count && !recipe.aggregate.empty()) {
-        auto *entry = ir.GetInsertBlock();
-        auto *loop =
-            llvm::BasicBlock::Create(session.context(), "elements", function);
-        auto *done =
-            llvm::BasicBlock::Create(session.context(), "done", function);
-        ir.CreateBr(loop);
-        ir.SetInsertPoint(loop);
-        auto *remaining = ir.CreatePHI(ir.getInt64Ty(), 2);
-        remaining->addIncoming(ir.getInt64(count), entry);
-        auto *index = ir.CreateSub(remaining, ir.getInt64(1));
-        child(recipe.aggregate.front(),
-              ir.CreateGEP(session.layouts().get(recipe.type).storage, address,
-                           {ir.getInt64(0), index}));
-        remaining->addIncoming(index, ir.GetInsertBlock());
-        ir.CreateCondBr(ir.CreateICmpNE(index, ir.getInt64(0)), loop, done);
-        ir.SetInsertPoint(done);
-      }
+    } else if (recipe.fixedArray ||
+               (recipe.type.kind == SemanticType::Enum &&
+                session.mir().findPayloadEnum(recipe.type))) {
+      aggregateCleanup(ir, recipe, address, child);
     } else if (recipe.lambdaInstance) {
       const auto *owner = closureCleanupInstance(session.mir(), recipe);
       if (owner == nullptr ||

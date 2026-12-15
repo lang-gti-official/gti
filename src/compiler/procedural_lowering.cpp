@@ -50,8 +50,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan,
              supported(type.arguments.front(), plan, &current);
     if (type.kind == SemanticType::Enum) {
       if (auto *payload = plan.mir().findPayloadEnum(type)) {
-        if (payload->requiresActiveCleanup ||
-            payload->traits.containsBorrowedState)
+        if (payload->traits.containsBorrowedState)
           return false;
         for (auto &variant : payload->variants)
           for (auto &field : variant.payloadTypes)
@@ -482,13 +481,24 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
 bool ordinaryCleanup(const MirDropType &item) {
   if (!item.requiresActiveCleanup)
     return true;
+  if (item.polymorphicCleanup || item.recursiveCleanup || item.lambdaInstance)
+    return false;
+  if (item.fixedArray)
+    return item.type.kind == SemanticType::Array &&
+           item.type.arguments.size() == 1 && item.aggregate.size() == 1 &&
+           item.aggregate.front().type == item.type.arguments.front() &&
+           ordinaryCleanup(item.aggregate.front());
+  if (item.type.kind == SemanticType::Enum)
+    return !item.destructor &&
+           std::ranges::all_of(item.aggregate, [](const auto &child) {
+             return child.payloadVariant && child.payloadField &&
+                    ordinaryCleanup(child);
+           });
   if (item.type.kind == SemanticType::UniqueOwner)
-    return !item.polymorphicCleanup && !item.recursiveCleanup &&
-           (item.aggregate.empty() ||
-            (item.aggregate.size() == 1 && !item.destructor &&
-             ordinaryCleanup(item.aggregate.front())));
-  if (!item.classInstance || item.fixedArray || item.polymorphicCleanup ||
-      item.recursiveCleanup || item.type.kind != SemanticType::Class ||
+    return item.aggregate.empty() ||
+           (item.aggregate.size() == 1 && !item.destructor &&
+            ordinaryCleanup(item.aggregate.front()));
+  if (!item.classInstance || item.type.kind != SemanticType::Class ||
       (!item.destructor && item.aggregate.empty()))
     return false;
   return std::ranges::all_of(item.aggregate, [](const auto &child) {

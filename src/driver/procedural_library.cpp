@@ -49,7 +49,8 @@ bool cleanupAt(const MirDropType *item, size_t depth,
                ? !source && !expected
                : depth == 2 && (!expected || item->destructor == expected);
   if (depth == 1)
-    return (!source || item->destructor) &&
+    return (!item->fixedArray || (!source && !expected)) &&
+           (!source || item->destructor) &&
            (!expected || item->destructor == expected);
   for (auto &child : item->aggregate)
     if (cleanupAt(&child, depth - 1, expected, source))
@@ -130,6 +131,19 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                 req[Depth] < req[DepthLimit])) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
+    } else if (storage && req[Detail] == PayloadSelectBudget &&
+               result.steps == req[StepLimit]) {
+      auto contains = [](auto &visit, const MirDropType &item) -> bool {
+        if (item.type.kind == SemanticType::Enum && item.requiresActiveCleanup)
+          return true;
+        return std::ranges::any_of(item.aggregate, [&](const auto &child) {
+          return visit(visit, child);
+        });
+      };
+      const auto *recipe = plan.cleanup(result.body, *origin);
+      if (!recipe || !contains(contains, *recipe))
+        invalid();
+      result.failure = ConstantEvaluationFailure::InvalidOperands;
     } else if (storage && origin->intrinsic == IntrinsicKind::UniqueOwnerSwap &&
                ((req[Detail] == SwapLocateBudget &&
                  result.steps == req[StepLimit]) ||

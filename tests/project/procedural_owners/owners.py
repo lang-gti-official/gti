@@ -60,3 +60,27 @@ compare("unavailable", 3, 1)
 helper("mut int i = 0; while (i < 1025) { auto owner = std::make_unique<int>(i); "
        "i = *owner + 1; } return 42;")
 compare("allocation-limit", 63510, 4)
+
+
+# The same source destructor must run in reverse array order and only
+# for the selected payload. Both calls retain their actual projection.
+def aggregate(body):
+    prefix = original.split("constexpr int helper")[0]
+    suffix = original[original.index("export #macro"):]
+    source.write_text(prefix + "enum Choice { empty, value(Box payload) };\n"
+                      + "constexpr int helper() { " + body + " }\n" + suffix)
+
+
+aggregate("Box slots[2] = {Box(42), Box(42)}; return slots[1].x;")
+compare("array", 99)
+compare("receiver", 41, 1, 61)
+aggregate("Box slots[2] = {Box(42), Box(9)}; return 42;")
+compare("reverse", 61, 7, stop="library.gti:10:25")
+aggregate("Box slots[2][2] = {{Box(42), Box(42)}, {Box(42), Box(42)}}; return slots[0][0].x;")
+compare("nested", 176)
+aggregate("Choice item = Choice::value(Box(42)); return 42;")
+compare("active", 70)
+aggregate("Choice item = Choice::empty; return 42;")
+compare("inactive", 43)
+aggregate("Choice item = Choice::value(Box(7)); return 42;")
+compare("payload-failure", 50, 7, stop="library.gti:10:25")

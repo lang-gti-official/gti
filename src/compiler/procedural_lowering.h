@@ -107,6 +107,7 @@ enum Limit : std::uint64_t {
   RangeBudget,
   VacantSlot,
   OccupiedSlot,
+  PayloadSelectBudget,
   SwapLocateBudget,
   SwapPathBudget,
   CleanupDepthBudget

@@ -4704,6 +4704,12 @@ code loads or stores. Storage callbacks use the reserved service number
 zero inside the process. They cannot issue syntax or input edges, and
 neither native addresses nor the cell table enter the wire response.
 
+Application code and native macros share the LLVM loop for reverse
+array destruction and the switch that retires a payload tag and visits
+the active fields. The macro profile accounts for each selected recipe
+and receiver projection. A fixed array's summary destructor is never a
+second source call.
+
 For unique owners the worker reserves request-local storage before
 construction. The interpreter and host check the same constructor field
 schedule. A missing schedule fails at constructor entry, before its body

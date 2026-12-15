@@ -2217,6 +2217,25 @@ private:
       if (!item.requiresActiveCleanup)
         return;
       frame.beginCleanup(current->id, instruction.id, level);
+      if (item.fixedArray || item.type.kind == SemanticType::Enum) {
+        const auto *payload = plan->mir().findPayloadEnum(item.type);
+        if (payload)
+          frame.debit(current->id, instruction.id,
+                      ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
+                      macro_abi::PayloadSelectBudget);
+        lifetimes.aggregateCleanup(
+            ir, item, storage,
+            [&](const MirDropType &child, llvm::Value *field) {
+              const size_t count =
+                  payload ? payload->variants.at(*child.payloadVariant)
+                                .payloadTypes.size()
+                          : item.type.arrayLength;
+              auto *selected =
+                  frame.project(current->id, instruction.id, path, count);
+              visit(visit, child, field, level + 1, selected);
+            });
+        return;
+      }
       if (item.type.kind == SemanticType::UniqueOwner) {
         frame.debit(current->id, instruction.id,
                     ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
