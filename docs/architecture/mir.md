@@ -614,6 +614,13 @@ uses the guarded field path to select the external owner. The call still
 produces the runtime address. Copying an owned record of inline scalar data
 out of a fallible borrow carries its value independently of the access loan.
 
+When a borrowing object moves into an enum payload, its stored loan
+passes to the enum. For a guard, the transfer must match the staged
+argument and cleanup handoff. The enum keeps the owner borrowed through
+destruction. A pattern borrowing the object in place depends on the
+enum's guarded loan. An empty local alternative can omit this dependency
+only when its payload-free construction and absence of writes are proved.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary
