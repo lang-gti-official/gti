@@ -1,4 +1,5 @@
 #include "procedural_protocol.h"
+#include "../compiler/procedural_services.h"
 #include "sha256.h"
 #include <algorithm>
 #include <set>
@@ -141,21 +142,17 @@ Request Request::decode(std::string_view bytes) {
                        static_cast<MirInstructionId>(msg), r.text()});
   }
   for (const auto &s : q.sites) {
-    switch (s.kind) {
-    case IntrinsicKind::SyntaxSize:
-    case IntrinsicKind::SyntaxParse:
-      require(s.arity == 1);
-      break;
-    case IntrinsicKind::SyntaxSlice:
-    case IntrinsicKind::SyntaxSpan:
-      require(s.arity == 3);
-      break;
-    case IntrinsicKind::SyntaxFail:
-      require(s.arity == 2 && s.messageId);
+
+    require(syntaxIntrinsic(s.kind) &&
+            procedural::signature(s.kind).arity() == s.arity);
+    if (s.kind == IntrinsicKind::SyntaxFail) {
+      require(s.messageId);
       continue;
-    default:
-      require(false);
     }
+    require(s.kind == IntrinsicKind::SyntaxSize ||
+            s.kind == IntrinsicKind::SyntaxParse ||
+            s.kind == IntrinsicKind::SyntaxSlice ||
+            s.kind == IntrinsicKind::SyntaxSpan);
     require(!s.messageId && s.message.empty());
   }
   require(r.bytes.empty() && q.encode() == bytes);
@@ -221,7 +218,7 @@ struct Graph {
   const Request &q;
   std::shared_ptr<SyntaxBudget> used = std::make_shared<SyntaxBudget>();
   SyntaxArena arena;
-  using Node = std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan>;
+  using Node = procedural::SyntaxValue;
   std::vector<Node> nodes;
   std::optional<Diagnostic> diagnostic;
   MirConstantEvaluation failure;
@@ -245,53 +242,69 @@ struct Graph {
     nodes.push_back(node);
     return (q.generation << 24) | (Word(node.index() + 1) << 20) | nodes.size();
   }
-  template <class T> T get(Word ref) const {
+
+  const Node &nodeAt(Word ref) const {
     auto i = ref & 0xfffff;
     require((ref >> 24) == q.generation && i && i <= nodes.size());
-    auto &node = nodes[i - 1];
-    require(((ref >> 20) & 15) == node.index() + 1 &&
-            std::holds_alternative<T>(node));
+    const auto &node = nodes[i - 1];
+    require(((ref >> 20) & 15) == node.index() + 1);
+    return node;
+  }
+  template <class T> T get(Word ref) const {
+    auto &node = nodeAt(ref);
+    require(std::holds_alternative<T>(node));
     return std::get<T>(node);
   }
-  void charge(Word work) {
+  bool debit(Word work) {
     if (work > q.input.steps - steps)
+      return false;
+    steps += work;
+    return true;
+  }
+  void charge(Word work) {
+    if (!debit(work))
       throw SyntaxLimitError(&CompileLimits::constexprSteps,
                              "Procedural constexpr-steps limit exceeded.");
-    steps += work;
   }
   Word apply(const Edge &e) {
     auto i = std::find_if(q.sites.begin(), q.sites.end(),
                           [&](auto &s) { return s.id == e.site; });
     require(i != q.sites.end() && (i->arity > 1 || !e.second) &&
             (i->arity > 2 || !e.third));
-    // A refused work charge cannot excuse a forged graph reference.
-    if (i->kind == IntrinsicKind::SyntaxFail) {
-      (void)get<SyntaxSpan>(e.first);
-      require(i->messageId && e.second == i->messageId);
-    } else
-      (void)get<SyntaxTokens>(e.first);
-    // Match the exact-argument checks and bulk charges of the syntax API.
-    for (unsigned n = 0; n < i->arity; n++) {
-      if (steps >= q.input.steps)
+
+    // Authenticate references before evaluating even a refused work charge.
+    const auto sig = procedural::signature(i->kind);
+    const std::array words{e.first, e.second, e.third};
+    std::array<procedural::Argument, 3> args{};
+    for (unsigned n = 0; n < i->arity; ++n) {
+      auto slot = sig.parameters[n];
+      if (slot == procedural::Slot::Index)
+        args[n].index = words[n];
+      else if (slot == procedural::Slot::Text) {
+        require(i->messageId && words[n] == i->messageId);
+        args[n].text = &i->message;
+      } else {
+        args[n].handle = nodeAt(words[n]);
+        require(args[n].handle.index() == static_cast<unsigned>(slot));
+      }
+    }
+    for (unsigned n = 0; n < i->arity; ++n)
+      if (!debit(1))
         throw SyntaxError("Invalid procedural intrinsic argument type.");
-      ++steps;
+    procedural::Services services{arena,
+                                  [this](size_t work) { return debit(work); },
+                                  diagnostic, nullptr};
+    auto result = services.invoke(i->kind, std::span(args).first(i->arity));
+    if (result.failure != ConstantEvaluationFailure::None) {
+      failure.failure = result.failure;
+      return 0;
     }
-    switch (i->kind) {
-    case IntrinsicKind::SyntaxSize:
-      return arena.size(get<SyntaxTokens>(e.first));
-    case IntrinsicKind::SyntaxSlice:
-      return add(arena.slice(get<SyntaxTokens>(e.first), e.second, e.third));
-    case IntrinsicKind::SyntaxSpan:
-      return add(arena.span(get<SyntaxTokens>(e.first), e.second, e.third));
-    case IntrinsicKind::SyntaxParse:
-      return add(arena.parse(get<SyntaxTokens>(e.first)));
-    case IntrinsicKind::SyntaxFail:
-      charge(i->message.size());
-      diagnostic = arena.failure(get<SyntaxSpan>(e.first), i->message);
-      throw SyntaxError(diagnostic->message);
-    default:
-      throw std::logic_error("unadmitted syntax site");
+    if (auto *node = std::get_if<Node>(&result.value)) {
+      require(node->index() == static_cast<unsigned>(sig.result));
+      return add(std::move(*node));
     }
+    require(sig.result == procedural::Slot::Index);
+    return std::get<uint64_t>(result.value);
   }
   Edge derive(Word site, Word a, Word b, Word c, Word before) {
     require(before > steps && before <= q.input.steps &&

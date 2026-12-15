@@ -4688,6 +4688,13 @@ bindings, source mode, layout queries, file reads and active destruction
 remain outside this profile. Unsupported operations in untaken blocks
 also prevent emission.
 
+The compiler-private `procedural_services.h` defines the signature of each
+syntax and tracked input intrinsic in terms of trusted declaration slots.
+The interpreter and the LLVM admission pass check the same signatures.
+The interpreter, worker and parent validation use the same arena operations
+and bulk charges, with separate value adapters and independent control flow.
+A signature alone grants neither worker admission nor access to files.
+
 The production body emitter stores each handle in a 64-bit slot and
 uses the ordinary argument, destination, copy, passive drop and return
 paths. The only additional indirect call is a local worker service on

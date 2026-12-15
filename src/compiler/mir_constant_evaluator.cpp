@@ -12,6 +12,7 @@
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_support.h"
+#include "procedural_services.h"
 #include "staged_mir_program.h"
 #include "verified_macro_unit.h"
 
@@ -4172,24 +4173,8 @@ private:
     return found == slots->second.end() ? 0 : found->second;
   }
 
-  struct RawSource {
-    SyntaxTokens capture;
-  };
-  // std.macro handles (RFC 0018). A file handle keeps the snapshot's read
-  // result, so its bytes stay fixed for the whole request.
-  struct MacroPackageValue {
-    std::shared_ptr<const MacroPackage> package;
-  };
-  struct MacroFileValue {
-    std::string path;
-    MacroFileRead read;
-  };
-  using SyntaxValue =
-      std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan, SyntaxBinding,
-                   SyntaxDecodedString, RawSource, MacroPackageValue,
-                   std::shared_ptr<const MacroFileValue>>;
-  static_assert(std::variant_size_v<SyntaxValue> ==
-                static_cast<std::size_t>(SyntaxCategory::Count));
+  using SyntaxValue = procedural::SyntaxValue;
+  using RawSource = procedural::RawSource;
   bool syntaxType(const SemanticType &type) const {
     return procedural && type.kind == SemanticType::Class &&
            std::find(procedural->types.begin(), procedural->types.end(),
@@ -4205,403 +4190,69 @@ private:
     syntaxNodes.push_back(node); // Keep identities unique for this request.
     return ConstantAggregateValue{std::move(node)};
   }
-  template <typename T> T syntaxHandle(const ConstantValue &value) const {
+
+  const SyntaxValue &capability(const ConstantValue &value) const {
     const auto *node = std::get_if<ConstantAggregateValue>(&value);
     if (!node || !node->value)
       throw SyntaxError("Invalid procedural capability value.");
     const auto found = syntaxValues.find(node->value.get());
-    if (found == syntaxValues.end() ||
-        !std::holds_alternative<T>(found->second))
+    if (found == syntaxValues.end())
       throw SyntaxError("Foreign or mistyped procedural capability value.");
-    return std::get<T>(found->second);
+    return found->second;
   }
-  // std.macro (RFC 0018): package roots and tracked file reads. Every read
-  // goes through the build's snapshot and is recorded on the invocation.
-  template <typename Argument, typename Text, typename Index>
-  ConstantEvaluation executeMacroInput(const MirInstruction &instruction,
-                                       const Argument &argument,
-                                       const Text &text, const Index &index) {
-    auto *inputs = procedural->inputs;
-    if (!inputs || !inputs->snapshot || !inputs->caller || !inputs->definition)
-      throw SyntaxError(
-          "File input is unavailable to this procedural invocation.");
-    const auto package = [&](std::size_t i) {
-      auto value = syntaxHandle<MacroPackageValue>(argument(i)).package;
-      if (!value)
-        throw SyntaxError("Invalid std.macro package handle.");
-      return value;
-    };
-    const auto file = [&](std::size_t i) {
-      auto value =
-          syntaxHandle<std::shared_ptr<const MacroFileValue>>(argument(i));
-      if (!value)
-        throw SyntaxError("Invalid std.macro file handle.");
-      return value;
-    };
-    const auto present = [&](std::size_t i) {
-      auto value = file(i);
-      if (value->read.status != MacroFileRead::Status::Found ||
-          !value->read.contents)
-        throw SyntaxError("'" + value->path + "' was not found.");
-      return value;
-    };
-    const auto ownedText = [&](std::string_view value) -> ConstantEvaluation {
-      if (!charge(value.size()))
-        throw SyntaxLimitError(&CompileLimits::constexprSteps,
-                               "Procedural constexpr-steps limit exceeded.");
-      return {.value = std::string(value)};
-    };
-    const auto resolve =
-        [&](const MacroPackage &from,
-            std::string_view alias) -> std::shared_ptr<const MacroPackage> {
-      for (const auto &[name, identity] : from.dependencies)
-        if (name == alias)
-          return inputs->snapshot->package(identity);
-      return nullptr;
-    };
-    switch (instruction.intrinsic) {
-    case IntrinsicKind::MacroCaller:
-      return {.value = syntaxValue(MacroPackageValue{inputs->caller})};
-    case IntrinsicKind::MacroDefinition:
-      return {.value = syntaxValue(MacroPackageValue{inputs->definition})};
-    case IntrinsicKind::MacroPackageName:
-      return ownedText(package(0)->name);
-    case IntrinsicKind::MacroHasDependency:
-      return {.value = resolve(*package(0), text(1)) != nullptr};
-    case IntrinsicKind::MacroDependency: {
-      auto found = resolve(*package(0), text(1));
-      if (!found)
-        throw SyntaxError("Package '" + package(0)->name +
-                          "' has no dependency named '" + text(1) + "'.");
-      return {.value = syntaxValue(MacroPackageValue{std::move(found)})};
-    }
-    case IntrinsicKind::MacroRead: {
-      const auto root = package(0);
-      const auto &path = text(1);
-      if (auto error = macroPathError(path); !error.empty())
-        throw SyntaxError(error);
-      auto read = inputs->snapshot->read(*root, path);
-      if (read.status == MacroFileRead::Status::Rejected)
-        throw SyntaxError(read.error);
-      const bool found = read.status == MacroFileRead::Status::Found;
-      if (!inputs->observe({.package = root->identity,
-                            .path = path,
-                            .kind = found ? MacroObservation::Kind::File
-                                          : MacroObservation::Kind::Absent,
-                            .digest = found ? read.digest : 0}))
-        throw SyntaxError("A procedural invocation may observe at most " +
-                          std::to_string(MacroInputAccess::observationLimit) +
-                          " files.");
-      return {.value = syntaxValue(std::make_shared<const MacroFileValue>(
-                  MacroFileValue{.path = path, .read = std::move(read)}))};
-    }
-    case IntrinsicKind::MacroFileFound:
-      return {.value = file(0)->read.status == MacroFileRead::Status::Found};
-    case IntrinsicKind::MacroFileContents:
-      return ownedText(*present(0)->read.contents);
-    case IntrinsicKind::MacroFilePath:
-      return ownedText(file(0)->path);
-    case IntrinsicKind::MacroFileSpan: {
-      const auto value = present(0);
-      const auto &bytes = *value->read.contents;
-      const auto begin = index(1), end = index(2);
-      if (begin > end || end > bytes.size())
-        throw SyntaxError("File span range is out of bounds.");
-      if (!charge(begin))
-        throw SyntaxLimitError(&CompileLimits::constexprSteps,
-                               "Procedural constexpr-steps limit exceeded.");
-      const auto line =
-          1 + static_cast<int>(std::count(
-                  bytes.begin(),
-                  bytes.begin() + static_cast<std::ptrdiff_t>(begin), '\n'));
-      return {.value = syntaxValue(procedural->arena.fileSpan(
-                  value->read.hostPath.string(), begin, end, line))};
-    }
-    default:
-      throw SyntaxError("Unknown procedural operation.");
-    }
+  template <typename T> T syntaxHandle(const ConstantValue &value) const {
+    if (auto handle = std::get_if<T>(&capability(value)))
+      return *handle;
+    throw SyntaxError("Foreign or mistyped procedural capability value.");
   }
   ConstantEvaluation executeSyntax(const MirInstruction &instruction,
                                    const std::vector<ConstantValue> &args) {
-    auto &arena = procedural->arena;
+    const auto sig = procedural::signature(instruction.intrinsic);
     const auto &types = procedural->types;
-    const SemanticType tokensType = types[0], exprType = types[1],
-                       spanType = types[2], bindingType = types[3],
-                       decodedStringType = types[4];
-    const SemanticType indexType = SemanticType::UInt64;
-    std::vector<SemanticType> parameters;
-    SemanticType resultType = SemanticType::Unknown;
-    switch (instruction.intrinsic) {
-    case IntrinsicKind::SyntaxSize:
-      parameters = {tokensType};
-      resultType = indexType;
-      break;
-    case IntrinsicKind::SyntaxText:
-      parameters = {tokensType};
-      resultType = SemanticType::StringView;
-      break;
-    case IntrinsicKind::SyntaxKind:
-      parameters = {tokensType, indexType};
-      resultType = SemanticType::StringView;
-      break;
-    case IntrinsicKind::SyntaxAdjacent:
-      parameters = {tokensType, indexType};
-      resultType = SemanticType::Bool;
-      break;
-    case IntrinsicKind::SyntaxRawText:
-      parameters = {types[5]};
-      resultType = SemanticType::StringView;
-      break;
-    case IntrinsicKind::SyntaxInterpolations:
-      parameters = {types[5]};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxLex:
-      parameters = {types[5], indexType, indexType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxRawSpan:
-      parameters = {types[5], indexType, indexType};
-      resultType = spanType;
-      break;
-    case IntrinsicKind::SyntaxSlice:
-      parameters = {tokensType, indexType, indexType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxGroup:
-      parameters = {tokensType, indexType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxSpan:
-      parameters = {tokensType, indexType, indexType};
-      resultType = spanType;
-      break;
-    case IntrinsicKind::SyntaxLiteral:
-    case IntrinsicKind::SyntaxStringLiteral:
-    case IntrinsicKind::SyntaxPunctuation:
-    case IntrinsicKind::SyntaxIdentifier:
-    case IntrinsicKind::SyntaxKeyword:
-      parameters = {SemanticType::StringView, spanType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxFresh:
-      parameters = {SemanticType::StringView, spanType};
-      resultType = bindingType;
-      break;
-    case IntrinsicKind::SyntaxReference:
-      parameters = {bindingType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxJoin:
-      parameters = {tokensType, tokensType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxParse:
-      parameters = {tokensType};
-      resultType = exprType;
-      break;
-    case IntrinsicKind::SyntaxSplice:
-      parameters = {exprType};
-      resultType = tokensType;
-      break;
-    case IntrinsicKind::SyntaxFail:
-      parameters = {spanType, SemanticType::StringView};
-      resultType = exprType;
-      break;
-    case IntrinsicKind::SyntaxFailRelated:
-      parameters = {spanType, SemanticType::StringView, spanType};
-      resultType = exprType;
-      break;
-    case IntrinsicKind::SyntaxReadStringLiteral:
-      parameters = {tokensType, indexType};
-      resultType = decodedStringType;
-      break;
-    case IntrinsicKind::SyntaxStringValue:
-      parameters = {decodedStringType};
-      resultType = SemanticType::StringView;
-      break;
-    case IntrinsicKind::SyntaxSourceSpan:
-      parameters = {decodedStringType, indexType, indexType};
-      resultType = spanType;
-      break;
-    case IntrinsicKind::MacroCaller:
-    case IntrinsicKind::MacroDefinition:
-      resultType = types[6];
-      break;
-    case IntrinsicKind::MacroPackageName:
-      parameters = {types[6]};
-      resultType = SemanticType::StringView;
-      break;
-    case IntrinsicKind::MacroHasDependency:
-      parameters = {types[6], SemanticType::StringView};
-      resultType = SemanticType::Bool;
-      break;
-    case IntrinsicKind::MacroDependency:
-      parameters = {types[6], SemanticType::StringView};
-      resultType = types[6];
-      break;
-    case IntrinsicKind::MacroRead:
-      parameters = {types[6], SemanticType::StringView};
-      resultType = types[7];
-      break;
-    case IntrinsicKind::MacroFileFound:
-      parameters = {types[7]};
-      resultType = SemanticType::Bool;
-      break;
-    case IntrinsicKind::MacroFileContents:
-    case IntrinsicKind::MacroFilePath:
-      parameters = {types[7]};
-      resultType = SemanticType::StringView;
-      break;
-    case IntrinsicKind::MacroFileSpan:
-      parameters = {types[7], indexType, indexType};
-      resultType = spanType;
-      break;
-    default:
-      throw SyntaxError("Unknown procedural operation.");
-    }
-    if (parameters.size() != args.size() ||
+    if (sig.arity() != args.size() ||
         instruction.operands.size() != args.size() ||
-        instruction.info.type != resultType)
+        instruction.info.type != sig.type(sig.result, types))
       throw SyntaxError("Invalid procedural intrinsic signature.");
-    for (std::size_t i = 0; i < args.size(); ++i)
-      if (instruction.operands[i].type != parameters[i] ||
-          !exactValue(args[i], parameters[i]))
+    std::array<procedural::Argument, 3> values{};
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      auto slot = sig.parameters[i];
+      auto type = sig.type(slot, types);
+      if (instruction.operands[i].type != type || !exactValue(args[i], type))
         throw SyntaxError("Invalid procedural intrinsic argument type.");
-    const auto argument = [&](std::size_t i) -> const ConstantValue & {
-      if (i >= args.size())
-        throw SyntaxError("Missing syntax argument.");
-      return args[i];
-    };
-    const auto tokens = [&](std::size_t i) {
-      return syntaxHandle<SyntaxTokens>(argument(i));
-    };
-    const auto span = [&](std::size_t i) {
-      return syntaxHandle<SyntaxSpan>(argument(i));
-    };
-    const auto decodedString = [&](std::size_t i) {
-      return syntaxHandle<SyntaxDecodedString>(argument(i));
-    };
-    const auto text = [&](std::size_t i) -> const std::string & {
-      const auto *value = std::get_if<std::string>(&argument(i));
-      if (!value)
-        throw SyntaxError("Syntax spelling requires compile-time text.");
-      if (!charge(value->size()))
-        throw SyntaxLimitError(&CompileLimits::constexprSteps,
-                               "Procedural constexpr-steps limit exceeded.");
-      return *value;
-    };
-    const auto index = [&](std::size_t i) -> std::size_t {
-      const auto *value = std::get_if<ConstantInteger>(&argument(i));
-      if (!value || value->negative)
-        throw SyntaxError("Syntax index must be nonnegative.");
-      return value->magnitude;
-    };
-    const auto integer = [&](std::size_t value) -> ConstantEvaluation {
-      const auto domain = constantIntegerDomain(instruction.info.type);
-      if (!domain)
-        return {.failure = ConstantEvaluationFailure::InvalidOperands};
-      return {.value = makeConstantInteger({.magnitude = value}, *domain)};
-    };
-    switch (instruction.intrinsic) {
-    case IntrinsicKind::SyntaxSize:
-      return integer(arena.size(tokens(0)));
-    case IntrinsicKind::SyntaxText: {
-      auto value = arena.text(tokens(0));
-      if (!charge(value.size()))
-        return {.failure = ConstantEvaluationFailure::ResourceLimit};
-      return {.value = std::move(value)};
+      auto &v = values[i];
+      if (slot == procedural::Slot::Text) {
+        v.text = std::get_if<std::string>(&args[i]);
+        if (!v.text)
+          throw SyntaxError("Syntax spelling requires compile-time text.");
+      } else if (slot == procedural::Slot::Index) {
+        const auto *index = std::get_if<ConstantInteger>(&args[i]);
+        if (!index || index->negative)
+          throw SyntaxError("Syntax index must be nonnegative.");
+        v.index = index->magnitude;
+      } else {
+        v.handle = capability(args[i]);
+        if (v.handle.index() != static_cast<unsigned>(slot))
+          throw SyntaxError("Foreign or mistyped procedural capability value.");
+      }
     }
-    case IntrinsicKind::SyntaxKind:
-      return {.value = std::string(
-                  to_string(arena.token(tokens(0), index(1)).kind))};
-    case IntrinsicKind::SyntaxAdjacent:
-      return {.value = arena.adjacent(tokens(0), index(1))};
-    case IntrinsicKind::SyntaxRawText: {
-      auto raw = arena.text(syntaxHandle<RawSource>(argument(0)).capture);
-      if (raw.size() < 2 || raw.front() != '{' || raw.back() != '}')
-        throw SyntaxError("Invalid source capture.");
-      if (!charge(raw.size()))
-        throw SyntaxLimitError(&CompileLimits::constexprSteps,
-                               "Procedural constexpr-steps limit exceeded.");
-      return {.value = raw.substr(1, raw.size() - 2)};
-    }
-    case IntrinsicKind::SyntaxInterpolations: {
-      const auto all = syntaxHandle<RawSource>(argument(0)).capture;
-      return {.value = syntaxValue(arena.slice(all, 1, arena.size(all) - 1))};
-    }
-    case IntrinsicKind::SyntaxLex:
-      return {.value = syntaxValue(
-                  arena.lex(syntaxHandle<RawSource>(argument(0)).capture,
-                            index(1), index(2)))};
-    case IntrinsicKind::SyntaxRawSpan:
-      return {.value = syntaxValue(
-                  arena.rawSpan(syntaxHandle<RawSource>(argument(0)).capture,
-                                index(1), index(2)))};
-    case IntrinsicKind::SyntaxSlice:
-      return {.value = syntaxValue(arena.slice(tokens(0), index(1), index(2)))};
-    case IntrinsicKind::SyntaxGroup:
-      return {.value = syntaxValue(arena.group(tokens(0), index(1)))};
-    case IntrinsicKind::SyntaxSpan:
-      return {.value = syntaxValue(arena.span(tokens(0), index(1), index(2)))};
-    case IntrinsicKind::SyntaxLiteral:
-      return {.value = syntaxValue(arena.literal(text(0), span(1)))};
-    case IntrinsicKind::SyntaxStringLiteral:
-      return {.value = syntaxValue(arena.stringLiteral(text(0), span(1)))};
-    case IntrinsicKind::SyntaxPunctuation:
-      return {.value = syntaxValue(arena.punctuation(text(0), span(1)))};
-    case IntrinsicKind::SyntaxKeyword:
-      return {.value = syntaxValue(arena.keyword(text(0), span(1)))};
-    case IntrinsicKind::SyntaxIdentifier:
-      return {.value = syntaxValue(arena.identifier(text(0), span(1)))};
-    case IntrinsicKind::SyntaxFresh:
-      return {.value = syntaxValue(arena.freshBinding(text(0), span(1)))};
-    case IntrinsicKind::SyntaxReference:
-      return {.value = syntaxValue(
-                  arena.reference(syntaxHandle<SyntaxBinding>(argument(0))))};
-    case IntrinsicKind::SyntaxJoin: {
-      const std::array<SyntaxTokens, 2> parts{tokens(0), tokens(1)};
-      return {.value = syntaxValue(arena.join(parts))};
-    }
-    case IntrinsicKind::SyntaxParse:
-      return {.value = syntaxValue(arena.parse(tokens(0)))};
-    case IntrinsicKind::SyntaxSplice:
-      return {.value = syntaxValue(
-                  arena.splice(syntaxHandle<SyntaxExpression>(argument(0))))};
-    case IntrinsicKind::SyntaxReadStringLiteral:
-      return {.value =
-                  syntaxValue(arena.readStringLiteral(tokens(0), index(1)))};
-    case IntrinsicKind::SyntaxStringValue: {
-      auto value = arena.stringValue(decodedString(0));
-      if (!charge(value.size()))
-        return {.failure = ConstantEvaluationFailure::ResourceLimit};
-      return {.value = std::string(value)};
-    }
-    case IntrinsicKind::SyntaxSourceSpan:
-      return {.value = syntaxValue(
-                  arena.sourceSpan(decodedString(0), index(1), index(2)))};
-    case IntrinsicKind::MacroCaller:
-    case IntrinsicKind::MacroDefinition:
-    case IntrinsicKind::MacroPackageName:
-    case IntrinsicKind::MacroHasDependency:
-    case IntrinsicKind::MacroDependency:
-    case IntrinsicKind::MacroRead:
-    case IntrinsicKind::MacroFileFound:
-    case IntrinsicKind::MacroFileContents:
-    case IntrinsicKind::MacroFilePath:
-    case IntrinsicKind::MacroFileSpan:
-      return executeMacroInput(instruction, argument, text, index);
-    case IntrinsicKind::SyntaxFail:
-      syntaxDiagnostic = arena.failure(span(0), text(1));
-      throw SyntaxError(syntaxDiagnostic->message);
-    case IntrinsicKind::SyntaxFailRelated: {
-      const std::array<SyntaxSpan, 1> related{span(2)};
-      syntaxDiagnostic = arena.failure(span(0), text(1), related);
-      throw SyntaxError(syntaxDiagnostic->message);
-    }
-    default:
-      return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
-    }
+    procedural::Services services{
+        procedural->arena, [this](std::size_t work) { return charge(work); },
+        syntaxDiagnostic, procedural->inputs};
+    auto answer = services.invoke(instruction.intrinsic,
+                                  std::span(values).first(args.size()));
+    if (answer.failure != ConstantEvaluationFailure::None)
+      return {.failure = answer.failure};
+    if (auto *handle = std::get_if<SyntaxValue>(&answer.value))
+      return {.value = syntaxValue(std::move(*handle))};
+    if (auto *value = std::get_if<bool>(&answer.value))
+      return {.value = *value};
+    if (auto *value = std::get_if<std::string>(&answer.value))
+      return {.value = std::move(*value)};
+    auto domain = constantIntegerDomain(instruction.info.type);
+    if (!domain)
+      return {.failure = ConstantEvaluationFailure::InvalidOperands};
+    return {.value = makeConstantInteger(
+                {.magnitude = std::get<std::uint64_t>(answer.value)}, *domain)};
   }
   const MirProgram &program;
   MirConstantLimits limits;

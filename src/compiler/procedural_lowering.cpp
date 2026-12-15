@@ -1,5 +1,6 @@
 #include "procedural_lowering.h"
 #include "gti/backend.h"
+#include "procedural_services.h"
 #include "verified_macro_unit.h"
 #include <algorithm>
 #include <set>
@@ -45,32 +46,24 @@ using Site = ProceduralLowering::ServiceSite;
 Site service(const MirBody &body, const MirInstruction &op,
              const VerifiedMacroUnit &unit) {
   const auto &t = unit.syntaxTypes();
-  const SemanticType index = SemanticType::UInt64;
-  Site site{
-      op.id, op.intrinsic, static_cast<unsigned>(op.operands.size()), 0, {}};
-  auto require = [&](SemanticType result, std::vector<SemanticType> args) {
-    if (!op.result || op.info.type != result ||
-        op.operands.size() != args.size())
-      reject("invalid syntax signature");
-    for (size_t i = 0; i < args.size(); ++i)
-      if (op.operands[i].type != args[i])
-        reject("invalid syntax argument");
-  };
+
+  if (!syntaxIntrinsic(op.intrinsic))
+    reject("unsupported syntax service");
+  const auto sig = procedural::signature(op.intrinsic);
+  if (!op.result || op.info.type != sig.type(sig.result, t) ||
+      op.operands.size() != sig.arity())
+    reject("invalid syntax signature");
+  for (size_t i = 0; i < op.operands.size(); ++i)
+    if (op.operands[i].type != sig.type(sig.parameters[i], t))
+      reject("invalid syntax argument");
+  Site site{op.id, op.intrinsic, sig.arity(), 0, {}};
   switch (op.intrinsic) {
   case IntrinsicKind::SyntaxSize:
-    require(index, {t[0]});
-    break;
   case IntrinsicKind::SyntaxSpan:
-    require(t[2], {t[0], index, index});
-    break;
   case IntrinsicKind::SyntaxSlice:
-    require(t[0], {t[0], index, index});
-    break;
   case IntrinsicKind::SyntaxParse:
-    require(t[1], {t[0]});
     break;
   case IntrinsicKind::SyntaxFail: {
-    require(t[1], {t[2], SemanticType::StringView});
     const auto *v = body.findValue(op.operands[1].value);
     if (v)
       for (const auto &row : body.findBlock(v->definitionBlock)->instructions)
