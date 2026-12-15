@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compiled_interface_names.h"
+#include "gti/macro_inputs.h"
 #include "gti/source_owner.h"
 
 #include "gti/diagnostic.h"
@@ -244,6 +245,17 @@ public:
                                                   std::size_t byteOffset) const;
   [[nodiscard]] const std::shared_ptr<const SourceOwnerRegistry> &
   sourceOwners() const;
+  // The build's procedural file-input snapshot (RFC 0018), shared by every
+  // copy of this graph and every worker. Null for a graph that no source
+  // loader produced.
+  [[nodiscard]] MacroInputSnapshot *macroInputs() const {
+    return macroInputSnapshot.get();
+  }
+  // Shared, so a driver can read what the build observed after compilation
+  // has consumed the graph.
+  [[nodiscard]] std::shared_ptr<MacroInputSnapshot> sharedMacroInputs() const {
+    return macroInputSnapshot;
+  }
   [[nodiscard]] const std::vector<SourceDependency> &dependencyEdges() const;
   [[nodiscard]] const std::vector<SourceImplementation> &
   moduleImplementations() const;
@@ -322,6 +334,7 @@ private:
   std::vector<SourceModule> modules;
   std::vector<SourceImport> sourceImports;
   std::shared_ptr<const SourceOwnerRegistry> owners;
+  std::shared_ptr<MacroInputSnapshot> macroInputSnapshot;
   std::vector<SourceDependency> dependencies;
   // Indices remain valid when dependency storage grows or the graph is copied.
   std::vector<std::vector<std::size_t>> edgesBySource;

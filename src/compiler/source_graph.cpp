@@ -384,6 +384,7 @@ void SourceGraph::clear() {
   modules.clear();
   sourceImports.clear();
   owners.reset();
+  macroInputSnapshot.reset();
   dependencies.clear();
   edgesBySource.clear();
   configuredPreludeRoots.clear();

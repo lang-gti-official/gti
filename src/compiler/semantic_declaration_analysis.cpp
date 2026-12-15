@@ -3432,9 +3432,13 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
         const SourceUnit *unit =
             sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
         const bool syntaxKind = kind && *kind >= CompilerTypeKind::SyntaxTokens;
+        // Syntax handles belong to std.syntax and file-input handles to
+        // std.macro; each is trusted only in its own library unit.
+        const bool macroKind = kind && *kind >= CompilerTypeKind::MacroPackage;
         const bool trustedSyntax =
             unit && unit->role == SourceUnitRole::StandardLibrary &&
-            unit->standardLibraryName == "std/syntax";
+            unit->standardLibraryName ==
+                (macroKind ? "std/macro" : "std/syntax");
         if (!kind || (syntaxKind ? !trustedSyntax
                                  : !isMetaLibraryUnit(currentSourceUnit))) {
           report(binding->attribute,
@@ -3623,6 +3627,10 @@ auto SemanticVisitor::Impl::compilerTypeKind(std::string_view binding)
     return CompilerTypeKind::SyntaxSource;
   if (binding == "syntax_decoded_string")
     return CompilerTypeKind::SyntaxDecodedString;
+  if (binding == "macro_package")
+    return CompilerTypeKind::MacroPackage;
+  if (binding == "macro_file")
+    return CompilerTypeKind::MacroFile;
   if (binding == "meta_list") {
     return CompilerTypeKind::MetaList;
   }

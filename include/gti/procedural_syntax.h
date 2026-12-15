@@ -23,6 +23,10 @@ enum class SyntaxCategory {
   Binding,
   DecodedString,
   Source,
+  // Procedural file input (std.macro). The handles live in the executor;
+  // the arena owns no state for them.
+  MacroPackage,
+  MacroFile,
   Count
 };
 template <SyntaxCategory Category> class SyntaxHandle {
@@ -102,6 +106,10 @@ public:
   [[nodiscard]] std::string_view stringValue(SyntaxDecodedString input) const;
   SyntaxSpan sourceSpan(SyntaxDecodedString input, std::size_t begin,
                         std::size_t end);
+  // A span in a non-GTI file a procedural macro read through std.macro, so
+  // its diagnostics are reported in that file.
+  SyntaxSpan fileSpan(std::string source, std::size_t begin, std::size_t end,
+                      int line);
   SyntaxTokens literal(std::string spelling, SyntaxSpan origin);
   SyntaxTokens stringLiteral(std::string_view value, SyntaxSpan origin);
   SyntaxTokens punctuation(std::string spelling, SyntaxSpan origin);

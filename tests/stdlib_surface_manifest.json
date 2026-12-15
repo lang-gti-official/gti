@@ -2517,6 +2517,21 @@
       }
     },
     {
+      "id": "procedural-file-input",
+      "mode": "run",
+      "source": "examples/procedural-file-input.gti",
+      "optimizations": [
+        "O0",
+        "O3"
+      ],
+      "expected": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": ""
+      },
+      "backend": "llvm"
+    },
+    {
       "id": "procedural-html",
       "mode": "run",
       "source": "examples/procedural-html.gti",
@@ -6634,6 +6649,38 @@
         "tests/fixtures/removal_algorithms.gti",
         "tests/ui/stdlib/algorithm/removal",
         "examples/090-generic-algorithms.gti"
+      ]
+    },
+    {
+      "id": "macro",
+      "source": "stdlib/std/macro.gti",
+      "status": "executable",
+      "operations": [
+        "std::macro::caller",
+        "std::macro::definition",
+        "std::macro::file::contents",
+        "std::macro::file::path",
+        "std::macro::file::span",
+        "std::macro::package::dependency",
+        "std::macro::package::name",
+        "std::macro::package::read"
+      ],
+      "case_ids": [
+        "procedural-file-input"
+      ],
+      "required_instantiations": [
+        "caller and definition package files",
+        "manifest dependency themes reached through @import",
+        "missing, case-mismatched, invalid and directory paths",
+        "located diagnostics related to file spans",
+        "build output reads warned once per macro and path"
+      ],
+      "evidence": [
+        "examples/procedural-file-input.gti",
+        "examples/procedural-file-input/library.gti",
+        "tests/ui/macros/file_input",
+        "tests/project/macro_file_input/test.transcript",
+        "stdlib/std/macro.gti"
       ]
     },
     {

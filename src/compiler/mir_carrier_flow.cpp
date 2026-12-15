@@ -5267,7 +5267,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // dependency, as a string literal does not.
         if ((instruction.intrinsic == IntrinsicKind::SyntaxText ||
              instruction.intrinsic == IntrinsicKind::SyntaxRawText ||
-             instruction.intrinsic == IntrinsicKind::SyntaxKind) &&
+             instruction.intrinsic == IntrinsicKind::SyntaxKind ||
+             instruction.intrinsic == IntrinsicKind::MacroPackageName ||
+             instruction.intrinsic == IntrinsicKind::MacroFileContents ||
+             instruction.intrinsic == IntrinsicKind::MacroFilePath) &&
             instruction.info.type == SemanticType::StringView) {
           produced = empty();
           expiredProduced = empty();
@@ -5430,6 +5433,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.intrinsic == IntrinsicKind::SyntaxRawText ||
            instruction.intrinsic == IntrinsicKind::SyntaxKind ||
            instruction.intrinsic == IntrinsicKind::SyntaxStringValue ||
+           instruction.intrinsic == IntrinsicKind::MacroPackageName ||
+           instruction.intrinsic == IntrinsicKind::MacroFileContents ||
+           instruction.intrinsic == IntrinsicKind::MacroFilePath ||
            instruction.intrinsic == IntrinsicKind::SourceFileName ||
            instruction.intrinsic == IntrinsicKind::SourceFunctionName)) {
         produced = empty();

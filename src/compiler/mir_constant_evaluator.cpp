@@ -1,6 +1,7 @@
 #include "gti/mir_constant_evaluator.h"
 #include "gti/failure.h"
 #include "gti/lowered_program.h"
+#include "gti/macro_inputs.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_procedural.h"
 #include "gti/mir_verification_cache.h"
@@ -112,6 +113,10 @@ public:
               })};
     try {
       for (std::size_t i = 0; i < procedural->types.size(); ++i) {
+        // std.macro's handles exist only when some unit imported it.
+        if (i >= static_cast<std::size_t>(SyntaxCategory::MacroPackage) &&
+            procedural->types[i].kind != SemanticType::Class)
+          continue;
         const auto *type = record(procedural->types[i]);
         if (procedural->types[i].kind != SemanticType::Class ||
             (type &&
@@ -4169,11 +4174,23 @@ private:
   struct RawSource {
     SyntaxTokens capture;
   };
+  // std.macro handles (RFC 0018). A file handle keeps the snapshot's read
+  // result, so its bytes stay fixed for the whole request.
+  struct MacroPackageValue {
+    std::shared_ptr<const MacroPackage> package;
+  };
+  struct MacroFileValue {
+    std::string path;
+    MacroFileRead read;
+  };
   using SyntaxValue =
       std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan, SyntaxBinding,
-                   SyntaxDecodedString, RawSource>;
+                   SyntaxDecodedString, RawSource, MacroPackageValue,
+                   std::shared_ptr<const MacroFileValue>>;
+  static_assert(std::variant_size_v<SyntaxValue> ==
+                static_cast<std::size_t>(SyntaxCategory::Count));
   bool syntaxType(const SemanticType &type) const {
-    return procedural &&
+    return procedural && type.kind == SemanticType::Class &&
            std::find(procedural->types.begin(), procedural->types.end(),
                      type) != procedural->types.end();
   }
@@ -4196,6 +4213,112 @@ private:
         !std::holds_alternative<T>(found->second))
       throw SyntaxError("Foreign or mistyped procedural capability value.");
     return std::get<T>(found->second);
+  }
+  // std.macro (RFC 0018): package roots and tracked file reads. Every read
+  // goes through the build's snapshot and is recorded on the invocation.
+  template <typename Argument, typename Text, typename Index>
+  ConstantEvaluation executeMacroInput(const MirInstruction &instruction,
+                                       const Argument &argument,
+                                       const Text &text, const Index &index) {
+    auto *inputs = procedural->inputs;
+    if (!inputs || !inputs->snapshot || !inputs->caller || !inputs->definition)
+      throw SyntaxError(
+          "File input is unavailable to this procedural invocation.");
+    const auto package = [&](std::size_t i) {
+      auto value = syntaxHandle<MacroPackageValue>(argument(i)).package;
+      if (!value)
+        throw SyntaxError("Invalid std.macro package handle.");
+      return value;
+    };
+    const auto file = [&](std::size_t i) {
+      auto value =
+          syntaxHandle<std::shared_ptr<const MacroFileValue>>(argument(i));
+      if (!value)
+        throw SyntaxError("Invalid std.macro file handle.");
+      return value;
+    };
+    const auto present = [&](std::size_t i) {
+      auto value = file(i);
+      if (value->read.status != MacroFileRead::Status::Found ||
+          !value->read.contents)
+        throw SyntaxError("'" + value->path + "' was not found.");
+      return value;
+    };
+    const auto ownedText = [&](std::string_view value) -> ConstantEvaluation {
+      if (!charge(value.size()))
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Procedural constexpr-steps limit exceeded.");
+      return {.value = std::string(value)};
+    };
+    const auto resolve =
+        [&](const MacroPackage &from,
+            std::string_view alias) -> std::shared_ptr<const MacroPackage> {
+      for (const auto &[name, identity] : from.dependencies)
+        if (name == alias)
+          return inputs->snapshot->package(identity);
+      return nullptr;
+    };
+    switch (instruction.intrinsic) {
+    case IntrinsicKind::MacroCaller:
+      return {.value = syntaxValue(MacroPackageValue{inputs->caller})};
+    case IntrinsicKind::MacroDefinition:
+      return {.value = syntaxValue(MacroPackageValue{inputs->definition})};
+    case IntrinsicKind::MacroPackageName:
+      return ownedText(package(0)->name);
+    case IntrinsicKind::MacroHasDependency:
+      return {.value = resolve(*package(0), text(1)) != nullptr};
+    case IntrinsicKind::MacroDependency: {
+      auto found = resolve(*package(0), text(1));
+      if (!found)
+        throw SyntaxError("Package '" + package(0)->name +
+                          "' has no dependency named '" + text(1) + "'.");
+      return {.value = syntaxValue(MacroPackageValue{std::move(found)})};
+    }
+    case IntrinsicKind::MacroRead: {
+      const auto root = package(0);
+      const auto &path = text(1);
+      if (auto error = macroPathError(path); !error.empty())
+        throw SyntaxError(error);
+      auto read = inputs->snapshot->read(*root, path);
+      if (read.status == MacroFileRead::Status::Rejected)
+        throw SyntaxError(read.error);
+      const bool found = read.status == MacroFileRead::Status::Found;
+      if (!inputs->observe({.package = root->identity,
+                            .path = path,
+                            .kind = found ? MacroObservation::Kind::File
+                                          : MacroObservation::Kind::Absent,
+                            .digest = found ? read.digest : 0}))
+        throw SyntaxError("A procedural invocation may observe at most " +
+                          std::to_string(MacroInputAccess::observationLimit) +
+                          " files.");
+      return {.value = syntaxValue(std::make_shared<const MacroFileValue>(
+                  MacroFileValue{.path = path, .read = std::move(read)}))};
+    }
+    case IntrinsicKind::MacroFileFound:
+      return {.value = file(0)->read.status == MacroFileRead::Status::Found};
+    case IntrinsicKind::MacroFileContents:
+      return ownedText(*present(0)->read.contents);
+    case IntrinsicKind::MacroFilePath:
+      return ownedText(file(0)->path);
+    case IntrinsicKind::MacroFileSpan: {
+      const auto value = present(0);
+      const auto &bytes = *value->read.contents;
+      const auto begin = index(1), end = index(2);
+      if (begin > end || end > bytes.size())
+        throw SyntaxError("File span range is out of bounds.");
+      if (!charge(begin))
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Procedural constexpr-steps limit exceeded.");
+      const auto line =
+          1 + static_cast<int>(std::count(
+                  bytes.begin(),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(begin), '\n'));
+      return {.value = syntaxValue(procedural->arena.fileSpan(
+                  value->read.hostPath.string(), begin, end, line))};
+    }
+    default:
+      throw SyntaxError("Unknown procedural operation.");
+    }
   }
   ConstantEvaluation executeSyntax(const MirInstruction &instruction,
                                    const std::vector<ConstantValue> &args) {
@@ -4298,6 +4421,39 @@ private:
       break;
     case IntrinsicKind::SyntaxSourceSpan:
       parameters = {decodedStringType, indexType, indexType};
+      resultType = spanType;
+      break;
+    case IntrinsicKind::MacroCaller:
+    case IntrinsicKind::MacroDefinition:
+      resultType = types[6];
+      break;
+    case IntrinsicKind::MacroPackageName:
+      parameters = {types[6]};
+      resultType = SemanticType::StringView;
+      break;
+    case IntrinsicKind::MacroHasDependency:
+      parameters = {types[6], SemanticType::StringView};
+      resultType = SemanticType::Bool;
+      break;
+    case IntrinsicKind::MacroDependency:
+      parameters = {types[6], SemanticType::StringView};
+      resultType = types[6];
+      break;
+    case IntrinsicKind::MacroRead:
+      parameters = {types[6], SemanticType::StringView};
+      resultType = types[7];
+      break;
+    case IntrinsicKind::MacroFileFound:
+      parameters = {types[7]};
+      resultType = SemanticType::Bool;
+      break;
+    case IntrinsicKind::MacroFileContents:
+    case IntrinsicKind::MacroFilePath:
+      parameters = {types[7]};
+      resultType = SemanticType::StringView;
+      break;
+    case IntrinsicKind::MacroFileSpan:
+      parameters = {types[7], indexType, indexType};
       resultType = spanType;
       break;
     default:
@@ -4423,6 +4579,17 @@ private:
     case IntrinsicKind::SyntaxSourceSpan:
       return {.value = syntaxValue(
                   arena.sourceSpan(decodedString(0), index(1), index(2)))};
+    case IntrinsicKind::MacroCaller:
+    case IntrinsicKind::MacroDefinition:
+    case IntrinsicKind::MacroPackageName:
+    case IntrinsicKind::MacroHasDependency:
+    case IntrinsicKind::MacroDependency:
+    case IntrinsicKind::MacroRead:
+    case IntrinsicKind::MacroFileFound:
+    case IntrinsicKind::MacroFileContents:
+    case IntrinsicKind::MacroFilePath:
+    case IntrinsicKind::MacroFileSpan:
+      return executeMacroInput(instruction, argument, text, index);
     case IntrinsicKind::SyntaxFail:
       syntaxDiagnostic = arena.failure(span(0), text(1));
       throw SyntaxError(syntaxDiagnostic->message);

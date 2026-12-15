@@ -8172,6 +8172,29 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
   if (scope.size() != 1) {
     return IntrinsicKind::None;
   }
+  // std.macro's public package and file members are ordinary constexpr
+  // bodies over these private operations (RFC 0018).
+  if (unit && unit->role == SourceUnitRole::StandardLibrary &&
+      unit->standardLibraryName == "std/macro") {
+    if (scope.front() != "gti_internal")
+      return IntrinsicKind::None;
+    static constexpr std::pair<std::string_view, IntrinsicKind> operations[] = {
+        {"macro_caller", IntrinsicKind::MacroCaller},
+        {"macro_definition", IntrinsicKind::MacroDefinition},
+        {"macro_package_name", IntrinsicKind::MacroPackageName},
+        {"macro_has_dependency", IntrinsicKind::MacroHasDependency},
+        {"macro_dependency", IntrinsicKind::MacroDependency},
+        {"macro_read", IntrinsicKind::MacroRead},
+        {"macro_file_found", IntrinsicKind::MacroFileFound},
+        {"macro_file_contents", IntrinsicKind::MacroFileContents},
+        {"macro_file_path", IntrinsicKind::MacroFilePath},
+        {"macro_file_span", IntrinsicKind::MacroFileSpan},
+    };
+    for (const auto &[spelling, intrinsic] : operations)
+      if (name == spelling)
+        return intrinsic;
+    return IntrinsicKind::None;
+  }
   // The counted text carrier is a compiler representation, so narrowing its
   // address/count pair is a primitive; checked sub-view policy is source.
   if (unit && unit->role == SourceUnitRole::StandardLibrary &&

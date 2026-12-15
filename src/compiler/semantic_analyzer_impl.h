@@ -1898,6 +1898,8 @@ private:
     SyntaxBinding,
     SyntaxDecodedString,
     SyntaxSource,
+    MacroPackage,
+    MacroFile,
   };
 
   static constexpr ComputedTypeProjectionKind
@@ -6765,6 +6767,10 @@ private:
     TokenSourceName source;
     std::size_t sourceBegin = 0, sourceEnd = 0;
     int sourceLine = 0;
+    // Files the evaluation observed through std.macro (RFC 0018). Within one
+    // analysis every read comes from the same build snapshot, so a reuse
+    // observes the same bytes and needs no revalidation.
+    std::vector<MacroObservation> observations;
   };
   // Reuse within this analysis only; no editor-preamble or process cache
   // retains these frontend contexts. Bound retained cache memory. An exact
