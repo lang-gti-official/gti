@@ -1,0 +1,33 @@
+// An object holding a view of its own text cannot move while it holds it:
+// the view would still refer to the old object's storage (#908).
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Both {
+  mut std::string name;
+  mut std::vector<std::string_view> list;
+  Both() : name("a text long enough to be on the heap for sure"), list(std::vector<std::string_view>()) {}
+};
+
+void changed() {
+  mut Both b{};
+  b.list.push_back(b.name.view());
+  mut Both c = std::move(b);  //~ ERROR GTI-S2017
+  c.name.clear();
+  std::println(c.list[0u64]);
+}
+
+void unchanged() {
+  mut Both b{};
+  b.list.push_back(b.name.view());
+  Both c = std::move(b);  //~ ERROR GTI-S2017
+  std::println(c.list[0u64]);
+}
+
+int main() {
+  changed();
+  unchanged();
+  return 0;
+}

@@ -5610,7 +5610,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               carrierLoan = loan;
             }
           }
-          if (!ambiguous && carrierLoan != 0) {
+          // The carrier takes a dependency on other storage with it. A
+          // dependency on its own storage would follow the old location,
+          // so that move conflicts like any other.
+          if (!ambiguous && carrierLoan != 0 &&
+              !canonicalPlacesOverlap(
+                  canonicalPlace(body, resolved.place, bindingLoans, active),
+                  canonicalPlace(body, body.loans[carrierLoan - 1].source,
+                                 bindingLoans, active))) {
             if (auto invalid =
                     requireActive(carrierLoan, context, instruction)) {
               return invalid;
