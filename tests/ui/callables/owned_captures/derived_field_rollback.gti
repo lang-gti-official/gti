@@ -1,0 +1,39 @@
+// Constructor failure rolls back a moved closure field and its derived capture once.
+//@ run-fail
+//@ stdout: 42
+//@ stderr-contains: index_out_of_bounds
+import std.utility;
+
+class Owner {
+public:
+  int value;
+  Owner(int value) : value(value) {}
+  ~Owner() { std::println(this.value); }
+};
+
+class Derived : public Owner {
+public:
+  Derived() : Owner(42) {}
+};
+
+int fail(int index) {
+  int[2] values = {1, 2};
+  return values[index];
+}
+
+class Holder<F> {
+  F callback;
+  int value;
+public:
+  Holder(F callback, int index) : callback(std::move(callback)), value(fail(index)) {}
+};
+
+int construct<F>(F callback) {
+  Holder<F> holder{std::move(callback), 3};
+  return 0;
+}
+
+int main() {
+  auto callback = [owned = Derived()]() -> int { return owned.value; };
+  return construct(std::move(callback));
+}
