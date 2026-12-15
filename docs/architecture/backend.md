@@ -4726,9 +4726,14 @@ record copies and moves. Selecting through a reference charges for the
 field and resumes at the referent. These extra words are private to
 native macro execution and do not affect the application layout.
 
-Scalar fixed arrays retain their concrete length in native layouts and in
+Floating-point arithmetic uses the application scalar lowering, including
+the checked conversion to integers. An unused address selecting an array
+element performs the same early bounds check in both engines, without
+creating a pointer in the worker. Fixed arrays of scalars and records
+retain their concrete length in native layouts and in
 the path that a checked loan returns to its caller. Constructing an array
-charges its width in bulk, then each omitted default element. The checked
+charges its width in bulk, then each omitted default element. Nested default arrays pay these
+charges in element order through a native loop. The checked
 index must succeed before a loan is published or a write pays for rebuilding
 its enclosing arrays. A failed write leaves the old value intact.
 

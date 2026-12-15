@@ -1,9 +1,11 @@
 #include "procedural.h"
+#include "../procedural_services.h"
 #include "abi.h"
 #include "body.h"
 #include "failure.h"
 #include "parameter_packs.h"
 #include "payloads.h"
+#include "placement.h"
 #include "places.h"
 
 namespace lang::native_llvm {
@@ -161,8 +163,38 @@ llvm::Value *ProceduralWork::slot(size_t index) {
 llvm::Value *ProceduralWork::exact(const SemanticType &type,
                                    llvm::Value *storage) {
   llvm::Value *count = ir.getInt64(1);
-  if (type.kind == SemanticType::Array)
-    return ir.getInt64(1 + type.arrayLength);
+  if (type.kind == SemanticType::Array) {
+    if (!type.arrayLength)
+      return count;
+    auto &element = type.arguments.front();
+    if (!addressValue(plan.mir(), type)) {
+      auto *child = exact(element, nullptr);
+      return ir.CreateAdd(count,
+                          ir.CreateMul(ir.getInt64(type.arrayLength), child));
+    }
+    // Payload tags are data-dependent. Visit live elements without
+    // expanding a source-specified extent into that many IR blocks.
+    auto *entry = ir.GetInsertBlock();
+    auto *fn = entry->getParent();
+    auto *loop = llvm::BasicBlock::Create(ir.getContext(), "work.element", fn);
+    auto *done = llvm::BasicBlock::Create(ir.getContext(), "work.end", fn);
+    ir.CreateBr(loop);
+    ir.SetInsertPoint(loop);
+    auto *index = ir.CreatePHI(ir.getInt64Ty(), 2);
+    auto *total = ir.CreatePHI(ir.getInt64Ty(), 2);
+    index->addIncoming(ir.getInt64(0), entry);
+    total->addIncoming(count, entry);
+    auto *ptr = ir.CreateGEP(session.layouts().get(type).storage, storage,
+                             {ir.getInt64(0), index});
+    auto *next = ir.CreateAdd(total, exact(element, ptr));
+    auto *step = ir.CreateAdd(index, ir.getInt64(1));
+    index->addIncoming(step, ir.GetInsertBlock());
+    total->addIncoming(next, ir.GetInsertBlock());
+    ir.CreateCondBr(ir.CreateICmpULT(step, ir.getInt64(type.arrayLength)), loop,
+                    done);
+    ir.SetInsertPoint(done);
+    return next;
+  }
   if (type.kind == SemanticType::Reference)
     return exact(type.arguments.at(0), storage);
   if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
@@ -426,6 +458,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
+  if (procedural::indexGuard(body, row)) {
+    read(row.operands.front());
+    return;
+  }
   if (row.operation == MirOperation::AddressOf) {
     ir.CreateStore(path(row.operands.front(), true, true), slot(1));
     budget.debit(block, op, 1, AddressBudget);
@@ -558,9 +594,34 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
     }
   }
   if (row.operation == MirOperation::Aggregate) {
-    budget.debit(id, row.id, row.info.type.arrayLength, FieldBudget);
-    budget.debit(id, row.id, row.info.type.arrayLength - row.operands.size(),
-                 ValueBudget);
+    auto chargeArray = [&](auto &visit, const SemanticType &type,
+                           size_t supplied) -> void {
+      budget.debit(id, row.id, type.arrayLength, FieldBudget);
+      auto missing = type.arrayLength - supplied;
+      if (!missing)
+        return;
+      auto &element = type.arguments.front();
+      if (element.kind != SemanticType::Array) {
+        budget.debit(id, row.id, missing, ValueBudget);
+        return;
+      }
+      auto *entry = ir.GetInsertBlock();
+      auto *fn = entry->getParent();
+      auto *loop =
+          llvm::BasicBlock::Create(ir.getContext(), "work.default", fn);
+      auto *done = llvm::BasicBlock::Create(ir.getContext(), "work.filled", fn);
+      ir.CreateBr(loop);
+      ir.SetInsertPoint(loop);
+      auto *index = ir.CreatePHI(ir.getInt64Ty(), 2);
+      index->addIncoming(ir.getInt64(0), entry);
+      budget.debit(id, row.id, 1, ValueBudget);
+      visit(visit, element, 0);
+      auto *next = ir.CreateAdd(index, ir.getInt64(1));
+      index->addIncoming(next, ir.GetInsertBlock());
+      ir.CreateCondBr(ir.CreateICmpULT(next, ir.getInt64(missing)), loop, done);
+      ir.SetInsertPoint(done);
+    };
+    chargeArray(chargeArray, row.info.type, row.operands.size());
   }
   if (row.operation == MirOperation::PayloadConstruct)
     budget.debit(id, row.id, exact(row.info.type, result), ValueBudget);

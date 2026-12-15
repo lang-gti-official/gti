@@ -26,6 +26,21 @@ inline bool directInvocation(const MirInstruction &op) {
          op.kind == MirInstructionKind::Call && op.functionTarget &&
          op.dispatch == CallDispatch::Static;
 }
+// Canonical MIR uses an unconsumed address to check an index before
+// evaluating the next index or argument. It never escapes as a pointer.
+inline const MirPlace *indexGuard(const MirBody &body,
+                                  const MirInstruction &op) {
+  if (op.kind != MirInstructionKind::Compute ||
+      op.operation != MirOperation::AddressOf || !op.result ||
+      !body.usesOf(*op.result).empty() || op.operands.size() != 1 ||
+      op.operands.front().kind != MirOperandKind::Address)
+    return nullptr;
+  auto *place = body.findPlace(op.operands.front().place);
+  return place && !place->projections.empty() &&
+                 place->projections.back().kind == MirProjectionKind::Index
+             ? place
+             : nullptr;
+}
 struct RawSource {
   SyntaxTokens capture;
 };

@@ -32,9 +32,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
       return supported(type.arguments.front(), plan);
     if (type.kind == SemanticType::Array)
       return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
-             (constantIntegerDomain(type.arguments.front()) ||
-              type.arguments.front() == SemanticType::Char ||
-              type.arguments.front() == SemanticType::Bool);
+             supported(type.arguments.front(), plan);
     if (type.kind == SemanticType::Enum) {
       if (auto *payload = plan.mir().findPayloadEnum(type)) {
         if (payload->requiresActiveCleanup ||
@@ -65,6 +63,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
   }
   if (plan.isMacro() &&
       (constantIntegerDomain(type) || type == SemanticType::Char ||
+       type == SemanticType::Float || type == SemanticType::Double ||
        type == SemanticType::StringView || plan.isHandle(type)))
     return true;
   return type == SemanticType::Int32 || type == SemanticType::Bool;
@@ -353,6 +352,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
         !supported(op.info.type, plan) ||
         op.operands.size() > op.info.type.arrayLength)
       reject("unsupported aggregate");
+    if (op.operands.size() < op.info.type.arrayLength) {
+      auto *leaf = &op.info.type.arguments.front();
+      while (leaf->kind == SemanticType::Array)
+        leaf = &leaf->arguments.front();
+      if (leaf->kind == SemanticType::Class ||
+          leaf->kind == SemanticType::Reference ||
+          (leaf->kind == SemanticType::Enum &&
+           plan.mir().findPayloadEnum(*leaf)))
+        reject("missing aggregate element initializer");
+    }
     break;
   case MirOperation::Index:
     if (!plan.isMacro() || !op.result || op.operands.size() != 2 ||
@@ -367,6 +376,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       reject("unsupported pointer offset");
     break;
   case MirOperation::AddressOf: {
+    if (plan.isMacro() && procedural::indexGuard(body, op))
+      break;
     const auto *place = op.operands.size() == 1
                             ? body.findPlace(op.operands.front().place)
                             : nullptr;
@@ -961,7 +972,9 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
     }
   }
   if (op->operation == MirOperation::Aggregate) {
-    result.bulk = op->info.type.arrayLength;
+    for (auto *t = &op->info.type; t->kind == SemanticType::Array;
+         t = &t->arguments.front())
+      result.bulk = std::max<size_t>(result.bulk, t->arrayLength);
     result.value = true;
   }
   if (op->operation == MirOperation::PayloadConstruct ||

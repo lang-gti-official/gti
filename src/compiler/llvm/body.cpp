@@ -1,5 +1,6 @@
 #include "body.h"
 #include "../mir_verification_queries.h"
+#include "../procedural_services.h"
 #include "atomics.h"
 #include "callables.h"
 #include "closure_environment.h"
@@ -2523,6 +2524,8 @@ private:
       }
       if (instruction.operation == MirOperation::AddressOf) {
         result = memory.selected(instruction.operands.at(0));
+        if (session.procedural() && procedural::indexGuard(input, instruction))
+          break;
         if (auto *plan = session.procedural())
           result =
               ProceduralFrame(ir, failureDestination, plan->frame(address))
