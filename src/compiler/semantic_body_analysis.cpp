@@ -8,6 +8,14 @@
 
 namespace lang {
 
+bool validTestCaseLabel(std::string_view label) {
+  return !label.empty() && label.size() <= 256 &&
+         !source_text::firstInvalidUtf8(label) &&
+         std::none_of(label.begin(), label.end(), [](unsigned char c) {
+           return c < 32 || c == 127 || c == '/';
+         });
+}
+
 namespace {
 struct SyntaxTypeScope {
   bool &flag;
@@ -3883,11 +3891,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     if (attribute.lexeme == "test") {
       if (contract.argument) {
         const auto &label = std::get<std::string>(contract.argument->literal);
-        if (label.empty() || label.size() > 256 ||
-            source_text::firstInvalidUtf8(label) ||
-            std::any_of(label.begin(), label.end(), [](unsigned char c) {
-              return c < 32 || c == 127 || c == '/';
-            }))
+        if (!validTestCaseLabel(label))
           reportContract(*contract.argument,
                          "A test case name requires 1–256 UTF-8 bytes without "
                          "'/' or control characters.");
