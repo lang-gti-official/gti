@@ -180,15 +180,39 @@ namespace detail {
 void validateRegistryManifest(const std::filesystem::path &root,
                               const RegistryPackageMetadata &metadata) {
   const auto loaded = loadProjectManifest(root / "gti.toml");
-  if (!loaded.succeeded() || loaded.manifest->workspace() ||
+  if (!loaded.succeeded()) {
+    // Only relay the manifest reader's unknown-key diagnostic. Arbitrary
+    // loader failures can contain staging paths or manifest values.
+    for (const auto &diagnostic : loaded.diagnostics) {
+      if (diagnostic.code != "GTI-B1001")
+        continue;
+      const auto &message = diagnostic.message;
+      // Quoted TOML keys can contain escaped line breaks and controls.
+      const bool printable =
+          message.size() <= 256 &&
+          std::all_of(message.begin(), message.end(),
+                      [](unsigned char c) { return c >= 32 && c < 127; });
+      RegistryError error(
+          "GTI-B1714",
+          metadata.key.package + "@" + metadata.version +
+              "/gti.toml:" + std::to_string(diagnostic.primary.line) + ": " +
+              (printable ? message : "Unknown manifest field."));
+      error.package = metadata.key;
+      error.hint = "Check the GTI toolchain required by this package or select "
+                   "a compatible package version.";
+      throw error;
+    }
+    throw RegistryError("GTI-B1714",
+                        "Archive manifest is invalid after relocation.");
+  }
+  if (loaded.manifest->workspace() ||
       loaded.manifest->package().name != metadata.name ||
       loaded.manifest->package().version != metadata.version ||
       loaded.manifest->package().description != metadata.description ||
       loaded.manifest->package().license != metadata.license ||
       loaded.manifest->package().licenseFile != metadata.licenseFile) {
     throw RegistryError("GTI-B1714",
-                        "Archive manifest is invalid after relocation or "
-                        "differs from registry metadata.");
+                        "Archive manifest differs from registry metadata.");
   }
   if (metadata.licenseFile) {
     std::error_code error;

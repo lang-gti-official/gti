@@ -49,7 +49,9 @@ void fail(RegistryCommandResult &result, const std::filesystem::path &path,
           const RegistryError &error) {
   auto diagnostic = makeDiagnostic(error.code, DiagnosticPhase::Driver,
                                    {path.string(), 0, 1, 1}, error.what());
-  if (error.code == "GTI-B1713") {
+  if (!error.hint.empty()) {
+    diagnostic.hints.push_back(error.hint);
+  } else if (error.code == "GTI-B1713") {
     diagnostic.hints.push_back(
         "Use `gti registry login <registry>` on macOS or set the configured "
         "token-env variable to a token with the required "

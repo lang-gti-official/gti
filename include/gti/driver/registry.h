@@ -48,6 +48,9 @@ class RegistryError final : public std::runtime_error {
 public:
   RegistryError(std::string code, std::string message);
   std::string code;
+  // When known, anchor a package failure to its declaration in the consumer.
+  std::optional<RegistryPackageKey> package;
+  std::string hint;
 };
 
 class Registry {

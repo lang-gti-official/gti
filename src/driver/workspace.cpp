@@ -885,18 +885,33 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           }
         }
       } catch (const RegistryError &error) {
-        auto diagnostic = workspaceDiagnostic(
-            error.code, registryRequests.front().dependency.pathDeclaration,
-            error.what());
-        diagnostic.hints.push_back(
-            error.code == "GTI-B1713"
-                ? "Use `gti registry login <registry>` on macOS or set the "
-                  "configured token-env variable to a package-read "
-                  "token (GTI_REGISTRY_TOKEN for the default official "
-                  "registry); anonymous reads depend on server policy."
-                : "Use `gti fetch` to resolve/acquire declared packages; "
-                  "ordinary registry builds and editor analysis are offline "
-                  "and read-only.");
+        auto span = registryRequests.front().dependency.pathDeclaration;
+        if (error.package) {
+          for (const auto &request : registryRequests) {
+            const auto &source = *request.dependency.registry;
+            if (source.registry == error.package->registry &&
+                source.package == error.package->package) {
+              span = request.dependency.pathDeclaration;
+              break;
+            }
+          }
+        }
+        auto diagnostic =
+            workspaceDiagnostic(error.code, std::move(span), error.what());
+        if (!error.hint.empty()) {
+          diagnostic.hints.push_back(error.hint);
+        } else if (error.code == "GTI-B1713") {
+          diagnostic.hints.push_back(
+              "Use `gti registry login <registry>` on macOS or set the "
+              "configured token-env variable to a package-read "
+              "token (GTI_REGISTRY_TOKEN for the default official "
+              "registry); anonymous reads depend on server policy.");
+        } else {
+          diagnostic.hints.push_back(
+              "Use `gti fetch` to resolve/acquire declared packages; "
+              "ordinary registry builds and editor analysis are offline "
+              "and read-only.");
+        }
         result.diagnostics.push_back(std::move(diagnostic));
       } catch (const std::filesystem::filesystem_error &) {
         result.diagnostics.push_back(workspaceDiagnostic(
