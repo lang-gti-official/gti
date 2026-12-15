@@ -75,6 +75,8 @@ def fixture_registry():
 PROMPT = b"Approve for this project? [y/N]"
 GTI = str(Path(sys.argv[1]).resolve())
 ROOT = Path.cwd()
+# Use the transcript runner's time scale for nested GTI invocations.
+COMMAND_TIMEOUT = 30 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
 MANIFEST = """# Keep this consumer comment.
 manifest-version = 1
 build = { allow-build-scripts = ["unrelated@1.0.0"] } # Keep this build comment.
@@ -91,7 +93,7 @@ def run(env, cwd, *args, expect=None, terminal=None, input_text=""):
     command = [GTI, *args]
     if terminal is None:
         result = subprocess.run(command, env=env, cwd=cwd, capture_output=True,
-                                input=input_text, text=True, timeout=30)
+                                input=input_text, text=True, timeout=COMMAND_TIMEOUT)
         code, output = result.returncode, result.stdout + result.stderr
         assert PROMPT.decode() not in output, output
     else:
@@ -103,7 +105,7 @@ def run(env, cwd, *args, expect=None, terminal=None, input_text=""):
                 slave = None
                 data = bytearray()
                 replied = False
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + COMMAND_TIMEOUT
                 try:
                     while True:
                         remaining = max(0, deadline - time.monotonic())

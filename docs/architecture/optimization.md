@@ -577,9 +577,11 @@ body-local client after four prior per-body context updates. The global
 worklist schedules only a changed context or a caller of a changed summary,
 including each constructor's exact declaration-field initializer dependency.
 Every body has a 32-analysis limit and an eight-consumed-context-update limit;
-exceeding either rejects that body's contextual facts and invalidates its
-callers. These are fail-closed budgets over the finite body inventory, not an
-unbounded scan. A rejected body withdraws all its earlier contextual proofs;
+starting after 32,768 analyzed instructions across the program, large bodies
+get a tighter limit based on their instruction count. The initial budget
+lets ordinary storage wrappers and their allocation and relocation callees
+settle. Exceeding a limit rejects that body's contextual facts and
+invalidates its callers. A rejected body withdraws all its earlier contextual proofs;
 canonical replay cannot resurrect them. Rejection does not hide subsequent
 independent clients. Long ordinary source chains no longer exhaust 32 whole-program
 rounds merely to propagate already fixed facts. The reported iteration count
