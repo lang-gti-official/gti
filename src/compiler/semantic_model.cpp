@@ -2940,6 +2940,18 @@ void SemanticModel::record(const ArrayExtentExpr &extent,
 }
 
 void SemanticModel::record(const VariableDecl &declaration, BindingInfo info) {
+  // A text initializer can add an owner dependency after declaration.
+  // Keep a local's symbol in step with that refinement, including locals
+  // first introduced by a selected generic branch. Never edit a base symbol.
+  if (info.traits.containsBorrowedState &&
+      info.symbol > semanticDatabase.baseSymbolCount) {
+    const auto index = info.symbol - semanticDatabase.baseSymbolCount - 1;
+    if (index < semanticDatabase.symbolRecords.size()) {
+      auto &symbol = semanticDatabase.symbolRecords[index];
+      if (symbol.kind == SymbolKind::LocalVariable && symbol.type == info.type)
+        symbol.traits = info.traits;
+    }
+  }
   variableBindings.insert_or_assign(&declaration, std::move(info));
 }
 
