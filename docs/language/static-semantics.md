@@ -485,7 +485,7 @@ the target generic's constraints. A class argument therefore has the same
 constraint meaning in an alias and in an ordinary declaration.
 
 Concrete generic discovery has deterministic compilation-resource bounds: 64
-new-instance levels in a request chain and 16,384 distinct generic class, function,
+new-instance levels in a request chain and, by default, 32,768 distinct generic class, function,
 constructor and destructor instances per HIR request (including generic-owner
 members and empty packs, not ordinary declaration roots). Exact recursion reuses
 one instance. Type- or value-changing recursion must terminate within those
@@ -2892,10 +2892,17 @@ request is one outermost written macro invocation together with every
 invocation its expansion produces. `constexpr for` limits apply per statement
 (elements) and per enclosing declaration (copies).
 
+`--generic-instances N` overrides `generic-instances = N` in the root package's
+`[limits]` table. Each ordinary or staged HIR request counts distinct instances
+independently. Result summaries and initializer effects apply the same setting
+to their own inventories. The 64-level chain limit stays fixed. Higher limits
+allow more compiler work and can increase peak memory during expansion.
+
 | Limit | Bounds | Guaranteed minimum | Default | Largest setting |
 | --- | --- | ---: | ---: | ---: |
 | `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 1048576 | 4294967295 |
 | `constexpr-depth` | Nested constant-evaluation calls per request, including staging | 512 | 512 | 16384 |
+| `generic-instances` | Distinct generic instances per discovery request | 16384 | 32768 | 65536 |
 | `macro-depth` | Nested macro invocations | 1024 | 1024 | 4096 |
 | `macro-expansions` | Macro bodies expanded by one outermost invocation | 4096 | 8192 | 32768 |
 | `constexpr-for-elements` | Elements of one `constexpr for` statement | 1024 | 1024 | 16384 |

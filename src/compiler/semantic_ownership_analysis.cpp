@@ -5633,19 +5633,20 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
   const bool depthLimit =
       state->depth >= GenericInstantiationLimits::maximumDepth;
   const bool instanceLimit =
-      !discovered && state->discovered.size() >=
-                         GenericInstantiationLimits::maximumDistinctInstances;
+      !discovered && state->discovered.size() >= compileLimits.genericInstances;
   if (depthLimit || instanceLimit) {
     auto diagnostic = makeDiagnostic(
         DiagnosticId::GenericInstantiationLimit, site,
         {depthLimit ? "result-summary-depth" : "result-summary-instance",
-         std::to_string(
-             depthLimit
-                 ? GenericInstantiationLimits::maximumDepth
-                 : GenericInstantiationLimits::maximumDistinctInstances)});
+         std::to_string(depthLimit ? GenericInstantiationLimits::maximumDepth
+                                   : compileLimits.genericInstances)});
     diagnostic.related.push_back(
         {tokenSpan(name),
          "Declaration requiring this concrete result summary."});
+    if (!depthLimit)
+      diagnostic.hints.push_back(
+          compileLimitHint(compileLimitInfo(&CompileLimits::genericInstances),
+                           compileLimits.genericInstances));
     diagnostic.hints.emplace_back(
         "Ensure type/value-changing generic recursion terminates through a "
         "selected compile-time branch or exact specialization; runtime "

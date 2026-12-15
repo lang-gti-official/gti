@@ -1,0 +1,1 @@
+GTI now allows 32,768 distinct generic instances per discovery request by default. Set `--generic-instances N` or `generic-instances = N` under `[limits]` in the root manifest to adjust the budget without changing the recursion limit.

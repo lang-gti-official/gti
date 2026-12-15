@@ -32,7 +32,7 @@ DIRECTIVE = re.compile(r"^//@ ([a-z-]+)(?::\s*(.*))?$", re.MULTILINE)
 UNREPRODUCED = {"stdlib-overlay", "constexpr-steps", "constexpr-depth",
                 "constexpr-for-copies", "constexpr-for-elements", "define",
                 "env", "args", "macro-depth", "macro-expansions", "no-prelude",
-                "target", "error-limit", "stdout-closed", "syntax-bytes",
+                "target", "generic-instances", "error-limit", "stdout-closed", "syntax-bytes",
                 "syntax-depth", "syntax-nodes", "syntax-tokens"}
 
 

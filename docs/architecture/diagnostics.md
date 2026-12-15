@@ -419,7 +419,8 @@ uses ordinary discovery's budget diagnostic when available, otherwise its exact
 retained limit error; failed required constants are not runtime effect roots.
 
 `GTI-S2105` reports deterministic concrete-instance discovery exhaustion (64
-new-instance levels or 16,384 distinct generic instances in one HIR request). It anchors
+new-instance levels or the configured `generic-instances` budget, which defaults
+to 32,768 per HIR request). Only count exhaustion suggests a budget override. It anchors
 the requesting source, relates the declaration and explains that runtime
 branches do not bound generic instantiation. There is no safe automatic edit.
 An invalid HIR result with no earlier error always produces a located
