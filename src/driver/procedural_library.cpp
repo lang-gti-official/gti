@@ -52,7 +52,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                         {32, true}};
     return result;
   }
-  if (status != Failed || !req[Failure] || req[Depth] >= maxFrames ||
+  if (status != Failed || !req[Failure] ||
+      (plan.isMacro() ? req[Depth] > maxSyntaxDepth()
+                      : req[Depth] >= maxFrames) ||
       req[Result])
     invalid();
   auto callee = req[Owner];
@@ -132,11 +134,14 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
 void validateProceduralCallers(const ProceduralLowering &plan,
                                std::span<const uint64_t> req,
                                MirConstantEvaluation &result) {
-  if (req.size() < Words || req[Depth] >= maxFrames)
+  const auto start = plan.isMacro() ? unsigned(SyntaxWords) : unsigned(Trace);
+  if (req.size() < start || req[Depth] > (req.size() - start) / 3 ||
+      (plan.isMacro() ? req[Depth] > maxSyntaxDepth()
+                      : req[Depth] >= maxFrames))
     invalid();
   auto callee = result.body;
   for (auto i = req[Depth]; i > 0; --i) {
-    const auto *frame = req.data() + Trace + 3 * (i - 1);
+    const auto *frame = req.data() + start + 3 * (i - 1);
     const auto *call = locate(plan, frame[0], frame[1], frame[2]);
     if (!call)
       invalid();
@@ -158,7 +163,7 @@ void validateProceduralCallers(const ProceduralLowering &plan,
 }
 MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &plan,
                                               std::span<const uint64_t> req) {
-  if (req.size() < Words)
+  if (req.size() < (plan.isMacro() ? unsigned(SyntaxWords) : unsigned(Words)))
     invalid();
   return decode(plan, req, Failed);
 }

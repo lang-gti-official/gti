@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 4 syntax entry accepts both token and source
+is in progress. The version 5 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4755,8 +4755,14 @@ uses the ordinary argument, destination, copy, passive drop and return
 paths. The only additional indirect call is a local worker service on
 the versioned request. The service checks the active packet and site,
 then resolves typed indices under that request and generation. Native
-helpers call each other directly. The entry increments the invocation
-counter. Scalar failures retain their checked site and call chain.
+helpers call each other directly. Admission visits each reachable body
+once, including mutually recursive helpers. The packet holds one call-site
+triple per permitted caller, bounded by the maximum configured constexpr
+depth. Callee entry checks the remaining depth before allowing further
+calls. A failed invocation returns the live prefix and the parent validates
+every edge before reducing it to the diagnostic call chain. The fixed
+scalar-only interface keeps its original acyclic graph bound.
+The entry increments the invocation counter. Scalar failures retain their checked site and call chain.
 Syntax failures stop at the first error and never unwind across LLVM.
 A terminal operation stops at its own dispatch. The parent validates the
 retained native call chain before applying the same `track_caller` rules

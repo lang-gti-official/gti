@@ -130,6 +130,7 @@ Request Request::decode(std::string_view bytes) {
   q.id = r.get();
   q.generation = r.get();
   q.depth = r.get();
+  require(q.depth <= maxSyntaxDepth());
   require(q.id && q.generation && q.generation < (Word(1) << 40));
   q.limits = {r.get(), r.get(), r.get(), r.get()};
   auto input = decodeStagedExpansion(r.text());
@@ -174,13 +175,16 @@ std::string Response::encode(std::string_view binding) const {
   Writer w;
   w.put(protocol);
   w.text(binding);
+  require(packet.size() >= SyntaxWords &&
+          packet[DepthLimit] <= maxSyntaxDepth() &&
+          packet.size() == syntaxWords(packet[DepthLimit]) &&
+          packet[Depth] <= packet[DepthLimit]);
   w.put(status);
   // Only logical scalar words and the live call chain cross the wire.
   for (unsigned i = 0; i < Trace; i++)
     w.put(packet[i]);
-  require(packet[Depth] < maxFrames);
   for (unsigned i = 0; i < 3 * packet[Depth]; ++i)
-    w.put(packet[Trace + i]);
+    w.put(packet[SyntaxWords + i]);
   w.put(packet[RequestIdentity]);
   w.put(packet[Generation]);
   w.put(packet[Invocations]);
@@ -207,9 +211,10 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   auto &p = out.packet;
   for (unsigned i = 0; i < Trace; i++)
     p[i] = r.get();
-  require(p[Depth] < maxFrames);
+  require(p[DepthLimit] <= maxSyntaxDepth() && p[Depth] <= p[DepthLimit]);
+  p.resize(syntaxWords(p[DepthLimit]));
   for (unsigned i = 0; i < 3 * p[Depth]; ++i)
-    p[Trace + i] = r.get();
+    p[SyntaxWords + i] = r.get();
   p[RequestIdentity] = r.get();
   p[Generation] = r.get();
   p[Invocations] = r.get();
@@ -536,7 +541,7 @@ struct Invocation {
       auto &edges = s->out.edges;
       require(p[Version] == macro_abi::syntaxVersion &&
               p[RequestIdentity] == g.q.id && p[Generation] == g.q.generation &&
-              p[Depth] < p[DepthLimit] && p[Depth] < maxFrames &&
+              p[Depth] < p[DepthLimit] && p[DepthLimit] == g.q.depth &&
               edges.size() < maxEdges);
       const auto &site = g.site(p[ServiceSite]);
       auto sig = procedural::serviceSignature(site.kind);
@@ -574,6 +579,8 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   Graph graph(q);
   Response out;
   auto &p = out.packet;
+  require(q.depth <= maxSyntaxDepth());
+  p.resize(syntaxWords(q.depth));
   p[Version] = macro_abi::syntaxVersion;
   p[Input] = graph.input;
   p[StepLimit] = q.input.steps;
@@ -702,12 +709,13 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
   auto &graph = s->graph;
   const auto &q = graph.q;
   const auto &p = out.packet;
-  require((out.status == Success || out.status == Failed) &&
+  require(q.depth <= maxSyntaxDepth() && p.size() == syntaxWords(q.depth) &&
+          (out.status == Success || out.status == Failed) &&
           p[Version] == macro_abi::syntaxVersion && p[Invocations] == 1 &&
           p[RequestIdentity] == q.id && p[Generation] == q.generation &&
           p[StepLimit] == q.input.steps && p[DepthLimit] == q.depth &&
-          p[Depth] < maxFrames && p[Steps] <= q.input.steps + 1 &&
-          p[Depth] <= q.depth && out.edges.size() <= maxEdges);
+          p[Steps] <= q.input.steps + 1 && p[Depth] <= q.depth &&
+          out.edges.size() <= maxEdges);
   if (r.cancelled && r.cancelled())
     throw SyntaxError("Syntax request cancelled.");
   // Validate backwards references, syntax work and failure ordering in

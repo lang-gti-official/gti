@@ -159,6 +159,9 @@ GTI_UNIT_TEST(procedural_worker) {
         unsigned(abi::Invocations), unsigned(abi::NativeLayout)})
     reject([&](auto &x) { x.packet[index]++; });
   reject([](auto &x) { x.packet[abi::Steps]++; });
+  reject([](auto &x) { x.packet[abi::Depth] = x.packet[abi::DepthLimit] + 1; });
+  reject([](auto &x) { x.packet.pop_back(); });
+  reject([](auto &x) { x.packet.resize(abi::SyntaxWords - 1); });
   reject([](auto &x) { x.packet[abi::Result] = x.packet[abi::Input]; });
   reject([](auto &x) { x.packet[abi::Result] ^= 1ull << 24; });
   reject([](auto &x) { x.packet[abi::Result] ^= 1ull << 20; });

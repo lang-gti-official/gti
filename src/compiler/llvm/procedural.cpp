@@ -396,13 +396,15 @@ void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
   stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), block, op,
          DispatchBudget);
 }
-// Admission bounds the longest acyclic path to maxFrames. Successful
-// returns pop. On failure the retained path describes only live callers.
-void ProceduralFrame::push(MirBlockId block, MirInstructionId op) {
+// Entry checks depth before any nested call. The final permitted caller
+// can still push its site so the rejected callee reports the whole chain.
+void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
   Request req{ir, request};
   auto *depth = req.read(Depth);
-  Request caller{ir, ir.CreateGEP(ir.getInt64Ty(), req.at(Trace),
-                                  ir.CreateMul(depth, ir.getInt64(3)))};
+  Request caller{
+      ir, ir.CreateGEP(ir.getInt64Ty(),
+                       req.at(macro ? unsigned(SyntaxWords) : unsigned(Trace)),
+                       ir.CreateMul(depth, ir.getInt64(3)))};
   caller.set(0, owner);
   caller.set(1, block);
   caller.set(2, op);
@@ -465,9 +467,9 @@ void emitEntry(Session &session) {
   ir.CreateCondBr(
       ir.CreateAnd(
           ir.CreateIsNotNull(req.base),
-          ir.CreateICmpEQ(entry->getArg(1),
-                          ir.getInt64(plan.isMacro() ? unsigned(SyntaxWords)
-                                                     : unsigned(Words)))),
+          plan.isMacro()
+              ? ir.CreateICmpUGE(entry->getArg(1), ir.getInt64(SyntaxWords))
+              : ir.CreateICmpEQ(entry->getArg(1), ir.getInt64(Words))),
       header, invalid);
   ir.SetInsertPoint(header);
   auto *input = req.read(Input);
@@ -476,6 +478,13 @@ void emitEntry(Session &session) {
   if (plan.isMacro()) {
     canonical = ir.CreateAnd(ir.CreateIsNotNull(input),
                              ir.CreateIsNotNull(req.read(Callback)));
+    auto *depth = req.read(DepthLimit);
+    auto *size = ir.CreateAdd(ir.getInt64(SyntaxWords),
+                              ir.CreateMul(depth, ir.getInt64(3)));
+    canonical = ir.CreateAnd(
+        canonical, ir.CreateICmpULE(depth, ir.getInt64(maxSyntaxDepth())));
+    canonical =
+        ir.CreateAnd(canonical, ir.CreateICmpEQ(size, entry->getArg(1)));
     for (auto word : {RequestIdentity, Generation})
       canonical = ir.CreateAnd(canonical, ir.CreateIsNotNull(req.read(word)));
     arg = req.at(Input);

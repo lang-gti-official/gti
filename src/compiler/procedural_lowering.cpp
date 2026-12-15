@@ -465,44 +465,57 @@ ProceduralLowering::ProceduralLowering(
              entry->parameterTypes.front() != SemanticType::Int32 ||
              entry->returnType != SemanticType::Int32)
     reject("private entry requires int(int)");
-  // Bound static frame chains even if the caller supplies an excessive
-  // depth budget. Reuse completed subgraphs, including their longest path.
-  std::vector<unsigned> heights(mir().functionInstances().size() +
-                                mir().constructorInstances().size() + 1);
-  const auto visit = [&](auto &&self, MirBodyAddress address,
-                         unsigned depth) -> unsigned {
-    const auto id = frame(address);
-    if (depth >= macro_abi::maxFrames)
-      reject("incomplete or too deep call graph");
-    auto &height = heights.at(id);
-    if (height > macro_abi::maxFrames)
-      reject("recursive helper dependency");
-    if (height)
-      return height;
-    height = macro_abi::maxFrames + 1;
+  // Discover each verified body once, including back edges. Only the
+  // scalar helper ABI requires a finite static bound on the call graph.
+  const size_t count = mir().functionInstances().size() +
+                       mir().constructorInstances().size() + 1;
+  std::vector<bool> seen(count);
+  std::vector<std::vector<uint32_t>> edges(macro ? 0 : count);
+  std::vector<MirBodyAddress> pending{{MirBodyKind::Function, root}};
+  while (!pending.empty()) {
+    auto address = pending.back();
+    pending.pop_back();
+    auto id = frame(address);
+    if (seen.at(id))
+      continue;
+    seen[id] = true;
     admit(address, *this, macro && root == id, services_);
     bodies_.push_back(address);
-    unsigned longest = 1;
+    auto enqueue = [&](MirBodyAddress target) {
+      pending.push_back(target);
+      if (!macro)
+        edges[id].push_back(frame(target));
+    };
+    auto first = pending.size();
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
         if (op.functionTarget)
-          longest =
-              std::max(longest, 1 + self(self,
-                                         MirBodyAddress{MirBodyKind::Function,
-                                                        *op.functionTarget},
-                                         depth + 1));
+          enqueue({MirBodyKind::Function, *op.functionTarget});
         if (op.constructorTarget)
-          longest = std::max(longest,
-                             1 + self(self,
-                                      MirBodyAddress{MirBodyKind::Constructor,
-                                                     *op.constructorTarget},
-                                      depth + 1));
+          enqueue({MirBodyKind::Constructor, *op.constructorTarget});
       }
-    if (longest > macro_abi::maxFrames)
-      reject("too deep call graph");
-    return height = longest;
-  };
-  visit(visit, {MirBodyKind::Function, root}, 0);
+    std::reverse(pending.begin() + first, pending.end());
+  }
+  if (!macro) {
+    std::vector<unsigned> heights(count);
+    const auto height = [&](auto &&self, uint32_t id,
+                            unsigned depth) -> unsigned {
+      if (depth >= macro_abi::maxFrames)
+        reject("incomplete or too deep call graph");
+      if (heights[id] > macro_abi::maxFrames)
+        reject("recursive helper dependency");
+      if (heights[id])
+        return heights[id];
+      heights[id] = macro_abi::maxFrames + 1;
+      unsigned longest = 1;
+      for (auto target : edges[id])
+        longest = std::max(longest, 1 + self(self, target, depth + 1));
+      if (longest > macro_abi::maxFrames)
+        reject("too deep call graph");
+      return heights[id] = longest;
+    };
+    height(height, root, 0);
+  }
   for (auto address : bodies_) {
     const auto &body = *findMirBody(mir(), address);
     for (const auto &place : body.places)
@@ -512,13 +525,13 @@ ProceduralLowering::ProceduralLowering(
       for (const auto &op : block.instructions)
         arguments_ = std::max(arguments_, op.operands.size());
   }
-  std::set<std::string> seen;
+  std::set<std::string> seenLiterals;
   for (auto address : bodies_)
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions)
         if (op.literal)
           if (auto *text = std::get_if<std::string>(&*op.literal);
-              text && seen.insert(*text).second)
+              text && seenLiterals.insert(*text).second)
             literals_.push_back(*text);
 }
 // The parent admits cost failures only where the verified body can incur

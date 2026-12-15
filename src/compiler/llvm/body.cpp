@@ -2042,7 +2042,7 @@ private:
     if (session.procedural())
       ProceduralFrame(ir, failureDestination,
                       session.procedural()->frame(address))
-          .push(current->id, instruction.id);
+          .push(current->id, instruction.id, session.procedural()->isMacro());
     llvm::FunctionType *calleeType = signature.type;
     // A call MIR places inline builds the callee's frame in this frame's
     // child-frame storage, through the callee's inline ramp.

@@ -1,4 +1,5 @@
 #pragma once
+#include "gti/compile_limits.h"
 #include "gti/mir.h"
 #include "gti/object_layout.h"
 #include <map>
@@ -11,7 +12,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 4;
+inline constexpr std::uint64_t syntaxVersion = 5;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -33,7 +34,7 @@ enum Word : unsigned {
 // A syntax entry extends the scalar packet. The function address is
 // supplied only by the worker, never serialized or controlled by GTI.
 enum SyntaxWord : unsigned {
-  RequestIdentity = Words,
+  RequestIdentity = Trace,
   Generation,
   Callback,
   Invocations,
@@ -51,6 +52,12 @@ enum SyntaxWord : unsigned {
   NativeLayout,
   SyntaxWords
 };
+// Append exactly one triple per permitted caller. The fixed scalar
+// demonstration keeps its original packet layout and admission policy.
+inline size_t maxSyntaxDepth() {
+  return compileLimitInfo(&CompileLimits::constexprDepth).maximum;
+}
+inline size_t syntaxWords(size_t depth) { return SyntaxWords + 3 * depth; }
 using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
 enum Limit : std::uint64_t {
   ArgumentBudget = 1,

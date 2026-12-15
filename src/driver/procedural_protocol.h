@@ -17,7 +17,7 @@ namespace lang::driver::worker {
 using Word = uint64_t;
 inline constexpr Word protocol = 4, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
-using Packet = std::array<Word, macro_abi::SyntaxWords>;
+using Packet = std::vector<Word>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
 void require(bool);
 std::string digest(std::string_view);
@@ -40,7 +40,7 @@ struct Response {
   Word status = 0;
   Word observations = 0;
   std::string receipt;
-  Packet packet{};
+  Packet packet = Packet(macro_abi::SyntaxWords);
   SyntaxBudget storage;
   std::vector<Edge> edges;
   std::string error;
