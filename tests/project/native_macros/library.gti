@@ -1,0 +1,23 @@
+export module library;
+import std.syntax;
+
+constexpr int shift(int input) {
+  mut int value = -3;
+  for (mut int i = 0; i < input; i++) value = value + 2;
+  return value * 3 - 4;
+}
+
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  auto span = std::syntax::location(input, 1u64, 2u64);
+  if (shift(3) != 5) return std::syntax::fail(span, "bad arithmetic");
+  if (std::syntax::size(input) != 3u64)
+    return std::syntax::fail(span, "expected one token");
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
+
+constexpr uint64_t grow(uint64_t value) { return value * 2u64; }
+
+export #macro(proc) std::syntax::expr overflow(std::syntax::tokens input) {
+  uint64_t large = grow(18446744073709551615u64);
+  return std::syntax::parse(input);
+}

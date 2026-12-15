@@ -1124,7 +1124,7 @@ if(GTI_BUILD_LSP)
   add_executable("gti_lsp" "src/lsp/main.cpp")
   target_include_directories("gti_lsp" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
   target_link_libraries(
-    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads
+    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
   )
   target_compile_definitions(
     "gti_lsp"
@@ -1369,12 +1369,3 @@ endif()
 if(BUILD_TESTING)
   add_subdirectory("tests")
 endif()
-
-# Keep LLVM out of gti_compiler. Only hosts with an execution backend
-# register the optional native procedural macro service.
-foreach(host IN ITEMS gti gti_lsp gti-test gti_unit_tests gti_procedural_html_tests)
-  if(TARGET ${host})
-    target_sources(${host} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/driver/native_macro.cpp")
-    target_link_libraries(${host} PRIVATE gti_llvm_backend)
-  endif()
-endforeach()

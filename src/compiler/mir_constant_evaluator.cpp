@@ -13,11 +13,11 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_support.h"
 #include "staged_mir_program.h"
+
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <exception>
-
-#include <algorithm>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -202,9 +202,10 @@ public:
     const auto options = macro_native::options;
     using Clock = std::chrono::steady_clock;
     Clock::time_point start, ready;
+    const bool trace = procedural && options.trace;
+    if (trace)
+      start = ready = Clock::now();
     if (procedural && options.compile) {
-      if (options.trace)
-        start = Clock::now();
       try {
         const PhaseTimeScope timing("macro-native-compile");
         native =
@@ -219,19 +220,20 @@ public:
         if (options.trace)
           std::fprintf(stderr, "native macro unavailable: %s\n", error.what());
       }
-      if (options.trace)
+      if (trace)
         ready = Clock::now();
     }
     auto result = root.kind == MirBodyKind::Constructor
                       ? construct(root.owner, arguments, 0)
                       : invoke(root.owner, arguments, 0, importedReceiver);
-    if (native && options.trace) {
+    if (trace) {
       using Micros = std::chrono::duration<double, std::micro>;
       std::fprintf(stderr,
-                   "native macro: bodies=%zu entries=%zu steps=%zu "
+                   "%s macro: bodies=%zu entries=%zu steps=%zu arithmetic=%zu "
                    "compile_us=%.0f execute_us=%.0f\n",
-                   native->bodies.size(), nativeEntries, steps,
-                   Micros(ready - start).count(),
+                   native ? "native" : "interpreted",
+                   native ? native->bodies.size() : 0, nativeEntries, steps,
+                   nativeArithmetic, Micros(ready - start).count(),
                    Micros(Clock::now() - ready).count());
     }
     const auto *function = root.kind == MirBodyKind::Function
@@ -2189,6 +2191,7 @@ private:
           return v.negative ? 0 - v.magnitude : v.magnitude;
         };
         std::uint64_t overflow = 0;
+        ++nativeArithmetic;
         const auto raw = binary(bits(*left), bits(*right), &overflow);
         if (overflow)
           return {.failure = ConstantEvaluationFailure::IntegerOverflow};
@@ -4636,6 +4639,7 @@ private:
   bool verified = false;
   std::unique_ptr<macro_native::Image> native;
   std::size_t nativeEntries = 0;
+  std::size_t nativeArithmetic = 0;
   MirProceduralRequest *procedural = nullptr;
   mutable bool recordsIndexed = false;
   mutable std::unordered_map<std::uint64_t,
@@ -4733,7 +4737,8 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
         auto program = mir_detail::StagedProgramCodec::decode(
             *entry, hir, metadata, model, locals);
         if (program && program->valid() &&
-            (!loweredProgramSealValidation() ||
+            ((!loweredProgramSealValidation() &&
+              !(procedural && macro_native::options.compile)) ||
              (verifyFailureMetadata(metadata).valid() &&
               mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
                                                              &reuse)
@@ -4767,7 +4772,11 @@ std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(
     MirConstantLimits limits, bool &nativeLayout) {
   using Codec = mir_detail::StagedProgramCodec;
   const auto *store = cache.stagedMacroStore();
-  if (!store || !cache.stagedDependencies || loweredProgramSealValidation())
+  // Fixed-dependency replay has no current failure metadata. Native code
+  // generation requires the full staging path, including verification of
+  // the decoded program against the current HIR and metadata above.
+  if (!store || !cache.stagedDependencies || loweredProgramSealValidation() ||
+      macro_native::options.compile)
     return {};
   const auto reference = cache.stagedDependencies->find(std::string(key));
   if (reference.empty())
