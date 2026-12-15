@@ -4677,16 +4677,24 @@ controlled in-process harness runs only these admitted helpers.
 ### Native procedural macro worker
 
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
-adds a separate admission route for the verified macro root. It accepts
-`expr(tokens)`, the preceding scalar helper profile, unsigned 64-bit
-indices, passive syntax bindings and five operations on captured input.
-`size`, `location`, `slice`, `parse` and `fail` use the existing
-`SyntaxArena`. The lowering plan checks each signature and records its MIR
-site. Diagnostic text must be a literal. Its checked site number selects the
-text, so no text address crosses the interface. Other services, generated
-bindings, source mode, layout queries, file reads and active destruction
-remain outside this profile. Unsupported operations in untaken blocks
-also prevent emission.
+added a separate admission route for the verified macro root.
+The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
+is in progress. The version 2 syntax entry accepts both token and source
+grammars. The production emitter lowers integer operations, conversions,
+branches, direct calls, passive syntax cleanup and text comparisons. Each
+syntax call has a service number bound to the verified function, block,
+instruction and signature. Helpers can issue the same calls as the root.
+The scalar-only entry keeps its original ABI and admission rules.
+
+The worker derives syntax using the 26 operations in `std.syntax`.
+A text view in emitted code borrows private constant bytes or a stable
+worker-local service result. The wire representation uses a typed reference
+to a producer literal or a preceding result. No native text address leaves
+the worker. Scratch binding identities avoid all input contexts. After
+validation the parent allocates fresh identities from the caller's registry,
+rebinds the tokens and reparses the sealed expression. Tracked input,
+active cleanup, general records and checked raw storage still require
+additional worker support.
 
 The compiler-private `procedural_services.h` defines the signature of each
 syntax and tracked input intrinsic in terms of trusted declaration slots.
@@ -4741,8 +4749,13 @@ library cache or change to default execution.
 
 `GTI_MACRO_ENGINE=aot GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
 exercises the forced path. Run the output and check for exit status 20.
-Trace records separate native calls from interpreter execution and
-expansion replay. Timings in microseconds cover emission, linking,
+The CLI and in-process source test runner share engine selection.
+Set `GTI_MACRO_DISABLE_REPLAY=1` for an independent interpreter run
+without expansion reuse. Forced AOT already disables that reuse.
+Match `macro-request` and `macro-outcome` against `macro-worker` and
+`macro-native` by request ID and producer. `GTI_TRACE_MACRO_INVENTORY=1`
+reports instruction, operation and intrinsic counts in each verified unit.
+The inventory includes dormant branches and is independent of execution. Timings in microseconds cover emission, linking,
 launch and send, time to readiness (including loading), loading,
 execution, receipt and total process/transport overhead excluding load
 and execution. The intervals overlap.

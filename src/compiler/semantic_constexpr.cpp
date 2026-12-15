@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <random>
 #include <span>
 
 namespace lang {
@@ -1942,10 +1943,29 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (context.procedural) {
       auto &request = *context.procedural;
       const auto executor = proceduralExecutor();
+      const bool trace = std::getenv("GTI_TRACE_MACRO_UNITS");
+      std::uint64_t requestId = 0;
+      if (trace) {
+        // Begin the record on the caller side, before native admission
+        // so a refusal, worker loss, or silent bypass leaves evidence.
+        std::random_device random;
+        requestId = (std::uint64_t(random()) << 32) | random();
+        if (!requestId)
+          requestId = 1;
+        auto &unit = *closure->macro;
+        auto name = unit.functionName(unit.entry());
+        std::fprintf(stderr,
+                     "macro-request request=%llu producer=%s name=%.*s "
+                     "engine=%s depth=%zu steps=%zu\n",
+                     static_cast<unsigned long long>(requestId),
+                     unit.producerIdentity().c_str(), int(name.size()),
+                     name.data(), executor ? "aot" : "interpreter",
+                     size_t(macroExpansionDepth), limits.steps);
+      }
       auto execution =
           executor
               ? executor(closure->macro, request, limits.steps,
-                         limits.callDepth)
+                         limits.callDepth, requestId)
               : closure->macro->evaluate(request, limits.steps,
                                          limits.callDepth, nativeObjectLayout);
       if (std::getenv("GTI_TRACE_MACRO_UNITS"))
@@ -1958,6 +1978,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                      static_cast<unsigned>(execution.execution.function),
                      static_cast<unsigned>(execution.execution.block),
                      static_cast<unsigned>(execution.execution.instruction));
+      if (trace)
+        std::fprintf(stderr,
+                     "macro-outcome request=%llu producer=%s steps=%zu "
+                     "failure=%u sealed=%u\n",
+                     static_cast<unsigned long long>(requestId),
+                     closure->macro->producerIdentity().c_str(),
+                     execution.execution.steps,
+                     static_cast<unsigned>(execution.execution.failure),
+                     unsigned(execution.expression.has_value()));
       if (nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       context.procedural->programReference.clear();

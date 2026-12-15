@@ -8,13 +8,14 @@ struct ProceduralTransport {
   static StagedExpansion snapshot(MirProceduralRequest &);
   static SyntaxLimits limits(const SyntaxArena &a) { return a.limits_; }
   static auto trace(const SyntaxArena &a) { return a.expansionTrace_; }
+  static uint32_t fresh(SyntaxArena &a) { return a.freshContext_(); }
   static void publish(MirProceduralRequest &, const StagedExpansion &,
                       SyntaxBudget);
 };
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
-inline constexpr Word protocol = 1, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 2, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::array<Word, macro_abi::SyntaxWords>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
@@ -25,6 +26,8 @@ struct Request {
   SyntaxLimits limits;
   StagedExpansion input;
   std::string symbol, image;
+  SyntaxCategory grammar = SyntaxCategory::Tokens;
+  std::vector<std::string> literals;
   std::vector<ServiceDescriptor> sites;
   std::string encode() const;
   static Request decode(std::string_view);

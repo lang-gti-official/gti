@@ -196,10 +196,10 @@ expansion reuse and publication. Engine selection applies when analysis
 runs. Use a direct source build or disable the project build cache for
 an execution proof. An unsupported macro is a forced-mode error.
 The executor receives the same immutable producer, remaining limits,
-caller capture and cancellation hook as the interpreter. The first
-native profile only selects syntax from the input. Validation obtains
-all spelling, spans and binding domains from the current caller's
-capture. Normal caller-side semantic analysis checks the sealed result.
+caller capture and cancellation hook as the interpreter. The worker derives syntax
+from the caller's capture, producer literals and local syntax operations.
+Validation checks their provenance and rebinds fresh identities in the
+caller's lookup registry. Normal semantic analysis checks the sealed result.
 The language server continues to use the default executor. A synchronous
 observer may retain the verified producer on extraction for the
 [controlled scalar host profile](backend.md#procedural-host-libraries).

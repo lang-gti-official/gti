@@ -1,7 +1,9 @@
 #include "verified_macro_unit.h"
+#include "gti/mir_effects.h"
 #include "gti/source_graph.h"
 #include "gti/support.h"
 #include "staged_mir_program.h"
+#include <map>
 
 #include <algorithm>
 #include <atomic>
@@ -237,6 +239,29 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
     capture(lambda.body);
   std::ranges::sort(unit->origins, {}, &Origin::value);
   unit->sealIdentity(hir, input.graph, model);
+  if (std::getenv("GTI_TRACE_MACRO_INVENTORY")) {
+    std::map<std::string_view, size_t> instructions, operations, intrinsics;
+    for (auto address : enumerateMirBodyAddresses(mir)) {
+      const auto *body = findMirBody(mir, address);
+      for (auto &block : body->blocks)
+        for (auto &op : block.instructions) {
+          ++instructions[lang::name(op.kind)];
+          if (op.operation != MirOperation::None)
+            ++operations[lang::name(op.operation)];
+          if (op.intrinsic != IntrinsicKind::None)
+            ++intrinsics[lang::name(op.intrinsic)];
+        }
+    }
+    auto report = [&](const char *category, const auto &counts) {
+      for (const auto &[name, count] : counts)
+        std::fprintf(stderr, "macro-inventory %s %s %.*s %zu\n",
+                     unit->identity.c_str(), category, int(name.size()),
+                     name.data(), count);
+    };
+    report("instruction", instructions);
+    report("operation", operations);
+    report("intrinsic", intrinsics);
+  }
   if (std::getenv("GTI_TRACE_MACRO_UNITS")) {
     std::fprintf(stderr,
                  "macro-unit %s %s %s functions=%zu constructors=%zu "

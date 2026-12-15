@@ -1,7 +1,10 @@
 #include "procedural_protocol.h"
 #include "../compiler/procedural_services.h"
+#include "gti/parser.h"
 #include "sha256.h"
 #include <algorithm>
+#include <deque>
+#include <map>
 #include <set>
 #include <variant>
 
@@ -83,7 +86,7 @@ bool sameBudget(SyntaxBudget x, SyntaxBudget y) {
 std::string Request::encode() const {
   Writer w;
   w.put(protocol);
-  w.put(macro_abi::version);
+  w.put(macro_abi::syntaxVersion);
   w.text(host());
   w.text(symbol);
   w.text(image);
@@ -97,25 +100,30 @@ std::string Request::encode() const {
   auto encoded = encodeStagedExpansion(input);
   require(!encoded.empty());
   w.text(encoded);
+  w.put(static_cast<Word>(grammar));
+  w.put(literals.size());
+  for (const auto &literal : literals)
+    w.text(literal);
   w.put(sites.size());
   for (auto &s : sites) {
     w.put(s.id);
     w.put(static_cast<Word>(s.kind));
     w.put(s.arity);
-    w.put(s.messageId);
-    w.text(s.message);
+    w.put(s.owner);
+    w.put(s.block);
+    w.put(s.instruction);
   }
   return w.bytes;
 }
 Request Request::decode(std::string_view bytes) {
   require(bytes.size() <= maxBytes);
   Reader r{bytes};
-  require(r.get() == protocol && r.get() == macro_abi::version &&
+  require(r.get() == protocol && r.get() == macro_abi::syntaxVersion &&
           r.text() == host());
   Request q{};
   q.symbol = r.text();
   q.image = r.text();
-  require(q.symbol.starts_with("gti_macro_syntax_v1_") &&
+  require(q.symbol.starts_with("gti_macro_syntax_v2_") &&
           q.symbol.find('\0') == std::string::npos && q.image.size() == 64);
   q.id = r.get();
   q.generation = r.get();
@@ -129,31 +137,32 @@ Request Request::decode(std::string_view bytes) {
   require(used.nodes && used.nodes <= q.limits.nodes &&
           used.bytes <= q.limits.bytes && used.tokens <= q.limits.tokens &&
           q.input.steps < UINT64_MAX);
+
+  auto grammar = r.get();
+  require(grammar == static_cast<Word>(SyntaxCategory::Tokens) ||
+          grammar == static_cast<Word>(SyntaxCategory::Source));
+  q.grammar = static_cast<SyntaxCategory>(grammar);
+  auto literals = r.get();
+  require(literals <= maxEdges);
+  for (Word i = 0; i < literals; ++i)
+    q.literals.push_back(r.text());
   const auto n = r.get();
   require(n <= maxEdges);
-  std::set<Word> seen;
-  for (Word i = 0; i < n; i++) {
-    auto id = r.get(), kind = r.get(), arity = r.get(), msg = r.get();
-    require(id && seen.insert(id).second && id <= UINT32_MAX &&
-            kind <= UINT32_MAX && arity > 0 && arity <= 3 && msg <= UINT32_MAX);
-    q.sites.push_back({static_cast<MirInstructionId>(id),
-                       static_cast<IntrinsicKind>(kind),
-                       static_cast<unsigned>(arity),
-                       static_cast<MirInstructionId>(msg), r.text()});
-  }
-  for (const auto &s : q.sites) {
-
-    require(syntaxIntrinsic(s.kind) &&
-            procedural::signature(s.kind).arity() == s.arity);
-    if (s.kind == IntrinsicKind::SyntaxFail) {
-      require(s.messageId);
-      continue;
-    }
-    require(s.kind == IntrinsicKind::SyntaxSize ||
-            s.kind == IntrinsicKind::SyntaxParse ||
-            s.kind == IntrinsicKind::SyntaxSlice ||
-            s.kind == IntrinsicKind::SyntaxSpan);
-    require(!s.messageId && s.message.empty());
+  std::set<std::pair<Word, Word>> seen;
+  for (Word i = 1; i <= n; ++i) {
+    auto id = r.get(), kind = r.get(), arity = r.get(), owner = r.get(),
+         block = r.get(), op = r.get();
+    require(id == i && owner && owner <= UINT32_MAX && block &&
+            block <= UINT32_MAX && op && op <= UINT32_MAX &&
+            seen.emplace(owner, op).second &&
+            kind >= static_cast<Word>(IntrinsicKind::SyntaxSize) &&
+            kind < static_cast<Word>(IntrinsicKind::MacroCaller));
+    const auto k = static_cast<IntrinsicKind>(kind);
+    require(procedural::signature(k).arity() == arity);
+    q.sites.push_back(
+        {static_cast<MirInstructionId>(id), k, static_cast<unsigned>(arity),
+         static_cast<HirFunctionInstanceId>(owner),
+         static_cast<MirBlockId>(block), static_cast<MirInstructionId>(op)});
   }
   require(r.bytes.empty() && q.encode() == bytes);
   return q;
@@ -217,7 +226,71 @@ namespace {
 struct Graph {
   const Request &q;
   std::shared_ptr<SyntaxBudget> used = std::make_shared<SyntaxBudget>();
+  // Scratch identities never enter frontend lookup. Only after the
+  // complete graph has checked do we bind them to real fresh contexts.
+  std::set<uint32_t> reserved;
+  uint32_t nextFresh = UINT32_MAX;
+  std::vector<uint32_t> fresh;
+  uint32_t allocate() {
+    while (reserved.contains(nextFresh))
+      --nextFresh;
+    require(nextFresh && fresh.size() < maxEdges);
+    fresh.push_back(nextFresh--);
+    return fresh.back();
+  }
+  void rebind(SealedSyntaxExpression &sealed, SyntaxArena &caller) {
+    if (fresh.empty())
+      return;
+    std::map<uint32_t, uint32_t> mapped;
+    for (auto id : fresh) {
+      auto actual = ProceduralTransport::fresh(caller);
+      require(actual && reserved.insert(actual).second);
+      mapped.emplace(id, actual);
+    }
+    auto syntax = std::make_shared<SyntaxCapture>(*sealed.syntax);
+    for (auto &token : syntax->tokens)
+      if (auto it = mapped.find(token.expansion); it != mapped.end())
+        token.expansion = it->second;
+    Parser parser(syntax);
+    auto expression = parser.parseExpression();
+    require(expression && !parser.hadError());
+    sealed.syntax = std::move(syntax);
+    sealed.expression = std::move(expression);
+  }
   SyntaxArena arena;
+  // Strings are retained in stable storage for the invocation only.
+  // Wire references resolve against this deterministic table in both
+  // processes. The native callback never exports an address.
+  std::deque<std::string> texts;
+  std::map<std::string_view, Word, std::less<>> textIDs;
+  Word bytes = 0;
+  Word intern(std::string text) {
+    if (auto it = textIDs.find(text); it != textIDs.end())
+      return it->second;
+    require(text.size() <= maxBytes - bytes && texts.size() < 2 * maxEdges);
+    bytes += text.size();
+    texts.push_back(std::move(text));
+    auto id = (q.generation << 24) | (Word(15) << 20) | texts.size();
+    textIDs.emplace(texts.back(), id);
+    return id;
+  }
+  const std::string &textAt(Word ref) const {
+    auto i = ref & 0xfffff;
+    require((ref >> 24) == q.generation && ((ref >> 20) & 15) == 15 && i &&
+            i <= texts.size());
+    return texts[i - 1];
+  }
+  Word lookup(Word address, Word size) const {
+    require(size <= maxBytes && (address || !size));
+    auto it = textIDs.find(std::string_view(
+        address ? reinterpret_cast<const char *>(address) : "", size));
+    require(it != textIDs.end());
+    return it->second;
+  }
+  const ServiceDescriptor &site(Word id) const {
+    require(id && id <= q.sites.size() && q.sites[id - 1].id == id);
+    return q.sites[id - 1];
+  }
   using Node = procedural::SyntaxValue;
   std::vector<Node> nodes;
   std::optional<Diagnostic> diagnostic;
@@ -225,15 +298,22 @@ struct Graph {
   Word steps = 0, input = 0;
   Graph(const Request &q, std::vector<RelatedDiagnostic> trace = {},
         std::function<bool()> cancel = {})
-      : q(q), arena(
-                  q.input.definition, q.input.caller,
-                  []() -> uint32_t {
-                    throw std::logic_error("unexpected binding service");
-                  },
-                  q.limits, std::move(cancel), std::move(trace), used) {
+      : q(q),
+        arena(
+            q.input.definition, q.input.caller, [this]() { return allocate(); },
+            q.limits, std::move(cancel), std::move(trace), used) {
     // Import a previously charged leaf. Subsequent allocations debit the
     // caller's remaining account; neither process gets a second budget.
-    input = add(arena.capture(q.input.syntax));
+    reserved.insert(q.input.caller);
+    reserved.insert(q.input.definition);
+    for (const auto &token : q.input.syntax.tokens)
+      reserved.insert(token.expansion);
+    for (const auto &text : q.literals)
+      intern(text);
+    auto tokens = arena.capture(q.input.syntax);
+    input = q.grammar == SyntaxCategory::Source
+                ? add(procedural::RawSource{tokens})
+                : add(tokens);
     *used = q.input.storage;
     arena.exchangeWorkCharge([this](size_t work) { charge(work); });
   }
@@ -267,11 +347,10 @@ struct Graph {
                              "Procedural constexpr-steps limit exceeded.");
   }
   Word apply(const Edge &e) {
-    auto i = std::find_if(q.sites.begin(), q.sites.end(),
-                          [&](auto &s) { return s.id == e.site; });
-    require(i != q.sites.end() && (i->arity > 1 || !e.second) &&
-            (i->arity > 2 || !e.third));
 
+    const auto *i = &site(e.site);
+    require((i->arity || !e.first) && (i->arity > 1 || !e.second) &&
+            (i->arity > 2 || !e.third));
     // Authenticate references before evaluating even a refused work charge.
     const auto sig = procedural::signature(i->kind);
     const std::array words{e.first, e.second, e.third};
@@ -281,8 +360,7 @@ struct Graph {
       if (slot == procedural::Slot::Index)
         args[n].index = words[n];
       else if (slot == procedural::Slot::Text) {
-        require(i->messageId && words[n] == i->messageId);
-        args[n].text = &i->message;
+        args[n].text = &textAt(words[n]);
       } else {
         args[n].handle = nodeAt(words[n]);
         require(args[n].handle.index() == static_cast<unsigned>(slot));
@@ -303,6 +381,10 @@ struct Graph {
       require(node->index() == static_cast<unsigned>(sig.result));
       return add(std::move(*node));
     }
+    if (sig.result == procedural::Slot::Boolean)
+      return std::get<bool>(result.value);
+    if (sig.result == procedural::Slot::Text)
+      return intern(std::get<std::string>(std::move(result.value)));
     require(sig.result == procedural::Slot::Index);
     return std::get<uint64_t>(result.value);
   }
@@ -337,9 +419,15 @@ struct Invocation {
     try {
       auto &g = s->graph;
       auto &edges = s->out.edges;
-      require(p[Version] == macro_abi::version &&
+      require(p[Version] == macro_abi::syntaxVersion &&
               p[RequestIdentity] == g.q.id && p[Generation] == g.q.generation &&
-              p[Depth] == 0 && edges.size() < maxEdges);
+              p[Depth] < p[DepthLimit] && p[Depth] < maxFrames &&
+              edges.size() < maxEdges);
+      const auto &site = g.site(p[ServiceSite]);
+      auto sig = procedural::signature(site.kind);
+      for (unsigned i = 0; i < site.arity; ++i)
+        if (sig.parameters[i] == procedural::Slot::Text)
+          p[First + i] = g.lookup(p[First + i], p[TextSize]);
       auto e =
           g.derive(p[ServiceSite], p[First], p[Second], p[Third], p[Steps]);
       edges.push_back(e);
@@ -349,6 +437,11 @@ struct Invocation {
         p[Failure] = static_cast<Word>(g.failure.failure);
         s->out.error = g.failure.detail;
         return Failed;
+      }
+      if (sig.result == procedural::Slot::Text) {
+        const auto &answer = g.textAt(e.answer);
+        p[Answer] = reinterpret_cast<uintptr_t>(answer.data());
+        p[TextSize] = answer.size();
       }
       return Success;
     } catch (...) {
@@ -363,7 +456,7 @@ Response execute(const Request &q, Entry entry) {
   Graph graph(q);
   Response out;
   auto &p = out.packet;
-  p[Version] = macro_abi::version;
+  p[Version] = macro_abi::syntaxVersion;
   p[Input] = graph.input;
   p[StepLimit] = q.input.steps;
   p[DepthLimit] = q.depth;
@@ -386,10 +479,12 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
                                  MirProceduralRequest &r, const Request &q,
                                  const Response &out) {
   const auto &p = out.packet;
+  require(plan.unit().grammar() == q.grammar && plan.literals() == q.literals &&
+          std::ranges::equal(plan.services(), q.sites));
   require(plan.isMacro() && plan.symbol() == q.symbol && q.id && q.generation &&
           q.generation < (Word(1) << 40) && q.input.steps < UINT64_MAX);
   require((out.status == Success || out.status == Failed) &&
-          p[Version] == macro_abi::version && p[Invocations] == 1 &&
+          p[Version] == macro_abi::syntaxVersion && p[Invocations] == 1 &&
           p[RequestIdentity] == q.id && p[Generation] == q.generation &&
           p[StepLimit] == q.input.steps && p[DepthLimit] == q.depth &&
           p[Depth] < maxFrames && p[Steps] <= q.input.steps + 1 &&
@@ -408,25 +503,20 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
   if (graph.failure.failure != ConstantEvaluationFailure::None) {
     require(out.status == Failed && graph.steps == p[Steps] &&
             p[Failure] == static_cast<Word>(graph.failure.failure) &&
-            !p[Result] && !p[Depth] && !p[Owner] && !p[Block] &&
+            !p[Result] && p[Depth] < q.depth && !p[Owner] && !p[Block] &&
             !p[Instruction] && !p[Site] && !p[Detail]);
     // Syntax exceptions are caught at the originating call by the
     // interpreter. Recover that exact verified site, including the block,
     // never a source coordinate supplied by the child.
     result.execution = graph.failure;
     auto &origin = result.execution;
-    origin.function = plan.root();
-    origin.body = {MirBodyKind::Function, plan.root()};
-    const auto &body = plan.mir().findFunctionInstance(plan.root())->body;
-    for (const auto &block : body.blocks)
-      for (const auto &op : block.instructions)
-        if (op.id == out.edges.back().site &&
-            op.intrinsic != IntrinsicKind::None) {
-          require(!origin.instruction);
-          origin.instruction = op.id;
-          origin.block = block.id;
-        }
-    require(origin.instruction);
+
+    auto &site = graph.site(out.edges.back().site);
+    origin.function = site.owner;
+    origin.body = {MirBodyKind::Function, site.owner};
+    origin.instruction = site.instruction;
+    origin.block = site.block;
+    validateProceduralCallers(plan, p, origin);
     result.diagnostic = std::move(graph.diagnostic);
   } else if (out.status == Success) {
     require(!p[Failure] && !p[Depth] && !p[Owner] && !p[Block] &&
@@ -441,6 +531,8 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
   result.execution.steps = p[Steps];
   if (r.cancelled && r.cancelled())
     throw SyntaxError("Syntax request cancelled.");
+  if (result.expression)
+    graph.rebind(*result.expression, r.arena);
   ProceduralTransport::publish(r, q.input, out.storage);
   return result;
 }

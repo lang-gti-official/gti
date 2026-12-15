@@ -9,6 +9,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
+inline constexpr std::uint64_t syntaxVersion = 2;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -39,6 +40,9 @@ enum SyntaxWord : unsigned {
   Second,
   Third,
   Answer,
+  // Text addresses and lengths are private to the worker process. Only
+  // references to derived values are returned to the compiler.
+  TextSize,
   SyntaxWords
 };
 using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
@@ -58,10 +62,14 @@ public:
     MirInstructionId id;
     IntrinsicKind kind;
     unsigned arity;
-    MirInstructionId messageId = 0;
-    std::string message;
+    HirFunctionInstanceId owner;
+    MirBlockId block;
+    MirInstructionId instruction;
+    bool operator==(const ServiceSite &) const = default;
   };
   std::span<const ServiceSite> services() const { return services_; }
+  const ServiceSite &serviceSite(HirFunctionInstanceId, MirInstructionId) const;
+  const auto &literals() const { return literals_; }
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
   const VerifiedMacroUnit &unit() const { return *unit_; }
@@ -78,6 +86,7 @@ private:
                      HirFunctionInstanceId, bool);
   bool macro_;
   std::vector<ServiceSite> services_;
+  std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;
   HirFunctionInstanceId root_;
   std::vector<MirBodyAddress> bodies_;

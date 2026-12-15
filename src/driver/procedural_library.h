@@ -32,6 +32,9 @@ using LinkedConsumer =
     std::function<void(const std::filesystem::path &, std::string_view)>;
 void linkProcedural(const ProceduralObject &, ProceduralLibrary::Inspection *,
                     const LinkedConsumer &);
+void validateProceduralCallers(const ProceduralLowering &,
+                               std::span<const uint64_t>,
+                               MirConstantEvaluation &);
 MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &,
                                               std::span<const uint64_t>);
 } // namespace lang::driver

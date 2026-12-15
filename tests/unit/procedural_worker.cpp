@@ -96,6 +96,12 @@ GTI_UNIT_TEST(procedural_worker) {
   unauthorized.sites.front().kind = IntrinsicKind::None;
   refuses([&] { Request::decode(unauthorized.encode()); });
   unauthorized = q;
+  unauthorized.sites.front().arity++;
+  refuses([&] { Request::decode(unauthorized.encode()); });
+  unauthorized = q;
+  unauthorized.sites.front().kind = IntrinsicKind::Panic;
+  refuses([&] { Request::decode(unauthorized.encode()); });
+  unauthorized = q;
   unauthorized.sites.push_back(q.sites.front());
   refuses([&] { Request::decode(unauthorized.encode()); });
   refuses([&] { Request::decode(bytes.substr(0, bytes.size() - 1)); });
@@ -120,6 +126,19 @@ GTI_UNIT_TEST(procedural_worker) {
     require(clean.budget->nodes == b.nodes && clean.budget->bytes == b.bytes &&
             clean.budget->tokens == b.tokens);
   };
+  // The wire version and a self-consistent archive are insufficient.
+  // Recheck the verified producer's authority over service sites and text.
+  for (auto change : {0, 1, 2}) {
+    auto altered = q;
+    if (!change)
+      altered.grammar = SyntaxCategory::Source;
+    if (change == 1)
+      altered.literals.push_back("injected");
+    if (change == 2)
+      ++altered.sites.front().instruction;
+    refuses([&] { validate(plan, clean.request, altered, out); });
+    unchanged();
+  }
   auto reject = [&](auto change) {
     auto altered = out;
     change(altered);
@@ -142,6 +161,7 @@ GTI_UNIT_TEST(procedural_worker) {
   reject([](auto &x) { x.packet[abi::Result] |= 0xfffff; });
   reject([](auto &x) { x.edges.back().first = x.edges.back().answer; });
   reject([](auto &x) { x.edges.front().first ^= 1ull << 24; });
+  reject([](auto &x) { x.edges.front().first ^= 1ull << 20; });
   reject([](auto &x) { x.edges.front().before = UINT64_MAX; });
   reject([](auto &x) { x.edges.front().after++; });
   reject([](auto &x) { x.edges.front().site = 0; });

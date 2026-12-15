@@ -254,7 +254,8 @@ long long duration(const std::string &s) {
 }
 MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                             MirProceduralRequest &r, size_t steps, size_t depth,
-                            Inspection *inspection = nullptr) {
+                            Inspection *inspection = nullptr,
+                            uint64_t requestId = 0) {
   const bool trace = std::getenv("GTI_TRACE_MACRO_UNITS");
   // Separate process epochs as well as successive invocations. A handle
   // embeds the generation, and the full request identity binds each packet.
@@ -274,13 +275,15 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   auto emission = micros(start);
   Request q{};
   q.generation = next.fetch_add(1);
-  q.id = epoch ^ q.generation;
+  q.id = requestId ? requestId : epoch ^ q.generation;
   require(q.id && q.generation < (Word(1) << 40));
   q.depth = depth;
   q.limits = ProceduralTransport::limits(r.arena);
   q.input = ProceduralTransport::snapshot(r);
   q.input.steps = steps;
   q.symbol = plan.symbol();
+  q.grammar = unit->grammar();
+  q.literals = plan.literals();
   q.sites.assign(plan.services().begin(), plan.services().end());
   MirProceduralEvaluation result;
   start = Clock::now();
@@ -344,15 +347,16 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
 #endif
 MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
                                MirProceduralRequest &r, size_t steps,
-                               size_t depth) {
+                               size_t depth, uint64_t requestId) {
   try {
 #if defined(__APPLE__) || defined(__linux__)
-    return run(std::move(unit), r, steps, depth);
+    return run(std::move(unit), r, steps, depth, nullptr, requestId);
 #else
     (void)unit;
     (void)r;
     (void)steps;
     (void)depth;
+    (void)requestId;
     throw std::runtime_error("unsupported procedural worker host");
 #endif
   } catch (const std::exception &e) {
@@ -383,5 +387,17 @@ int workerMain() {
   return 1;
 #endif
 }
-void enable() { installProceduralExecutor(forced); }
+std::optional<int> configure(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
+    return workerMain();
+  if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
+    if (std::string_view(engine) == "aot")
+      installProceduralExecutor(forced);
+    else if (std::string_view(engine) != "interpreter") {
+      std::fprintf(stderr, "gti: invalid GTI_MACRO_ENGINE\n");
+      return 1;
+    }
+  }
+  return std::nullopt;
+}
 } // namespace lang::driver::worker

@@ -5115,16 +5115,8 @@ int runBindgen(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-  if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
-    return lang::driver::worker::workerMain();
-  if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
-    if (std::string_view(engine) == "aot")
-      lang::driver::worker::enable();
-    else if (std::string_view(engine) != "interpreter") {
-      std::cerr << "gti: invalid GTI_MACRO_ENGINE\n";
-      return 1;
-    }
-  }
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   lang::cli::startCompilerHeap();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
   // Permit presentation options before a subcommand, without scanning through

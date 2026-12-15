@@ -18,7 +18,7 @@ output = Path("worker-result")
 trace = os.environ.get("GTI_WORKER_TEST_LOG")
 worker = re.compile(
     r"^macro-worker request=(\d+) pid=(\d+) parent=(\d+) "
-    r"entry=gti_macro_syntax_v1_([a-f0-9]{64})_1 image=([a-f0-9]{64}) "
+    r"entry=gti_macro_syntax_v2_([a-f0-9]{64})_1 image=([a-f0-9]{64}) "
     r"binding=([a-f0-9]{64})$", re.M,
 )
 
@@ -28,7 +28,8 @@ def invoke(case, engine, *flags, expected=None, error=None, interrupt=False):
     command = [compiler, str(main), "-o", str(output), *flags]
     if expected is None:
         command.append("--emit-mir")
-    env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1")
+    env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+               GTI_MACRO_DISABLE_REPLAY="1")
     killed = []
     with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as p:
         if interrupt:
@@ -75,7 +76,7 @@ def invoke(case, engine, *flags, expected=None, error=None, interrupt=False):
     return log
 
 
-def compare(case, steps, *flags, expected=None, error=None):
+def compare(case, steps, *flags, expected=None, error=None, grammar="tokens"):
     ref = invoke(case, "interpreter", *flags, expected=expected, error=error)
     native = invoke(case, "aot", *flags, expected=expected, error=error)
     attempts = worker.findall(native)
@@ -83,8 +84,12 @@ def compare(case, steps, *flags, expected=None, error=None):
     assert len(attempts) == count and not worker.search(ref), native
     for field in (0, 5):
         assert len({call[field] for call in attempts}) == count, native
-    keys = re.findall(r"^macro-unit \w+ ([0-9a-f]{64}) tokens ", native, re.M)
+    keys = re.findall(r"^macro-unit \w+ ([0-9a-f]{64}) " + grammar + " ", native, re.M)
     assert len(keys) == 1 and all(c[3] == keys[0] and c[1] != c[2] for c in attempts), native
+    pairs = [(a[0], a[3]) for a in attempts]
+    requests = re.findall(r"^macro-request request=(\d+) producer=(\w+) name=\S+ engine=aot ", native, re.M)
+    outcomes = re.findall(r"^macro-outcome request=(\d+) producer=(\w+) ", native, re.M)
+    assert pairs == requests == outcomes, native
     actual = re.findall(r"^macro-native request=(\d+) calls=1 services=\d+ steps=(\d+)", native, re.M)
     assert actual == [(a[0], str(n)) for a, n in zip(attempts, steps)], native
     assert "macro-run " not in native and "macro-replay" not in native, native
@@ -126,8 +131,23 @@ try:
     compare("depth", [14, 14], "--constexpr-depth", "1", error="call depth exceeded")
     compare("nodes", [130, 122], "--syntax-nodes", "4", error="syntax-nodes limit")
     library.write_text(producer.replace("size(input)", "size(std::syntax::group(input,0u64))"))
-    unsupported = invoke("unsupported", "aot", error="unsupported syntax service")
-    assert not worker.search(unsupported) and "macro-run " not in unsupported, unsupported
+    compare("group", [157, 141], expected=20)
+
+    # A helper can have no language failure edge and still need the
+    # correct request pointer for its service calls and budget checks.
+    helper = "constexpr std::syntax::expr take(std::syntax::tokens t) { " \
+             "return std::syntax::parse(std::syntax::slice(t,1u64,2u64)); }\n"
+    library.write_text(producer.replace("export #macro(proc)", helper + "export #macro(proc)").replace(
+        "std::syntax::parse(std::syntax::slice(input, 1u64, 2u64))", "take(input)"))
+    compare("syntax-helper", [149, 137], expected=20)
+    main.write_text('import "library.gti";\nint main(){int local=8;return choose! { local };}\n')
+    library.write_text("""export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr choose(std::syntax::source t) {
+    return std::syntax::parse(std::syntax::lex(t, 1u64, 6u64));
+}
+""")
+    compare("source", [43], expected=8, grammar="source")
 
     main.write_text('import "library.gti"; int main(){int x=8;return take!({x * 3});}')
     other = """export module library;

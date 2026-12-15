@@ -93,6 +93,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     if (result.failure == ConstantEvaluationFailure::None)
       invalid();
   }
+  validateProceduralCallers(plan, req, result);
+  return result;
+}
+} // namespace
+void validateProceduralCallers(const ProceduralLowering &plan,
+                               std::span<const uint64_t> req,
+                               MirConstantEvaluation &result) {
+  if (req.size() < Words || req[Depth] >= maxFrames)
+    invalid();
+  uint64_t callee = result.function;
   for (auto i = req[Depth]; i > 0; --i) {
     const auto *frame = req.data() + Trace + 3 * (i - 1);
     const auto *call = locate(plan, frame[0], frame[1], frame[2]);
@@ -107,10 +117,7 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   }
   if (callee != plan.root())
     invalid();
-  return result;
 }
-} // namespace
-
 MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &plan,
                                               std::span<const uint64_t> req) {
   if (req.size() < Words)

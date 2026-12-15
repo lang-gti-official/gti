@@ -1545,16 +1545,32 @@ private:
         return constructed;
       }
     } else if (instruction.intrinsic != IntrinsicKind::None) {
-      if (const auto *plan = session.procedural()) {
+      if (const auto *plan = session.procedural();
+          plan && syntaxIntrinsic(instruction.intrinsic)) {
+        auto &site = plan->serviceSite(address.owner, instruction.id);
         std::vector<llvm::Value *> args;
+        llvm::Value *length = nullptr;
         for (const auto &value : instruction.operands) {
           auto *arg = operand(value);
           if (plan->isHandle(value.type))
             arg = ir.CreateLoad(ir.getInt64Ty(), arg);
+          if (value.type == SemanticType::StringView) {
+            if (length)
+              throw std::logic_error("multiple syntax text inputs");
+            length = ir.CreateExtractValue(arg, 1);
+            arg = ir.CreatePtrToInt(ir.CreateExtractValue(arg, 0),
+                                    ir.getInt64Ty());
+          }
           args.push_back(arg);
         }
-        auto *answer = ProceduralFrame(ir, failureDestination, address.owner)
-                           .service(instruction.id, args);
+        auto *answer =
+            ProceduralFrame(ir, failureDestination, address.owner)
+                .service(site.id, args, length,
+                         instruction.info.type == SemanticType::StringView
+                             ? session.abi().textView()
+                             : nullptr);
+        if (instruction.info.type == SemanticType::Bool)
+          return ir.CreateTrunc(answer, ir.getInt1Ty());
         if (!plan->isHandle(instruction.info.type))
           return answer;
         auto *slot = destination(*instruction.result);
@@ -1927,7 +1943,12 @@ private:
         arguments.push_back(resultSlot);
         break;
       case AbiChannel::FailureDestination:
-        arguments.push_back(channels.at(current->terminator.failureRecord));
+        // Every native macro helper can exhaust the request budget, even
+        // when its MIR has no language-level failure continuation.
+        arguments.push_back(
+            session.procedural()
+                ? failureDestination
+                : channels.at(current->terminator.failureRecord));
         break;
       case AbiChannel::CallerSite:
         arguments.push_back(instruction.forwardsCallerLocation
@@ -2134,13 +2155,6 @@ private:
                              : nullptr;
     switch (instruction.kind) {
     case MirInstructionKind::Compute: {
-      if (session.procedural() &&
-          instruction.info.type == SemanticType::StringView) {
-        // The admitted consumer is a diagnostic service. Pass its sealed
-        // literal index instead of exporting a pointer to text storage.
-        result = ir.getInt64(instruction.id);
-        break;
-      }
       if (instruction.programConstantSubstitution &&
           instruction.operation == MirOperation::Literal &&
           !instruction.literal) {

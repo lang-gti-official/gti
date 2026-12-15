@@ -507,7 +507,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portablePart(token.lexeme);
       }
     }
-    const bool allowReplay = reuseConstantEvaluations && !proceduralExecutor();
+    const bool allowReplay = reuseConstantEvaluations &&
+                             !proceduralExecutor() &&
+                             !std::getenv("GTI_MACRO_DISABLE_REPLAY");
     auto local = std::find_if(
         proceduralExpansions.begin(), proceduralExpansions.end(),
         [&](const auto &entry) {

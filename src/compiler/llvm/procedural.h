@@ -10,7 +10,8 @@ public:
   ProceduralFrame(llvm::IRBuilder<> &ir, llvm::Value *request,
                   HirFunctionInstanceId owner)
       : ir(ir), request(request), owner(owner) {}
-  llvm::Value *service(MirInstructionId, std::span<llvm::Value *>);
+  llvm::Value *service(MirInstructionId, std::span<llvm::Value *>,
+                       llvm::Value *textSize, llvm::Type *textResult);
   void enter(MirBlockId, size_t);
   void charge(MirBlockId, MirInstructionId);
   void push(MirBlockId, MirInstructionId);

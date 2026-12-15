@@ -87,9 +87,12 @@ void ProceduralFrame::pop() {
 }
 
 llvm::Value *ProceduralFrame::service(MirInstructionId site,
-                                      std::span<llvm::Value *> args) {
+                                      std::span<llvm::Value *> args,
+                                      llvm::Value *textSize,
+                                      llvm::Type *textResult) {
   Request req{ir, request};
   req.set(ServiceSite, site);
+  req.write(TextSize, textSize ? textSize : ir.getInt64(0));
   for (unsigned i = 0; i < 3; i++)
     req.write(First + i, i < args.size() ? args[i] : ir.getInt64(0));
   auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
@@ -104,7 +107,14 @@ llvm::Value *ProceduralFrame::service(MirInstructionId site,
   ir.SetInsertPoint(fail);
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(ok);
-  return req.read(Answer);
+  auto *answer = req.read(Answer);
+  if (textResult) {
+    auto *view =
+        ir.CreateInsertValue(llvm::PoisonValue::get(textResult),
+                             ir.CreateIntToPtr(answer, ir.getPtrTy()), 0);
+    return ir.CreateInsertValue(view, req.read(TextSize), 1);
+  }
+  return answer;
 }
 
 void emitEntry(Session &session) {
@@ -145,7 +155,9 @@ void emitEntry(Session &session) {
   }
   ir.CreateCondBr(
       ir.CreateAnd(canonical,
-                   ir.CreateICmpEQ(req.read(Version), ir.getInt64(version))),
+                   ir.CreateICmpEQ(
+                       req.read(Version),
+                       ir.getInt64(plan.isMacro() ? syntaxVersion : version))),
       invoke, invalid);
   ir.SetInsertPoint(invalid);
   ir.CreateRet(ir.getInt32(Invalid));
@@ -175,7 +187,14 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
   native_llvm::Session session(plan);
   native_llvm::lowerProceduralProgram(session);
   native_llvm::emitEntry(session);
-  if (!session.module().global_empty() || !session.module().alias_empty())
+  for (const auto &global : session.module().globals())
+    if (!plan.isMacro() || !global.isConstant() ||
+        !global.hasPrivateLinkage() || !global.hasInitializer() ||
+        !global.getName().starts_with("gti.text") ||
+        !global.getValueType()->isArrayTy() ||
+        !global.getValueType()->getArrayElementType()->isIntegerTy(8))
+      throw BackendUnsupportedError("unexpected procedural module data");
+  if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
   auto artifact = session.emitObject(ir);
   if (artifact.objects.size() != 1)
