@@ -75,3 +75,46 @@ for engine in ("interpreter", "aot"):
             assert f"failure=4 function=0 block=1 instruction={site}" in log, log
             if limit == 108:
                 assert "records.gti:13:64: note: Evaluation stopped here." in log, log
+
+
+# The checked optional carries a borrowed file handle through two helpers.
+# A rejected path copy costs nothing. Once admitted, projections cost one
+# step each. The observation must survive a same-length edit of the input.
+for mode, expected, cost in ((None, 7, 135), ("green", 42, 226), ("black", 7, 226)):
+    if mode:
+        Path("mode.txt").write_text(mode)
+    for engine in ("interpreter", "aot"):
+        env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+                   GTI_MACRO_DISABLE_REPLAY="1")
+        output = Path(f"read-{mode}-{engine}").resolve()
+        run = subprocess.run([sys.argv[1], "read.gti", "-o", output], env=env,
+                             capture_output=True, text=True, timeout=30)
+        log = run.stderr
+        assert run.returncode == 0, log
+        assert subprocess.run([output], timeout=5).returncode == expected
+        assert f"macro-execution engine={engine} steps={cost} failure=0" in log, log
+        assert "macro-replay" not in log, log
+        if engine == "aot":
+            assert "queries=2 observations=1 " in log and "macro-run " not in log, log
+            assert len(re.findall(r"^macro-native request=\d+ calls=1 ", log, re.M)) == 1, log
+
+for limit, cost, site in ((40, 26, (3, 1, 3)), (63, 49, (0, 1, 2)),
+                          (130, 115, (8, 3, 3)),
+                          (131, 117, (8, 3, 3)), (132, 118, (8, 3, 3))):
+    diagnostics = []
+    for engine in ("interpreter", "aot"):
+        env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+                   GTI_MACRO_DISABLE_REPLAY="1")
+        run = subprocess.run([sys.argv[1], "read.gti", "--emit-mir",
+                              "--constexpr-steps", str(limit)], env=env,
+                             capture_output=True, text=True, timeout=30)
+        log = run.stderr
+        assert run.returncode == 65, log
+        function, block, instruction = site
+        assert (f"macro-execution engine={engine} steps={cost} failure=4 "
+                f"function={function} block={block} instruction={instruction}") in log, log
+        assert "read.gti:3:31: note: Evaluation stopped here." in log, log
+        if limit == 40:
+            assert "Procedural constexpr-steps limit exceeded." in log, log
+        diagnostics.append([line for line in log.splitlines() if not line.startswith("macro-")])
+    assert diagnostics[0] == diagnostics[1], diagnostics

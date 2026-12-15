@@ -1,5 +1,6 @@
 #pragma once
 #include "gti/mir.h"
+#include <map>
 #include <memory>
 
 namespace lang {
@@ -9,7 +10,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 2;
+inline constexpr std::uint64_t syntaxVersion = 3;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -43,6 +44,8 @@ enum SyntaxWord : unsigned {
   // Text addresses and lengths are private to the worker process. Only
   // references to derived values are returned to the compiler.
   TextSize,
+  // Entry-local storage for logical paths. Never serialized.
+  Scratch,
   SyntaxWords
 };
 using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
@@ -52,7 +55,8 @@ enum Limit : std::uint64_t {
   DepthBudget,
   ReceiverBudget,
   ValueBudget,
-  FieldBudget
+  FieldBudget,
+  PathBudget
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -83,10 +87,14 @@ public:
   uint32_t frame(MirBodyAddress) const;
   MirBodyAddress address(uint64_t frame) const;
   struct Work {
-    size_t units = 0, bulk = 0;
+    bool value = false, path = false;
+    size_t bulk = 0;
   };
-  size_t valueWork(const SemanticType &) const;
-  Work work(MirBodyAddress, const MirInstruction *) const;
+  Work work(MirBodyAddress, MirBlockId, const MirInstruction *) const;
+  size_t scratchSize() const { return 2 + arguments_ + storage_.size(); }
+  size_t storageSlot(SymbolId symbol) const {
+    return 2 + arguments_ + storage_.at(symbol);
+  }
 
   const VerifiedMacroUnit &unit() const { return *unit_; }
   ProceduralLowering(const ProceduralLowering &) = default;
@@ -100,6 +108,8 @@ public:
 private:
   ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
                      HirFunctionInstanceId, bool);
+  size_t arguments_ = 0;
+  std::map<SymbolId, size_t> storage_;
   bool macro_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;

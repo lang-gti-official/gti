@@ -85,11 +85,15 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                result.steps == req[StepLimit] + 1) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
-    } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget) {
-      auto work = plan.work(result.body, origin);
+    } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget ||
+               req[Detail] == PathBudget) {
+      auto work = plan.work(result.body, req[Block], origin);
       if (result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
           (req[Detail] == ValueBudget
-               ? (!work.units || result.steps != req[StepLimit])
+               ? (!work.value || result.steps != req[StepLimit])
+           : req[Detail] == PathBudget
+               ? (!work.path || result.steps == 0 ||
+                  req[StepLimit] - result.steps >= result.steps)
                : work.bulk <= req[StepLimit] - result.steps))
         invalid();
       result.exhaustedLimit = &CompileLimits::constexprSteps;

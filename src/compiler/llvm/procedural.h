@@ -12,7 +12,8 @@ public:
       : ir(ir), request(request), owner(owner) {}
   llvm::Value *service(MirInstructionId, std::span<llvm::Value *>,
                        llvm::Value *textSize, llvm::Type *textResult);
-  void enter(MirBlockId, size_t, size_t);
+  void enter(MirBlockId);
+  void debit(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
   void push(MirBlockId, MirInstructionId);
@@ -25,5 +26,38 @@ private:
   HirFunctionInstanceId owner;
   void stopIf(llvm::Value *, MirBlockId, MirInstructionId, macro_abi::Limit);
   void locate(MirBlockId, MirInstructionId, ConstantEvaluationFailure);
+};
+
+struct FunctionAbi;
+struct ParameterLane;
+// Side information only: a path counts selections, never an address or
+// an evaluated GTI value. Calls transport counts in entry-local scratch.
+class ProceduralWork final {
+public:
+  ProceduralWork(Session &, llvm::IRBuilder<> &, llvm::Value *, MirBodyAddress,
+                 const MirBody &, llvm::Value *);
+  void enter(const FunctionAbi &, std::span<const ParameterLane>,
+             const SemanticType *);
+  void before(MirBlockId, const MirInstruction &);
+  void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
+  void finish(const MirBlock &);
+
+private:
+  Session &session;
+  llvm::IRBuilder<> &ir;
+  const ProceduralLowering &plan;
+  MirBodyAddress address;
+  const MirBody &body;
+  ProceduralFrame budget;
+  llvm::Value *self, *scratch = nullptr, *receiver = nullptr;
+  std::map<MirValueId, llvm::Value *> values;
+  std::map<MirLoanId, llvm::Value *> loans;
+  std::map<HirBindingId, llvm::Value *> bindings;
+  MirBlockId block = 0;
+  MirInstructionId op = 0;
+  llvm::Value *slot(size_t);
+  llvm::Value *exact(const SemanticType &, llvm::Value *);
+  llvm::Value *path(const MirOperand &, bool);
+  void read(const MirOperand &);
 };
 } // namespace lang::native_llvm

@@ -23,6 +23,19 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
   if (plan.isMacro()) {
     if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
       return supported(type.arguments.front(), plan);
+    if (type.kind == SemanticType::Enum) {
+      if (auto *payload = plan.mir().findPayloadEnum(type)) {
+        if (payload->requiresActiveCleanup ||
+            payload->traits.containsBorrowedState)
+          return false;
+        for (auto &variant : payload->variants)
+          for (auto &field : variant.payloadTypes)
+            if (!supported(field, plan))
+              return false;
+        return true;
+      }
+      return plan.mir().findIntegralEnum(type) != nullptr;
+    }
     if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
       auto *item = record(plan.mir(), type);
       return item && item->bases.empty() && !item->polymorphic &&
@@ -114,12 +127,14 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   }
   if (op.kind == MirInstructionKind::Construct && !op.constructorTarget)
     reject("missing constructor target");
+  const bool move = plan.isMacro() && op.kind == MirInstructionKind::Move &&
+                    op.intrinsic == IntrinsicKind::Move;
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
       op.unsafeOperation != UnsafeOperationKind::None ||
-      (!syntax && !size && op.intrinsic != IntrinsicKind::None) ||
+      (!syntax && !size && !move && op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() || op.kind != MirInstructionKind::Construct)) ||
@@ -147,6 +162,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
          !std::holds_alternative<std::string>(*op.literal)))
       reject("unsupported text producer");
     break;
+  case MirInstructionKind::Borrow:
+  case MirInstructionKind::Move:
   case MirInstructionKind::Construct:
   case MirInstructionKind::EndBorrow:
     if (!plan.isMacro())
@@ -166,6 +183,9 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   case MirOperation::None:
   case MirOperation::Literal:
     break;
+  case MirOperation::PayloadConstruct:
+  case MirOperation::PayloadExtract:
+  case MirOperation::EnumConstant:
   case MirOperation::Convert:
   case MirOperation::BitwiseAnd:
   case MirOperation::BitwiseOr:
@@ -266,7 +286,18 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   // The admitted scalar and handle cells have request-long backing.
   if (!plan.isMacro() && !body.loans.empty())
     reject("unsupported loan or cleanup obligation");
-  for (const auto &place : body.places)
+  for (const auto &place : body.places) {
+    if (plan.isMacro() && place.root == MirPlaceRootKind::Symbol) {
+      auto *storage = findMirConstantStorage(plan.mir(), place.symbol);
+      auto *step = plan.mir().programInitializationPlan().findStepForSymbol(
+          place.symbol);
+      if (!storage || !step || !step->dataConstant || place.foreignStorage ||
+          place.capture || !local(storage->type) ||
+          plan.isHandle(storage->type) || !place.projections.empty() ||
+          !constantAddressDependencies(*step->dataConstant).empty())
+        reject("requires verified constant storage");
+      continue;
+    }
     if ((place.root != MirPlaceRootKind::Binding &&
          !(plan.isMacro() && (place.root == MirPlaceRootKind::This ||
                               place.root == MirPlaceRootKind::Loan ||
@@ -282,6 +313,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
                                }))) ||
         !local(place.type) || place.foreignStorage)
       reject("requires admitted local storage");
+  }
   for (const auto &value : body.values)
     if (!local(value.info.type))
       reject("unsupported value type");
@@ -303,6 +335,11 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       reject("requires propagation-only failure edges");
     switch (block.terminator.kind) {
     case MirTerminatorKind::Return:
+      break;
+    case MirTerminatorKind::Switch:
+      if (!plan.isMacro())
+        reject("unsupported switch");
+      break;
     case MirTerminatorKind::Branch:
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::Invoke:
@@ -415,6 +452,15 @@ ProceduralLowering::ProceduralLowering(
     return height = longest;
   };
   visit(visit, {MirBodyKind::Function, root}, 0);
+  for (auto address : bodies_) {
+    const auto &body = *findMirBody(mir(), address);
+    for (const auto &place : body.places)
+      if (place.root == MirPlaceRootKind::Symbol)
+        storage_.try_emplace(place.symbol, storage_.size());
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        arguments_ = std::max(arguments_, op.operands.size());
+  }
   std::set<std::string> seen;
   for (auto address : bodies_)
     for (const auto &block : findMirBody(mir(), address)->blocks)
@@ -424,54 +470,49 @@ ProceduralLowering::ProceduralLowering(
               text && seen.insert(*text).second)
             literals_.push_back(*text);
 }
-// An exact-value check descends through every live field. Syntax handles
-// are opaque leaves even when their declaration is a class. This computes
-// the charge, never the operand or result.
-size_t ProceduralLowering::valueWork(const SemanticType &t) const {
-  if (t.kind == SemanticType::Reference)
-    return valueWork(t.arguments.at(0));
-  size_t work = 1;
-  if (!isHandle(t))
-    if (auto *item = record(mir(), t))
-      for (auto &field : item->declaredFields) {
-        auto units = valueWork(field.type);
-        if (units > SIZE_MAX - work)
-          reject("unrepresentable record work");
-        work += units;
-      }
-  return work;
-}
+// The parent admits cost failures only where the verified body can incur
+// that kind of work. The active case and loan length are runtime facts.
 ProceduralLowering::Work
-ProceduralLowering::work(MirBodyAddress id, const MirInstruction *op) const {
-  const auto &body = *findMirBody(mir(), id);
+ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
+                         const MirInstruction *op) const {
   Work result;
+  if (!isMacro())
+    return result;
+  auto &body = *findMirBody(mir(), id);
+  auto input = [&](const MirOperand &arg) {
+    auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    if (arg.kind == MirOperandKind::Loan || arg.kind == MirOperandKind::Value ||
+        (place && (place->root == MirPlaceRootKind::This ||
+                   place->root == MirPlaceRootKind::Loan ||
+                   place->root == MirPlaceRootKind::Value ||
+                   place->type.kind == SemanticType::Reference ||
+                   !place->projections.empty())))
+      result.path = true;
+    if (result.path || (place && place->root == MirPlaceRootKind::Symbol))
+      result.value = true;
+  };
   if (!op) {
-    if (id.kind == MirBodyKind::Constructor) {
-      auto &ctor = *mir().findConstructorInstance(id.owner);
-      result.units = valueWork(mir().findClassInstance(ctor.owner)->type);
-    }
+    auto &term = body.findBlock(block)->terminator;
+    if (term.value)
+      input(*term.value);
+    if (term.kind == MirTerminatorKind::Return &&
+        id.kind == MirBodyKind::Constructor)
+      result.value = true;
     return result;
   }
-  for (const auto &operand : op->operands) {
-    if (!operand.place || operand.kind == MirOperandKind::Value ||
-        operand.kind == MirOperandKind::Loan)
-      continue;
-    auto &place = *body.findPlace(operand.place);
-    // locate charges all selections. project descends the resulting path;
-    // a reference's initial dereference selects the existing root.
-    result.units += place.projections.size();
-    result.units += std::ranges::count(
-        place.projections, MirProjectionKind::Field, &MirPlaceProjection::kind);
-  }
+  for (auto &arg : op->operands)
+    input(arg);
+  if (op->receiver)
+    input(*op->receiver);
+  if (op->operation == MirOperation::PayloadConstruct ||
+      op->operation == MirOperation::PayloadExtract)
+    result.value = true;
   if (id.kind == MirBodyKind::Constructor &&
       op->kind == MirInstructionKind::Initialize &&
-      op->constructorInitializer && op->destination) {
-    auto &target = *body.findPlace(*op->destination);
-    if (target.root == MirPlaceRootKind::This) {
-      result.units += valueWork(target.type);
-      // writePlace appends to the current aggregate in a single bulk debit.
-      result.bulk = op->constructorInitializer;
-    }
+      op->constructorInitializer && op->destination &&
+      body.findPlace(*op->destination)->root == MirPlaceRootKind::This) {
+    result.value = true;
+    result.bulk = op->constructorInitializer;
   }
   return result;
 }

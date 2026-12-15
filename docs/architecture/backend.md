@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 2 syntax entry accepts both token and source
+is in progress. The version 3 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4698,8 +4698,16 @@ paths. The private frame ID maps to a verified callable body, so a constructor
 and function with the same instance number remain distinguishable during
 failure propagation. The emitter charges validation of each selected value
 and field path. A refused bulk field append leaves its entire cost unspent.
-Payload enums, active cleanup and checked raw storage still require additional
-support, including the optional records in the public file API.
+
+For passive payload enums, the production tag and field layout select the
+live case for both execution and cost accounting. The entry allocates
+private scratch for the receiver, reference return, reference arguments and
+first access to immutable program data. Only path lengths follow references
+through calls. A refused path copy leaves the steps unspent, while projecting
+individual fields consumes available steps in order. The scratch address is
+cleared before returning and never enters the wire format. These operations
+support the optional records returned by the public file API. Active cleanup,
+heap accounting and checked raw storage still require additional support.
 
 Transport version 3 gives the parent sole authority over package roots,
 dependency aliases and tracked reads. Each query carries a request digest,

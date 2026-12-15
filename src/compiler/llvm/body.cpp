@@ -191,6 +191,38 @@ public:
   }
   void lower(const LlvmAdmissionPlan &admission);
   void lowerHelpers(std::span<const MirBodyAddress> bodies) {
+    // Only immutable constants reached through the verified unit. No
+    // startup path, module initialization or application symbol linkage.
+    llvm::IRBuilder<> constants(session.context());
+    Scalars scalars(
+        session, constants,
+        [](llvm::Value *, DefinedFailureOutcome) {
+          throw std::logic_error("procedural static datum requires a check");
+        },
+        globals);
+    const auto &mir = session.mir();
+    for (auto address : bodies)
+      for (auto &place : findMirBody(mir, address)->places) {
+        if (place.root != MirPlaceRootKind::Symbol ||
+            globals.contains(place.symbol))
+          continue;
+        auto *storage = findMirConstantStorage(mir, place.symbol);
+        auto *step =
+            mir.programInitializationPlan().findStepForSymbol(place.symbol);
+        if (!storage || !step || !step->dataConstant)
+          throw std::logic_error("missing verified procedural constant");
+        auto layout = session.layouts().get(storage->type);
+        auto *value = scalars.constant(*step->dataConstant, storage->type);
+        if (session.dataLayout().getTypeAllocSize(value->getType()) !=
+            layout.size)
+          throw std::logic_error("invalid procedural storage extent");
+        auto *global = new llvm::GlobalVariable(
+            session.module(), value->getType(), true,
+            llvm::GlobalValue::PrivateLinkage, value,
+            "gti.constant." + std::to_string(place.symbol));
+        global->setAlignment(llvm::Align(layout.alignment));
+        globals.emplace(place.symbol, global);
+      }
     for (auto address : bodies)
       (void)function(address);
     for (auto address : bodies)
@@ -3881,18 +3913,13 @@ private:
     }
     if (auto *debug = session.debugInfo())
       debug->point(ir, {input.entry, 0, false, true}, values);
+    std::optional<ProceduralWork> work;
     if (session.procedural()) {
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
-      auto &plan = *session.procedural();
-      size_t units = 0;
-      for (auto &lane : parameters)
-        units += plan.valueWork(lane.type);
-      ProceduralFrame(ir, failureDestination, plan.frame(address))
-          .enter(input.entry, units,
-                 address.kind == MirBodyKind::Function && receiverType
-                     ? plan.valueWork(*receiverType)
-                     : 0);
+      work.emplace(session, ir, failureDestination, address, input,
+                   thisAddress);
+      work->enter(abi, parameters, receiverType ? &*receiverType : nullptr);
     }
     if (asyncFrame) {
       ir.CreateBr(blocks.at(asyncFrame->frame.initialBlock));
@@ -3939,15 +3966,23 @@ private:
               if (const auto *place = input.findPlace(operand.place))
                 debug->endLocal(ir, *place);
         }
-        if (auto *plan = session.procedural();
-            plan && !current->activeFailure) {
-          ProceduralFrame budget(ir, failureDestination, plan->frame(address));
-          budget.charge(id, row.id);
-          auto cost = plan->work(address, &row);
-          budget.debit(id, row.id, cost.units, macro_abi::ValueBudget);
-          budget.debit(id, row.id, cost.bulk, macro_abi::FieldBudget);
-        }
+        if (work && !current->activeFailure)
+          work->before(id, row);
         instruction(row);
+        if (work && session.procedural()->isMacro() &&
+            !current->activeFailure &&
+            (ir.GetInsertBlock()->empty() ||
+             !ir.GetInsertBlock()->back().isTerminator())) {
+          auto *field = constructor &&
+                                row.kind == MirInstructionKind::Initialize &&
+                                row.constructorInitializer && row.destination &&
+                                input.findPlace(*row.destination)->root ==
+                                    MirPlaceRootKind::This
+                            ? memory.address(*row.destination)
+                            : nullptr;
+          work->after(id, row, row.result ? values.at(*row.result) : nullptr,
+                      field);
+        }
         if (auto *debug = session.debugInfo())
           debug->point(ir, {id, row.id, true}, values);
       }
@@ -3960,12 +3995,7 @@ private:
       if (session.procedural() && !current->activeFailure &&
           (ir.GetInsertBlock()->empty() ||
            !ir.GetInsertBlock()->back().isTerminator())) {
-        auto &plan = *session.procedural();
-        ProceduralFrame budget(ir, failureDestination, plan.frame(address));
-        budget.charge(id, 0);
-        if (current->terminator.kind == MirTerminatorKind::Return)
-          budget.debit(id, 0, plan.work(address, nullptr).units,
-                       macro_abi::ValueBudget);
+        work->finish(*current);
       }
       terminator(*current);
     }

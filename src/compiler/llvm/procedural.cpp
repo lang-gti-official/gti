@@ -2,6 +2,8 @@
 #include "abi.h"
 #include "body.h"
 #include "failure.h"
+#include "parameter_packs.h"
+#include "payloads.h"
 
 namespace lang::native_llvm {
 using namespace macro_abi;
@@ -51,27 +53,317 @@ void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
 }
 void ProceduralFrame::debit(MirBlockId block, MirInstructionId op, size_t work,
                             Limit limit) {
-  if (!work)
+  if (work)
+    debit(block, op, ir.getInt64(work), limit);
+}
+void ProceduralFrame::debit(MirBlockId block, MirInstructionId op,
+                            llvm::Value *work, Limit limit) {
+  if (auto *number = llvm::dyn_cast<llvm::ConstantInt>(work);
+      number && number->isZero())
     return;
   Request req{ir, request};
   auto *steps = req.read(Steps);
   auto *ceiling = req.read(StepLimit);
-  auto *insufficient =
-      ir.CreateICmpULT(ir.CreateSub(ceiling, steps), ir.getInt64(work));
+  auto *insufficient = ir.CreateICmpULT(ir.CreateSub(ceiling, steps), work);
   // Consecutive exactValue/project checks spend one step at a time. A
   // refused bulk field copy consumes none of its requested work.
-  auto *refused = limit == FieldBudget ? steps : ceiling;
-  req.write(Steps, ir.CreateSelect(insufficient, refused,
-                                   ir.CreateAdd(steps, ir.getInt64(work))));
+  auto *refused = limit == FieldBudget || limit == PathBudget ? steps : ceiling;
+  req.write(Steps,
+            ir.CreateSelect(insufficient, refused, ir.CreateAdd(steps, work)));
   stopIf(insufficient, block, op, limit);
 }
-void ProceduralFrame::enter(MirBlockId entry, size_t parameters,
-                            size_t receiver) {
+void ProceduralFrame::enter(MirBlockId entry) {
   Request req{ir, request};
-  debit(0, 0, receiver, ReceiverBudget);
   stopIf(ir.CreateICmpUGE(req.read(Depth), req.read(DepthLimit)), entry, 0,
          DepthBudget);
-  debit(entry, 0, parameters, ArgumentBudget);
+}
+ProceduralWork::ProceduralWork(Session &s, llvm::IRBuilder<> &builder,
+                               llvm::Value *request, MirBodyAddress id,
+                               const MirBody &body, llvm::Value *self)
+    : session(s), ir(builder), plan(*s.procedural()), address(id), body(body),
+      budget(ir, request, plan.frame(id)), self(self) {
+  if (plan.isMacro())
+    scratch =
+        ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
+}
+llvm::Value *ProceduralWork::slot(size_t index) {
+  if (!scratch || index >= plan.scratchSize())
+    throw std::logic_error("missing procedure work slot");
+  return ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, index);
+}
+// Visit only the active alternative. Inactive payload bytes can be
+// uninitialized and must never supply nested discriminants.
+llvm::Value *ProceduralWork::exact(const SemanticType &type,
+                                   llvm::Value *storage) {
+  llvm::Value *count = ir.getInt64(1);
+  if (type.kind == SemanticType::Reference)
+    return exact(type.arguments.at(0), storage);
+  if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
+    for (auto &owner : plan.mir().classInstances())
+      if (owner.type == type) {
+        for (auto &field : owner.declaredFields) {
+          auto *pointer = ir.CreateStructGEP(
+              session.layouts().get(type).storage, storage,
+              session.layouts().fieldIndex(type, field.symbol));
+          count = ir.CreateAdd(count, exact(field.type, pointer));
+        }
+        return count;
+      }
+    throw std::logic_error("missing procedural work layout");
+  }
+  if (type.kind != SemanticType::Enum)
+    return count;
+  auto *payload = plan.mir().findPayloadEnum(type);
+  if (!payload)
+    return count;
+  auto &layout = session.layouts().payload(type);
+  auto *tag =
+      ir.CreateLoad(ir.getInt32Ty(), payloadTagAddress(ir, layout, storage));
+  auto *start = ir.GetInsertBlock();
+  auto *fn = start->getParent();
+  auto *done = llvm::BasicBlock::Create(ir.getContext(), "work.done", fn);
+  auto *select = ir.CreateSwitch(tag, done, payload->variants.size());
+  ir.SetInsertPoint(done);
+  auto *total = ir.CreatePHI(ir.getInt64Ty(), payload->variants.size() + 1);
+  total->addIncoming(count, start);
+  for (size_t v = 0; v < payload->variants.size(); ++v) {
+    auto &fields = payload->variants[v].payloadTypes;
+    if (fields.empty())
+      continue;
+    auto *active = llvm::BasicBlock::Create(ir.getContext(), "work.active", fn);
+    select->addCase(ir.getInt32(v), active);
+    ir.SetInsertPoint(active);
+    auto *units = count;
+    for (size_t i = 0; i < fields.size(); ++i)
+      units = ir.CreateAdd(
+          units,
+          exact(fields[i], payloadFieldAddress(ir, layout, storage, v, i)));
+    total->addIncoming(units, ir.GetInsertBlock());
+    ir.CreateBr(done);
+  }
+  ir.SetInsertPoint(done);
+  return total;
+}
+void ProceduralWork::enter(const FunctionAbi &abi,
+                           std::span<const ParameterLane> parameters,
+                           const SemanticType *type) {
+  if (type && address.kind == MirBodyKind::Function) {
+    receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
+    budget.debit(0, 0, exact(*type, self), ReceiverBudget);
+  }
+  budget.enter(body.entry);
+  auto *fn = ir.GetInsertBlock()->getParent();
+  llvm::Value *units = ir.getInt64(0);
+  for (size_t i = 0; i < abi.parameters.size(); ++i) {
+    auto &arg = abi.parameters[i];
+    if (arg.channel != AbiChannel::Argument)
+      continue;
+    auto &lane = parameters[arg.sourceIndex];
+    if (lane.type.kind == SemanticType::Reference) {
+      auto *binding = ir.CreateAlloca(ir.getInt64Ty());
+      ir.CreateStore(ir.CreateLoad(ir.getInt64Ty(), slot(2 + arg.sourceIndex)),
+                     binding);
+      bindings[lane.binding] = binding;
+    }
+    units = ir.CreateAdd(units, exact(lane.type, fn->getArg(i)));
+  }
+  budget.debit(body.entry, 0, units, ArgumentBudget);
+}
+// Locating an inherited path is a single bulk check. Additional
+// projections and reads each consume one step per selection.
+llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate) {
+  const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+  llvm::Value *base = ir.getInt64(0);
+  auto value = [&](MirValueId id) {
+    if (auto found = values.find(id); found != values.end())
+      base = found->second;
+  };
+  auto loan = [&](MirLoanId id) {
+    if (auto found = loans.find(id); found != loans.end())
+      base = found->second;
+  };
+  size_t length = 0;
+  if (place) {
+    switch (place->root) {
+    case MirPlaceRootKind::Loan:
+      loan(place->loan);
+      break;
+    case MirPlaceRootKind::Value:
+      value(place->value);
+      break;
+    case MirPlaceRootKind::This:
+      if (receiver)
+        base = receiver;
+      break;
+    case MirPlaceRootKind::Binding:
+      if (auto found = bindings.find(place->binding); found != bindings.end())
+        base = ir.CreateLoad(ir.getInt64Ty(), found->second);
+      break;
+    case MirPlaceRootKind::Symbol: {
+      auto *seen = slot(plan.storageSlot(place->symbol));
+      auto *step = plan.mir().programInitializationPlan().findStepForSymbol(
+          place->symbol);
+      auto count = [](auto &visit, const ConstantValue &v) -> size_t {
+        size_t units = 1;
+        if (auto *node = std::get_if<ConstantAggregateValue>(&v)) {
+          for (auto &item : node->value->elements)
+            units += visit(visit, item);
+          for (auto &item : node->value->fields)
+            units += visit(visit, item.value);
+        }
+        return units;
+      };
+      auto *first = ir.CreateIsNull(ir.CreateLoad(ir.getInt64Ty(), seen));
+      budget.debit(
+          block, op,
+          ir.CreateSelect(first,
+                          ir.getInt64(1 + count(count, *step->dataConstant)),
+                          ir.getInt64(0)),
+          ValueBudget);
+      ir.CreateStore(ir.getInt64(1), seen);
+      break;
+    }
+    case MirPlaceRootKind::Temporary:
+      break;
+    }
+    for (auto &projection : place->projections)
+      if (projection.kind != MirProjectionKind::Dereference)
+        ++length;
+  } else if (arg.kind == MirOperandKind::Loan)
+    loan(arg.loan);
+  else if (arg.kind == MirOperandKind::Value)
+    value(arg.value);
+  if (locate) {
+    budget.debit(block, op, base, PathBudget);
+    if (place)
+      budget.debit(block, op, place->projections.size(), ValueBudget);
+  }
+  return ir.CreateAdd(base, ir.getInt64(length));
+}
+void ProceduralWork::read(const MirOperand &arg) {
+  budget.debit(block, op, path(arg, arg.kind != MirOperandKind::Value),
+               ValueBudget);
+}
+
+void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
+  block = id;
+  op = row.id;
+  budget.charge(block, op);
+  if (!plan.isMacro())
+    return;
+  for (auto &arg : row.operands)
+    read(arg);
+  if (row.operation == MirOperation::PayloadExtract) {
+    auto &arg = row.operands.front();
+    auto *length = path(arg, true);
+    auto *field = ir.CreateAdd(length, ir.getInt64(1));
+    budget.debit(block, op, length, ValueBudget);
+    budget.debit(block, op, field, ValueBudget);
+    if (row.payloadExtractionKind == PayloadExtractionKind::BorrowValue) {
+      path(arg, true);
+      values[*row.result] = field;
+      if (row.loan)
+        loans[*row.loan] = field;
+    }
+  }
+  if (row.kind == MirInstructionKind::Borrow && row.loan)
+    loans[*row.loan] = path(row.operands.front(), true);
+  if (row.kind == MirInstructionKind::Initialize && row.destination) {
+    auto &target = *body.findPlace(*row.destination);
+    if (target.type.kind == SemanticType::Reference &&
+        target.projections.empty()) {
+      auto *length = path(row.operands.front(), true);
+      auto &binding = bindings[target.binding];
+      if (!binding) {
+        auto &entry = ir.GetInsertBlock()->getParent()->getEntryBlock();
+        binding = llvm::IRBuilder<>(&entry, entry.begin())
+                      .CreateAlloca(ir.getInt64Ty());
+      }
+      ir.CreateStore(length, binding);
+    }
+  }
+  if (row.result && (row.kind == MirInstructionKind::Load ||
+                     row.kind == MirInstructionKind::Move ||
+                     row.kind == MirInstructionKind::CallInput)) {
+    bool borrowed =
+        row.kind == MirInstructionKind::CallInput &&
+        (row.callInputKind == HirCallInputKind::ReadBorrow ||
+         row.callInputKind == HirCallInputKind::MutableBorrow ||
+         row.callInputKind == HirCallInputKind::ReadTemporaryBorrow ||
+         row.callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
+         (row.callInputRole == MirCallInputRole::Receiver &&
+          row.callInputKind == HirCallInputKind::MoveValue));
+    if (borrowed || (row.info.type.kind == SemanticType::Reference &&
+                     row.operands.front().place))
+      values[*row.result] = path(row.operands.front(), true);
+  }
+  if (row.functionTarget || row.constructorTarget) {
+    auto &params = row.functionTarget
+                       ? plan.mir()
+                             .findFunctionInstance(*row.functionTarget)
+                             ->parameterTypes
+                       : plan.mir()
+                             .findConstructorInstance(*row.constructorTarget)
+                             ->parameterTypes;
+    for (size_t i = 0; i < params.size(); ++i)
+      if (params[i].kind == SemanticType::Reference)
+        ir.CreateStore(path(row.operands.at(i), true), slot(2 + i));
+    if (row.receiver) {
+      read(*row.receiver);
+      ir.CreateStore(path(*row.receiver, true), slot(0));
+    }
+  }
+}
+void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
+                           llvm::Value *result, llvm::Value *field) {
+  if (row.functionTarget &&
+      plan.mir().findFunctionInstance(*row.functionTarget)->returnType.kind ==
+          SemanticType::Reference) {
+    auto *length = ir.CreateLoad(ir.getInt64Ty(), slot(1));
+    if (row.result)
+      values[*row.result] = length;
+    if (row.loan)
+      loans[*row.loan] = length;
+  }
+  if (row.operation == MirOperation::PayloadConstruct)
+    budget.debit(id, row.id, exact(row.info.type, result), ValueBudget);
+  if (field) {
+    auto &target = *body.findPlace(*row.destination);
+    budget.debit(id, row.id, exact(target.type, field), ValueBudget);
+    budget.debit(id, row.id, row.constructorInitializer, FieldBudget);
+  }
+  for (auto &arg : row.operands)
+    if (arg.kind == MirOperandKind::Move) {
+      auto *length = path(arg, true);
+      if (row.operation == MirOperation::PayloadExtract)
+        continue;
+      auto *next = ir.CreateAdd(length, ir.getInt64(1));
+      if (!receiver ||
+          body.findPlace(arg.place)->root != MirPlaceRootKind::This)
+        next = ir.CreateSelect(ir.CreateIsNull(length), ir.getInt64(0), next);
+      budget.debit(id, row.id, next, PathBudget);
+    }
+}
+void ProceduralWork::finish(const MirBlock &bb) {
+  block = bb.id;
+  op = 0;
+  budget.charge(block, op);
+  if (!plan.isMacro())
+    return;
+  const auto &term = bb.terminator;
+  if (term.value) {
+    read(*term.value);
+    if (term.kind == MirTerminatorKind::Return &&
+        body.returnType.kind == SemanticType::Reference)
+      ir.CreateStore(path(*term.value, true), slot(1));
+  }
+  if (term.kind == MirTerminatorKind::Return &&
+      address.kind == MirBodyKind::Constructor) {
+    auto &ctor = *plan.mir().findConstructorInstance(address.owner);
+    budget.debit(block, op,
+                 exact(plan.mir().findClassInstance(ctor.owner)->type, self),
+                 ValueBudget);
+  }
 }
 void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
   Request req{ir, request};
@@ -179,7 +471,17 @@ void emitEntry(Session &session) {
     req.write(Invocations, ir.CreateAdd(req.read(Invocations), ir.getInt64(1)));
   auto *storage = plan.isMacro() ? ir.getInt64Ty() : ir.getInt32Ty();
   auto *result = ir.CreateAlloca(storage);
+  if (plan.isMacro()) {
+    auto *slots =
+        ir.CreateAlloca(ir.getInt64Ty(), ir.getInt64(plan.scratchSize()));
+    for (size_t i = 0; i < plan.scratchSize(); ++i)
+      ir.CreateStore(ir.getInt64(0),
+                     ir.CreateConstGEP1_64(ir.getInt64Ty(), slots, i));
+    req.write(Scratch, ir.CreatePtrToInt(slots, ir.getInt64Ty()));
+  }
   auto *call = ir.CreateCall(helper, {result, req.base, arg});
+  if (plan.isMacro())
+    req.set(Scratch, 0);
   const auto &fn = *plan.mir().findFunctionInstance(plan.root());
   session.abi().gti(fn.returnType, fn.parameterTypes, true).applyTo(*call);
   ir.CreateCondBr(call, success, failed);
@@ -201,9 +503,10 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
   for (const auto &global : session.module().globals())
     if (!plan.isMacro() || !global.isConstant() ||
         !global.hasPrivateLinkage() || !global.hasInitializer() ||
-        !global.getName().starts_with("gti.text") ||
-        !global.getValueType()->isArrayTy() ||
-        !global.getValueType()->getArrayElementType()->isIntegerTy(8))
+        (!global.getName().starts_with("gti.constant.") &&
+         (!global.getName().starts_with("gti.text") ||
+          !global.getValueType()->isArrayTy() ||
+          !global.getValueType()->getArrayElementType()->isIntegerTy(8))))
       throw BackendUnsupportedError("unexpected procedural module data");
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");

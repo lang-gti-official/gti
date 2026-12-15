@@ -262,6 +262,13 @@ TypeLayout Layouts::get(const SemanticType &type) {
     return result;
   }
   case SemanticType::Enum: {
+    if (session.procedural()) {
+      if (session.mir().findPayloadEnum(type))
+        return payload(type).type;
+      if (auto *integral = session.mir().findIntegralEnum(type))
+        return get(integral->underlyingType);
+      throw std::logic_error("missing verified procedural enum");
+    }
     const auto *declaration = session.program().findEnumDeclaration(type);
     if (!declaration)
       throw std::logic_error("LLVM enum lost its sealed declaration");

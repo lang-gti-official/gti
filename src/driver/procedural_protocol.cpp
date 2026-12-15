@@ -123,7 +123,9 @@ Request Request::decode(std::string_view bytes) {
   Request q{};
   q.symbol = r.text();
   q.image = r.text();
-  require(q.symbol.starts_with("gti_macro_syntax_v2_") &&
+  require(q.symbol.starts_with("gti_macro_syntax_v" +
+                               std::to_string(macro_abi::syntaxVersion) +
+                               "_") &&
           q.symbol.find('\0') == std::string::npos && q.image.size() == 64);
   q.id = r.get();
   q.generation = r.get();
@@ -472,10 +474,15 @@ struct Invocation {
     auto failed = r.get();
     const auto &site = graph.site(e.site);
     if (failed) {
+      // Checking a path or alias charges its bytes before the lookup.
+      // Propagate a refused bulk charge without redoing the read. The
+      // parent retains the exact exhausted limit in its validated prefix.
       require(!e.answer &&
-              failed == static_cast<Word>(
-                            ConstantEvaluationFailure::InvalidOperands));
-      graph.failure.failure = ConstantEvaluationFailure::InvalidOperands;
+              (failed == static_cast<Word>(
+                             ConstantEvaluationFailure::InvalidOperands) ||
+               failed == static_cast<Word>(
+                             ConstantEvaluationFailure::ResourceLimit)));
+      graph.failure.failure = static_cast<ConstantEvaluationFailure>(failed);
       graph.failure.detail = r.text();
     } else if (site.kind == IntrinsicKind::MacroRead) {
       auto found = r.get();
@@ -565,7 +572,7 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   Invocation::active = &ctx;
   out.status = entry(p.data(), p.size());
   Invocation::active = nullptr;
-  require(!ctx.invalid);
+  require(!ctx.invalid && !p[Scratch]);
   if (out.status == Success)
     (void)graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
   out.storage = *graph.used;
