@@ -1925,6 +1925,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           !execution.diagnostic && closure->warnings.empty() &&
           !enclosingDepth && !context.callDepth && !expressionRoot &&
           storageDependencies.empty() && !requestSession.layoutAssertionWork) {
+        context.restoredProceduralProgram = closure->staged->restored();
         invocation->steps = closure->steps;
         invocation->nativeLayout = closure->nativeObjectLayout;
         invocation->root = root.owner;

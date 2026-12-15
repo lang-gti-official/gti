@@ -26,6 +26,8 @@ public:
                 mir_detail::VerificationSession &reuse, bool canRetryPending,
                 bool procedural, std::vector<MirLoweringError> &errors,
                 std::string *reference);
+  [[nodiscard]] static bool canReplayWithoutStaging();
+  [[nodiscard]] bool restored() const { return restored_; }
   // Re-execute an authenticated fixed dependency with fresh input. No MIR
   // escapes this interpreter-only operation, including on a cache miss.
   static std::optional<MirProceduralEvaluation>
@@ -44,9 +46,10 @@ public:
                      MirConstantLimits limits) const;
 
 private:
-  explicit StagedMirProgram(MirProgram &&program)
-      : program_(std::move(program)) {}
+  explicit StagedMirProgram(MirProgram &&program, bool restored = false)
+      : program_(std::move(program)), restored_(restored) {}
   const MirProgram program_;
+  const bool restored_;
 };
 
 } // namespace lang

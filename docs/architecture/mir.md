@@ -416,8 +416,10 @@ teardown. Ordinary constant requests stay on their existing path.
 
 The native profile consumes the same verified, unoptimized MIR as the
 interpreter. A restored program needs current failure metadata and verification.
-The fixed-dependency shortcut without that metadata therefore returns a miss
-and goes through normal staging. The application backend's admission rules
+The native path skips the fixed-dependency shortcut without that metadata.
+Normal staging can still rerun an authenticated dependency program after
+reverification. Only a restored program with the same input key and root
+counts as a replay. The application backend's admission rules
 are unchanged. This implements the execution part of
 [draft RFC 0019](https://github.com/lang-gti-official/rfcs/pull/21) with an
 invocation-local ORC JIT in the host process. It does not implement the

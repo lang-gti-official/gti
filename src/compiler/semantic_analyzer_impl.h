@@ -2387,6 +2387,7 @@ private:
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
     bool proceduralNativeLayout = false;
+    bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;

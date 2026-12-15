@@ -4748,7 +4748,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
           else
             cache.recordStagedConstantReplay();
           return std::unique_ptr<const StagedMirProgram>(
-              new StagedMirProgram(std::move(*program)));
+              new StagedMirProgram(std::move(*program), true));
         }
       }
     }
@@ -4766,17 +4766,19 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   return result;
 }
 
+bool StagedMirProgram::canReplayWithoutStaging() {
+  // Fixed-dependency restoration lacks current failure metadata. Native
+  // generation and validation both need the full prepareCached path.
+  return !loweredProgramSealValidation() && !macro_native::options.compile;
+}
+
 std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(
     MirVerificationCache &cache, const SemanticModel &model,
     FunctionId function, std::string_view key, MirProceduralRequest &request,
     MirConstantLimits limits, bool &nativeLayout) {
   using Codec = mir_detail::StagedProgramCodec;
   const auto *store = cache.stagedMacroStore();
-  // Fixed-dependency replay has no current failure metadata. Native code
-  // generation requires the full staging path, including verification of
-  // the decoded program against the current HIR and metadata above.
-  if (!store || !cache.stagedDependencies || loweredProgramSealValidation() ||
-      macro_native::options.compile)
+  if (!store || !cache.stagedDependencies || !canReplayWithoutStaging())
     return {};
   const auto reference = cache.stagedDependencies->find(std::string(key));
   if (reference.empty())
