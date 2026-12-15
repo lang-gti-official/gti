@@ -51,23 +51,29 @@ Site service(HirFunctionInstanceId owner, MirBlockId block, MirInstructionId id,
              const MirInstruction &op, const VerifiedMacroUnit &unit) {
   const auto &t = unit.syntaxTypes();
 
-  if (!syntaxIntrinsic(op.intrinsic))
-    reject("unsupported syntax service");
-  const auto sig = procedural::signature(op.intrinsic);
-  if (!op.result || op.info.type != sig.type(sig.result, t) ||
+  const auto sig = procedural::serviceSignature(op.intrinsic);
+  const auto terminal = intrinsicTerminalFailureOutcome(op.intrinsic);
+  if (terminal &&
+      (op.definedFailure.localOrigins.size() != 1 ||
+       op.definedFailure.localOrigins.front().outcomes.size() != 1 ||
+       op.definedFailure.localOrigins.front().outcomes.front() != *terminal))
+    reject("unknown terminal failure");
+  if ((!terminal && (!op.result || op.info.type != sig.type(sig.result, t))) ||
       op.operands.size() != sig.arity())
     reject("invalid syntax signature");
   for (size_t i = 0; i < op.operands.size(); ++i)
     if (op.operands[i].type != sig.type(sig.parameters[i], t))
       reject("invalid syntax argument");
 
-  if (op.intrinsic >= IntrinsicKind::MacroCaller)
+  if (!terminal && op.intrinsic >= IntrinsicKind::MacroCaller)
     reject("tracked input service unavailable");
   return {id, op.intrinsic, sig.arity(), owner, block, op.id};
 }
 
 void admit(const MirInstruction &op, const ProceduralLowering &plan) {
-  const bool syntax = plan.isMacro() && syntaxIntrinsic(op.intrinsic);
+  const bool syntax =
+      plan.isMacro() && (syntaxIntrinsic(op.intrinsic) ||
+                         intrinsicTerminalFailureOutcome(op.intrinsic));
   const bool size = plan.isMacro() &&
                     (op.intrinsic == IntrinsicKind::StringViewSize ||
                      op.intrinsic == IntrinsicKind::StringViewEmpty) &&
@@ -76,7 +82,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
-      op.tracksCaller || op.rawMemoryAccess ||
+      (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
       op.unsafeOperation != UnsafeOperationKind::None ||
       (!syntax && !size && op.intrinsic != IntrinsicKind::None) ||
       (op.receiver && !size) || op.bodyTarget || op.constructorTarget ||
@@ -103,6 +109,10 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
         (op.operation != MirOperation::Literal || !op.literal ||
          !std::holds_alternative<std::string>(*op.literal)))
       reject("unsupported text producer");
+    break;
+  case MirInstructionKind::EndBorrow:
+    if (!plan.isMacro())
+      reject("unsupported loan");
     break;
   case MirInstructionKind::Load:
   case MirInstructionKind::Initialize:
@@ -151,6 +161,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   for (size_t i = 0; i < op.definedFailure.localOrigins.size(); ++i) {
     if (!op.localFailureSites.at(i))
       reject("missing failure site");
+    if (intrinsicTerminalFailureOutcome(op.intrinsic))
+      continue;
     for (auto outcome : op.definedFailure.localOrigins[i].outcomes)
       (void)proceduralFailure(outcome.code);
   }
@@ -165,9 +177,12 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
       fn.virtualMethod || fn.entryKind != ProgramEntryKind::None ||
       fn.cThreadOperation != CThreadRuntimeOperation::None ||
       fn.processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
-      fn.owner || fn.async || fn.requiresUnsafe || fn.tracksCaller ||
+      fn.owner || fn.async || fn.requiresUnsafe ||
+      (fn.tracksCaller && !plan.isMacro()) ||
       fn.linkage != LanguageLinkage::Gti || !body.entry ||
-      !body.findBlock(body.entry) || !local(fn.returnType) ||
+      !body.findBlock(body.entry) ||
+      (!local(fn.returnType) &&
+       !(plan.isMacro() && fn.returnType == SemanticType::Void)) ||
       !std::all_of(fn.parameterTypes.begin(), fn.parameterTypes.end(), local))
     reject("requires a complete, free scalar constexpr definition");
   for (const auto &drop : body.dropObligations)
@@ -179,7 +194,9 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
         !plan.isHandle(drop.dropType.type) ||
         drop.dropType.requiresActiveCleanup)
       reject("unsupported cleanup obligation");
-  if (!body.loans.empty())
+  // EndBorrow also retires verifier-only dependencies on borrowed text.
+  // The admitted scalar and handle cells have request-long backing.
+  if (!plan.isMacro() && !body.loans.empty())
     reject("unsupported loan or cleanup obligation");
   for (const auto &place : body.places)
     if ((place.root != MirPlaceRootKind::Binding &&
@@ -200,7 +217,8 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
                      [&](auto &i) {
                        return !plan.isMacro() ||
                               (i.kind != MirInstructionKind::Drop &&
-                               i.kind != MirInstructionKind::Lifecycle);
+                               i.kind != MirInstructionKind::Lifecycle &&
+                               i.kind != MirInstructionKind::EndBorrow);
                      }) ||
          (block.terminator.kind != MirTerminatorKind::PropagateFailure &&
           (!plan.isMacro() ||
@@ -220,7 +238,8 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
     }
     for (const auto &op : block.instructions) {
       admit(op, plan);
-      if (syntaxIntrinsic(op.intrinsic))
+      if (syntaxIntrinsic(op.intrinsic) ||
+          intrinsicTerminalFailureOutcome(op.intrinsic))
         services.push_back(service(
             fn.id, block.id, static_cast<MirInstructionId>(services.size() + 1),
             op, plan.unit()));

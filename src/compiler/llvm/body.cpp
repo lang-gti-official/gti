@@ -1426,6 +1426,45 @@ private:
                                   llvm::Value *constructed = nullptr) {
     if (const auto location = hostedSourceLiteral(instruction))
       return scalars.literal(*location, instruction.info.type);
+    if (const auto *plan = session.procedural();
+        plan && (syntaxIntrinsic(instruction.intrinsic) ||
+                 intrinsicTerminalFailureOutcome(instruction.intrinsic))) {
+      auto &site = plan->serviceSite(address.owner, instruction.id);
+      std::vector<llvm::Value *> args;
+      llvm::Value *length = nullptr;
+      for (const auto &value : instruction.operands) {
+        auto *arg = operand(value);
+        if (plan->isHandle(value.type))
+          arg = ir.CreateLoad(ir.getInt64Ty(), arg);
+        if (value.type == SemanticType::StringView) {
+          if (length)
+            throw std::logic_error("multiple syntax text inputs");
+          length = ir.CreateExtractValue(arg, 1);
+          arg =
+              ir.CreatePtrToInt(ir.CreateExtractValue(arg, 0), ir.getInt64Ty());
+        }
+        args.push_back(arg);
+      }
+      auto *answer =
+          ProceduralFrame(ir, failureDestination, address.owner)
+              .service(site.id, args, length,
+                       instruction.info.type == SemanticType::StringView
+                           ? session.abi().textView()
+                           : nullptr);
+      if (intrinsicTerminalFailureOutcome(instruction.intrinsic)) {
+        // The service always fails. Neither a successful terminal reply
+        // nor a fall-through continuation may be published.
+        failedOperation();
+        return nullptr;
+      }
+      if (instruction.info.type == SemanticType::Bool)
+        return ir.CreateTrunc(answer, ir.getInt1Ty());
+      if (!plan->isHandle(instruction.info.type))
+        return answer;
+      auto *slot = destination(*instruction.result);
+      ir.CreateStore(answer, slot);
+      return slot;
+    }
     if (instruction.intrinsic == IntrinsicKind::Panic ||
         instruction.intrinsic == IntrinsicKind::FailEmptyOwner ||
         instruction.intrinsic == IntrinsicKind::FailInactiveValue ||
@@ -1545,38 +1584,6 @@ private:
         return constructed;
       }
     } else if (instruction.intrinsic != IntrinsicKind::None) {
-      if (const auto *plan = session.procedural();
-          plan && syntaxIntrinsic(instruction.intrinsic)) {
-        auto &site = plan->serviceSite(address.owner, instruction.id);
-        std::vector<llvm::Value *> args;
-        llvm::Value *length = nullptr;
-        for (const auto &value : instruction.operands) {
-          auto *arg = operand(value);
-          if (plan->isHandle(value.type))
-            arg = ir.CreateLoad(ir.getInt64Ty(), arg);
-          if (value.type == SemanticType::StringView) {
-            if (length)
-              throw std::logic_error("multiple syntax text inputs");
-            length = ir.CreateExtractValue(arg, 1);
-            arg = ir.CreatePtrToInt(ir.CreateExtractValue(arg, 0),
-                                    ir.getInt64Ty());
-          }
-          args.push_back(arg);
-        }
-        auto *answer =
-            ProceduralFrame(ir, failureDestination, address.owner)
-                .service(site.id, args, length,
-                         instruction.info.type == SemanticType::StringView
-                             ? session.abi().textView()
-                             : nullptr);
-        if (instruction.info.type == SemanticType::Bool)
-          return ir.CreateTrunc(answer, ir.getInt1Ty());
-        if (!plan->isHandle(instruction.info.type))
-          return answer;
-        auto *slot = destination(*instruction.result);
-        ir.CreateStore(answer, slot);
-        return slot;
-      }
 #if defined(GTI_LLVM_C04_MIR_EVALUATION)
       if (instruction.intrinsic == IntrinsicKind::ThreadScope) {
         if (current->terminator.kind != MirTerminatorKind::Invoke ||
@@ -3933,7 +3940,9 @@ private:
       }
       // The evaluator stops at the originating checked instruction.
       // Its propagation-only continuation never consumes another step.
-      if (session.procedural() && !current->activeFailure)
+      if (session.procedural() && !current->activeFailure &&
+          (ir.GetInsertBlock()->empty() ||
+           !ir.GetInsertBlock()->back().isTerminator()))
         ProceduralFrame(ir, failureDestination, address.owner).charge(id, 0);
       terminator(*current);
     }

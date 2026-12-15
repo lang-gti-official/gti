@@ -143,6 +143,49 @@ constexpr Signature signature(IntrinsicKind kind) {
   }
 }
 
+inline Signature serviceSignature(IntrinsicKind kind) {
+  if (intrinsicTerminalFailureOutcome(kind))
+    return kind == IntrinsicKind::Panic
+               ? Signature{Slot::None, {Slot::Text, Slot::None, Slot::None}}
+               : Signature{Slot::None};
+  return signature(kind);
+}
+
+inline std::string terminalMessage(IntrinsicKind kind,
+                                   std::string_view message = {}) {
+  switch (kind) {
+  case IntrinsicKind::Panic:
+    return std::string(message);
+  case IntrinsicKind::FailEmptyOwner:
+    return "An empty owner was accessed.";
+  case IntrinsicKind::FailInactiveValue:
+    return "The value of an expected holding an error was accessed.";
+  case IntrinsicKind::FailInactiveError:
+    return "The error of an expected holding a value was accessed.";
+  default:
+    throw std::logic_error("invalid terminal intrinsic");
+  }
+}
+
+// A tracked wrapper reports a terminal failure at its user's call site.
+// Validate the actual call edge before considering this diagnostic remapping.
+inline void throughCall(const MirProgram &program,
+                        MirConstantEvaluation &result,
+                        MirConstantEvaluation::CallSite caller) {
+  if (result.failure == ConstantEvaluationFailure::Panicked &&
+      result.calls.empty() && result.body.kind == MirBodyKind::Function) {
+    const auto *callee = program.findFunctionInstance(result.body.owner);
+    if (callee && callee->tracksCaller) {
+      result.function =
+          caller.body.kind == MirBodyKind::Function ? caller.body.owner : 0;
+      result.body = caller.body;
+      result.block = caller.block;
+      result.instruction = caller.instruction;
+      return;
+    }
+  }
+  result.recordCaller(caller);
+}
 struct Argument {
   SyntaxValue handle;
   std::uint64_t index = 0;

@@ -155,10 +155,11 @@ Request Request::decode(std::string_view bytes) {
     require(id == i && owner && owner <= UINT32_MAX && block &&
             block <= UINT32_MAX && op && op <= UINT32_MAX &&
             seen.emplace(owner, op).second &&
-            kind >= static_cast<Word>(IntrinsicKind::SyntaxSize) &&
-            kind < static_cast<Word>(IntrinsicKind::MacroCaller));
+            kind < static_cast<Word>(IntrinsicKind::Count));
     const auto k = static_cast<IntrinsicKind>(kind);
-    require(procedural::signature(k).arity() == arity);
+    require((syntaxIntrinsic(k) && k < IntrinsicKind::MacroCaller) ||
+            intrinsicTerminalFailureOutcome(k));
+    require(procedural::serviceSignature(k).arity() == arity);
     q.sites.push_back(
         {static_cast<MirInstructionId>(id), k, static_cast<unsigned>(arity),
          static_cast<HirFunctionInstanceId>(owner),
@@ -352,7 +353,7 @@ struct Graph {
     require((i->arity || !e.first) && (i->arity > 1 || !e.second) &&
             (i->arity > 2 || !e.third));
     // Authenticate references before evaluating even a refused work charge.
-    const auto sig = procedural::signature(i->kind);
+    const auto sig = procedural::serviceSignature(i->kind);
     const std::array words{e.first, e.second, e.third};
     std::array<procedural::Argument, 3> args{};
     for (unsigned n = 0; n < i->arity; ++n) {
@@ -365,6 +366,13 @@ struct Graph {
         args[n].handle = nodeAt(words[n]);
         require(args[n].handle.index() == static_cast<unsigned>(slot));
       }
+    }
+    if (intrinsicTerminalFailureOutcome(i->kind)) {
+      failure.failure = ConstantEvaluationFailure::Panicked;
+      failure.detail = procedural::terminalMessage(
+          i->kind,
+          args[0].text ? std::string_view(*args[0].text) : std::string_view{});
+      return 0;
     }
     for (unsigned n = 0; n < i->arity; ++n)
       if (!debit(1))
@@ -424,7 +432,7 @@ struct Invocation {
               p[Depth] < p[DepthLimit] && p[Depth] < maxFrames &&
               edges.size() < maxEdges);
       const auto &site = g.site(p[ServiceSite]);
-      auto sig = procedural::signature(site.kind);
+      auto sig = procedural::serviceSignature(site.kind);
       for (unsigned i = 0; i < site.arity; ++i)
         if (sig.parameters[i] == procedural::Slot::Text)
           p[First + i] = g.lookup(p[First + i], p[TextSize]);

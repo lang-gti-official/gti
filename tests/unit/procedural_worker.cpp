@@ -100,6 +100,10 @@ GTI_UNIT_TEST(procedural_worker) {
   refuses([&] { Request::decode(unauthorized.encode()); });
   unauthorized = q;
   unauthorized.sites.front().kind = IntrinsicKind::Panic;
+  unauthorized.sites.front().arity = 3;
+  refuses([&] { Request::decode(unauthorized.encode()); });
+  unauthorized = q;
+  unauthorized.sites.front().kind = IntrinsicKind::AllocateUniqueOwner;
   refuses([&] { Request::decode(unauthorized.encode()); });
   unauthorized = q;
   unauthorized.sites.push_back(q.sites.front());

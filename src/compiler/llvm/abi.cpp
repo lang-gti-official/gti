@@ -226,6 +226,10 @@ FunctionAbi Abi::gti(const SemanticType &result,
   // Every procedural call can exhaust its request budget. Its private
   // failure destination is the request itself, even for an infallible callee.
   mayFail |= session.procedural() != nullptr;
+  // The procedural request retains the verified call chain. It has no
+  // application artifact from which to obtain a runtime caller address.
+  if (session.procedural())
+    tracksCaller = false;
   const auto concreteParameters = flattenConcreteParameters(parameters);
   const auto output = layouts.get(result);
   FunctionAbi plan;

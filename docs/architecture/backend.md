@@ -4711,6 +4711,10 @@ then resolves typed indices under that request and generation. Native
 helpers call each other directly. The entry increments the invocation
 counter. Scalar failures retain their checked site and call chain.
 Syntax failures stop at the first error and never unwind across LLVM.
+A terminal operation stops at its own dispatch. The parent validates the
+retained native call chain before applying the same `track_caller` rules
+as the interpreter, including when the panic message is empty. A budget
+failure on that instruction keeps its own location and takes priority.
 
 For each forced invocation the driver emits and links a new host library.
 The only permitted external definition is the versioned producer entry.

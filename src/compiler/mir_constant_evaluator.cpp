@@ -649,54 +649,24 @@ private:
   // meaning, bound by its declaration identity, not a rule for any wrapper.
   MirConstantEvaluation terminalFailure(Frame &frame,
                                         const MirInstruction &instruction) {
-    std::string message;
-    switch (instruction.intrinsic) {
-    case IntrinsicKind::Panic: {
-      if (instruction.operands.size() != 1)
-        return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-      auto text = operand(frame, instruction.operands.front());
-      if (!text)
-        return fail(frame, text.failure);
-      const auto *bytes = std::get_if<std::string>(&*text.value);
-      if (bytes == nullptr)
-        return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-      message = *bytes;
-      break;
-    }
-    case IntrinsicKind::FailEmptyOwner:
-      message = "An empty owner was accessed.";
-      break;
-    case IntrinsicKind::FailInactiveValue:
-      message = "The value of an expected holding an error was accessed.";
-      break;
-    case IntrinsicKind::FailInactiveError:
-      message = "The error of an expected holding a value was accessed.";
-      break;
-    default:
+    if (instruction.intrinsic != IntrinsicKind::Panic)
+      return fail(frame, ConstantEvaluationFailure::Panicked,
+                  procedural::terminalMessage(instruction.intrinsic));
+    if (instruction.operands.size() != 1)
       return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-    }
-    return fail(frame, ConstantEvaluationFailure::Panicked, std::move(message));
+    auto text = operand(frame, instruction.operands.front());
+    if (!text)
+      return fail(frame, text.failure);
+    const auto *bytes = std::get_if<std::string>(&*text.value);
+    if (!bytes)
+      return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+    return fail(frame, ConstantEvaluationFailure::Panicked, *bytes);
   }
 
   MirConstantEvaluation throughCall(MirConstantEvaluation result,
                                     const Frame &caller) const {
-    // A [[track_caller]] function reports a terminal failure at the call that
-    // reached it, exactly as its run-time failure report does, so the
-    // innermost location is the call its user wrote.
-    if (result.failure == ConstantEvaluationFailure::Panicked &&
-        result.calls.empty() && result.body.kind == MirBodyKind::Function) {
-      const auto *callee = program.findFunctionInstance(result.body.owner);
-      if (callee != nullptr && callee->tracksCaller) {
-        result.function = caller.address.kind == MirBodyKind::Function
-                              ? caller.address.owner
-                              : 0;
-        result.body = caller.address;
-        result.block = caller.block;
-        result.instruction = caller.instruction;
-        return result;
-      }
-    }
-    result.recordCaller({caller.address, caller.block, caller.instruction});
+    procedural::throughCall(program, result,
+                            {caller.address, caller.block, caller.instruction});
     return result;
   }
 

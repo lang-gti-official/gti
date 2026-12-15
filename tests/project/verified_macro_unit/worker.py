@@ -163,6 +163,21 @@ export #macro(proc) std::syntax::expr take(std::syntax::tokens t) {
     library.write_text(other.replace("adjust(3)", "adjust(1)"))
     compare("division", [12], error="library.gti:3:40: note: Evaluation stopped here.")
 
+    # The last step enters a terminal intrinsic through two track_caller wrappers.
+    # A refused dispatch stops inside the innermost frame before propagation.
+    main.write_text('import "library.gti";\nint main() { return halt!{0}; }\n')
+    library.write_text("""export module library;
+import std.panic;
+import std.syntax;
+export #macro(proc) std::syntax::expr halt(std::syntax::tokens input) {
+  if (std::syntax::size(input) > 0u64)
+    std::panic("");
+  return std::syntax::parse(input);
+}
+""")
+    compare("before-panic", [18], "--constexpr-steps", "24", error="execution-step limit")
+    compare("panic", [18], "--constexpr-steps", "25", error='Compile-time evaluation panicked: ""')
+
     main.write_text(source.replace("{local}", "{local + 1}"))
     # Enter the long helper only on the first invocation. The second must
     # still succeed in the same analysis, with its own account and arena.

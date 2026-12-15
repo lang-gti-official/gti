@@ -1,4 +1,5 @@
 #include "procedural_library.h"
+#include "../compiler/procedural_services.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/process.h"
 #include <array>
@@ -110,7 +111,8 @@ void validateProceduralCallers(const ProceduralLowering &plan,
         call->functionTarget != callee)
       invalid();
     callee = frame[0];
-    result.recordCaller(
+    procedural::throughCall(
+        plan.mir(), result,
         {{MirBodyKind::Function, static_cast<HirFunctionInstanceId>(callee)},
          static_cast<MirBlockId>(frame[1]),
          call->id});
