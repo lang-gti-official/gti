@@ -212,7 +212,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.detail =
           "Relocation requires a live source and vacant destination.";
     else if (req[Detail] == OccupiedSlot && region &&
-             origin->intrinsic == IntrinsicKind::ObjectConstruct)
+             (origin->intrinsic == IntrinsicKind::ObjectConstruct ||
+              origin->intrinsic == IntrinsicKind::ObjectConstructOwned))
       result.detail = "An object was constructed over a live object.";
     else if (req[Detail])
       invalid();

@@ -171,6 +171,7 @@ GTI_UNIT_TEST(procedural_worker) {
   reject([](auto &x) { x.edges.front().first ^= 1ull << 20; });
   reject([](auto &x) { x.edges.front().before = UINT64_MAX; });
   reject([](auto &x) { x.edges.front().after++; });
+  reject([](auto &x) { x.edges.front().bytes = "unbound"; });
   reject([](auto &x) { x.edges.front().site = 0; });
   reject([](auto &x) { x.edges.front().answer++; });
   reject([](auto &x) { x.storage.nodes++; });

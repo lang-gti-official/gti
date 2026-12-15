@@ -33,6 +33,10 @@ private:
   llvm::IRBuilder<> &ir;
   llvm::Value *request;
   HirFunctionInstanceId owner;
+  llvm::BasicBlock *exhausted = nullptr;
+  llvm::BasicBlock *dispatchEnd = nullptr;
+  llvm::CallInst *dispatchCall = nullptr;
+  void account(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
   void stopIf(llvm::Value *, MirBlockId, MirInstructionId, macro_abi::Limit);
   void locate(MirBlockId, MirInstructionId, ConstantEvaluationFailure);
 };

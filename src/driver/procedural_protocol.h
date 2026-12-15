@@ -15,7 +15,7 @@ struct ProceduralTransport {
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
-inline constexpr Word protocol = 4, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 5, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::vector<Word>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
@@ -34,6 +34,8 @@ struct Request {
 };
 struct Edge {
   Word site, first, second, third, before, answer, after;
+  // Only a checked text construction may carry an owned byte string.
+  std::string bytes{};
   bool operator==(const Edge &) const = default;
 };
 struct Response {

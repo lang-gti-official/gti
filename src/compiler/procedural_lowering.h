@@ -30,7 +30,8 @@ enum class Storage : uint64_t {
   Relocate,
   Project,
   Rebuild,
-  ResolveWrite
+  ResolveWrite,
+  Static
 };
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {

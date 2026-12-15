@@ -76,6 +76,16 @@ struct Reader {
     return s;
   }
 };
+void writeEdge(Writer &w, const Edge &e) {
+  for (auto v :
+       {e.site, e.first, e.second, e.third, e.before, e.answer, e.after})
+    w.put(v);
+  w.text(e.bytes);
+}
+Edge readEdge(Reader &r) {
+  return {r.get(), r.get(), r.get(), r.get(),
+          r.get(), r.get(), r.get(), r.text()};
+}
 std::string host() {
   const auto t = TargetInfo::host();
   return t.arch + "-" + t.vendor + "-" + t.os;
@@ -162,7 +172,8 @@ Request Request::decode(std::string_view bytes) {
             kind < static_cast<Word>(IntrinsicKind::Count));
     const auto k = static_cast<IntrinsicKind>(kind);
     require(syntaxIntrinsic(k) || intrinsicTerminalFailureOutcome(k) ||
-            k == IntrinsicKind::TextViewNarrow);
+            k == IntrinsicKind::TextViewNarrow ||
+            k == IntrinsicKind::TextViewFromAddress);
     require(procedural::serviceSignature(k).arity() == arity);
     q.sites.push_back(
         {static_cast<MirInstructionId>(id), k, static_cast<unsigned>(arity),
@@ -197,10 +208,8 @@ std::string Response::encode(std::string_view binding) const {
   w.put(storage.tokens);
   w.text(error);
   w.put(edges.size());
-  for (auto &e : edges)
-    for (auto value :
-         {e.site, e.first, e.second, e.third, e.before, e.answer, e.after})
-      w.put(value);
+  for (const auto &e : edges)
+    writeEdge(w, e);
   return w.bytes;
 }
 Response Response::decode(std::string_view bytes, std::string_view binding) {
@@ -228,16 +237,18 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   out.storage = {r.get(), r.get(), r.get()};
   out.error = r.text();
   auto count = r.get();
-  require(count <= maxEdges && r.bytes.size() == count * 56);
+  require(count <= maxEdges && r.bytes.size() >= count * 64);
   for (Word i = 0; i < count; ++i)
-    out.edges.push_back(
-        {r.get(), r.get(), r.get(), r.get(), r.get(), r.get(), r.get()});
+    out.edges.push_back(readEdge(r));
+  require(r.bytes.empty());
   return out;
 }
 
 namespace {
 // The wire graph is a derivation from the captured input, not an AST.
-// Its only leaves are caller-owned token ranges and sealed literal sites.
+// Leaves are caller-owned token ranges, sealed literal sites and byte
+// strings produced at checked text construction sites. Bytes do not
+// confer spans, bindings or syntax identities.
 // No edge can mint spelling, lookup contexts, locations or observations.
 struct Graph {
   const Request &q;
@@ -368,6 +379,34 @@ struct Graph {
     const auto *i = &site(e.site);
     require((i->arity || !e.first) && (i->arity > 1 || !e.second) &&
             (i->arity > 2 || !e.third));
+    if (i->kind == IntrinsicKind::TextViewFromAddress) {
+      // A native byte string is data, never a typed syntax handle. Validate
+      // the same bulk debit before accepting a complete bounded payload.
+      using F = ConstantEvaluationFailure;
+      if (e.first > INT64_MAX) {
+        require(!e.second && e.bytes.empty());
+        failure.failure = F::InvalidOperands;
+        return 0;
+      }
+      if (!debit(e.first)) {
+        require(!e.second && e.bytes.empty());
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Constant MIR execution-step limit exceeded.");
+      }
+      if (e.second) {
+        require(e.first && e.bytes.empty() &&
+                (e.second == Word(F::InvalidOperands) ||
+                 e.second == Word(F::NonConstantReference)));
+        failure.failure = static_cast<F>(e.second);
+        if (failure.failure == F::NonConstantReference)
+          failure.detail = procedural::outsideProfile;
+        return 0;
+      }
+      require(e.first == e.bytes.size() &&
+              e.first <= MirConstantLimits{}.heapUnits);
+      return intern(e.bytes);
+    }
+    require(e.bytes.empty());
     // Authenticate references before evaluating even a refused work charge.
     const auto sig = procedural::serviceSignature(i->kind);
     const std::array words{e.first, e.second, e.third};
@@ -423,11 +462,12 @@ struct Graph {
     require(sig.result == procedural::Slot::Index);
     return std::get<uint64_t>(result.value);
   }
-  Edge derive(Word site, Word a, Word b, Word c, Word before) {
+  Edge derive(Word site, Word a, Word b, Word c, Word before,
+              std::string bytes = {}) {
     require(before > steps && before <= q.input.steps &&
             failure.failure == ConstantEvaluationFailure::None);
     steps = before;
-    Edge e{site, a, b, c, before, 0, 0};
+    Edge e{site, a, b, c, before, 0, 0, std::move(bytes)};
     try {
       e.answer = apply(e);
     } catch (const SyntaxLimitError &err) {
@@ -442,14 +482,6 @@ struct Graph {
     return e;
   }
 };
-void writeEdge(Writer &w, const Edge &e) {
-  for (auto v :
-       {e.site, e.first, e.second, e.third, e.before, e.answer, e.after})
-    w.put(v);
-}
-Edge readEdge(Reader &r) {
-  return {r.get(), r.get(), r.get(), r.get(), r.get(), r.get(), r.get()};
-}
 bool external(const Graph &g, Word site) {
   return procedural::requiresSnapshot(g.site(site).kind);
 }
@@ -486,11 +518,39 @@ struct RequestStorage {
   }
   struct Cell {
     Word depth, address, type, length;
+    bool immutable;
   };
   std::map<Word, Cell> cells;
   std::map<std::pair<Word, Word>, Word> identities;
   Word serial = 0;
 
+  ConstantEvaluationFailure characters(Word pointer, Word count,
+                                       std::string &output) {
+    using F = ConstantEvaluationFailure;
+    if (!count)
+      return F::None;
+    if (auto it = cells.find(pointer); it != cells.end()) {
+      if (it->second.type != SemanticType::Char)
+        return F::NonConstantReference;
+      if (count != 1)
+        return F::InvalidOperands;
+      output.push_back(*reinterpret_cast<const char *>(it->second.address));
+      return F::None;
+    }
+    auto *r = region(pointer);
+    if (!r || r->element != SemanticType::Char)
+      return F::NonConstantReference;
+    auto start = offset(pointer);
+    for (Word i = 0; i < count; ++i) {
+      if (start + i >= r->slots.size())
+        return F::InvalidOperands;
+      auto &slot = r->slots[start + i];
+      if (!slot)
+        return F::NonConstantReference;
+      output.push_back(static_cast<char>(*slot));
+    }
+    return F::None;
+  }
   uint32_t invoke(Word *p) {
     const auto depth = p[Depth], value = p[Second], type = p[Third];
     const auto key = std::pair{depth, value};
@@ -657,12 +717,16 @@ struct RequestStorage {
       }
       return Success;
     }
+    case S::Static:
     case macro_abi::Storage::Local: {
+      const auto frame = operation == S::Static ? Word(0) : depth;
       require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
-      const auto [it, added] = identities.try_emplace(key, serial + 1);
+      const auto [it, added] =
+          identities.try_emplace(std::pair{frame, value}, serial + 1);
       if (added) {
         require(serial < p[StepLimit] && serial + 1 < stride);
-        cells.emplace(++serial, Cell{depth, value, type, aux});
+        cells.emplace(++serial,
+                      Cell{frame, value, type, aux, operation == S::Static});
       }
       require(cells.at(it->second).type == type);
       p[Answer] = it->second;
@@ -695,6 +759,7 @@ struct RequestStorage {
       }
       auto it = cells.find(value);
       if (it == cells.end() || it->second.depth > depth ||
+          (operation == S::ResolveWrite && it->second.immutable) ||
           it->second.type != type) {
         p[Failure] =
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
@@ -738,6 +803,7 @@ struct Invocation {
   std::string binding;
   bool invalid = false;
   RequestStorage locals{};
+  Word transferred = 0;
   Edge query(Edge e) {
     require(exchange && e.before > graph.steps &&
             e.before <= graph.q.input.steps &&
@@ -749,6 +815,7 @@ struct Invocation {
     w.text(binding);
     w.text(out.receipt);
     w.put(sent);
+    w.put(out.edges.size() - sent);
     for (; sent < out.edges.size(); ++sent)
       writeEdge(w, out.edges[sent]);
     writeEdge(w, e);
@@ -825,11 +892,25 @@ struct Invocation {
       for (unsigned i = 0; i < site.arity; ++i)
         if (sig.parameters[i] == procedural::Slot::Text)
           p[First + i] = g.lookup(p[First + i], p[TextSize]);
+      std::string bytes;
+      if (site.kind == IntrinsicKind::TextViewFromAddress) {
+        const auto pointer = p[First], count = p[Second];
+        p[First] = count;
+        p[Second] = 0;
+        if (count <= INT64_MAX && count <= p[StepLimit] - p[Steps]) {
+          auto failure = s->locals.characters(pointer, count, bytes);
+          p[Second] = static_cast<Word>(failure);
+          if (failure != ConstantEvaluationFailure::None)
+            bytes.clear();
+          require(bytes.size() <= maxBytes - s->transferred);
+          s->transferred += bytes.size();
+        }
+      }
       auto e = external(g, p[ServiceSite])
                    ? s->query({p[ServiceSite], p[First], p[Second], p[Third],
                                p[Steps], 0, 0})
                    : g.derive(p[ServiceSite], p[First], p[Second], p[Third],
-                              p[Steps]);
+                              p[Steps], std::move(bytes));
       edges.push_back(e);
       p[Steps] = e.after;
       p[Answer] = e.answer;
@@ -924,7 +1005,8 @@ struct InputBroker::State {
   }
   void replay(const Edge &e) {
     require(!external(graph, e.site) &&
-            graph.derive(e.site, e.first, e.second, e.third, e.before) == e);
+            graph.derive(e.site, e.first, e.second, e.third, e.before,
+                         e.bytes) == e);
   }
   std::string answer(std::string_view bytes) {
     check();
@@ -934,15 +1016,17 @@ struct InputBroker::State {
     require(bytes.size() <= maxBytes && r.get() == protocol &&
             r.text() == binding && r.text() == receipt &&
             r.get() == prefix.size());
-    require(!r.bytes.empty() && r.bytes.size() % 56 == 0 &&
-            r.bytes.size() / 56 <= maxEdges - prefix.size());
-    while (r.bytes.size() > 56) {
+    const auto count = r.get();
+    require(count < maxEdges - prefix.size() &&
+            r.bytes.size() >= (count + 1) * 64);
+    for (Word i = 0; i < count; ++i) {
       auto e = readEdge(r);
       replay(e);
       prefix.push_back(e);
     }
     auto e = readEdge(r);
-    require(external(graph, e.site) && !e.answer && !e.after);
+    require(r.bytes.empty() && e.bytes.empty() && external(graph, e.site) &&
+            !e.answer && !e.after);
     check();
     e = graph.derive(e.site, e.first, e.second, e.third, e.before);
     check();

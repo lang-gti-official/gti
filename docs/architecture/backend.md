@@ -4723,8 +4723,13 @@ bulk charge that exceeds the remaining limit consumes none of that charge.
 
 The worker derives syntax using the 26 operations in `std.syntax`.
 A text view in emitted code borrows private constant bytes or a stable
-worker-local service result. The wire representation uses a typed reference
-to a producer literal or a preceding result. A narrowed view retains its
+worker-local service result. Creating a counted view from owned character
+storage charges the entire read, resolves live typed slots and snapshots
+the bytes into stable worker storage. Only that verified construction
+site can introduce a byte payload. A byte string grants no syntax or
+filesystem authority. The parent checks the count, budget and typed
+result on the query prefix and on final publication. Other text arguments
+refer to a producer literal or a preceding result. A narrowed view retains its
 original backing. Before emitting the pointer offset, the procedural path
 checks the range against that backing and charges the entire byte count.
 The worker records the source text reference, offset and count as one
@@ -4738,6 +4743,16 @@ and function with the same instance number remain distinguishable during
 failure propagation. The emitter charges validation of each selected value
 and field path. A refused bulk field append leaves its entire cost unspent.
 
+Each host module contains an internal native budget routine for its
+checked step updates and source records. It never runs a MIR instruction.
+Successive dispatch charges can share one check only on the private
+success continuation, with consecutive instruction IDs in one block and
+no intervening call or side effect. Exhaustion reports the first unpaid
+instruction and preserves the reference engine's attempted step. A bulk
+charge uses its own failure rule. The production parameter mapping
+transports each concrete pack element while accounting once for binding
+the declaration's pack.
+
 Live records use the ordinary MIR obligation and live flag. The emitter
 disarms the flag and walks the verified field cleanup schedule in order.
 Application and procedural code share field projection, destructor
@@ -4750,8 +4765,7 @@ during cleanup. A request already in failure skips application unwinding.
 For passive payload enums, the production tag and field layout select the
 live case for both execution and cost accounting. The entry allocates
 private scratch for the receiver, reference return, reference arguments and
-first access to immutable program data. Only path lengths follow references
-through calls. A refused path copy leaves the steps unspent, while projecting
+first access to immutable program data. Path lengths and interned aggregate widths follow references through calls. A refused path copy leaves the steps unspent, while projecting
 individual fields consumes available steps in order. The scratch address is
 cleared before returning and never enters the wire format. These operations
 support the optional records returned by the public file API. Active cleanup,
@@ -4765,7 +4779,7 @@ Constant integer tables use private immutable data and the ordinary checked
 array projection. A negative index fails during location, before projection
 work is charged. Storage materialization is charged once per request.
 
-Transport version 4 gives the parent sole authority over package roots,
+Transport version 5 gives the parent sole authority over package roots,
 dependency aliases and tracked reads. Each query carries a request digest,
 the previous receipt and only the new derivation edges. The parent checks
 that prefix once, including the pending service site and typed arguments,

@@ -167,6 +167,8 @@ constexpr Signature signature(IntrinsicKind kind) {
 }
 
 inline Signature serviceSignature(IntrinsicKind kind) {
+  if (kind == IntrinsicKind::TextViewFromAddress)
+    return {Slot::Text, {Slot::Index, Slot::Index, Slot::None}};
   if (kind == IntrinsicKind::TextViewNarrow)
     return {Slot::Text, {Slot::Text, Slot::Index, Slot::Index}};
   if (intrinsicTerminalFailureOutcome(kind))

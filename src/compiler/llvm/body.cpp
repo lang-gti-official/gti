@@ -1491,7 +1491,9 @@ private:
         if (instruction.intrinsic == ObjectBorrowOwned ||
             instruction.intrinsic == ObjectBorrowOwnedMut)
           return ir.CreateIntToPtr(invoke(S::Read, type), ir.getPtrTy());
-        if (instruction.intrinsic == ObjectConstruct)
+        if (instruction.intrinsic == ObjectConstructOwned)
+          invoke(S::Construct, type, word(2));
+        else if (instruction.intrinsic == ObjectConstruct)
           invoke(S::Construct, type, word(1));
         else if (instruction.intrinsic == ObjectDestroy)
           invoke(S::Destroy, type);
@@ -1861,6 +1863,16 @@ private:
       case IntrinsicKind::RawBorrowMut:
         return operand(instruction.operands.at(0));
       case IntrinsicKind::TextViewFromAddress: {
+        if (auto *plan = session.procedural()) {
+          auto &site = plan->serviceSite(plan->frame(address), instruction.id);
+          llvm::Value *args[] = {
+              ir.CreatePtrToInt(operand(instruction.operands[0]),
+                                ir.getInt64Ty()),
+              operand(instruction.operands[1])};
+          return ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .service(site.id, args, nullptr, session.abi().textView(),
+                       current->id, instruction.id);
+        }
         llvm::Value *view =
             llvm::Constant::getNullValue(session.abi().textView());
         view =
@@ -2487,10 +2499,15 @@ private:
       if (instruction.operation == MirOperation::AddressOf) {
         result = memory.selected(instruction.operands.at(0));
         if (auto *plan = session.procedural())
-          result = ProceduralFrame(ir, failureDestination, plan->frame(address))
-                       .storage(macro_abi::Storage::Local, current->id,
-                                instruction.id, result,
-                                instruction.info.type.arguments.at(0).kind);
+          result =
+              ProceduralFrame(ir, failureDestination, plan->frame(address))
+                  .storage(
+                      input.findPlace(instruction.operands.at(0).place)->root ==
+                              MirPlaceRootKind::Symbol
+                          ? macro_abi::Storage::Static
+                          : macro_abi::Storage::Local,
+                      current->id, instruction.id, result,
+                      instruction.info.type.arguments.at(0).kind);
         break;
       }
       if (instruction.operation == MirOperation::PointerAdd ||

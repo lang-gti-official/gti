@@ -51,6 +51,68 @@ void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(next);
 }
+// Keep the exact charge points in native control flow, but emit the
+// update and cold failure record only once per module. The operation
+// itself stays in its caller. This helper has no worker or host imports.
+void ProceduralFrame::account(MirBlockId block, MirInstructionId op,
+                              llvm::Value *work, Limit limit) {
+  auto *body = ir.GetInsertBlock()->getParent();
+  auto *module = body->getParent();
+  auto *fn = module->getFunction("gti.budget");
+  if (!fn) {
+    auto *word = ir.getInt64Ty();
+    auto *signature = llvm::FunctionType::get(
+        ir.getInt1Ty(), {ir.getPtrTy(), word, word, word, word, word}, false);
+    fn = llvm::Function::Create(signature, llvm::GlobalValue::InternalLinkage,
+                                "gti.budget", module);
+    auto bb = [&](const char *name) {
+      return llvm::BasicBlock::Create(ir.getContext(), name, fn);
+    };
+    llvm::IRBuilder<> b(bb("entry"));
+    Request req{b, fn->getArg(0)};
+    auto *steps = req.read(Steps), *ceiling = req.read(StepLimit);
+    auto *cost = fn->getArg(1), *kind = fn->getArg(2);
+    auto *total = b.CreateAdd(steps, cost);
+    auto *fail = bb("budget.exhausted"), *ok = bb("budget.ok");
+    b.CreateCondBr(b.CreateICmpULT(b.CreateSub(ceiling, steps), cost), fail,
+                   ok);
+    b.SetInsertPoint(ok);
+    req.write(Steps, total);
+    b.CreateRet(b.getTrue());
+    b.SetInsertPoint(fail);
+    auto *bulk = b.CreateOr(b.CreateICmpEQ(kind, b.getInt64(FieldBudget)),
+                            b.CreateICmpEQ(kind, b.getInt64(PathBudget)));
+    auto *dispatch = b.CreateICmpEQ(kind, b.getInt64(DispatchBudget));
+    // Failed dispatch consumes the first unavailable step. Only runs
+    // with consecutive instruction IDs are grouped below.
+    auto *available = b.CreateSub(ceiling, steps);
+    req.write(Steps,
+              b.CreateSelect(dispatch, b.CreateAdd(ceiling, b.getInt64(1)),
+                             b.CreateSelect(bulk, steps, ceiling)));
+    req.write(Owner, fn->getArg(3));
+    req.write(Block, fn->getArg(4));
+    req.write(Instruction,
+              b.CreateSelect(dispatch, b.CreateAdd(fn->getArg(5), available),
+                             fn->getArg(5)));
+    req.write(Detail, kind);
+    req.set(Failure,
+            static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit));
+    b.CreateRet(b.getFalse());
+  }
+  auto *success =
+      ir.CreateCall(fn, {request, work, ir.getInt64(limit), ir.getInt64(owner),
+                         ir.getInt64(block), ir.getInt64(op)});
+  if (!exhausted) {
+    exhausted =
+        llvm::BasicBlock::Create(ir.getContext(), "budget.failed", body);
+    llvm::IRBuilder<>(exhausted).CreateRet(ir.getFalse());
+  }
+  auto *next = llvm::BasicBlock::Create(ir.getContext(), "budget.next", body);
+  ir.CreateCondBr(success, next, exhausted);
+  dispatchEnd = limit == DispatchBudget ? next : nullptr;
+  dispatchCall = limit == DispatchBudget ? success : nullptr;
+  ir.SetInsertPoint(next);
+}
 void ProceduralFrame::debit(MirBlockId block, MirInstructionId op, size_t work,
                             Limit limit) {
   if (work)
@@ -61,16 +123,7 @@ void ProceduralFrame::debit(MirBlockId block, MirInstructionId op,
   if (auto *number = llvm::dyn_cast<llvm::ConstantInt>(work);
       number && number->isZero())
     return;
-  Request req{ir, request};
-  auto *steps = req.read(Steps);
-  auto *ceiling = req.read(StepLimit);
-  auto *insufficient = ir.CreateICmpULT(ir.CreateSub(ceiling, steps), work);
-  // Consecutive exactValue/project checks spend one step at a time. A
-  // refused bulk field copy consumes none of its requested work.
-  auto *refused = limit == FieldBudget || limit == PathBudget ? steps : ceiling;
-  req.write(Steps,
-            ir.CreateSelect(insufficient, refused, ir.CreateAdd(steps, work)));
-  stopIf(insufficient, block, op, limit);
+  account(block, op, work, limit);
 }
 void ProceduralFrame::refuseCall(MirBlockId block, MirInstructionId op) {
   locate(block, op, ConstantEvaluationFailure::RuntimeOnlyCall);
@@ -179,6 +232,12 @@ void ProceduralWork::enter(const FunctionAbi &abi,
     units = ir.CreateAdd(units, exact(lane.type, fn->getArg(i)));
   }
   budget.debit(body.entry, 0, units, ArgumentBudget);
+  // The ABI expands each lane. The abstract machine then binds the
+  // concrete trailing pack once under its original declaration.
+  auto count = std::ranges::count_if(
+      parameters, [](auto &lane) { return lane.packElement.has_value(); });
+  if (count)
+    budget.debit(body.entry, 0, static_cast<size_t>(count), FieldBudget);
   block = body.entry;
   op = 0;
   for (const auto &loan : body.loans)
@@ -269,7 +328,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     for (auto &p : place->projections) {
       if (p.kind == MirProjectionKind::Field)
         base = budget.project(block, op, base, plan.fieldCount(p.field));
-      else if (p.kind == MirProjectionKind::Index)
+      else if (p.kind == MirProjectionKind::Index ||
+               p.kind == MirProjectionKind::PackElement)
         base = ir.CreateAdd(base, ir.getInt64(1));
     }
   return base;
@@ -451,11 +511,25 @@ void ProceduralWork::finish(const MirBlock &bb) {
   }
 }
 void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
-  Request req{ir, request};
-  auto *steps = req.read(Steps);
-  req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
-  stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), block, op,
-         DispatchBudget);
+  // The existing LLVM path exposes precisely which operations can
+  // report an intervening error. Extend a dominating dispatch only on
+  // its unshared success edge, before any call, store or other effect.
+  auto *here = ir.GetInsertBlock();
+  if (op && here == dispatchEnd && dispatchCall &&
+      dispatchCall->getArgOperand(4) == ir.getInt64(block) &&
+      std::ranges::none_of(*here, [](llvm::Instruction &i) {
+        return i.mayHaveSideEffects() || llvm::isa<llvm::CallBase>(i);
+      })) {
+    auto count = llvm::cast<llvm::ConstantInt>(dispatchCall->getArgOperand(1))
+                     ->getZExtValue();
+    auto first = llvm::cast<llvm::ConstantInt>(dispatchCall->getArgOperand(5))
+                     ->getZExtValue();
+    if (first + count == op) {
+      dispatchCall->setArgOperand(1, ir.getInt64(count + 1));
+      return;
+    }
+  }
+  account(block, op, ir.getInt64(1), DispatchBudget);
 }
 // Entry checks depth before any nested call. The final permitted caller
 // can still push its site so the rejected callee reports the whole chain.
