@@ -692,6 +692,13 @@ of `GTI-S2120`, including the declaration note and direct-import hint for
 the proposed import makes the program valid.
 The LSP publishes the same diagnostics, including unsaved implementation files.
 
+When a registry archive uses a manifest field this toolchain does not
+recognize, `GTI-B1714` reports the package, version, manifest line and
+unknown field. The diagnostic points to the matching dependency declaration
+when available and suggests checking toolchain compatibility. It does not
+include the field value or temporary extraction path. Validation still
+rejects the archive before publishing its extracted source.
+
 Registry authentication keeps driver-owned structured codes: `GTI-B1713` for
 server authentication/package-permission rejection, `GTI-B1724` for unavailable,
 denied or unsupported protected credential storage, and `GTI-B1725` for invalid
