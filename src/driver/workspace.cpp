@@ -798,6 +798,24 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
     }
   }
 
+  auto preferred = dependencyPolicy.preferLatestRegistryPackage;
+  if (!dependencyPolicy.fetchDependency.empty() && result.diagnostics.empty()) {
+    for (const auto &request : registryRequests) {
+      const auto &dep = request.dependency;
+      if (packages[request.parent].manifest.packageRoot() == nearestRoot &&
+          dep.alias == dependencyPolicy.fetchDependency) {
+        preferred =
+            RegistryPackageKey{dep.registry->registry, dep.registry->package};
+        break;
+      }
+    }
+    if (!preferred) {
+      result.diagnostics.push_back(
+          workspaceDiagnostic("GTI-B1710", {},
+                              "No direct registry dependency named '" +
+                                  dependencyPolicy.fetchDependency + "'."));
+    }
+  }
   if (!registryRequests.empty() && result.diagnostics.empty()) {
     const auto &loadedLock = dependencyLock();
     if (loadedLock.status != DependencyLockLoadStatus::Missing &&
@@ -821,8 +839,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
         }
         const auto selection = resolveRegistryPackages(
             roots, loadedLock.lock, *registries, dependencyPolicy.requireLock,
-            !dependencyPolicy.acquireRegistry,
-            dependencyPolicy.preferLatestRegistryPackage, reservedNames);
+            !dependencyPolicy.acquireRegistry, preferred, reservedNames);
         std::map<RegistryPackageKey, std::size_t> selectedIndices;
         for (const auto &[key, chosen] : selection) {
           const auto *pinned =
@@ -837,6 +854,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
               {.allowAcquisition = dependencyPolicy.acquireRegistry,
                .allowMaterialization = dependencyPolicy.materializeRegistry},
               pinned);
+          source.tags = chosen.tags;
           for (const auto &dependency : chosen.metadata.dependencies) {
             source.dependencies.push_back(
                 dependency.key.identity() + "@" +

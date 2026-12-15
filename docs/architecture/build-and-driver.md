@@ -2873,7 +2873,29 @@ the same major/minor/patch. Build metadata has no precedence. Version core
 components are bounded to unsigned 64-bit values; unsupported requirement
 operators fail rather than acquiring different semantics in a backend.
 
-`gti fetch` never edits dependency declarations. It first attempts the complete
+A registry requirement can also be a case-sensitive package tag, for example
+`glazier = "latest-beta"` or `tools = { package = "demo", version = "helloworld" }`.
+A tag starts with an ASCII letter and contains up to 64 ASCII letters, digits,
+dots, underscores or hyphens. All names, including `latest`, are publisher-defined.
+Use `gti publish --tag latest --tag known-good` to assign tags in order after
+publication completes. Dry runs validate names without contacting a registry.
+Use `gti tag add demo@1.2.3 known-good` to move a tag to a published version,
+and `gti tag list demo` to see assignments. Both accept `--registry <name>`.
+Each move is independent. A failed move leaves the immutable publication and
+earlier successful moves intact. Retry the missing assignments with `tag add`.
+
+Online unlocked `gti fetch` resolves each encountered tag once per registry
+and package, including transitive requirements. The tag denotes one exact
+version, including any prerelease and build metadata. Other constraints must
+also accept it. A move may intentionally select an older version. Lock v2 stores
+the sorted `tags` array on tagged entries alongside the exact version and hashes.
+Locked or offline use requires the requested tag in the lock and never consults
+live tag mappings. `gti fetch <alias>` targets a direct registry dependency
+of the current package, preferring its newest compatible version or following
+its tag. Other tags keep their locked targets where present. Resolution still
+checks the whole workspace and may update required dependencies.
+
+`gti fetch` never edits dependency declarations. After resolving tags it first attempts the complete
 compatible locked solution, without version-list requests, then backtracks
 through descending candidates only if the declarations make that solution
 unusable. Sources are downloaded only after metadata resolution succeeds.
@@ -2992,7 +3014,13 @@ their default credential variable is `GTI_REGISTRY_<UPPERCASE_NAME>_TOKEN`
 
 Gitea adaptation alone owns its REST paths, response schema and pagination.
 `Registry`/`RegistryProvider` expose version enumeration, metadata, archive bytes
-and publication; the resolver has no Gitea URL construction. Each version has
+and publication; the resolver has no Gitea URL construction. For tags, the adapter reserves the non-SemVer version `gti-tags` on each package.
+Its immutable files are named with the lowercase hex of the tag bytes, a dot
+and an increasing decimal generation. Each contains the exact target version.
+The highest generation wins. A concurrent claim of the same file fails without
+overwriting another writer. Tag listings are bounded to 256 current names,
+10,000 generations per tag and a 16 MiB file index. Ordinary SemVer discovery
+ignores this version. Each published source version has
 `source.gtipkg` and a normalized `package.toml` (`registry-version = 1`, canonical
 manifest name/version, public registry name, dependencies and archive SHA-256).
 `package.toml` is uploaded last and acts as the completeness marker. A version

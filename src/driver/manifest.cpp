@@ -1039,8 +1039,10 @@ parseDependencies(const toml::table &document,
           range ? range : dependencyTable->get("version")->value<std::string>();
       const SourceSpan span = sourceSpan(sourceName, source, dependencyNode);
       std::string registry = "official", package = alias;
-      bool valid = requirement &&
-                   PackageVersionRequirement::parse(*requirement).has_value();
+      bool valid =
+          requirement &&
+          (PackageVersionRequirement::parse(*requirement).has_value() ||
+           validRegistryTag(*requirement));
       if (dependencyTable) {
         validateFields(*dependencyTable, {"version", "registry", "package"},
                        "registry dependency", sourceName, source, diagnostics);
@@ -1061,8 +1063,9 @@ parseDependencies(const toml::table &document,
         diagnostics.push_back(buildDiagnostic(
             "GTI-B1710", span,
             "Registry dependency '" + alias +
-                "' needs a valid package/registry name and a caret, tilde or "
-                "exact SemVer requirement (for example '^0.2.1')."));
+                "' needs a valid package/registry name and a SemVer "
+                "requirement "
+                "or package tag (for example '^0.2.1' or 'latest-beta')."));
         continue;
       }
       dependencies.push_back(

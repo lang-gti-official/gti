@@ -66,6 +66,7 @@ struct WorkspaceDependencyPolicy {
   // Add selects the latest compatible direct package, even if it was already
   // transitively locked. Reused exact versions still retain integrity checks.
   std::optional<RegistryPackageKey> preferLatestRegistryPackage;
+  std::string fetchDependency;
 };
 
 class ProjectWorkspace;

@@ -314,7 +314,7 @@ def main():
             run(["add", "libc"], conflict, consumer_env, False, "GTI-B1716")
             assert (conflict / "gti.toml").read_bytes() == unchanged and not (conflict / "gti.lock").exists()
             assert not any(parts[-1] == "source.gtipkg" for method, parts in server.requests[before:]), "conflicts must be detected before archive downloads"
-            run(["fetch", "libc"], consumer, consumer_env, False, "unknown fetch option")
+            run(["fetch", "libc", "extra"], consumer, consumer_env, False, "unknown fetch option")
             run(["add", "missing"], consumer, consumer_env, False, "GTI-B1711")
             alternate = root / "alternate"
             write(alternate / "gti.toml", original)

@@ -1109,6 +1109,11 @@ acquisition, user caching and integrity checks are implemented. Native build
 script permission remains consumer-owned. Tests use in-memory backends and a
 local fake Gitea service, not a live registry dependency.
 
+Registry tags are implemented for direct and transitive dependencies. Online
+fetch refreshes them, including targeted refresh by direct alias. Lock v2
+records tag bindings for offline and locked use. The registry adapter retains
+immutable package archives and records tag moves separately.
+
 One-time scoped registry login is implemented with protected macOS Keychain
 storage and automatic acquisition/publication lookup. Normal Gitea login uses
 username/password/optional TOTP to issue a package-only token; existing-token
