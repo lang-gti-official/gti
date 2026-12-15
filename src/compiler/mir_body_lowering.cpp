@@ -16905,8 +16905,12 @@ private:
       return nullptr;
     const auto *owner = output.findPlace(access->source);
     // What a guard lends belongs to the owner it borrows, not to the guard.
-    return owner && isLifecycleBoundBorrowCarrier(owner->type) ? nullptr
-                                                               : owner;
+    // An object that owns what its accessor lends keeps the store itself,
+    // even when its own cleanup reads it.
+    return owner && isLifecycleBoundBorrowCarrier(owner->type) &&
+                   resolvedTraits(owner->type).containsBorrowedState
+               ? nullptr
+               : owner;
   }
 
   void retainAssignedBorrow(MirPlaceId destination, HirValueId sourceValue,

@@ -1,0 +1,23 @@
+// Text viewed through an accessor store cannot change before the cleanup
+// that reads it.
+import std.string;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+struct Holder {
+  mut Label label;
+  Holder() : label(Label()) {}
+  mut Label& at() mut { return this.label; }
+};
+
+int main() {
+  mut std::string owner{"dynamic"};
+  mut Holder holder{};
+  holder.at().text = owner.view();
+  owner.clear();  //~ ERROR GTI-S2017
+  return 0;
+}
