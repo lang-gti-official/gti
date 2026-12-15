@@ -1,0 +1,39 @@
+// A view stored through a local reference into a field, or into an element,
+// stays borrowed until the cleanup that reads it.
+//@ run-pass
+//@ stdout: field
+//@ stdout: element
+import std.string;
+import std.vector;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+struct Holder {
+  mut Label label;
+  Holder() : label(Label()) {}
+};
+
+void field() {
+  std::string owner{"field"};
+  mut Holder holder{};
+  mut Label& label = holder.label;
+  label.text = owner.view();
+}
+
+void element() {
+  std::string owner{"element"};
+  mut std::vector<Label> labels{};
+  labels.push_back(Label());
+  mut Label& label = labels[0u64];
+  label.text = owner.view();
+}
+
+int main() {
+  field();
+  element();
+  return 0;
+}
