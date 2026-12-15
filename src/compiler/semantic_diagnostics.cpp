@@ -52,6 +52,86 @@ std::string compileTimePanicText(const std::string &message) {
   return quoted + "\"";
 }
 
+ProceduralFailureText proceduralFailureText(std::string_view macro,
+                                            ConstantEvaluationFailure failure,
+                                            const std::string &detail) {
+  const std::string subject = "procedural macro '" + std::string(macro) + "'";
+  const std::string during = " while evaluating " + subject + ".";
+  ProceduralFailureText text;
+  // Arithmetic failures carry no detail of their own: the message names the
+  // operation and the macro, like the constexpr-binding report.
+  switch (failure) {
+  case ConstantEvaluationFailure::IntegerOverflow:
+    text.message = "Integer overflow occurred" + during;
+    text.hint = "Use a wider explicit integer type or keep the result within "
+                "its declared range.";
+    break;
+  case ConstantEvaluationFailure::DivisionByZero:
+    text.message = "Division by zero occurred" + during;
+    break;
+  case ConstantEvaluationFailure::ModuloByZero:
+    text.message = "Modulo by zero occurred" + during;
+    break;
+  case ConstantEvaluationFailure::NegativeShiftCount:
+    text.message = "A negative shift count occurred" + during;
+    break;
+  case ConstantEvaluationFailure::ShiftCountOutOfRange:
+    text.message = "A shift count exceeded the width of the shifted integer "
+                   "type" +
+                   during;
+    break;
+  case ConstantEvaluationFailure::ConversionOutOfRange:
+    text.message = "An integer conversion outside the target type's range "
+                   "occurred" +
+                   during;
+    break;
+  case ConstantEvaluationFailure::Panicked:
+    // The message may be empty; quoting keeps the report readable.
+    text.message =
+        "The " + subject + " failed. " + compileTimePanicText(detail);
+    text.hint = "A panic that executes during compilation fails the request "
+                "with its message.";
+    return text;
+  case ConstantEvaluationFailure::None:
+  case ConstantEvaluationFailure::UnsupportedExpression:
+  case ConstantEvaluationFailure::UnsupportedType:
+  case ConstantEvaluationFailure::NonConstantReference:
+  case ConstantEvaluationFailure::ResourceLimit:
+  case ConstantEvaluationFailure::InvalidOperands:
+  case ConstantEvaluationFailure::RuntimeOnlyCall:
+    // These failures describe themselves (syntax-library errors, the
+    // exhausted limit, the runtime-only callee) when the evaluator knows
+    // more; otherwise state the failure kind.
+    if (!detail.empty()) {
+      text.message = detail;
+      return text;
+    }
+    switch (failure) {
+    case ConstantEvaluationFailure::NonConstantReference:
+      text.message =
+          "The " + subject + " reads a binding that is not constexpr.";
+      break;
+    case ConstantEvaluationFailure::ResourceLimit:
+      text.message = "The " + subject +
+                     " exceeded the compiler's bounded evaluation limit.";
+      break;
+    case ConstantEvaluationFailure::RuntimeOnlyCall:
+      text.message = "The " + subject +
+                     " reached a call that cannot run during compilation.";
+      text.hint = runtimeOnlyCallHint;
+      break;
+    default:
+      text.message =
+          "The " + subject + " could not be evaluated during compilation.";
+      break;
+    }
+    return text;
+  }
+  if (!detail.empty())
+    text.message += " " + detail;
+  return text;
+}
+
 SemanticMoveOrigins
 SemanticMoveOrigins::merge(const SemanticMoveOrigins &left,
                            const SemanticMoveOrigins &right) {

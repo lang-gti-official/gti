@@ -704,12 +704,18 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         const auto result = executeStagedConstexpr(&definition, {}, {}, {},
                                                    call.paren(), context);
         if (!result || !context.proceduralResult) {
-          if (context.proceduralDiagnostic)
+          if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
-          else
-            reject(result ? result->detail
-                          : "The procedural closure could not be staged as "
-                            "verified MIR.");
+          } else if (result) {
+            auto text = proceduralFailureText(definition.name().lexeme,
+                                              result->failure, result->detail);
+            reject(std::move(text.message));
+            if (!text.hint.empty())
+              diagnostics.back().hints.push_back(std::move(text.hint));
+          } else {
+            reject("The procedural closure could not be staged as verified "
+                   "MIR.");
+          }
           if (result && !diagnostics.empty()) {
             if (!result->limitHint.empty())
               diagnostics.back().hints.push_back(result->limitHint);
