@@ -3995,6 +3995,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   }
   validateRuntimeBinding(stmt);
   const bool enclosingPackTypeReference = allowPackTypeReference;
+  const bool enclosingProceduralSyntaxType = allowProceduralSyntaxType;
   allowPackTypeReference = true;
   allowProceduralSyntaxType =
       stmt.isProceduralMacro() || stmt.isConstexpr() ||
@@ -4002,7 +4003,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const bool checked = declarationChecked(stmt.name());
   if (!checked)
     validateType(stmt.returnType());
-  allowProceduralSyntaxType = false;
+  allowProceduralSyntaxType = enclosingProceduralSyntaxType;
   allowPackTypeReference = enclosingPackTypeReference;
   const bool methodDeclaration = currentClass && functionDepth == 0;
   const bool polymorphic =
@@ -4137,13 +4138,15 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   }
   for (const Parameter &parameter : stmt.parameters()) {
     const bool enclosingParameterPackTypeReference = allowPackTypeReference;
+    const bool enclosingParameterProceduralSyntaxType =
+        allowProceduralSyntaxType;
     allowPackTypeReference = true;
     allowProceduralSyntaxType =
         stmt.isProceduralMacro() || stmt.isConstexpr() ||
         (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
     if (!checked)
       validateType(parameter.type);
-    allowProceduralSyntaxType = false;
+    allowProceduralSyntaxType = enclosingParameterProceduralSyntaxType;
     allowPackTypeReference = enclosingParameterPackTypeReference;
     if (!intrinsicDeclaration && !checked) {
       validateReferencePlacement(parameter.type, true, "function parameter");
@@ -5241,6 +5244,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
       .analyzingCallCallee = analyzingCallCallee,
       .currentStaticMemberFunction = currentStaticMemberFunction,
       .allowPackTypeReference = allowPackTypeReference,
+      .allowProceduralSyntaxType = allowProceduralSyntaxType,
       .loanFlow = std::move(loanFlow),
       .bodyFlow = std::move(bodyFlow),
       .fullExpressionStates = std::move(requestSession.fullExpressionStates),
@@ -5296,6 +5300,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
   analyzingCallCallee = false;
   currentStaticMemberFunction = false;
   allowPackTypeReference = false;
+  allowProceduralSyntaxType = false;
   loanFlow = {};
   bodyFlow = {};
   requestSession.fullExpressionStates.clear();
@@ -5351,6 +5356,7 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
   analyzingCallCallee = state.analyzingCallCallee;
   currentStaticMemberFunction = state.currentStaticMemberFunction;
   allowPackTypeReference = state.allowPackTypeReference;
+  allowProceduralSyntaxType = state.allowProceduralSyntaxType;
   loanFlow = std::move(state.loanFlow);
   bodyFlow = std::move(state.bodyFlow);
   requestSession.fullExpressionStates = std::move(state.fullExpressionStates);
