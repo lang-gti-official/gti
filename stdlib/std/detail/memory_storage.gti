@@ -437,7 +437,9 @@ public:
   }
   constexpr void clear() mut {
     unsafe {
-      if constexpr (std::meta::is_same<T, char>()) {
+      // Relation 0 is is_same. Query it directly here so instantiating
+      // cleanup does not stage another MIR program for each element type.
+      if constexpr (gti_internal::meta_type_relation<T, char, 0>()) {
         if (gti_internal::constant_evaluation()) {
           gti_internal::constant_destroy_chars(this.buffer.address(), this.live);
           this.live = uint64_t(0);
