@@ -53,6 +53,7 @@ public:
   void enter(const FunctionAbi &, std::span<const ParameterLane>,
              const SemanticType *);
   void before(MirBlockId, const MirInstruction &);
+  void beforeStore();
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
   void finish(const MirBlock &);
 
@@ -64,6 +65,7 @@ private:
   const MirBody &body;
   const std::vector<llvm::Value *> &operands;
   ProceduralFrame budget;
+  llvm::Value *pendingWrite = nullptr;
   llvm::Value *self, *scratch = nullptr, *receiver = nullptr;
   std::map<MirValueId, llvm::Value *> values;
   std::map<MirLoanId, llvm::Value *> loans;
@@ -73,6 +75,7 @@ private:
   llvm::Value *slot(size_t);
   llvm::Value *exact(const SemanticType &, llvm::Value *);
   llvm::Value *path(const MirOperand &, bool, bool retain = false);
+  llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   void read(const MirOperand &);
 };
 } // namespace lang::native_llvm

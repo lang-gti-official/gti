@@ -131,11 +131,7 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RebuildBudget &&
                origin->kind == MirInstructionKind::Assign &&
-               std::ranges::any_of(plan.mir().classInstances(),
-                                   [&](auto &item) {
-                                     return item.declaredFields.size() >
-                                            req[StepLimit] - result.steps;
-                                   })) {
+               plan.canRebuild(req[StepLimit] - result.steps)) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RangeBudget && relocation) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;

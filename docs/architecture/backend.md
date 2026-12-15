@@ -4718,6 +4718,12 @@ allocations. An earlier failure retains its original site and charges.
 Fixed-size aggregate copies in the procedural profile use inline LLVM
 memory intrinsics to keep the private image free of external imports.
 
+Scalar fixed arrays retain their concrete length in native layouts and in
+the path that a checked loan returns to its caller. Constructing an array
+charges its width in bulk, then each omitted default element. The checked
+index must succeed before a loan is published or a write pays for rebuilding
+its enclosing arrays. A failed write leaves the old value intact.
+
 A projected write pays for locating its destination, descending through
 the aggregate and rebuilding each enclosing record in reverse order.
 The worker interns the sequence of enclosing field counts, so a receiver

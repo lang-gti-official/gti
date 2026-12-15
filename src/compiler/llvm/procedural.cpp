@@ -158,6 +158,8 @@ llvm::Value *ProceduralWork::slot(size_t index) {
 llvm::Value *ProceduralWork::exact(const SemanticType &type,
                                    llvm::Value *storage) {
   llvm::Value *count = ir.getInt64(1);
+  if (type.kind == SemanticType::Array)
+    return ir.getInt64(1 + type.arrayLength);
   if (type.kind == SemanticType::Reference)
     return exact(type.arguments.at(0), storage);
   if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
@@ -328,14 +330,33 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     for (auto &p : place->projections) {
       if (p.kind == MirProjectionKind::Field)
         base = budget.project(block, op, base, plan.fieldCount(p.field));
-      else if (p.kind == MirProjectionKind::Index ||
-               p.kind == MirProjectionKind::PackElement)
+      else if (p.kind == MirProjectionKind::Index &&
+               place->root != MirPlaceRootKind::Symbol) {
+        // A write through the resulting loan will rebuild this exact
+        // array instance. A field symbol alone may be shared across sizes.
+        auto prefix = std::ranges::find_if(body.places, [&](auto &candidate) {
+          return candidate.root == place->root &&
+                 candidate.binding == place->binding &&
+                 candidate.loan == place->loan &&
+                 candidate.value == place->value &&
+                 candidate.temporary == place->temporary &&
+                 candidate.symbol == place->symbol &&
+                 std::equal(candidate.projections.begin(),
+                            candidate.projections.end(),
+                            place->projections.data(), &p);
+        });
+        if (prefix == body.places.end() ||
+            prefix->type.kind != SemanticType::Array)
+          throw BackendUnsupportedError("missing fixed array projection");
+        base = budget.project(block, op, base, prefix->type.arrayLength);
+      } else if (p.kind == MirProjectionKind::Index ||
+                 p.kind == MirProjectionKind::PackElement)
         base = ir.CreateAdd(base, ir.getInt64(1));
     }
   return base;
 }
-void ProceduralWork::read(const MirOperand &arg) {
-  auto *work = path(arg, arg.kind != MirOperandKind::Value);
+llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
+                                            llvm::Value *work) {
   // A negative index fails conversion while locating the slot. The
   // ordinary checked GEP rejects it, without projecting a value first.
   if (const auto *place = arg.place ? body.findPlace(arg.place) : nullptr)
@@ -348,10 +369,27 @@ void ProceduralWork::read(const MirOperand &arg) {
           work = ir.CreateSelect(ir.CreateIsNeg(index), ir.getInt64(0), work);
         }
       }
-  budget.debit(block, op, work, ValueBudget);
+  return work;
+}
+void ProceduralWork::read(const MirOperand &arg) {
+  auto *work = path(arg, arg.kind != MirOperandKind::Value);
+  budget.debit(block, op, projectionCost(arg, work), ValueBudget);
+}
+
+// A checked destination must exist before the evaluator would pay for
+// rebuilding the enclosing aggregates. Never charge after committing a write.
+void ProceduralWork::beforeStore() {
+  if (!pendingWrite)
+    return;
+  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Rebuild)),
+                         pendingWrite};
+  budget.service(0, args, nullptr, nullptr, block, op);
+  pendingWrite = nullptr;
 }
 
 void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
+  if (pendingWrite)
+    throw std::logic_error("missing procedural assignment charge");
   block = id;
   op = row.id;
   budget.charge(block, op);
@@ -380,11 +418,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     auto *selected = path(dest, true, true);
     if (!llvm::isa<llvm::ConstantInt>(selected) ||
         !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
-      budget.debit(block, op, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
-                   ValueBudget);
-      llvm::Value *args[] = {
-          ir.getInt64(static_cast<uint64_t>(Storage::Rebuild)), selected};
-      budget.service(0, args, nullptr, nullptr, block, op);
+      auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
+      budget.debit(block, op, projectionCost(dest, length), ValueBudget);
+      pendingWrite = selected;
     }
   }
   if (plan.localAccess(row) && row.destination)
@@ -407,8 +443,6 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
         loans[*row.loan] = field;
     }
   }
-  if (row.kind == MirInstructionKind::Borrow && row.loan)
-    loans[*row.loan] = path(row.operands.front(), true, true);
   if (row.kind == MirInstructionKind::Initialize && row.destination) {
     auto &target = *body.findPlace(*row.destination);
     if (target.type.kind == SemanticType::Reference &&
@@ -469,6 +503,14 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       values[*row.result] = length;
     if (row.loan)
       loans[*row.loan] = length;
+  }
+  // Only a successful checked borrow publishes the selected path.
+  if (row.kind == MirInstructionKind::Borrow && row.loan)
+    loans[*row.loan] = path(row.operands.front(), true, true);
+  if (row.operation == MirOperation::Aggregate) {
+    budget.debit(id, row.id, row.info.type.arrayLength, FieldBudget);
+    budget.debit(id, row.id, row.info.type.arrayLength - row.operands.size(),
+                 ValueBudget);
   }
   if (row.operation == MirOperation::PayloadConstruct)
     budget.debit(id, row.id, exact(row.info.type, result), ValueBudget);

@@ -129,6 +129,9 @@ public:
   bool isHandle(const SemanticType &) const;
   const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
   size_t fieldCount(SymbolId) const;
+  bool canRebuild(size_t remaining) const {
+    return maxRebuildWidth > remaining;
+  }
   uint64_t elementKey(const SemanticType &) const;
   bool storageCall(const MirInstruction &) const;
   static bool localAccess(const MirInstruction &);
@@ -170,6 +173,7 @@ private:
   std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;
   HirFunctionInstanceId root_;
+  size_t maxRebuildWidth = 0;
   std::vector<MirBodyAddress> bodies_;
 };
 

@@ -30,6 +30,11 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
       return true;
     if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
       return supported(type.arguments.front(), plan);
+    if (type.kind == SemanticType::Array)
+      return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
+             (constantIntegerDomain(type.arguments.front()) ||
+              type.arguments.front() == SemanticType::Char ||
+              type.arguments.front() == SemanticType::Bool);
     if (type.kind == SemanticType::Enum) {
       if (auto *payload = plan.mir().findPayloadEnum(type)) {
         if (payload->requiresActiveCleanup ||
@@ -204,6 +209,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::RawDereference) &&
       op.loan;
+  // Loading the checked referent of an unsafe call retains the marker
+  // of the producing call. This gives no permission to dereference raw storage.
+  const auto *source = op.operands.size() == 1 && op.operands[0].place
+                           ? body.findPlace(op.operands[0].place)
+                           : nullptr;
+  const bool readLoan =
+      plan.isMacro() && op.kind == MirInstructionKind::Load &&
+      op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall && source &&
+      source->root == MirPlaceRootKind::Loan && source->projections.empty() &&
+      source->loan && !op.rawMemoryAccess;
   const bool boundary = plan.isMacro() &&
                         op.kind == MirInstructionKind::Lifecycle &&
                         op.fullExpressionEnd && !op.result && !op.destination &&
@@ -238,8 +253,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) ||
       (op.rawMemoryAccess && !localAccess) ||
-      (!boundary && !text && !projectedLoan && !narrow && !refusal &&
-       !localAccess && !direct && !storage && !pointerArithmetic &&
+      (!boundary && !text && !readLoan && !projectedLoan && !narrow &&
+       !refusal && !localAccess && !direct && !storage && !pointerArithmetic &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !text &&
@@ -294,10 +309,13 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
         (void)plan.layout(op.info.type.arguments[0]);
     }
     if (op.info.type == SemanticType::StringView &&
+        !(plan.isMacro() && op.operation == MirOperation::Identity &&
+          op.operands.size() == 1 && op.operands[0].type == op.info.type) &&
         (op.operation != MirOperation::Literal || !op.literal ||
          !std::holds_alternative<std::string>(*op.literal)))
       reject("unsupported text producer");
     break;
+  case MirInstructionKind::ActivateBorrow:
   case MirInstructionKind::Borrow:
   case MirInstructionKind::Move:
   case MirInstructionKind::Construct:
@@ -318,6 +336,12 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   switch (op.operation) {
   case MirOperation::None:
   case MirOperation::Literal:
+    break;
+  case MirOperation::Aggregate:
+    if (!plan.isMacro() || op.info.type.kind != SemanticType::Array ||
+        !supported(op.info.type, plan) ||
+        op.operands.size() > op.info.type.arrayLength)
+      reject("unsupported aggregate");
     break;
   case MirOperation::Index:
     if (!plan.isMacro() || !op.result || op.operands.size() != 2 ||
@@ -540,6 +564,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
           !std::ranges::all_of(place.projections,
                                [](auto &p) {
                                  return p.kind == MirProjectionKind::Field ||
+                                        p.kind == MirProjectionKind::Index ||
                                         p.kind ==
                                             MirProjectionKind::Dereference;
                                }))) ||
@@ -777,6 +802,15 @@ ProceduralLowering::ProceduralLowering(
       continue;
     seen[id] = true;
     admit(address, *this, macro && root == id, services_);
+    if (macro)
+      for (auto &place : findMirBody(mir(), address)->places) {
+        if (place.type.kind == SemanticType::Array)
+          maxRebuildWidth =
+              std::max<size_t>(maxRebuildWidth, place.type.arrayLength);
+        for (auto &part : place.projections)
+          if (part.kind == MirProjectionKind::Field)
+            maxRebuildWidth = std::max(maxRebuildWidth, fieldCount(part.field));
+      }
     bodies_.push_back(address);
     auto enqueue = [&](MirBodyAddress target) {
       pending.push_back(target);
@@ -888,6 +922,10 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
     input(arg);
   if (op->receiver)
     input(*op->receiver);
+  if (op->operation == MirOperation::Aggregate) {
+    result.bulk = op->info.type.arrayLength;
+    result.value = true;
+  }
   if (op->operation == MirOperation::PayloadConstruct ||
       op->operation == MirOperation::PayloadExtract)
     result.value = true;

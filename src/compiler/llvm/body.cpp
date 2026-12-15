@@ -2345,7 +2345,7 @@ private:
     }
     ir.SetInsertPoint(done);
   }
-  void instruction(const MirInstruction &instruction) {
+  void instruction(const MirInstruction &instruction, ProceduralWork *work) {
     stage = &instruction;
     if (instruction.tombstone)
       return;
@@ -2865,7 +2865,10 @@ private:
       if (place.type.kind != SemanticType::Reference)
         result = scalars.convert(result, instruction.operands[0].type,
                                  place.type, false);
-      store(result, memory.address(place.id), place.type);
+      auto *target = memory.address(place.id);
+      if (work)
+        work->beforeStore();
+      store(result, target, place.type);
       break;
     }
     case MirInstructionKind::AllocateObject:
@@ -4227,7 +4230,7 @@ private:
         }
         if (work && !current->activeFailure)
           work->before(id, row);
-        instruction(row);
+        instruction(row, work && !current->activeFailure ? &*work : nullptr);
         if (work && session.procedural()->isMacro() &&
             !current->activeFailure &&
             (ir.GetInsertBlock()->empty() ||
