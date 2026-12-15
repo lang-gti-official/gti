@@ -1925,7 +1925,15 @@ private:
       return located;
     if (location.erased)
       return {.failure = ConstantEvaluationFailure::InvalidOperands};
-    if (!location.path.empty()) {
+    // A consuming method's receiver is the caller's place, whose obligation
+    // the caller still drops after the call. Moving the whole receiver
+    // retires that place, as a field move does, so the shell cleanup skips
+    // it instead of finding the caller's storage vacated underneath it.
+    const auto *place = frame.body.findPlace(id);
+    const bool callerReceiver = place &&
+                                place->root == MirPlaceRootKind::This &&
+                                frame.receiverOrigin.has_value();
+    if (!location.path.empty() || callerReceiver) {
       if (!charge(location.path.size() + 1))
         return {.failure = ConstantEvaluationFailure::ResourceLimit};
       retired(location).push_back({location.root, location.cell, location.epoch,
