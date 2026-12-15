@@ -6960,6 +6960,11 @@ For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
 hidden slot. The verifier reconstructs the possible shared groups from the
 initialization operands. This permits conditional join and cleanup only.
+An arm's view made through a transient reference (`r->view()`,
+`holder.get().view()`, a reference local) is a reborrow of that reference,
+which ends with the arm. Initializing the slot roots such a group at the
+storage the reference names, as a replacement store does (`rootGroup`), so
+it is a plain shared group the verifier proves from the initialization.
 A read-only call argument can borrow that exact slot through its matching
 copy load and full-expression drop. The argument aliases the slot, so carrier
 flow observes its current and expired contents again at invocation. The shell

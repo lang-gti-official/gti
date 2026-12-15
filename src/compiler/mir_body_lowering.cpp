@@ -15920,8 +15920,14 @@ private:
           auto &joined = copiedValueContents[value.id];
           for (const auto loan : held.groups) {
             joined.groups.insert(loan);
-            if (!loanIsActive(incomingScopes, loan) &&
-                plainSharedDependency(loan))
+            if (loanIsActive(incomingScopes, loan))
+              continue;
+            // The slot stores the view like an assignment does: a group
+            // made through the arm's references (`r->view()`) borrows the
+            // storage they name, since the references end with the arm.
+            if (loan != 0 && loan <= output.loans.size())
+              rootGroup(output.loans[loan - 1]);
+            if (plainSharedDependency(loan))
               conditionalRetainedLoans.insert(loan);
           }
         }

@@ -1,0 +1,45 @@
+// A view made through a reference in a conditional arm keeps the referenced owner after the join.
+//@ run-pass
+import std.string;
+import std.optional;
+struct Holder {
+  mut std::string s;
+  Holder() : s(std::string("yz")) {}
+  std::string& get() { return this.s; }
+};
+bool same(std::string_view text, bool first) { return text == (first ? "x" : "yz"); }
+bool arrow(bool c) {
+  std::string_view a = "x";
+  std::optional<std::string> r = std::string("yz");
+  std::string_view v = c ? a : r->view();
+  return same(v, c);
+}
+bool value(bool c) {
+  std::string_view a = "x";
+  std::optional<std::string> r = std::string("yz");
+  std::string_view v = c ? a : r.value().view();
+  return same(v, c);
+}
+bool method(bool c) {
+  std::string_view a = "x";
+  Holder h{};
+  std::string_view v = c ? a : h.get().view();
+  return same(v, c);
+}
+bool local_reference(bool c) {
+  std::string_view a = "x";
+  std::optional<std::string> r = std::string("yz");
+  std::string& inner = r.value();
+  std::string_view v = c ? a : inner.view();
+  return same(v, c);
+}
+bool both_arms(bool c) {
+  std::optional<std::string> q = std::string("x");
+  std::optional<std::string> r = std::string("yz");
+  std::string_view v = c ? q->view() : r->view();
+  return same(v, c);
+}
+bool run(bool c) {
+  return arrow(c) && value(c) && method(c) && local_reference(c) && both_arms(c);
+}
+int main() { return run(false) && run(true) ? 0 : 1; }
