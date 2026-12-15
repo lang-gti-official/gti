@@ -805,8 +805,10 @@ export constexpr expected<void, std::alloc_errc> try_allocate_sparse<T, Lease>(
 
 namespace std {
 namespace detail {
-// Source owner: one process region and one initialized length, no slot map.
-export [[unsafe_transfer(T), unsafe_share(T)]]
+// The process lease moves with the pointer and the initialized prefix.
+// The prefix drains before the lease releases the region. Only the storage
+// is covered here. Captures still check T, even on the originating thread.
+export [[unsafe_owned, unsafe_transfer(T), unsafe_share(T)]]
 class prefix_owner<std::layout_queryable T> {
   mut gti_internal::prefix_slots<T, process_lease> data;
 public:

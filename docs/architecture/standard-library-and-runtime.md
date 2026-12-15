@@ -724,6 +724,15 @@ same allocation and publication rules. This also applies to nested vectors and
 vectors of non-default-constructible elements. Descriptor copies remain passive
 and never gain release authority.
 
+The process-backed `std::detail::prefix_owner<T>` declares `unsafe_owned`.
+Its lease moves with the element pointer and live length, and the initialized
+prefix is destroyed before the process allocation is released. A local
+callback can therefore own a vector of thread-confined observers. The capture
+check still verifies the concrete element type independently. Transfer and
+sharing remain conditional on the corresponding permissions of `T`.
+The assertion applies only to process storage. Resource-backed leases retain
+their provider dependencies.
+
 Capabilities expose only irreducible representation invariants. Public logical
 size, growth, allocation policy, and container behavior belong in ordinary GTI
 wrappers. Sparse-storage capacity, live-slot state, traversal and validation
