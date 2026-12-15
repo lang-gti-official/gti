@@ -929,10 +929,19 @@ public:
           child && child->kind == MirLoanKind::Local
               ? native_llvm::carrierBorrowSource(body, operand, *child)
               : nullptr;
-      if (referent) {
+      // An alias of a base view uses the parent itself. Only an
+      // independently selected accessor result supplies a new address.
+      const bool distinct =
+          referent && referent->root == MirPlaceRootKind::Loan &&
+          referent->loan != operand.loan && referent->projections.empty();
+      const auto *selected = distinct ? body.findLoan(referent->loan) : nullptr;
+      if (selected && selected->kind == MirLoanKind::CallResult &&
+          contains(operand.type)) {
         const auto *parent = body.findLoan(operand.loan);
+        const auto *accessor = callResult(body, *selected);
         if (!parent || !supportedLoan(body, *parent) ||
-            !supportedLoan(body, *child) || use->info.type != operand.type)
+            !supportedLoan(body, *child) || use->info.type != operand.type ||
+            !accessor || accessor->info.type != operand.type)
           return {};
         const auto access = child->access == AccessMode::Mutable
                                 ? MirOperandKind::BorrowWrite
