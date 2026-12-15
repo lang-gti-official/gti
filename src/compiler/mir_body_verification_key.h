@@ -44,7 +44,8 @@ enum class ReceiptSpace {
   HostAlias,
   HostExpansion,
   HostParameter,
-  HostLambda
+  HostLambda,
+  HostSelection
 };
 
 struct FunctionReceiptIdentities;

@@ -178,9 +178,12 @@ The versioned producer digest covers structural MIR, normalized declaration
 and symbol references, source and failure mappings, resolved imports,
 configuration, application and host targets, entry grammar and layouts.
 Local instance IDs come from root-only discovery. External numbering is
-translated by first use and declaration identity. Caller arguments and
-expansion contexts stay out of the producer. The digest is evidence for
-comparison, never authority to execute or restore code. Set
+translated by first use and declaration identity. Dynamic index selections
+are numbered by first use within each body, consistently across ownership
+events, place keys and MIR projections. The actual index computation,
+constant indices and initialized storage remain in the digest. Caller
+arguments and expansion contexts stay out of the producer. The digest is
+evidence for comparison, never authority to execute or restore code. Set
 `GTI_TRACE_MACRO_UNITS=1` to see extracted entries, concrete members and
 per-invocation identities and step counts. Known runtime-only edges,
 indirect calls, unavailable bodies or layouts and unaudited services block

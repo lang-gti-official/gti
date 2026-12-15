@@ -92,3 +92,18 @@ assert "graph.gti:19:63: note: Evaluation stopped here." in cleanup, cleanup
 
 lazy = changed(graph, "constexpr int hidden()", "int hidden()")
 assert "macro-restriction unavailable-function" in lazy and producer(lazy) != base
+
+# Dynamic index selections are allocated in semantic analysis order. Both
+# caller import orders must yield one producer and two distinct executions.
+use, storage = Path("use.gti"), Path("storage.gti")
+imports = 'import "storage.gti";\nimport std.string;'
+key = producer(compile_unit(use), 2)
+for module in ("string", "vector", "io"):
+    dependency = f"import std.{module};"
+    for order in [(dependency, 'import "storage.gti";'), ('import "storage.gti";', dependency)]:
+        reordered = changed(use, imports, "\n".join(order), use)
+        assert producer(reordered, 2) == key, order
+# Even an element unread by either invocation belongs to the producer.
+assert producer(changed(storage, "{3,5,7}", "{3,5,8}", use), 2) != key
+assert producer(changed(storage, "table[i]", "table[0]", use,
+                        failure="wrong element"), 2) != key

@@ -140,6 +140,7 @@ public:
     case Space::HostExpansion:
     case Space::HostParameter:
     case Space::HostLambda:
+    case Space::HostSelection:
       break;
     default:
       write(id);
@@ -641,8 +642,17 @@ private:
   }
   std::size_t firstValue = 0, firstStatement = 0;
   unsigned depth = 0;
+  // Concrete bodies can be analysed with independent selection counters.
+  // Preserve aliasing within a body, never across unrelated bodies.
+  void beginRecord(const auto &) {}
+  void beginRecord(const MirBody &) {
+    if (producer)
+      producer->numbers.erase(Space::HostSelection);
+  }
+
 #define MIR_RECEIPT_FIELDS(Type, ...)                                          \
   void write(const Type &record) {                                             \
+    beginRecord(record);                                                       \
     const auto &[__VA_ARGS__] = record;                                        \
     this->fields(__VA_ARGS__);                                                 \
   }
@@ -660,11 +670,25 @@ private:
                    : record.kind == MirPlaceRootKind::Symbol ? Space::Symbol
                                                              : Space::Raw,
                    value);
-    else if constexpr (kind == Space::ProjectionSelection)
-      return label(record.kind == MirProjectionKind::Base ? Space::ClassInstance
-                                                          : Space::Raw,
-                   value);
-    else if constexpr (kind == Space::AggregateIdentity)
+    else if constexpr (kind == Space::ProjectionSelection) {
+      // A dynamic subscript carries the same semantic selection in the
+      // ownership event, place key and MIR projection. Its number depends
+      // on which expressions the caller caused to be analysed first.
+      if constexpr (std::same_as<R, PlaceProjection>)
+        return label(record.kind == PlaceProjectionKind::DynamicIndex
+                         ? Space::HostSelection
+                         : Space::Raw,
+                     value);
+      else {
+        if (record.kind == MirProjectionKind::Base)
+          return label(Space::ClassInstance, value);
+        return label(record.kind == MirProjectionKind::Index &&
+                             !record.constantIndex
+                         ? Space::HostSelection
+                         : Space::Raw,
+                     value);
+      }
+    } else if constexpr (kind == Space::AggregateIdentity)
       return label(record.kind == ConstantAggregateKind::Object ? Space::Class
                    : record.kind == ConstantAggregateKind::PayloadEnum
                        ? Space::Enum

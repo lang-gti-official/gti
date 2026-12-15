@@ -260,7 +260,7 @@ MIR_RECEIPT_FIELDS(OwnershipStateSet, bits)
 MIR_LABELED_RECORD(PlaceKey, PLACE_KEY_MEMBERS)
 #undef PLACE_KEY_MEMBERS
 #define PLACE_PROJECTION_MEMBERS(idOf)                                         \
-  kind, idOf(Symbol, field), index, selection
+  kind, idOf(Symbol, field), index, idOf(ProjectionSelection, selection)
 MIR_LABELED_RECORD(PlaceProjection, PLACE_PROJECTION_MEMBERS)
 #undef PLACE_PROJECTION_MEMBERS
 #define RESTORED_BORROW_FIELD_MEMBERS(idOf) idOf(Symbol, fields), referenceType
