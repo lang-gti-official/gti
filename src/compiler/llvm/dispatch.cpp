@@ -759,7 +759,7 @@ LoadedVirtualCall Dispatch::loadCall(llvm::IRBuilder<> &ir,
 llvm::Value *Dispatch::directReceiver(llvm::IRBuilder<> &ir,
                                       const MirInstruction &instruction,
                                       llvm::Value *evaluatedReceiver) {
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   const auto *target =
       instruction.functionTarget
           ? program.findFunctionInstance(*instruction.functionTarget)

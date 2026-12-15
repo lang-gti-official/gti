@@ -77,17 +77,28 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
                      op.intrinsic == IntrinsicKind::StringViewEmpty) &&
                     op.receiver && op.operands.empty() &&
                     op.receiver->type == SemanticType::StringView;
+  if (op.receiver && !size) {
+    auto *method = op.functionTarget
+                       ? plan.mir().findFunctionInstance(*op.functionTarget)
+                       : nullptr;
+    auto *owner = method && method->owner
+                      ? plan.mir().findClassInstance(*method->owner)
+                      : nullptr;
+    if (!owner || method->staticMember || !plan.isHandle(owner->type) ||
+        op.receiver->type != owner->type)
+      reject("unsupported method receiver");
+  }
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
       op.unsafeOperation != UnsafeOperationKind::None ||
       (!syntax && !size && op.intrinsic != IntrinsicKind::None) ||
-      (op.receiver && !size) || op.bodyTarget || op.constructorTarget ||
-      op.lambdaTarget || op.functionPointerFunctionTarget ||
-      op.functionPointerLambdaTarget || op.nativeCalleeType ||
-      op.callableInvocation || op.nativeCallbackAdapter ||
-      op.threadTaskAdapter || op.threadLocalStorage ||
+      op.bodyTarget || op.constructorTarget || op.lambdaTarget ||
+      op.functionPointerFunctionTarget || op.functionPointerLambdaTarget ||
+      op.nativeCalleeType || op.callableInvocation ||
+      op.nativeCallbackAdapter || op.threadTaskAdapter ||
+      op.threadLocalStorage ||
       op.synchronization.kind != SynchronizationOperationKind::None ||
       op.dispatch != CallDispatch::Static ||
       (op.kind == MirInstructionKind::Call) !=
@@ -175,8 +186,10 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
       fn.virtualMethod || fn.entryKind != ProgramEntryKind::None ||
       fn.cThreadOperation != CThreadRuntimeOperation::None ||
       fn.processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
-      fn.owner || fn.async || fn.requiresUnsafe ||
-      (fn.tracksCaller && !plan.isMacro()) ||
+      (fn.owner &&
+       (!plan.isMacro() || !plan.mir().findClassInstance(*fn.owner) ||
+        !plan.isHandle(plan.mir().findClassInstance(*fn.owner)->type))) ||
+      fn.async || fn.requiresUnsafe || (fn.tracksCaller && !plan.isMacro()) ||
       fn.linkage != LanguageLinkage::Gti || !body.entry ||
       !body.findBlock(body.entry) ||
       (!local(fn.returnType) &&
@@ -198,7 +211,8 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
     reject("unsupported loan or cleanup obligation");
   for (const auto &place : body.places)
     if ((place.root != MirPlaceRootKind::Binding &&
-         !(plan.isMacro() && (place.root == MirPlaceRootKind::Temporary ||
+         !(plan.isMacro() && (place.root == MirPlaceRootKind::This ||
+                              place.root == MirPlaceRootKind::Temporary ||
                               place.root == MirPlaceRootKind::Value))) ||
         !place.projections.empty() || !local(place.type) ||
         place.foreignStorage)

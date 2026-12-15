@@ -3880,7 +3880,9 @@ private:
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
       ProceduralFrame(ir, failureDestination, address.owner)
-          .enter(input.entry, parameters.size());
+          .enter(input.entry, parameters.size(),
+                 address.kind == MirBodyKind::Function &&
+                     receiverType.has_value());
     }
     if (asyncFrame) {
       ir.CreateBr(blocks.at(asyncFrame->frame.initialBlock));

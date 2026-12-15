@@ -4720,6 +4720,11 @@ The interpreter, worker and parent validation use the same arena operations
 and bulk charges, with separate value adapters and independent control flow.
 A signature alone grants neither worker admission nor access to files.
 
+A direct method on a handle uses the production receiver channel and
+the verified class identity. Its exact-value check consumes work before
+the body depth check, matching the interpreter. Exhaustion there identifies
+the callee without attributing the error to its first block.
+
 The production body emitter stores each handle in a 64-bit slot and
 uses the ordinary argument, destination, copy, passive drop and return
 paths. The only additional indirect call is a local worker service on

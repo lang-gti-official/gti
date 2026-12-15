@@ -56,7 +56,12 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       req[Result])
     invalid();
   auto callee = req[Owner];
-  const auto *origin = locate(plan, callee, req[Block], req[Instruction]);
+  const bool receiver =
+      req[Failure] ==
+          static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit) &&
+      req[Detail] == ReceiverBudget;
+  const auto *origin =
+      receiver ? nullptr : locate(plan, callee, req[Block], req[Instruction]);
   result.function = callee;
   result.body = {MirBodyKind::Function, result.function};
   result.block = req[Block];
@@ -66,7 +71,17 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::ResourceLimit;
     if (req[Site])
       invalid();
-    if (req[Detail] == DispatchBudget && result.steps == req[StepLimit] + 1) {
+    if (receiver) {
+      auto *fn = plan.mir().findFunctionInstance(callee);
+      if (!plan.isMacro() || !fn || fn->id != callee || !fn->owner ||
+          fn->staticMember || req[Block] || req[Instruction] ||
+          result.steps != req[StepLimit])
+        invalid();
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail =
+          "The constant receiver does not retain an exact live value.";
+    } else if (req[Detail] == DispatchBudget &&
+               result.steps == req[StepLimit] + 1) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
     } else if (req[Detail] == ArgumentBudget &&

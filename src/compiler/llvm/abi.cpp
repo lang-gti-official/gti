@@ -289,7 +289,8 @@ llvm::Function *Abi::declareFunction(HirFunctionInstanceId id) {
                   MirBodyAddress{MirBodyKind::Function, id}) == bodies.end())
       throw std::logic_error("LLVM helper outside procedural admission");
     const auto signature =
-        gti(function->returnType, function->parameterTypes, true, false);
+        gti(function->returnType, function->parameterTypes, true,
+            function->owner && !function->staticMember);
     const auto name = "gti.helper." + std::to_string(id);
     if (auto *existing = session.module().getFunction(name)) {
       if (existing->getFunctionType() != signature.type)

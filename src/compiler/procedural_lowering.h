@@ -46,7 +46,12 @@ enum SyntaxWord : unsigned {
   SyntaxWords
 };
 using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
-enum Limit : std::uint64_t { ArgumentBudget = 1, DispatchBudget, DepthBudget };
+enum Limit : std::uint64_t {
+  ArgumentBudget = 1,
+  DispatchBudget,
+  DepthBudget,
+  ReceiverBudget
+};
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
 } // namespace macro_abi

@@ -23,3 +23,31 @@ for engine in ("interpreter", "aot"):
         assert "macro-run " not in log, log
     else:
         assert "macro-run " in log and "macro-input " not in log, log
+
+
+# A live receiver is checked before the depth test and the method body.
+# Its name is available on the issued handle without additional round trips.
+library = Path("library.gti")
+library.write_text(library.read_text().replace(
+    "auto d =", "auto n = p.name(); auto d =").replace(
+    "    return std::syntax::parse",
+    '    if (n != d.name()) return std::syntax::fail('
+    'std::syntax::location(input, 0u64, 1u64), "wrong");\n'
+    '    return std::syntax::parse'))
+for engine in ("interpreter", "aot"):
+    env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+               GTI_MACRO_DISABLE_REPLAY="1")
+    for limit in (29, 52, 100):
+        run = subprocess.run([sys.argv[1], "main.gti", "--emit-mir",
+                              "--constexpr-steps", str(limit)], env=env,
+                             capture_output=True, text=True, timeout=30)
+        log = run.stderr
+        if limit == 100:
+            assert run.returncode == 0, log
+            assert f"macro-execution engine={engine} steps=75 failure=0" in log, log
+            if engine == "aot":
+                assert "queries=2 observations=0" in log, log
+        else:
+            assert run.returncode == 65, log
+            assert "The constant receiver does not retain an exact live value." in log, log
+            assert f"steps={limit - 20} failure=4 function=3 block=0 instruction=0" in log, log

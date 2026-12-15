@@ -49,8 +49,16 @@ void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(next);
 }
-void ProceduralFrame::enter(MirBlockId entry, size_t parameters) {
+void ProceduralFrame::enter(MirBlockId entry, size_t parameters,
+                            bool receiver) {
   Request req{ir, request};
+  // invoke validates the live receiver before entering executeBody and
+  // testing depth. No instruction or block has started at this point.
+  if (receiver) {
+    auto *steps = req.read(Steps);
+    stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), 0, 0, ReceiverBudget);
+    req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
+  }
   stopIf(ir.CreateICmpUGE(req.read(Depth), req.read(DepthLimit)), entry, 0,
          DepthBudget);
   // Evaluation::exactValue charges one unit per scalar argument before

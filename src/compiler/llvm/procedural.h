@@ -12,7 +12,7 @@ public:
       : ir(ir), request(request), owner(owner) {}
   llvm::Value *service(MirInstructionId, std::span<llvm::Value *>,
                        llvm::Value *textSize, llvm::Type *textResult);
-  void enter(MirBlockId, size_t);
+  void enter(MirBlockId, size_t, bool);
   void charge(MirBlockId, MirInstructionId);
   void push(MirBlockId, MirInstructionId);
   void pop();
