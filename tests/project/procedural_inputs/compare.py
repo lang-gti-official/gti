@@ -118,3 +118,44 @@ for limit, cost, site in ((40, 26, (3, 1, 3)), (63, 49, (0, 1, 2)),
             assert "Procedural constexpr-steps limit exceeded." in log, log
         diagnostics.append([line for line in log.splitlines() if not line.startswith("macro-")])
     assert diagnostics[0] == diagnostics[1], diagnostics
+
+
+# An invocation that takes the layout branch materializes the table once.
+# A negative index is rejected during location, before reading the value.
+Path("table.gti").write_text("""import "table_macro.gti";
+int main(){return probe!({3}) + probe!({4,5}) - 7;}
+""")
+definition = """export module table_macro;
+import std.syntax;
+import std.memory;
+constexpr int table[3] = {3,5,7};
+constexpr int read(int i) {return table[i];}
+export #macro(proc) std::syntax::expr probe(std::syntax::tokens input) {
+    if (std::syntax::size(input) > 3u64) {
+        if (std::layout_of<int>().bytes != 4u64 || read(1) != 5)
+            return std::syntax::fail(std::syntax::location(input,1u64,2u64), "bad layout");
+    }
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
+"""
+for condition, steps, error in (("read(1) != 5 || read(0) != 3", 110, False),
+                                 ("read(3) != 5", 57, True),
+                                 ("read(-1) != 5", 58, True)):
+    Path("table_macro.gti").write_text(definition.replace("read(1) != 5", condition))
+    for engine in ("interpreter", "aot"):
+        output = Path(f"table-{steps}-{engine}").resolve()
+        env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+                   GTI_MACRO_DISABLE_REPLAY="1")
+        run = subprocess.run([sys.argv[1], "table.gti", "-o", output], env=env,
+                             capture_output=True, text=True, timeout=30)
+        log = run.stderr
+        assert run.returncode == (65 if error else 0), log
+        assert re.findall(fr"^macro-execution engine={engine} steps=(\d+) failure=(\d+)",
+                          log, re.M) == [("31", "0"), (str(steps), "5" if error else "0")], log
+        if engine == "aot":
+            assert log.count("macro-native ") == 2 and "macro-run " not in log, log
+        if error:
+            assert not output.exists() and "failure=5 function=3 block=1 instruction=2" in log, log
+            assert "table_macro.gti:5:40: note: Evaluation stopped here." in log, log
+        else:
+            assert subprocess.run([output], timeout=5).returncode == 0

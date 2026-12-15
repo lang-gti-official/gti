@@ -30,6 +30,7 @@ struct MirProceduralEvaluation {
   MirConstantEvaluation execution;
   std::optional<SealedSyntaxExpression> expression;
   std::optional<Diagnostic> diagnostic;
+  bool nativeObjectLayout = false;
 };
 
 } // namespace lang

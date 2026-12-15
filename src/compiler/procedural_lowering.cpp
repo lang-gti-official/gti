@@ -1,5 +1,6 @@
 #include "procedural_lowering.h"
 #include "gti/backend.h"
+#include "mir_verification_queries.h"
 #include "procedural_services.h"
 #include "verified_macro_unit.h"
 #include <algorithm>
@@ -109,6 +110,14 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   const bool syntax =
       plan.isMacro() && (syntaxIntrinsic(op.intrinsic) ||
                          intrinsicTerminalFailureOutcome(op.intrinsic));
+  const bool layout =
+      plan.isMacro() && (op.intrinsic == IntrinsicKind::ObjectSize ||
+                         op.intrinsic == IntrinsicKind::ObjectAlignment);
+  if (layout) {
+    if (!mir_detail::objectLayoutQuery(plan.mir(), op))
+      reject("invalid object layout query");
+    (void)plan.layout(*op.objectLayoutType);
+  }
   const bool size = plan.isMacro() &&
                     (op.intrinsic == IntrinsicKind::StringViewSize ||
                      op.intrinsic == IntrinsicKind::StringViewEmpty) &&
@@ -134,7 +143,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
       op.unsafeOperation != UnsafeOperationKind::None ||
-      (!syntax && !size && !move && op.intrinsic != IntrinsicKind::None) ||
+      (!syntax && !size && !layout && !move &&
+       op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() || op.kind != MirInstructionKind::Construct)) ||
@@ -145,7 +155,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
       op.synchronization.kind != SynchronizationOperationKind::None ||
       op.dispatch != CallDispatch::Static ||
       (op.kind == MirInstructionKind::Call) !=
-          (op.functionTarget.has_value() || syntax || size) ||
+          (op.functionTarget.has_value() || syntax || size || layout) ||
       (syntax && op.functionTarget))
     reject("unsupported operation or non-static dependency");
   for (const auto &operand : op.operands)
@@ -292,8 +302,16 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       auto *step = plan.mir().programInitializationPlan().findStepForSymbol(
           place.symbol);
       if (!storage || !step || !step->dataConstant || place.foreignStorage ||
-          place.capture || !local(storage->type) ||
-          plan.isHandle(storage->type) || !place.projections.empty() ||
+          place.capture || plan.isHandle(storage->type) ||
+          !(local(storage->type) ||
+            (storage->type.kind == SemanticType::Array &&
+             storage->type.arguments.size() == 1 &&
+             constantIntegerDomain(storage->type.arguments.front()))) ||
+          (!place.projections.empty() &&
+           (place.projections.size() != 1 ||
+            place.projections.front().kind != MirProjectionKind::Index ||
+            storage->type.kind != SemanticType::Array ||
+            place.type != storage->type.arguments.front())) ||
           !constantAddressDependencies(*step->dataConstant).empty())
         reject("requires verified constant storage");
       continue;
@@ -364,6 +382,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
 } // namespace
 ConstantEvaluationFailure proceduralFailure(DefinedFailureCode code) {
   switch (code) {
+  case DefinedFailureCode::IndexOutOfBounds:
+    return ConstantEvaluationFailure::InvalidOperands;
   case DefinedFailureCode::NegativeShiftCount:
     return ConstantEvaluationFailure::NegativeShiftCount;
   case DefinedFailureCode::ShiftCountOutOfRange:
@@ -387,6 +407,16 @@ ProceduralLowering::ProceduralLowering(
 ProceduralLowering
 ProceduralLowering::macro(std::shared_ptr<const VerifiedMacroUnit> unit) {
   return ProceduralLowering(unit, unit ? unit->entry() : 0, true);
+}
+ProceduralLowering::LayoutFact
+ProceduralLowering::layout(const SemanticType &type) const {
+  size_t index = 0;
+  for (const auto &fact : unit().objectLayouts()) {
+    ++index;
+    if (fact.type == type && fact.object && fact.object->valid)
+      return {*fact.object, fact.native ? index : 0};
+  }
+  reject("requires verified target layout");
 }
 bool ProceduralLowering::isHandle(const SemanticType &t) const {
   const auto &types = unit_->syntaxTypes();

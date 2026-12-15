@@ -13,6 +13,7 @@ public:
   llvm::Value *service(MirInstructionId, std::span<llvm::Value *>,
                        llvm::Value *textSize, llvm::Type *textResult);
   void enter(MirBlockId);
+  void observeLayout(size_t);
   void debit(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
@@ -35,7 +36,8 @@ struct ParameterLane;
 class ProceduralWork final {
 public:
   ProceduralWork(Session &, llvm::IRBuilder<> &, llvm::Value *, MirBodyAddress,
-                 const MirBody &, llvm::Value *);
+                 const MirBody &, llvm::Value *,
+                 const std::vector<llvm::Value *> &);
   void enter(const FunctionAbi &, std::span<const ParameterLane>,
              const SemanticType *);
   void before(MirBlockId, const MirInstruction &);
@@ -48,6 +50,7 @@ private:
   const ProceduralLowering &plan;
   MirBodyAddress address;
   const MirBody &body;
+  const std::vector<llvm::Value *> &operands;
   ProceduralFrame budget;
   llvm::Value *self, *scratch = nullptr, *receiver = nullptr;
   std::map<MirValueId, llvm::Value *> values;

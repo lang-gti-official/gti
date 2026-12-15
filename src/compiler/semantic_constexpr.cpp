@@ -1968,6 +1968,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                          limits.callDepth, requestId)
               : closure->macro->evaluate(request, limits.steps,
                                          limits.callDepth, nativeObjectLayout);
+      nativeObjectLayout |= execution.nativeObjectLayout;
       if (std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr,
                      "macro-execution engine=%s steps=%zu failure=%u "

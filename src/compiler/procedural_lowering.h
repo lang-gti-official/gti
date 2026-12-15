@@ -1,5 +1,6 @@
 #pragma once
 #include "gti/mir.h"
+#include "gti/object_layout.h"
 #include <map>
 #include <memory>
 
@@ -10,7 +11,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 3;
+inline constexpr std::uint64_t syntaxVersion = 4;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -46,6 +47,8 @@ enum SyntaxWord : unsigned {
   TextSize,
   // Entry-local storage for logical paths. Never serialized.
   Scratch,
+  // One-based checked target layout index, zero if none was observed.
+  NativeLayout,
   SyntaxWords
 };
 using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
@@ -83,6 +86,11 @@ public:
   const auto &literals() const { return literals_; }
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
+  struct LayoutFact {
+    ObjectLayout object;
+    size_t observation;
+  };
+  LayoutFact layout(const SemanticType &) const;
   // Private packet IDs share a namespace across callable body kinds.
   uint32_t frame(MirBodyAddress) const;
   MirBodyAddress address(uint64_t frame) const;

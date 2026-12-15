@@ -72,6 +72,10 @@ void ProceduralFrame::debit(MirBlockId block, MirInstructionId op,
             ir.CreateSelect(insufficient, refused, ir.CreateAdd(steps, work)));
   stopIf(insufficient, block, op, limit);
 }
+void ProceduralFrame::observeLayout(size_t index) {
+  if (index)
+    Request{ir, request}.set(NativeLayout, index);
+}
 void ProceduralFrame::enter(MirBlockId entry) {
   Request req{ir, request};
   stopIf(ir.CreateICmpUGE(req.read(Depth), req.read(DepthLimit)), entry, 0,
@@ -79,9 +83,10 @@ void ProceduralFrame::enter(MirBlockId entry) {
 }
 ProceduralWork::ProceduralWork(Session &s, llvm::IRBuilder<> &builder,
                                llvm::Value *request, MirBodyAddress id,
-                               const MirBody &body, llvm::Value *self)
+                               const MirBody &body, llvm::Value *self,
+                               const std::vector<llvm::Value *> &operands)
     : session(s), ir(builder), plan(*s.procedural()), address(id), body(body),
-      budget(ir, request, plan.frame(id)), self(self) {
+      operands(operands), budget(ir, request, plan.frame(id)), self(self) {
   if (plan.isMacro())
     scratch =
         ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
@@ -241,8 +246,20 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate) {
   return ir.CreateAdd(base, ir.getInt64(length));
 }
 void ProceduralWork::read(const MirOperand &arg) {
-  budget.debit(block, op, path(arg, arg.kind != MirOperandKind::Value),
-               ValueBudget);
+  auto *work = path(arg, arg.kind != MirOperandKind::Value);
+  // A negative index fails conversion while locating the slot. The
+  // ordinary checked GEP rejects it, without projecting a value first.
+  if (const auto *place = arg.place ? body.findPlace(arg.place) : nullptr)
+    for (const auto &projection : place->projections)
+      if (projection.kind == MirProjectionKind::Index && projection.index) {
+        const auto domain =
+            constantIntegerDomain(body.findValue(projection.index)->info.type);
+        if (domain && domain->signedValue) {
+          auto *index = operands.at(projection.index);
+          work = ir.CreateSelect(ir.CreateIsNeg(index), ir.getInt64(0), work);
+        }
+      }
+  budget.debit(block, op, work, ValueBudget);
 }
 
 void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
@@ -253,6 +270,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     return;
   for (auto &arg : row.operands)
     read(arg);
+  if (row.intrinsic == IntrinsicKind::ObjectSize ||
+      row.intrinsic == IntrinsicKind::ObjectAlignment)
+    budget.observeLayout(plan.layout(*row.objectLayoutType).observation);
   if (row.operation == MirOperation::PayloadExtract) {
     auto &arg = row.operands.front();
     auto *length = path(arg, true);
@@ -477,6 +497,7 @@ void emitEntry(Session &session) {
     for (size_t i = 0; i < plan.scratchSize(); ++i)
       ir.CreateStore(ir.getInt64(0),
                      ir.CreateConstGEP1_64(ir.getInt64Ty(), slots, i));
+    req.set(NativeLayout, 0);
     req.write(Scratch, ir.CreatePtrToInt(slots, ir.getInt64Ty()));
   }
   auto *call = ir.CreateCall(helper, {result, req.base, arg});

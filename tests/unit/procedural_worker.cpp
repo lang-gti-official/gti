@@ -156,7 +156,7 @@ GTI_UNIT_TEST(procedural_worker) {
        {unsigned(abi::Input), unsigned(abi::Version), unsigned(abi::StepLimit),
         unsigned(abi::DepthLimit), unsigned(abi::Owner), unsigned(abi::Site),
         unsigned(abi::RequestIdentity), unsigned(abi::Generation),
-        unsigned(abi::Invocations)})
+        unsigned(abi::Invocations), unsigned(abi::NativeLayout)})
     reject([&](auto &x) { x.packet[index]++; });
   reject([](auto &x) { x.packet[abi::Steps]++; });
   reject([](auto &x) { x.packet[abi::Result] = x.packet[abi::Input]; });

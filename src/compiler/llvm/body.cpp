@@ -3917,8 +3917,8 @@ private:
     if (session.procedural()) {
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
-      work.emplace(session, ir, failureDestination, address, input,
-                   thisAddress);
+      work.emplace(session, ir, failureDestination, address, input, thisAddress,
+                   values);
       work->enter(abi, parameters, receiverType ? &*receiverType : nullptr);
     }
     if (asyncFrame) {

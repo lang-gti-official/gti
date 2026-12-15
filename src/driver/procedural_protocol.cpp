@@ -184,6 +184,7 @@ std::string Response::encode(std::string_view binding) const {
   w.put(packet[Generation]);
   w.put(packet[Invocations]);
   w.put(observations);
+  w.put(packet[NativeLayout]);
   w.text(receipt);
   w.put(storage.nodes);
   w.put(storage.bytes);
@@ -212,6 +213,7 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   p[Generation] = r.get();
   p[Invocations] = r.get();
   out.observations = r.get();
+  p[NativeLayout] = r.get();
   out.receipt = r.text();
   require(
       out.observations <= MacroInputAccess::observationLimit &&
@@ -735,6 +737,13 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
     result.execution.voidResult = true;
   } else {
     result.execution = decodeProceduralFailure(plan, p);
+  }
+  if (auto index = p[NativeLayout]) {
+    const auto &facts = plan.unit().objectLayouts();
+    require(index <= facts.size() && facts[index - 1].native &&
+            facts[index - 1].object && facts[index - 1].object->valid &&
+            p[Steps]);
+    result.nativeObjectLayout = true;
   }
   result.execution.steps = p[Steps];
   if (r.cancelled && r.cancelled())

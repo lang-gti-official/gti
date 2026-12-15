@@ -15,7 +15,7 @@ struct ProceduralTransport {
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
-inline constexpr Word protocol = 3, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 4, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::array<Word, macro_abi::SyntaxWords>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;

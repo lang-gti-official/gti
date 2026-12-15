@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 3 syntax entry accepts both token and source
+is in progress. The version 4 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4709,7 +4709,15 @@ cleared before returning and never enters the wire format. These operations
 support the optional records returned by the public file API. Active cleanup,
 heap accounting and checked raw storage still require additional support.
 
-Transport version 3 gives the parent sole authority over package roots,
+A layout query returns the verified application target's size or alignment.
+Its production LLVM lowering reads the sealed fact in the procedural profile.
+The reply records the index of an observed native layout only on executed
+paths. The parent checks that index before updating the semantic model.
+Constant integer tables use private immutable data and the ordinary checked
+array projection. A negative index fails during location, before projection
+work is charged. Storage materialization is charged once per request.
+
+Transport version 4 gives the parent sole authority over package roots,
 dependency aliases and tracked reads. Each query carries a request digest,
 the previous receipt and only the new derivation edges. The parent checks
 that prefix once, including the pending service site and typed arguments,

@@ -827,8 +827,17 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
   }
   case IntrinsicKind::ObjectSize:
   case IntrinsicKind::ObjectAlignment: {
-    if (!mir_detail::objectLayoutQuery(session.program().mir(), instruction))
+    if (!mir_detail::objectLayoutQuery(session.mir(), instruction))
       throw std::logic_error("LLVM object query lost its sealed type");
+    if (auto *plan = session.procedural()) {
+      // The application target owns layout facts, even though code is
+      // emitted for the compiler host.
+      const auto layout = plan->layout(*instruction.objectLayoutType).object;
+      return {true,
+              ir.getInt64(instruction.intrinsic == IntrinsicKind::ObjectSize
+                              ? layout.size
+                              : layout.alignment)};
+    }
     const auto layout = session.layouts().get(*instruction.objectLayoutType);
     return {true, ir.getInt64(instruction.intrinsic == IntrinsicKind::ObjectSize
                                   ? layout.size
