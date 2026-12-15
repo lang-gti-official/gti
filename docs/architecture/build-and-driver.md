@@ -1134,8 +1134,13 @@ availability and execution limits. Storage addresses, interpreter allocations,
 unresolved arguments and nested staging stay on the fresh path. A changed
 argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
-current build and retained program links. It contains no borrow proofs
-for the caller.
+current build and retained program links. Each saved expansion records
+its first eight distinct source names once and uses local indices for
+repetitions in tokens and origin spans. Other paths remain literal.
+Decoding rejects unknown indices and charges each copied origin against
+the allocation budget. Only the evaluation table format changes. Verified
+MIR and package archives keep their existing encoding. The table contains
+no borrow proofs for the caller.
 
 GTI generates initial LLVM IR on a target miss, except for the functions that
 [an edit leaves alone](#rebuilding-edited-functions). Debug information and
