@@ -13603,11 +13603,9 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     number(value.size());
     key += value;
   };
-  auto nominal = [&](const auto &info) {
-    const auto *unit =
-        sourceGraph ? sourceGraph->findUnit(info.sourceUnit) : nullptr;
-    if (!unit || !info.declaration || info.name.generated ||
-        info.name.expansion)
+  auto source = [&](SourceUnitId id) {
+    const auto *unit = sourceGraph ? sourceGraph->findUnit(id) : nullptr;
+    if (!unit)
       return false;
     if (unit->standardLibraryName) {
       key += 'S';
@@ -13629,8 +13627,23 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       key += 'F';
       text(unit->path.generic_string());
     }
+    return true;
+  };
+  auto nominal = [&](const auto &info) {
+    if (!info.declaration || info.name.generated || info.name.expansion ||
+        !source(info.sourceUnit))
+      return false;
     number(info.name.position);
     text(qualifiedName(info.namespaceScope, info.name.lexeme));
+    return true;
+  };
+  auto values = [&](const auto &args) {
+    number(args.size());
+    for (const auto &arg : args) {
+      if (arg != CompileTimeValue::uint64(arg.value))
+        return false;
+      number(arg.value);
+    }
     return true;
   };
   auto append = [&](const auto &self, const SemanticType &type) -> bool {
@@ -13645,8 +13658,35 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     case SemanticType::TypePack:
     case SemanticType::Function:
     case SemanticType::FunctionItem:
-    case SemanticType::Lambda:
       return false;
+    case SemanticType::Lambda: {
+      const auto *lambda = lambdaCallRecord(type);
+      if (!type.hasLambdaShape() || !lambda || lambda->sites.empty() ||
+          lambda->environmentType)
+        return false;
+      number(lambda->sites.size());
+      for (const auto &site : lambda->sites) {
+        if (!source(site.unit))
+          return false;
+        number(site.kind);
+        number(site.position);
+        number(site.copy);
+      }
+      expected.lambdaId = type.lambdaId;
+      number(expected.lambdaParameterCount = type.lambdaParameterCount);
+      number(expected.lambdaCaptureCount = type.lambdaCaptureCount);
+      expected.lambdaContext = type.lambdaContext;
+      const auto &context = type.lambdaContext.arguments();
+      for (const auto *types : {&context.classTypes, &context.functionTypes}) {
+        number(types->size());
+        for (const auto &arg : *types)
+          if (!self(self, arg))
+            return false;
+      }
+      if (!values(context.classValues) || !values(context.functionValues))
+        return false;
+      break;
+    }
     case SemanticType::Class: {
       const auto *info = classInfo(type);
       if (!info || !nominal(*info))
@@ -13684,13 +13724,7 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     for (const auto &arg : type.arguments)
       if (!self(self, arg))
         return false;
-    number(type.valueArguments.size());
-    for (const auto &arg : type.valueArguments) {
-      if (arg != CompileTimeValue::uint64(arg.value))
-        return false;
-      number(arg.value);
-    }
-    return true;
+    return values(type.valueArguments);
   };
   if (!append(append, subject))
     return {};

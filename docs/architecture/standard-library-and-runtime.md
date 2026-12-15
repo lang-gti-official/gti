@@ -681,7 +681,14 @@ The private memory capability `object_type_identity<T>` folds to static
 counted text in semantics before executable HIR. A length-delimited recipe
 identifies the declaration by source owner and unit, declaration site and
 qualified name, then encodes the complete concrete arguments. It includes
-array extents, access modes and native scalar distinctions. The empty
+array extents, access modes and native scalar distinctions. Concrete
+closures use the bracket's owning source unit and byte position. Semantic
+analysis records the path of lexical macro invocations and compile-time
+iteration indices while those contexts exist. It keeps these sites on
+the lambda call record across concrete analysis, independent of request-local
+lambda and expansion numbers. The recipe also encodes the enclosing
+class and function arguments, parameter and capture counts and the full
+type list. Missing origins and unsupported arguments fail closed. The empty
 result for an unsupported type is never evidence of equality. Display
 names and hashes cannot establish the required identity. No executable
 reflection primitive, registration table or runtime string allocation
