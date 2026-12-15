@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 8 syntax entry accepts both token and source
+is in progress. The version 9 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4703,6 +4703,16 @@ access against the active request and scalar type before production LLVM
 code loads or stores. Storage callbacks use the reserved service number
 zero inside the process. They cannot issue syntax or input edges, and
 neither native addresses nor the cell table enter the wire response.
+
+For unique owners the worker reserves request-local storage before
+construction. The interpreter and host check the same constructor field
+schedule. A missing schedule fails at constructor entry, before its body
+runs. The worker accounts for live aggregate nodes and text bytes, including
+changes through mutable borrows. Moves and swaps transfer the allocation
+identity. Cleanup visits the live pointee before retiring its allocation.
+Retired addresses remain reserved within the bounded request and cannot
+alias a later allocation. A failed constructor or destructor ends the
+request and discards its private storage without publishing a result.
 
 For constant byte allocations the worker assigns a fresh region number.
 A typed view checks the selected target's element size and alignment and

@@ -21,7 +21,19 @@ const MirClassInstance *record(const MirProgram &mir,
       return &item;
   return nullptr;
 }
-bool supported(const SemanticType &type, const ProceduralLowering &plan) {
+// Recursive storage through an owning edge has no finite constant
+// storage proof. References and raw pointers stop the layout walk.
+struct TypePath {
+  const SemanticType *type;
+  const TypePath *parent;
+};
+bool supported(const SemanticType &type, const ProceduralLowering &plan,
+               const TypePath *path = nullptr) {
+  TypePath current{&type, path};
+  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
+    for (auto *p = path; p; p = p->parent)
+      if (*p->type == type)
+        return false;
   if (plan.isMacro()) {
     // Pointer representation alone grants no access. Address producers,
     // projections and memory operations each require separate admission.
@@ -29,10 +41,13 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
         (type.kind == SemanticType::RawPointer && type.arguments.size() == 1))
       return true;
     if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-      return supported(type.arguments.front(), plan);
-    if (type.kind == SemanticType::Array)
-      return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
-             supported(type.arguments.front(), plan);
+      return supported(type.arguments.front(), plan, &current);
+    if (type.kind == SemanticType::Array ||
+        type.kind == SemanticType::UniqueOwner)
+      return type.arguments.size() == 1 &&
+             (type.kind != SemanticType::Array ||
+              !type.arrayLengthParameterId) &&
+             supported(type.arguments.front(), plan, &current);
     if (type.kind == SemanticType::Enum) {
       if (auto *payload = plan.mir().findPayloadEnum(type)) {
         if (payload->requiresActiveCleanup ||
@@ -40,7 +55,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
           return false;
         for (auto &variant : payload->variants)
           for (auto &field : variant.payloadTypes)
-            if (!supported(field, plan))
+            if (!supported(field, plan, &current))
               return false;
         return true;
       }
@@ -57,7 +72,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan) {
                // recursion. The selected referent is admitted on access.
                if (field.type.kind == SemanticType::Reference)
                  return field.type.arguments.size() == 1;
-               return supported(field.type, plan);
+               return supported(field.type, plan, &current);
              });
     }
   }
@@ -239,6 +254,19 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
   const bool storage = plan.isMacro() && plan.storageCall(op);
+  const bool unique = plan.isMacro() && op.kind == MirInstructionKind::Call &&
+                      !op.receiver && !op.functionTarget &&
+                      (op.intrinsic == IntrinsicKind::AllocateUniqueOwner ||
+                       op.intrinsic == IntrinsicKind::UniqueOwnerBorrow ||
+                       op.intrinsic == IntrinsicKind::UniqueOwnerBorrowMut ||
+                       op.intrinsic == IntrinsicKind::UniqueOwnerIsNull ||
+                       op.intrinsic == IntrinsicKind::UniqueOwnerSwap);
+  if (unique && op.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+      (op.info.type.kind != SemanticType::UniqueOwner ||
+       op.info.type.arguments.size() != 1 ||
+       (op.info.type.arguments.front().kind == SemanticType::Class &&
+        (!op.objectAllocation || !op.constructorTarget))))
+    reject("unsupported owner allocation");
   const bool checked =
       plan.isMacro() && intrinsicBooleanFailureOutcome(op.intrinsic) &&
       op.kind == MirInstructionKind::Call && !op.functionTarget && !op.result &&
@@ -267,11 +295,13 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        !refusal && !localAccess && !direct && !storage && !pointerArithmetic &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
-       !arithmetic && !query && !storage && !checked && !numeric && !text &&
-       op.intrinsic != IntrinsicKind::None) ||
+       !arithmetic && !query && !storage && !checked && !numeric && !unique &&
+       !text && op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
-       (!plan.isMacro() || op.kind != MirInstructionKind::Construct)) ||
+       (!plan.isMacro() ||
+        (op.kind != MirInstructionKind::Construct &&
+         !(unique && op.intrinsic == IntrinsicKind::AllocateUniqueOwner)))) ||
       op.lambdaTarget || op.functionPointerFunctionTarget ||
       op.functionPointerLambdaTarget || op.nativeCalleeType ||
       (op.callableInvocation &&
@@ -283,7 +313,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.kind == MirInstructionKind::Call) !=
           (op.functionTarget.has_value() || syntax || size || layout ||
            narrow || bounds || arithmetic || query || storage || checked ||
-           numeric || text) ||
+           numeric || unique || text) ||
       (syntax && op.functionTarget))
     reject(("unsupported operation or non-static dependency at instruction " +
             std::to_string(op.id) + " (intrinsic " +
@@ -298,6 +328,12 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
         !supported(op.replacementCleanup->type, plan) ||
         !ordinaryCleanup(*op.replacementCleanup))
       reject("unsupported replacement");
+    break;
+  case MirInstructionKind::AllocateObject:
+    if (!plan.isMacro() || !op.destination || !op.objectAllocation ||
+        op.info.type.kind != SemanticType::UniqueOwner ||
+        !supported(op.info.type, plan))
+      reject("unsupported uninitialized allocation");
     break;
   case MirInstructionKind::Drop:
     if (!plan.isMacro() || op.replacementCleanup)
@@ -446,6 +482,11 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
 bool ordinaryCleanup(const MirDropType &item) {
   if (!item.requiresActiveCleanup)
     return true;
+  if (item.type.kind == SemanticType::UniqueOwner)
+    return !item.polymorphicCleanup && !item.recursiveCleanup &&
+           (item.aggregate.empty() ||
+            (item.aggregate.size() == 1 && !item.destructor &&
+             ordinaryCleanup(item.aggregate.front())));
   if (!item.classInstance || item.fixedArray || item.polymorphicCleanup ||
       item.recursiveCleanup || item.type.kind != SemanticType::Class ||
       (!item.destructor && item.aggregate.empty()))
@@ -524,6 +565,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
         (drop.kind != MirDropObligationKind::Binding &&
          drop.kind != MirDropObligationKind::PreparedParameter &&
          drop.kind != MirDropObligationKind::Value &&
+         drop.kind != MirDropObligationKind::ObjectAllocation &&
          drop.kind != MirDropObligationKind::ConstructionRollback &&
          drop.kind != MirDropObligationKind::ReturnResult) ||
         !local(drop.dropType.type) || !ordinaryCleanup(drop.dropType))
@@ -664,6 +706,16 @@ ConstantEvaluationFailure proceduralFailure(const MirInstruction &op,
       outcome && outcome->code == code)
     return ConstantEvaluationFailure::Panicked;
   switch (code) {
+  case DefinedFailureCode::AllocationFailure:
+    if (op.kind != MirInstructionKind::AllocateObject &&
+        op.intrinsic != IntrinsicKind::AllocateUniqueOwner)
+      reject("unexpected allocation failure");
+    return ConstantEvaluationFailure::ResourceLimit;
+  case DefinedFailureCode::EmptyOwnerAccess:
+    if (op.intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
+        op.intrinsic != IntrinsicKind::UniqueOwnerBorrowMut)
+      reject("unexpected owner access");
+    return ConstantEvaluationFailure::NonConstantReference;
   case DefinedFailureCode::IndexOutOfBounds:
     return op.intrinsic == IntrinsicKind::StorageBoundsCheck
                ? ConstantEvaluationFailure::Panicked
@@ -782,6 +834,15 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
           (op.kind == MirInstructionKind::Assign &&
            op.operation == MirOperation::Assign));
 }
+bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
+  if (!isMacro() || address.kind != MirBodyKind::Constructor)
+    return false;
+  auto *ctor = mir().findConstructorInstance(address.owner);
+  auto *owner = ctor ? mir().findClassInstance(ctor->owner) : nullptr;
+  return ctor && owner &&
+         !procedural::constructorSchedule(ctor, owner,
+                                          [](auto, auto, const auto &) {});
+}
 bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
   if (!isMacro() || !op.functionTarget || op.kind != MirInstructionKind::Call ||
       op.intrinsic != IntrinsicKind::None ||
@@ -865,6 +926,8 @@ ProceduralLowering::ProceduralLowering(
           enqueue({MirBodyKind::Destructor, target});
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
+        if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
+          owners_ = true;
         if (op.elementCleanup && op.elementCleanup->requiresActiveCleanup)
           for (auto target : mirDropDestructorTargets(*op.elementCleanup))
             enqueue({MirBodyKind::Destructor, target});
@@ -954,7 +1017,9 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.value = true;
     return result;
   }
-  if (cleanup(id, *op) || localAccess(*op) || storageCall(*op))
+  if (cleanup(id, *op) || localAccess(*op) || storageCall(*op) ||
+      op->kind == MirInstructionKind::AllocateObject ||
+      op->intrinsic == IntrinsicKind::AllocateUniqueOwner)
     result.value = true;
   if (op->kind == MirInstructionKind::CleanupBeforeAssign ||
       op->kind == MirInstructionKind::Assign)

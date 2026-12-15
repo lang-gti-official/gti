@@ -3572,106 +3572,19 @@ private:
         arguments.size() != constructor->parameterTypes.size())
       return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
               .body = {MirBodyKind::Constructor, id}};
-    // Every field must be initialized by this verified body. Declaration-owned
-    // defaults require their own selected field-initializer execution schedule.
-    if (constructor->initializers.size() != owner->declaredFields.size())
+    if (!procedural::constructorSchedule(
+            constructor, owner,
+            [&](SymbolId symbol, MirValueId idValue, const SemanticType &type) {
+              auto &pending = declarativeFields[&constructor->body];
+              if (std::none_of(pending.begin(), pending.end(),
+                               [&](const DeclarativeField &entry) {
+                                 return entry.symbol == symbol;
+                               }))
+                pending.push_back(
+                    {.symbol = symbol, .value = idValue, .type = type});
+            }))
       return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
               .body = {MirBodyKind::Constructor, id}};
-    for (const auto &field : owner->declaredFields) {
-      const auto count = std::count_if(
-          constructor->initializers.begin(), constructor->initializers.end(),
-          [&](const MirConstructorInitializer &initializer) {
-            return initializer.kind ==
-                       ConstructorInitializerTargetKind::Field &&
-                   initializer.field == field.symbol &&
-                   !initializer.generatedDefault &&
-                   initializer.storesReference ==
-                       (field.type.kind == SemanticType::Reference) &&
-                   !initializer.constructorTarget;
-          });
-      if (count != 1)
-        return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-                .body = {MirBodyKind::Constructor, id}};
-      // The declaration inventory is not an executable initialization. Some
-      // existing constructor families still use a different MIR schedule;
-      // refuse this profile before executing unless its exact field write is
-      // represented. Never turn an unsupported schedule into a false
-      // uninitialized-constant error after partially running the constructor.
-      std::size_t writes = 0;
-      for (const auto &block : constructor->body.blocks) {
-        for (const auto &instruction : block.instructions) {
-          if (instruction.kind != MirInstructionKind::Initialize ||
-              instruction.constructorInitializer == 0 ||
-              !instruction.destination)
-            continue;
-          const auto *place =
-              constructor->body.findPlace(*instruction.destination);
-          if (place && place->root == MirPlaceRootKind::This &&
-              place->projections.size() == 1 &&
-              place->projections[0].kind == MirProjectionKind::Field &&
-              place->projections[0].field == field.symbol)
-            ++writes;
-        }
-      }
-      if (writes == 0 && field.type.kind == SemanticType::Reference) {
-        // A stored-reference field is bound by exactly one Stored loan, the
-        // sealed field-publication contract native lowering also follows.
-        if (std::count_if(constructor->body.loans.begin(),
-                          constructor->body.loans.end(),
-                          [&](const MirLoan &loan) {
-                            return loan.kind == MirLoanKind::Stored &&
-                                   loan.storedField == field.symbol;
-                          }) != 1)
-          return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-                  .body = {MirBodyKind::Constructor, id}};
-        continue;
-      }
-      if (writes == 0) {
-        // A text field publishes through the constructor record rather than
-        // an explicit Initialize, as the backend expects. Its exact initial
-        // value is still one SSA value of this body; write it at completion.
-        const auto initializer = std::find_if(
-            constructor->initializers.begin(), constructor->initializers.end(),
-            [&](const MirConstructorInitializer &candidate) {
-              return candidate.kind ==
-                         ConstructorInitializerTargetKind::Field &&
-                     candidate.field == field.symbol;
-            });
-        const bool text =
-            initializer->targetType.kind == SemanticType::StringView ||
-            initializer->targetType.kind == SemanticType::CString;
-        const auto value =
-            text && initializer->arguments.size() == 1
-                ? std::find_if(constructor->body.values.begin(),
-                               constructor->body.values.end(),
-                               [&](const MirValue &candidate) {
-                                 return candidate.sourceValue ==
-                                            initializer->arguments.front() &&
-                                        (candidate.info.type ==
-                                             initializer->targetType ||
-                                         (initializer->targetType.kind ==
-                                              SemanticType::CString &&
-                                          candidate.info.type.kind ==
-                                              SemanticType::NullPtr));
-                               })
-                : constructor->body.values.end();
-        if (value == constructor->body.values.end())
-          return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-                  .body = {MirBodyKind::Constructor, id}};
-        auto &pending = declarativeFields[&constructor->body];
-        if (std::none_of(pending.begin(), pending.end(),
-                         [&](const DeclarativeField &entry) {
-                           return entry.symbol == field.symbol;
-                         }))
-          pending.push_back({.symbol = field.symbol,
-                             .value = value->id,
-                             .type = initializer->targetType});
-        continue;
-      }
-      if (writes != 1)
-        return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-                .body = {MirBodyKind::Constructor, id}};
-    }
     ConstantAggregate receiver{
         .kind = ConstantAggregateKind::Object,
         .identity = owner->declaration,

@@ -83,8 +83,10 @@ void ProceduralFrame::account(MirBlockId block, MirInstructionId op,
     req.write(Steps, total);
     b.CreateRet(b.getTrue());
     b.SetInsertPoint(fail);
-    auto *bulk = b.CreateOr(b.CreateICmpEQ(kind, b.getInt64(FieldBudget)),
-                            b.CreateICmpEQ(kind, b.getInt64(PathBudget)));
+    auto *bulk = b.CreateOr(
+        b.CreateICmpEQ(kind, b.getInt64(FieldBudget)),
+        b.CreateOr(b.CreateICmpEQ(kind, b.getInt64(PathBudget)),
+                   b.CreateICmpEQ(kind, b.getInt64(SwapPathBudget))));
     auto *dispatch = b.CreateICmpEQ(kind, b.getInt64(DispatchBudget));
     // Failed dispatch consumes the first unavailable step. Only runs
     // with consecutive instruction IDs are grouped below.
@@ -128,8 +130,9 @@ void ProceduralFrame::debit(MirBlockId block, MirInstructionId op,
     return;
   account(block, op, work, limit);
 }
-void ProceduralFrame::refuseCall(MirBlockId block, MirInstructionId op) {
-  locate(block, op, ConstantEvaluationFailure::RuntimeOnlyCall);
+void ProceduralFrame::refuseCall(MirBlockId block, MirInstructionId op,
+                                 ConstantEvaluationFailure failure) {
+  locate(block, op, failure);
   ir.CreateRet(ir.getFalse());
 }
 void ProceduralFrame::observeLayout(size_t index) {
@@ -161,13 +164,18 @@ llvm::Value *ProceduralWork::slot(size_t index) {
 // Visit only the active alternative. Inactive payload bytes can be
 // uninitialized and must never supply nested discriminants.
 llvm::Value *ProceduralWork::exact(const SemanticType &type,
-                                   llvm::Value *storage) {
+                                   llvm::Value *storage, bool heap) {
   llvm::Value *count = ir.getInt64(1);
+  if (heap && type.kind == SemanticType::StringView)
+    return ir.CreateAdd(
+        count,
+        ir.CreateExtractValue(
+            ir.CreateLoad(session.layouts().get(type).storage, storage), 1));
   if (type.kind == SemanticType::Array) {
     if (!type.arrayLength)
       return count;
     auto &element = type.arguments.front();
-    if (!addressValue(plan.mir(), type)) {
+    if (!heap && !addressValue(plan.mir(), type)) {
       auto *child = exact(element, nullptr);
       return ir.CreateAdd(count,
                           ir.CreateMul(ir.getInt64(type.arrayLength), child));
@@ -186,7 +194,7 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
     total->addIncoming(count, entry);
     auto *ptr = ir.CreateGEP(session.layouts().get(type).storage, storage,
                              {ir.getInt64(0), index});
-    auto *next = ir.CreateAdd(total, exact(element, ptr));
+    auto *next = ir.CreateAdd(total, exact(element, ptr, heap));
     auto *step = ir.CreateAdd(index, ir.getInt64(1));
     index->addIncoming(step, ir.GetInsertBlock());
     total->addIncoming(next, ir.GetInsertBlock());
@@ -206,7 +214,7 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
               session.layouts().fieldIndex(type, field.symbol));
           count = ir.CreateAdd(count, field.type.kind == SemanticType::Reference
                                           ? ir.getInt64(1)
-                                          : exact(field.type, pointer));
+                                          : exact(field.type, pointer, heap));
         }
         return count;
       }
@@ -237,8 +245,8 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
     auto *units = count;
     for (size_t i = 0; i < fields.size(); ++i)
       units = ir.CreateAdd(
-          units,
-          exact(fields[i], payloadFieldAddress(ir, layout, storage, v, i)));
+          units, exact(fields[i],
+                       payloadFieldAddress(ir, layout, storage, v, i), heap));
     total->addIncoming(units, ir.GetInsertBlock());
     ir.CreateBr(done);
   }
@@ -253,6 +261,13 @@ void ProceduralWork::enter(const FunctionAbi &abi,
   if (type && address.kind == MirBodyKind::Function) {
     receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
     budget.debit(0, 0, exact(*type, self), ReceiverBudget);
+  }
+  if (plan.refusesConstruction(address)) {
+    budget.refuseCall(body.entry, 0,
+                      ConstantEvaluationFailure::UnsupportedExpression);
+    ir.SetInsertPoint(
+        llvm::BasicBlock::Create(ir.getContext(), "constructor.unreachable",
+                                 ir.GetInsertBlock()->getParent()));
   }
   budget.enter(body.entry);
   auto *fn = ir.GetInsertBlock()->getParent();
@@ -292,7 +307,11 @@ void ProceduralWork::enter(const FunctionAbi &abi,
 // Locating an inherited path is a single bulk check. Additional
 // projections and reads each consume one step per selection.
 llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
-                                  bool retain) {
+                                  bool retain, bool swapping) {
+  // Failed mutable operand lookup is an invalid swap, whereas
+  // rebuilding either destination preserves the actual write failure.
+  auto selectLimit = swapping ? SwapLocateBudget : ValueBudget;
+  auto inheritLimit = swapping ? SwapPathBudget : PathBudget;
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
   llvm::Value *base = ir.getInt64(0);
   auto value = [&](MirValueId id) {
@@ -340,7 +359,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
           ir.CreateSelect(first,
                           ir.getInt64(1 + count(count, *step->dataConstant)),
                           ir.getInt64(0)),
-          ValueBudget);
+          selectLimit);
       ir.CreateStore(ir.getInt64(1), seen);
       break;
     }
@@ -353,7 +372,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     value(arg.value);
   auto *count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
   if (locate)
-    budget.debit(block, op, count, PathBudget);
+    budget.debit(block, op, count, inheritLimit);
   size_t charged = 0;
   if (place)
     for (size_t i = 0; i < place->projections.size(); ++i) {
@@ -368,10 +387,10 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
                 "invalid stored reference projection");
         }
         if (locate) {
-          budget.debit(block, op, i + 1 - charged, ValueBudget);
+          budget.debit(block, op, i + 1 - charged, selectLimit);
           charged = i + 1;
           budget.debit(block, op, ir.CreateAdd(count, ir.getInt64(length + 1)),
-                       ValueBudget);
+                       selectLimit);
         }
         base = ir.CreateLoad(
             ir.getInt64Ty(),
@@ -380,7 +399,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
         if (locate)
           budget.debit(block, op, ir.CreateAdd(count, ir.getInt64(1)),
-                       PathBudget);
+                       inheritLimit);
         length = 0;
         continue;
       }
@@ -415,7 +434,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         base = ir.CreateAdd(base, ir.getInt64(1));
     }
   if (place && locate && place->projections.size() > charged)
-    budget.debit(block, op, place->projections.size() - charged, ValueBudget);
+    budget.debit(block, op, place->projections.size() - charged, selectLimit);
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
 llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
@@ -442,12 +461,49 @@ void ProceduralWork::read(const MirOperand &arg) {
 // A checked destination must exist before the evaluator would pay for
 // rebuilding the enclosing aggregates. Never charge after committing a write.
 void ProceduralWork::beforeStore() {
-  if (!pendingWrite)
+  if (pendingWrite) {
+    llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Rebuild)),
+                           pendingWrite};
+    budget.service(0, args, nullptr, nullptr, block, op);
+    pendingWrite = nullptr;
+  }
+}
+// Allocation writes measure the entire updated value. A fixed leaf
+// changes neither count. For dynamic subtrees, use the change in live
+// nodes and text bytes, including any change of active variant.
+void ProceduralWork::ownerWrite(llvm::Value *target, llvm::Value *source,
+                                const SemanticType &type) {
+  if (!plan.hasOwners())
     return;
-  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Rebuild)),
-                         pendingWrite};
-  budget.service(0, args, nullptr, nullptr, block, op);
-  pendingWrite = nullptr;
+  if (type.kind != SemanticType::StringView &&
+      type.kind != SemanticType::Array && !addressValue(plan.mir(), type)) {
+    budget.storage(Storage::UpdateOwner, block, op, target);
+    return;
+  }
+  auto *base = budget.storage(Storage::FindOwner, block, op, target);
+  auto *fn = ir.GetInsertBlock()->getParent();
+  auto *measure = llvm::BasicBlock::Create(ir.getContext(), "owner.update", fn);
+  auto *done = llvm::BasicBlock::Create(ir.getContext(), "owner.updated", fn);
+  ir.CreateCondBr(ir.CreateIsNull(base), done, measure);
+  ir.SetInsertPoint(measure);
+  if (!addressValue(plan.mir(), type)) {
+    auto &entry = fn->getEntryBlock();
+    auto *slot = llvm::IRBuilder<>(&entry, entry.begin())
+                     .CreateAlloca(source->getType());
+    ir.CreateStore(source, slot);
+    source = slot;
+  }
+  auto delta = [&](bool heap) {
+    auto *old = exact(type, target, heap);
+    auto *next = exact(type, source, heap);
+    return ir.CreateSub(next, old);
+  };
+  llvm::Value *args[] = {
+      ir.getInt64(static_cast<uint64_t>(Storage::UpdateOwner)),
+      ir.CreatePtrToInt(base, ir.getInt64Ty()), delta(true)};
+  budget.service(0, args, delta(false), nullptr, block, op);
+  ir.CreateBr(done);
+  ir.SetInsertPoint(done);
 }
 
 void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
@@ -492,6 +548,17 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   }
   if (plan.localAccess(row) && row.destination)
     budget.debit(block, op, 1, ValueBudget);
+  if (row.intrinsic == IntrinsicKind::UniqueOwnerSwap) {
+    // Resolve both mutable paths before rebuilding either container.
+    auto *left = path(row.operands.at(0), true, true, true);
+    auto *right = path(row.operands.at(1), true, true, true);
+    for (auto *selected : {left, right}) {
+      budget.debit(block, op, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
+                   ValueBudget);
+      pendingWrite = selected;
+      beforeStore();
+    }
+  }
   if (row.intrinsic == IntrinsicKind::TextViewNarrow)
     budget.debit(block, op, path(row.operands.at(0), true), ValueBudget);
   if (row.intrinsic == IntrinsicKind::ObjectSize ||
@@ -539,6 +606,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                      row.operands.front().place))
       values[*row.result] = path(row.operands.front(), true, true);
   }
+  if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+      !row.objectAllocation && row.operands.empty())
+    budget.debit(block, op, 1, ValueBudget);
   if (plan.refusesCall(row))
     return;
   if (row.receiver && !row.functionTarget)
@@ -592,6 +662,19 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
                            session.layouts().proceduralReference(), ptr, 1));
       }
     }
+  }
+  if (row.intrinsic == IntrinsicKind::UniqueOwnerBorrow ||
+      row.intrinsic == IntrinsicKind::UniqueOwnerBorrowMut)
+    budget.storage(Storage::CheckOwner, id, row.id, result);
+  if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner) {
+    auto &element = row.info.type.arguments.front();
+    auto *nodes = exact(element, result);
+    budget.debit(id, row.id, nodes, ValueBudget);
+    auto *amount = exact(element, result, true);
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CommitOwner)),
+        ir.CreatePtrToInt(result, ir.getInt64Ty()), amount};
+    budget.service(0, args, nodes, nullptr, id, row.id);
   }
   if (row.operation == MirOperation::Aggregate) {
     auto chargeArray = [&](auto &visit, const SemanticType &type,

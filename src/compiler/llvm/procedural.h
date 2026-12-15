@@ -17,7 +17,9 @@ public:
                        llvm::Value *value = nullptr, uint64_t type = 0);
   void enter(MirBlockId);
   void observeLayout(size_t);
-  void refuseCall(MirBlockId, MirInstructionId);
+  void refuseCall(
+      MirBlockId, MirInstructionId,
+      ConstantEvaluationFailure = ConstantEvaluationFailure::RuntimeOnlyCall);
   void debit(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
@@ -55,6 +57,7 @@ public:
              const SemanticType *);
   void before(MirBlockId, const MirInstruction &);
   void beforeStore();
+  void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
   void finish(const MirBlock &);
 
@@ -75,8 +78,9 @@ private:
   MirBlockId block = 0;
   MirInstructionId op = 0;
   llvm::Value *slot(size_t);
-  llvm::Value *exact(const SemanticType &, llvm::Value *);
-  llvm::Value *path(const MirOperand &, bool, bool retain = false);
+  llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
+  llvm::Value *path(const MirOperand &, bool, bool retain = false,
+                    bool swapping = false);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   void read(const MirOperand &);
 };

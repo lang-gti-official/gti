@@ -506,6 +506,11 @@ struct RequestStorage {
     }
   };
   Word nativeBytes = 0;
+  struct Owned {
+    std::vector<Word> data;
+    Word units, nodes;
+  };
+  std::map<Word, Owned> owners;
   struct Region {
     Word bytes, alignment;
     Word element = 0;
@@ -605,6 +610,75 @@ struct RequestStorage {
     }
     case S::Rebuild:
       return rebuild(value);
+    case S::AllocateOwner: {
+      if (!charge(1))
+        return fail(F::ResourceLimit, ValueBudget);
+      if (allocations >= limits.allocations || units >= limits.heapUnits ||
+          !type || type > maxBytes - nativeBytes)
+        return fail(F::ResourceLimit, HeapBudget);
+      auto size = (type + sizeof(Word) - 1) / sizeof(Word);
+      Owned entry{std::vector<Word>(size), 1, 0};
+      Word ptr = reinterpret_cast<uintptr_t>(entry.data.data());
+      require(owners.emplace(ptr, std::move(entry)).second);
+      nativeBytes += size * sizeof(Word);
+      ++allocations;
+      ++units;
+      p[Answer] = ptr;
+      return Success;
+    }
+    case S::CommitOwner: {
+      auto &entry = owners.at(value);
+      require(type && aux && aux <= type && !entry.nodes);
+      if (type > limits.heapUnits - (units - entry.units))
+        return fail(F::ResourceLimit, HeapBudget);
+      units = units - entry.units + type;
+      entry.units = type;
+      entry.nodes = aux;
+      return Success;
+    }
+    case S::CheckOwner:
+      if (!owners.contains(value) || !owners.at(value).units ||
+          !owners.at(value).nodes)
+        return fail(F::NonConstantReference);
+      return Success;
+    case S::FindOwner:
+    case S::UpdateOwner: {
+      auto it = owners.upper_bound(value);
+      if (it == owners.begin())
+        return Success;
+      --it;
+      auto &entry = it->second;
+      if (value - it->first >= entry.data.size() * sizeof(Word))
+        return Success;
+      require(entry.units && entry.nodes);
+      if (operation == S::FindOwner) {
+        p[Answer] = it->first;
+        return Success;
+      }
+      // Deltas are unsigned differences. Adding back the old subtree
+      // restores the new total, even when the replacement is smaller.
+      Word nodes = entry.nodes + aux, next = entry.units + type;
+      require(nodes && nodes <= next);
+      if (!charge(nodes)) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, ValueBudget);
+      }
+      if (next > limits.heapUnits - (units - entry.units))
+        return fail(F::ResourceLimit, HeapBudget);
+      units = units - entry.units + next;
+      entry.nodes = nodes;
+      entry.units = next;
+      return Success;
+    }
+    case S::DestroyOwner: {
+      auto &entry = owners.at(value);
+      require(entry.units);
+      units -= entry.units;
+      // Retain the bounded backing memory until this request ends so a
+      // later allocation can never share an identity with a retired owner.
+      entry.units = 0;
+      return Success;
+    }
     case S::Allocate:
       if (!charge(1))
         return fail(F::ResourceLimit, ValueBudget);
@@ -986,7 +1060,10 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   require(!ctx.invalid && !p[Scratch]);
   if (out.status == Success) {
     require(ctx.locals.cells.empty() && ctx.locals.identities.empty());
-    if (!ctx.locals.regions.empty()) {
+    if (!ctx.locals.regions.empty() ||
+        std::ranges::any_of(ctx.locals.owners, [](const auto &item) {
+          return item.second.units != 0;
+        })) {
       // Like the reference evaluator, reject escaped allocations after
       // a normal return. No more specific source failure may be displaced.
       out.status = Failed;
@@ -1167,7 +1244,8 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
               std::ranges::any_of(plan.bodies(), [&](auto id) {
                 for (auto &block : findMirBody(plan.mir(), id)->blocks)
                   for (auto &op : block.instructions)
-                    if (op.intrinsic == IntrinsicKind::ConstantAllocate)
+                    if (op.intrinsic == IntrinsicKind::ConstantAllocate ||
+                        op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
                       return true;
                 return false;
               }));

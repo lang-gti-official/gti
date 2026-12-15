@@ -1662,7 +1662,7 @@ private:
         constructed =
             load(memory.address(allocation->place), instruction.info.type);
       } else {
-        constructed = objectMemory.allocateObject(instruction);
+        constructed = allocateOwned(instruction);
       }
       if (!instruction.constructorTarget) {
         if (type.kind == SemanticType::Class &&
@@ -2193,6 +2193,17 @@ private:
         ir.CreateStore(ir.getTrue(), live.at(event.target));
     }
   }
+  llvm::Value *allocateOwned(const MirInstruction &instruction) {
+    auto *plan = session.procedural();
+    if (!plan)
+      return objectMemory.allocateObject(instruction);
+    auto layout = session.layouts().get(instruction.info.type.arguments.at(0));
+    if (layout.alignment > alignof(uint64_t))
+      throw BackendUnsupportedError("unsupported procedural owner alignment");
+    return ProceduralFrame(ir, failureDestination, plan->frame(address))
+        .storage(macro_abi::Storage::AllocateOwner, current->id, instruction.id,
+                 nullptr, std::max<uint64_t>(1, layout.size));
+  }
   void destroyProcedural(const MirInstruction &instruction,
                          const MirDropType &recipe, llvm::Value *storage,
                          llvm::Value *sourcePath) {
@@ -2206,6 +2217,33 @@ private:
       if (!item.requiresActiveCleanup)
         return;
       frame.beginCleanup(current->id, instruction.id, level);
+      if (item.type.kind == SemanticType::UniqueOwner) {
+        frame.debit(current->id, instruction.id,
+                    ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
+                    macro_abi::ValueBudget);
+        auto *value = load(storage, item.type);
+        auto *run = llvm::BasicBlock::Create(session.context(), "owner.release",
+                                             &function);
+        auto *done = llvm::BasicBlock::Create(session.context(), "owner.done",
+                                              &function);
+        ir.CreateCondBr(ir.CreateIsNull(value), done, run);
+        ir.SetInsertPoint(run);
+        if (!item.aggregate.empty())
+          visit(visit, item.aggregate.at(0), value, level + 1, ir.getInt64(0));
+        else if (item.destructor) {
+          const MirDropType leaf{.type = item.type.arguments.at(0),
+                                 .classInstance = item.uniquePointeeClass,
+                                 .destructor = item.destructor,
+                                 .requiresActiveCleanup = true};
+          visit(visit, leaf, value, level + 1, ir.getInt64(0));
+        }
+        frame.storage(macro_abi::Storage::DestroyOwner, current->id,
+                      instruction.id, value);
+        ir.CreateStore(llvm::ConstantPointerNull::get(ir.getPtrTy()), storage);
+        ir.CreateBr(done);
+        ir.SetInsertPoint(done);
+        return;
+      }
       if (item.destructor)
         lifetimes.sourceDestructor(
             ir, item, item.type, storage, failureDestination,
@@ -2869,13 +2907,16 @@ private:
         result = scalars.convert(result, instruction.operands[0].type,
                                  place.type, false);
       auto *target = memory.address(place.id);
-      if (work)
+      if (work) {
         work->beforeStore();
+        if (instruction.kind == MirInstructionKind::Assign)
+          work->ownerWrite(target, result, place.type);
+      }
       store(result, target, place.type);
       break;
     }
     case MirInstructionKind::AllocateObject:
-      store(objectMemory.allocateObject(instruction),
+      store(allocateOwned(instruction),
             memory.address(*instruction.destination), instruction.info.type);
       break;
     case MirInstructionKind::InitializeBase: {

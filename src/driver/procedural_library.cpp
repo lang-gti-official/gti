@@ -44,6 +44,10 @@ bool cleanupAt(const MirDropType *item, size_t depth,
                bool source = false) {
   if (!item || !item->requiresActiveCleanup || !depth)
     return false;
+  if (item->type.kind == SemanticType::UniqueOwner && item->destructor)
+    return depth == 1
+               ? !source && !expected
+               : depth == 2 && (!expected || item->destructor == expected);
   if (depth == 1)
     return (!source || item->destructor) &&
            (!expected || item->destructor == expected);
@@ -98,7 +102,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   const bool release =
       region && origin->intrinsic == IntrinsicKind::ConstantRelease;
   const bool allocate =
-      region && origin->intrinsic == IntrinsicKind::ConstantAllocate;
+      (region && origin->intrinsic == IntrinsicKind::ConstantAllocate) ||
+      (storage && (origin->kind == MirInstructionKind::AllocateObject ||
+                   origin->intrinsic == IntrinsicKind::AllocateUniqueOwner));
   const bool relocation =
       region && (origin->intrinsic == IntrinsicKind::ObjectRelocate ||
                  origin->intrinsic == IntrinsicKind::ObjectRelocateRange);
@@ -124,13 +130,23 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                 req[Depth] < req[DepthLimit])) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
-    } else if (storage && req[Detail] == HeapBudget && (allocate || cast)) {
+    } else if (storage && origin->intrinsic == IntrinsicKind::UniqueOwnerSwap &&
+               ((req[Detail] == SwapLocateBudget &&
+                 result.steps == req[StepLimit]) ||
+                (req[Detail] == SwapPathBudget &&
+                 req[StepLimit] - result.steps < result.steps))) {
+      result.failure = ConstantEvaluationFailure::InvalidOperands;
+    } else if (storage && req[Detail] == HeapBudget &&
+               (allocate || cast ||
+                (plan.hasOwners() &&
+                 origin->kind == MirInstructionKind::Assign))) {
       // The logical heap limit is independent of the step and depth limits.
     } else if (storage && req[Detail] == RegionBudget && cast &&
                req[StepLimit] - result.steps < MirConstantLimits{}.heapUnits) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RebuildBudget &&
-               origin->kind == MirInstructionKind::Assign &&
+               (origin->kind == MirInstructionKind::Assign ||
+                origin->intrinsic == IntrinsicKind::UniqueOwnerSwap) &&
                plan.canRebuild(req[StepLimit] - result.steps)) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RangeBudget && relocation) {
@@ -165,6 +181,17 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     } else
       invalid();
   } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
+             plan.refusesConstruction(result.body)) {
+    if (!req[Depth] || req[Depth] > req[DepthLimit] || !result.steps ||
+        result.steps > req[StepLimit] || req[Site] || req[Detail] ||
+        req[Instruction] ||
+        req[Block] != findMirBody(plan.mir(), result.body)->entry)
+      invalid();
+    result.block = 0;
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+  } else if (req[Failure] ==
              static_cast<unsigned>(
                  ConstantEvaluationFailure::UnsupportedExpression)) {
     const auto level = req[Detail];
@@ -184,7 +211,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
              req[Failure] ==
                  static_cast<unsigned>(
                      ConstantEvaluationFailure::NonConstantReference)) {
-    if (!plan.localAccess(*origin) && !cast && !offset && (!region || allocate))
+    if (!plan.localAccess(*origin) && !cast && !offset &&
+        origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
+        origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
+        (!region || allocate))
       invalid();
     result.failure = ConstantEvaluationFailure::NonConstantReference;
     if (req[Detail] == VacantSlot && region &&
@@ -236,6 +266,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
             result.failure = proceduralFailure(*origin, outcome.code);
     if (result.failure == ConstantEvaluationFailure::None)
       invalid();
+    if (result.failure == ConstantEvaluationFailure::NonConstantReference)
+      result.detail = procedural::outsideProfile;
     if (auto check = intrinsicBooleanFailureOutcome(origin->intrinsic);
         check && result.failure == ConstantEvaluationFailure::Panicked)
       result.detail = "Defined failure: " +
@@ -286,7 +318,9 @@ void validateProceduralCallers(const ProceduralLowering &plan,
       if (!cleanupAt(recipe, levels, callee.owner))
         invalid();
     } else if (callee.kind != MirBodyKind::Constructor ||
-               call->kind != MirInstructionKind::Construct ||
+               (call->kind != MirInstructionKind::Construct &&
+                !(call->intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+                  call->objectAllocation)) ||
                call->constructorTarget != callee.owner)
       invalid();
     callee = plan.address(frame[0]);
