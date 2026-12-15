@@ -6648,7 +6648,15 @@ private:
   // The element binding of the `constexpr for` copy being analysed and the
   // element it is initialized with; visitCallExpr binds the generated
   // initializer to a default construction of that element.
+  struct ExpansionSite {
+    LambdaSite site;
+    std::uint32_t parent = 0;
+  };
+  [[nodiscard]] std::vector<LambdaSite>
+  lambdaSites(const Token &bracket, std::uint32_t expansion) const;
   struct ConstexprForFrame {
+    std::uint32_t expansion = 0;
+    ExpansionSite origin{};
     const Call *initializer = nullptr;
     SemanticType element = SemanticType::Unknown;
   };
@@ -6694,6 +6702,8 @@ private:
     // Expression copies retain the lexical identity of caller-written
     // lambdas independently of their fresh lookup/binding expansion domain.
     std::optional<std::uint32_t> callableSourceExpansion;
+    // Immediate lexical caller, even when diagnostics use the outermost call.
+    std::optional<ExpansionSite> origin;
     std::unordered_map<std::string, SemanticType> types;
     std::unordered_map<std::string, CompileTimeValue> values;
   };

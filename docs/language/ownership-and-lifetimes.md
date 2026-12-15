@@ -2657,9 +2657,13 @@ Normal transfer and sharing requirements continue to apply.
 
 Aliases of the same type match. Private declarations in distinct modules,
 different generic type or value arguments and different access modes remain
-distinct. A requested type containing a closure or function item with no
-portable identity is rejected statically. The identity is internal to a
-build and cannot be supplied by the caller.
+distinct. A concrete lambda type can be an argument of the requested
+type. Its identity includes the lexical lambda, expansion path, enclosing
+type and value arguments, signature and capture types. Changing the
+captured values alone preserves the type. Separate lambda expressions
+remain distinct even with identical bodies. A function item, an unresolved
+signature or a missing source identity still causes static rejection.
+The identity is internal to a build and cannot be supplied by the caller.
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference

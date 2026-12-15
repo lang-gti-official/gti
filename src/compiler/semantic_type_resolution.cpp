@@ -9017,6 +9017,7 @@ void SemanticVisitor::Impl::finishInstanceResult(
     calls->insert_or_assign(
         info.type,
         LambdaInfo{.id = info.id,
+                   .sites = info.sites,
                    .inferredParameters = info.inferredParameters,
                    .type = info.type,
                    .returnType = info.returnType,
