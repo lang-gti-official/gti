@@ -16685,21 +16685,36 @@ private:
       return std::nullopt;
     auto projections = place.projections.begin();
     HirBindingId target = place.binding;
+    bool referencedPart = false;
     if (binding->info.type.kind == SemanticType::Reference) {
       std::optional<HirBindingId> referenced;
       for (const auto &loan : output.loans) {
         if (std::find(loan.carriers.begin(), loan.carriers.end(),
                       place.binding) == loan.carriers.end())
           continue;
-        const auto *source = output.findPlace(loan.source);
+        // A reference to a field refers into the record that holds it, and
+        // one a checked accessor returned refers into the accessor's owner.
+        const MirPlace *source = nullptr;
+        if (loan.kind == MirLoanKind::Local && !loan.parent) {
+          source = output.findPlace(loan.source);
+        } else if (loan.kind == MirLoanKind::CallResult) {
+          MirPlace lent;
+          lent.loan = loan.id;
+          source = accessorOwner(lent);
+        }
         const auto *owner = source && source->root == MirPlaceRootKind::Binding
                                 ? findBinding(source->binding)
                                 : nullptr;
-        if (referenced || loan.kind != MirLoanKind::Local || loan.parent ||
-            loan.escapes || !owner || !source->projections.empty() ||
-            owner->info.type.kind == SemanticType::Reference)
+        if (referenced || loan.escapes || !owner ||
+            owner->info.type.kind == SemanticType::Reference ||
+            !std::all_of(source->projections.begin(), source->projections.end(),
+                         [](const auto &step) {
+                           return step.kind == MirProjectionKind::Field;
+                         }))
           return std::nullopt;
         referenced = source->binding;
+        referencedPart = loan.kind == MirLoanKind::CallResult ||
+                         !source->projections.empty();
       }
       if (!referenced)
         return std::nullopt;
@@ -16723,7 +16738,8 @@ private:
     };
     if (!std::all_of(projections, place.projections.end(), allowed))
       return std::nullopt;
-    return StoredLocal{target, projections != place.projections.end()};
+    return StoredLocal{target, referencedPart ||
+                                   projections != place.projections.end()};
   }
 
   // A committed whole-local store retains a shared value's external group,
