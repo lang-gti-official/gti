@@ -165,6 +165,14 @@ capable. Lazy staging means an unexecuted call of either kind produces no
 diagnostic. A `static_assert` that reads a non-constexpr binding, such as a
 parameter, additionally hints at `if (!condition) { std::panic("..."); }`.
 
+A closure that staging cannot prepare is not an execution failure. Constant
+lowering names a construct the staged profile excludes (currently a lambda
+expression anywhere in the closure) with its location; staging still returns
+no result, so contexts with the AST compatibility evaluator fall back to it and
+report what it finds. A procedural macro has no such fallback: `GTI-S2124`
+then states the exclusion, with an "Evaluation stopped here." note at the
+construct, rather than only reporting that the closure could not be staged.
+
 `GTI-S2012` rejects zero-argument class/struct construction when no constructor
 was explicitly declared for it. The construction site is primary; a related
 span names the type declaration, and the hint suggests supplying required

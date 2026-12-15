@@ -1296,6 +1296,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const std::optional<ConstantValue> &receiver, const Token &callSite,
     ConstexprInterpreter &context, const Expr *expressionRoot)
     -> std::optional<ConstexprEvaluation> {
+  // A repeated attempt, or a later call through this context, states its own.
+  context.stagingRejection.reset();
   if (sourceGraph == nullptr || sources == nullptr) {
     return std::nullopt;
   }
@@ -1710,6 +1712,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             callSite, ConstantEvaluationFailure::UnsupportedExpression,
             "The concrete constexpr instance failed semantic analysis.");
       }
+      if (hir.constantRejection)
+        context.stagingRejection =
+            constexprFailure(hir.constantRejection->location,
+                             ConstantEvaluationFailure::UnsupportedExpression,
+                             std::move(hir.constantRejection->reason));
       return std::nullopt;
     }
     // A procedural closure can reach deferred definitions of a library

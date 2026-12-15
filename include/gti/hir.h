@@ -1217,6 +1217,14 @@ struct HirLoweringResult {
   // Function, constructor and destructor instances whose bodies were omitted
   // under `HirLoweringScope::omitLibraryOnlyBodies`.
   std::size_t omittedInstanceBodies = 0;
+  // Constant lowering only: a construct of a well-formed closure that the
+  // staged constant profile excludes, and why. Contexts with no compatibility
+  // evaluator report it as the reason compile-time evaluation failed.
+  struct ConstantRejection {
+    Token location;
+    std::string reason;
+  };
+  std::optional<ConstantRejection> constantRejection;
 
   [[nodiscard]] bool valid() const {
     return requiredSemanticBodies.empty() &&

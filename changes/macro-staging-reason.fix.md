@@ -1,0 +1,1 @@
+A procedural macro whose code uses a lambda expression, directly or through a function it calls, now reports `GTI-S2124` "Compile-time evaluation does not support lambda expressions in the functions it executes." with an "Evaluation stopped here." note at the lambda, instead of only "The procedural closure could not be staged as verified MIR." with no reason or location.
