@@ -80,7 +80,7 @@ private:
   llvm::Value *slot(size_t);
   llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
   llvm::Value *path(const MirOperand &, bool, bool retain = false,
-                    bool swapping = false);
+                    bool swapping = false, llvm::Value **selected = nullptr);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   void read(const MirOperand &);
 };

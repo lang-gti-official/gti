@@ -13,7 +13,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 11;
+inline constexpr std::uint64_t syntaxVersion = 12;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
@@ -49,7 +49,12 @@ enum class Storage : uint64_t {
   Difference,
   Erase,
   Restore,
-  ErasedNodes
+  ErasedNodes,
+  Take,
+  ConstructDefault,
+  CheckValue,
+  ResetValue,
+  CheckPath
 };
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
@@ -115,7 +120,8 @@ enum Limit : std::uint64_t {
   PayloadSelectBudget,
   SwapLocateBudget,
   SwapPathBudget,
-  CleanupDepthBudget
+  CleanupDepthBudget,
+  IndexedLifetime
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);

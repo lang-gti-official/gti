@@ -315,7 +315,8 @@ void ProceduralWork::enter(const FunctionAbi &abi,
 // Locating an inherited path is a single bulk check. Additional
 // projections and reads each consume one step per selection.
 llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
-                                  bool retain, bool swapping) {
+                                  bool retain, bool swapping,
+                                  llvm::Value **selected) {
   // Failed mutable operand lookup is an invalid swap, whereas
   // rebuilding either destination preserves the actual write failure.
   auto selectLimit = swapping ? SwapLocateBudget : ValueBudget;
@@ -444,6 +445,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     }
   if (place && locate && place->projections.size() > charged)
     budget.debit(block, op, place->projections.size() - charged, selectLimit);
+  if (selected)
+    *selected = base;
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
 llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
@@ -463,8 +466,37 @@ llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
   return work;
 }
 void ProceduralWork::read(const MirOperand &arg) {
-  auto *work = path(arg, arg.kind != MirOperandKind::Value);
+  llvm::Value *selected = nullptr;
+  auto *work =
+      path(arg, arg.kind != MirOperandKind::Value, false, false, &selected);
+  const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+  if (place &&
+      (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
+      place->root == MirPlaceRootKind::Binding &&
+      std::ranges::any_of(place->projections,
+                          [](const auto &part) {
+                            return part.kind == MirProjectionKind::Index;
+                          }) &&
+      plan.elementKey(arg.type)) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
+        ir.CreatePtrToInt(memory.address(arg.place), ir.getInt64Ty()),
+        ir.getInt64(plan.elementKey(arg.type))};
+    budget.service(0, args, nullptr, nullptr, block, op);
+  }
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
+  const bool referent =
+      arg.kind == MirOperandKind::Loan ||
+      arg.type.kind == SemanticType::Reference ||
+      (place && std::ranges::any_of(place->projections, [](const auto &part) {
+         return part.kind == MirProjectionKind::Dereference ||
+                part.kind == MirProjectionKind::RawDereference;
+       }));
+  if (referent) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected};
+    budget.service(0, args, nullptr, nullptr, block, op);
+  }
 }
 
 // A checked destination must exist before the evaluator would pay for
@@ -663,6 +695,14 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
         erase ? exact(row.parameterTypes.front().arguments.front(), result)
               : nullptr;
     auto *selected = budget.service(0, args, nodes, nullptr, id, row.id);
+    values[*row.result] = selected;
+    loans[*row.loan] = selected;
+  }
+  if (row.intrinsic == IntrinsicKind::RawBorrow ||
+      row.intrinsic == IntrinsicKind::RawBorrowMut ||
+      row.intrinsic == IntrinsicKind::ObjectBorrowOwned ||
+      row.intrinsic == IntrinsicKind::ObjectBorrowOwnedMut) {
+    auto *selected = ir.CreateLoad(ir.getInt64Ty(), slot(1));
     values[*row.result] = selected;
     loans[*row.loan] = selected;
   }
@@ -882,6 +922,14 @@ llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                            ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, 1));
   }
   auto *answer = service(0, args, length, nullptr, block, op);
+  if (kind == Storage::Read) {
+    // Like a reference return, publish the path only after the storage
+    // service has checked the address, access and projection budget.
+    Request req{ir, request};
+    auto *scratch = ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy());
+    ir.CreateStore(req.read(TextSize),
+                   ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, 1));
+  }
   return ir.CreateIntToPtr(answer, ir.getPtrTy());
 }
 llvm::Value *ProceduralFrame::service(MirInstructionId site,

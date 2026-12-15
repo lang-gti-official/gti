@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 11 syntax entry accepts both token and source
+is in progress. The version 12 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4703,6 +4703,36 @@ access against the active request and scalar type before production LLVM
 code loads or stores. Storage callbacks use the reserved service number
 zero inside the process. They cannot issue syntax or input edges, and
 neither native addresses nor the cell table enter the wire response.
+
+The host profile also admits verified raw borrows and the checked object
+take, owned initialization, owned relocation and scalar default-construction
+operations. The production LLVM body handles typed movement. A worker service
+validates the logical source and destination before the body touches storage.
+Taking or destroying a local object retires its pointer identity, while a
+fresh address can designate the now vacant slot. A direct assignment or a
+checked construction can restore the slot without reviving older pointers.
+Fixed-array element pointers preserve their array index and projection work
+when borrowed through a helper. Indexed take is explicitly unsupported before
+native code reads the element. Indexed relocation checks live operands and an
+occupied destination first; a remaining indexed transfer is unsupported. An
+indexed destroy retires the containing array, as the current interpreter does;
+subsequent reads from any element fail. Construction over a live element fails
+with the occupied-slot result, and construction through the retired array fails
+without reviving it. Indexed raw borrow, load, store, equality and subtraction
+remain admitted. The interpreter rejects indexed take after 21 logical steps
+in the tested shape, while the worker rejects it at 19. Budgets around that
+boundary distinguish resource exhaustion from explicit unsupported behavior.
+Supported indexed destruction and its later read failures retain the same
+steps, failure site and diagnostics as the interpreter.
+
+References to region slots retain the slot generation in their checked path.
+Projection and helper return paths carry that generation, so later reads fail
+after a take, relocation or destruction even if a new object occupies the
+same native address. The compiler emits the generation check for reference
+reads. The worker keeps these identities within the bounded request and
+reports the failure at the original MIR instruction. The interpreter remains
+the reference for work charges and failure locations. Phase 4 parity and the
+complete Agency and Glazier workload gates are still in progress.
 
 Application code and native macros share the LLVM loop for reverse
 array destruction and the switch that retires a payload tag and visits

@@ -856,8 +856,28 @@ private:
     if (operand.kind == MirOperandKind::Address ||
         operand.kind == MirOperandKind::BorrowRead ||
         operand.kind == MirOperandKind::BorrowWrite ||
-        operand.kind == MirOperandKind::Loan)
-      return memory.selected(operand);
+        operand.kind == MirOperandKind::Loan) {
+      auto *selected = memory.selected(operand);
+      if (auto *plan = session.procedural();
+          plan && plan->isMacro() && stage && operand.place &&
+          (operand.kind == MirOperandKind::BorrowRead ||
+           operand.kind == MirOperandKind::BorrowWrite)) {
+        const auto &actual = operand.type.kind == SemanticType::Reference &&
+                                     operand.type.arguments.size() == 1
+                                 ? operand.type.arguments.front()
+                                 : operand.type;
+        const auto *place = input.findPlace(operand.place);
+        if (actual.kind == SemanticType::Array &&
+            actual.arguments.size() == 1 &&
+            plan->elementKey(actual.arguments.front()) && place &&
+            place->root == MirPlaceRootKind::Binding &&
+            addressTaken.contains(place->binding))
+          ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .storage(macro_abi::Storage::CheckValue, current->id, stage->id,
+                       selected, plan->elementKey(actual.arguments.front()));
+      }
+      return selected;
+    }
     if (operand.value) {
       auto *value = values.at(operand.value);
       if (!value)
@@ -868,6 +888,15 @@ private:
     if (operand.place && (operand.kind == MirOperandKind::Copy ||
                           operand.kind == MirOperandKind::Move)) {
       auto *source = memory.address(operand.place);
+      if (auto *plan = session.procedural();
+          plan && plan->isMacro() && stage && plan->elementKey(operand.type) &&
+          (addressTaken.contains(input.findPlace(operand.place)->binding) ||
+           input.findPlace(operand.place)->root == MirPlaceRootKind::Loan ||
+           input.findPlace(operand.place)->root == MirPlaceRootKind::Value ||
+           !input.findPlace(operand.place)->projections.empty()))
+        ProceduralFrame(ir, failureDestination, plan->frame(address))
+            .storage(macro_abi::Storage::CheckValue, current->id, stage->id,
+                     source, plan->elementKey(operand.type));
       auto *value = load(source, operand.type);
       if (operand.kind == MirOperandKind::Move)
         if (auto *debug = session.debugInfo())
@@ -1460,6 +1489,18 @@ private:
     }
     return environment;
   }
+  [[nodiscard]] llvm::Value *takeObject(const MirInstruction &instruction,
+                                        llvm::Value *source) {
+    const auto &type = instruction.info.type;
+    if (addressValue(session.mir(), type)) {
+      auto *result = destination(*instruction.result);
+      objectMemory.transfer(result, source, type);
+      return result;
+    }
+    auto *result = objectMemory.held(type);
+    objectMemory.transfer(result, source, type);
+    return load(result, type);
+  }
   [[nodiscard]] llvm::Value *call(const MirInstruction &instruction,
                                   llvm::Value *constructed = nullptr) {
     if (const auto *plan = session.procedural();
@@ -1486,17 +1527,35 @@ private:
         invoke(S::Release, ir.getInt64(0));
       else if (instruction.intrinsic == ObjectRelocate)
         invoke(S::Relocate, word(1), ir.getInt64(1));
+      else if (instruction.intrinsic == ObjectRelocateOwned)
+        invoke(S::Relocate, word(2), ir.getInt64(1));
       else if (instruction.intrinsic == ObjectRelocateRange)
         invoke(S::Relocate, word(1), word(2));
       else {
         const auto &element = instruction.operands[0].type.arguments.at(0);
         auto *type = ir.getInt64(plan->elementKey(element));
         if (instruction.intrinsic == ObjectBorrowOwned ||
-            instruction.intrinsic == ObjectBorrowOwnedMut)
-          return ir.CreateIntToPtr(invoke(S::Read, type), ir.getPtrTy());
+            instruction.intrinsic == ObjectBorrowOwnedMut ||
+            instruction.intrinsic == RawBorrow ||
+            instruction.intrinsic == RawBorrowMut)
+          return frame.storage(S::Read, current->id, instruction.id,
+                               operand(instruction.operands[0]),
+                               plan->elementKey(element));
+        if (instruction.intrinsic == ObjectTake) {
+          auto *source =
+              ir.CreateIntToPtr(invoke(S::Take, type), ir.getPtrTy());
+          auto *result = takeObject(instruction, source);
+          invoke(S::Destroy, type);
+          return result;
+        }
         if (instruction.intrinsic == ObjectConstructOwned ||
+            instruction.intrinsic == ObjectInitializeOwned ||
             instruction.intrinsic == ObjectConstruct) {
-          size_t source = instruction.intrinsic == ObjectConstructOwned ? 2 : 1;
+          size_t source = instruction.intrinsic == ObjectConstruct ? 1 : 2;
+          if (source == instruction.operands.size()) {
+            invoke(S::ConstructDefault, type);
+            return nullptr;
+          }
           if (element.kind == SemanticType::Class) {
             auto layout = session.layouts().get(element);
             if (layout.alignment > alignof(uint64_t))
@@ -1822,16 +1881,7 @@ private:
         if (!mir_detail::objectTake(session.mir(), instruction))
           throw std::logic_error(
               "LLVM object take lost its verified ownership transfer");
-        const auto &type = instruction.info.type;
-        auto *source = operand(instruction.operands.front());
-        if (addressValue(session.mir(), type)) {
-          auto *result = destination(*instruction.result);
-          objectMemory.transfer(result, source, type);
-          return result;
-        }
-        auto *result = objectMemory.held(type);
-        objectMemory.transfer(result, source, type);
-        return load(result, type);
+        return takeObject(instruction, operand(instruction.operands.front()));
       }
       if (Memory::handles(instruction.intrinsic)) {
         std::vector<llvm::Value *> inputs;
@@ -2986,6 +3036,14 @@ private:
           work->ownerWrite(target, result, place.type);
       }
       store(result, target, place.type);
+      if (auto *plan = session.procedural();
+          plan && plan->isMacro() &&
+          instruction.kind == MirInstructionKind::Assign &&
+          place.root == MirPlaceRootKind::Binding &&
+          place.projections.empty() && addressTaken.contains(place.binding))
+        ProceduralFrame(ir, failureDestination, plan->frame(address))
+            .storage(macro_abi::Storage::ResetValue, current->id,
+                     instruction.id, target, plan->elementKey(place.type));
       break;
     }
     case MirInstructionKind::AllocateObject:

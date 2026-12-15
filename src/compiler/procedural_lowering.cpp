@@ -257,6 +257,13 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
   const bool storage = plan.isMacro() && plan.storageCall(op);
+  if (storage &&
+      (op.intrinsic == IntrinsicKind::RawBorrow ||
+       op.intrinsic == IntrinsicKind::RawBorrowMut ||
+       op.intrinsic == IntrinsicKind::ObjectBorrowOwned ||
+       op.intrinsic == IntrinsicKind::ObjectBorrowOwnedMut) &&
+      !mir_detail::rawBorrowResultLoan(body, op))
+    reject("missing storage loan");
   const bool erased =
       plan.isMacro() &&
       (op.intrinsic == IntrinsicKind::EraseReference ||
@@ -439,6 +446,11 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
            place->access == AccessMode::ReadOnly) ||
           (place->root == MirPlaceRootKind::Binding &&
            place->projections.empty()) ||
+          (place->root == MirPlaceRootKind::Loan && place->loan &&
+           place->projections.empty()) ||
+          (place->root == MirPlaceRootKind::Binding &&
+           place->projections.size() == 1 &&
+           place->projections.front().kind == MirProjectionKind::Dereference) ||
           procedural::addressedArray(body, *place) ||
           (place->root == MirPlaceRootKind::This &&
            !place->projections.empty() &&
@@ -829,20 +841,25 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
            op.unsafeOperation == UnsafeOperationKind::None;
   if (!elementKey(type))
     return false;
-  if (op.intrinsic == ObjectBorrowOwned || op.intrinsic == ObjectBorrowOwnedMut)
+  if (op.intrinsic == RawBorrow || op.intrinsic == RawBorrowMut ||
+      op.intrinsic == ObjectBorrowOwned || op.intrinsic == ObjectBorrowOwnedMut)
     return op.result && op.operands.size() == 2 &&
            op.operands[1].kind == MirOperandKind::Loan &&
            op.info.type == type &&
            op.unsafeOperation == UnsafeOperationKind::RawDereference;
-  if (op.intrinsic == ObjectConstructOwned)
-    return !op.result && op.operands.size() == 3 &&
-           op.operands[1].type.kind == SemanticType::Reference &&
-           op.operands[2].type == type &&
-           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
-  if (op.intrinsic == ObjectConstruct)
-    return !op.result && op.operands.size() == 2 &&
-           op.operands[1].type == type &&
-           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
+  if (op.intrinsic == ObjectTake)
+    return mir_detail::objectTake(mir(), op);
+  if (op.intrinsic == ObjectInitializeOwned)
+    return mir_detail::objectInitializeOwned(mir(), op);
+  if (op.intrinsic == ObjectRelocateOwned)
+    return mir_detail::objectRelocateOwned(mir(), op);
+  if (op.intrinsic == ObjectConstruct || op.intrinsic == ObjectConstructOwned) {
+    const size_t start = op.intrinsic == ObjectConstruct ? 1 : 2;
+    return mir_detail::objectConstruct(mir(), op) &&
+           ((localScalar(type) && op.operands.size() == start) ||
+            (op.operands.size() == start + 1 &&
+             op.operands[start].type == type));
+  }
   if (op.intrinsic == ObjectRelocate)
     return !op.result && op.operands.size() == 2 &&
            op.operands[1].type == op.operands[0].type &&

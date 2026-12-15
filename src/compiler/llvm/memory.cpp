@@ -699,8 +699,7 @@ bool Memory::handles(IntrinsicKind intrinsic) {
 
 void Memory::transfer(llvm::Value *destination, llvm::Value *source,
                       const SemanticType &type) {
-  if (mirTypeRelocationKind(session.program().mir(), type) !=
-      RelocationKind::Bitwise) {
+  if (mirTypeRelocationKind(session.mir(), type) != RelocationKind::Bitwise) {
     if (!relocateObject)
       throw std::logic_error(
           "LLVM structural relocation lost its typed transfer");

@@ -4,6 +4,8 @@
 #include "sha256.h"
 #include <algorithm>
 #include <bit>
+#include <cstdio>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <set>
@@ -515,14 +517,24 @@ struct RequestStorage {
     Word bytes, alignment;
     Word element = 0;
     std::vector<std::optional<Slot>> slots{};
+    std::vector<Word> epochs{};
   };
   static constexpr Word stride = Word(1) << 32;
   static Word offset(Word id) { return id % stride; }
   std::map<Word, Region> regions;
+  // An address taken through a borrow still designates the same region
+  // slot. These keys are worker-local and retired with the live object.
+  struct Borrowed {
+    Word path, epoch;
+  };
+  std::map<Word, Borrowed> borrowed;
   // Intern immutable paths by parent and aggregate width. Even deeply
   // nested mutable loans share all common prefixes within this request.
   std::map<std::pair<Word, Word>, Word> indexes;
   std::vector<std::pair<Word, Word>> paths{{0, 0}};
+  // Each borrowed reference carries the generation of its referent.
+  // Projection paths retain this node when the reference crosses a helper.
+  std::map<Word, Borrowed> borrowedPaths;
   // An erased immutable borrow preserves its ordered path and exact
   // type witness through argument, return and stored-reference lanes.
   // The low word continues to count projections. No pointer is serialized.
@@ -540,6 +552,7 @@ struct RequestStorage {
   struct Cell {
     Word depth, address, type, length;
     bool immutable;
+    bool live = true, current = true;
     Word count = 0, width = 0;
   };
   // Fixed arrays retain the full logical index, separately from their
@@ -569,9 +582,18 @@ struct RequestStorage {
   }
   bool live(Word id) {
     id = base(id);
-    return id < stride ? cells.contains(id) : region(id) != nullptr;
+    if (id < stride) {
+      auto it = cells.find(id);
+      return it != cells.end() && it->second.live && it->second.current;
+    }
+    return region(id) != nullptr;
   }
   std::map<Word, Cell> cells;
+  std::map<std::pair<Word, Word>, Word> vacant;
+  struct RetiredArray {
+    Word count, width, type;
+  };
+  std::map<std::pair<Word, Word>, RetiredArray> retiredArrays;
   std::map<std::pair<Word, Word>, Word> identities;
   Word serial = 0;
 
@@ -588,12 +610,15 @@ struct RequestStorage {
       auto &cell = it->second;
       if (e->index >= cell.count || count > cell.count - e->index)
         return F::InvalidOperands;
+      if (!cell.live || !cell.current)
+        return F::NonConstantReference;
       output.append(reinterpret_cast<const char *>(cell.address) + e->index,
                     count);
       return F::None;
     }
     if (auto it = cells.find(pointer); it != cells.end()) {
-      if (it->second.type != SemanticType::Char)
+      if (it->second.type != SemanticType::Char || !it->second.live ||
+          !it->second.current)
         return F::NonConstantReference;
       if (count != 1)
         return F::InvalidOperands;
@@ -632,6 +657,14 @@ struct RequestStorage {
         return false;
       p[Steps] += amount;
       return true;
+    };
+    auto rememberBorrow = [&](Word id, Word epoch, Word length) {
+      require(length / stride < paths.size() && paths.size() < stride / 2 &&
+              paths.size() <= p[StepLimit]);
+      const auto index = paths.size();
+      paths.push_back({length / stride, 0});
+      borrowedPaths.emplace(index, Borrowed{id, epoch});
+      return index * stride + offset(length);
     };
     auto rebuild = [&](Word path) {
       for (auto node = path / stride; node;) {
@@ -764,6 +797,7 @@ struct RequestStorage {
         if (slot) {
           if (r->element & liveCleanup)
             return fail(F::InvalidOperands);
+          borrowed.erase(slot->address());
           nativeBytes -= slot->record.size() * sizeof(Word);
         }
       units -= r->slots.size();
@@ -800,6 +834,7 @@ struct RequestStorage {
       r.element = element;
       units += count;
       r.slots.resize(count);
+      r.epochs.resize(count);
       return Success;
     }
     case S::ArrayElement: {
@@ -857,12 +892,55 @@ struct RequestStorage {
       return Success;
     }
     case S::Relocate: {
+      if ((base(value) < stride || base(type) < stride) && aux != 1)
+        return fail(F::InvalidOperands);
       if (aux > INT64_MAX)
         return fail(F::InvalidOperands);
       if (!charge(aux))
         return fail(F::ResourceLimit, RangeBudget);
       if (!aux)
         return Success;
+      if (base(value) < stride || base(type) < stride) {
+        auto check = [&](Word id) {
+          if (base(id) < stride) {
+            if (!live(id))
+              return F::NonConstantReference;
+            auto *e = element(id);
+            return e && e->index >= cells.at(e->cell).count ? F::InvalidOperands
+                                                            : F::None;
+          }
+          auto *r = region(id);
+          if (!r || !r->element)
+            return F::NonConstantReference;
+          return offset(id) < r->slots.size() ? F::None : F::InvalidOperands;
+        };
+        for (auto id : {value, type})
+          if (auto error = check(id); error != F::None)
+            return fail(error);
+        // A live local cannot be a vacant destination.
+        if (base(value) < stride || region(value)->slots[offset(value)])
+          return fail(F::InvalidOperands, OccupiedSlot);
+        if (element(value) || element(type))
+          return fail(F::UnsupportedType, IndexedLifetime);
+        auto &cell = cells.at(base(type));
+        auto &dst = *region(value);
+        if (!cell.live || !cell.current || cell.immutable ||
+            cell.type != dst.element || (cell.type & recordTag))
+          return fail(F::NonConstantReference);
+        auto *e = element(type);
+        auto addr = cell.address + (e ? e->index * cell.width : 0);
+        auto &target = dst.slots[offset(value)].emplace();
+        auto domain = constantIntegerDomain(
+            SemanticType(static_cast<SemanticType::Kind>(cell.type)));
+        const size_t width = domain ? domain->width / 8 : 1;
+        require(width && width <= sizeof(Word));
+        std::memcpy(&target.scalar, reinterpret_cast<const void *>(addr),
+                    width);
+        cell.live = cell.current = false;
+        vacant[{cell.depth, cell.address}] = cell.type;
+        identities.erase({cell.depth, cell.address});
+        return Success;
+      }
       auto *to = region(value), *from = region(type);
       if (!to || !to->element)
         return fail(F::NonConstantReference);
@@ -879,26 +957,97 @@ struct RequestStorage {
              &dst = to->slots[offset(value) + i];
         if (!src || dst)
           return fail(F::InvalidOperands, OccupiedSlot);
+        ++from->epochs[offset(type) + i];
+        ++to->epochs[offset(value) + i];
         dst = std::move(src);
         src.reset();
       }
       return Success;
     }
     case S::ConstructObject:
+    case S::ConstructDefault:
     case S::BorrowObject:
     case S::Construct:
     case S::Destroy:
+    case S::Take:
     case S::Read: {
+      const bool construct = operation == S::Construct ||
+                             operation == S::ConstructObject ||
+                             operation == S::ConstructDefault;
+      if (base(value) < stride) {
+        auto found = cells.find(base(value));
+        if (found == cells.end() || found->second.type != type)
+          return fail(F::NonConstantReference);
+        auto &cell = found->second;
+        const auto *selected = element(value);
+        if (selected && selected->index >= cell.count)
+          return fail(F::InvalidOperands);
+        if (selected && (operation == S::Take || operation == S::BorrowObject))
+          return fail(F::UnsupportedType, IndexedLifetime);
+        if (selected && construct && !cell.live)
+          return fail(F::NonConstantReference);
+        if (!cell.current) {
+          // Default construction evaluates its default value before the
+          // final write notices that an earlier local pointer is stale.
+          if (operation == S::ConstructDefault && !charge(1))
+            return fail(F::ResourceLimit, ValueBudget);
+          return fail(F::NonConstantReference);
+        }
+        if (construct) {
+          if (cell.live)
+            return fail(F::InvalidOperands, OccupiedSlot);
+          cell.live = true;
+          vacant.erase({cell.depth, cell.address});
+          p[Answer] =
+              cell.address + (selected ? selected->index * cell.width : 0);
+          if (operation == S::ConstructDefault) {
+            if (!charge(1))
+              return fail(F::ResourceLimit, ValueBudget);
+            std::memset(reinterpret_cast<void *>(p[Answer]), 0, 1);
+          } else {
+            const auto domain = constantIntegerDomain(
+                SemanticType(static_cast<SemanticType::Kind>(cell.type)));
+            const size_t width = domain ? domain->width / 8 : 1;
+            require(width && width <= sizeof(Word));
+            std::memcpy(reinterpret_cast<void *>(p[Answer]), &aux, width);
+          }
+          return Success;
+        }
+        if (!cell.live)
+          return fail(F::NonConstantReference);
+        if (operation == S::Read) {
+          if (!charge(offset(cell.length))) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          p[TextSize] = rememberBorrow(base(value), 0, cell.length);
+        } else if (cell.immutable)
+          return fail(F::NonConstantReference);
+        if (operation == S::Destroy) {
+          cell.live = cell.current = false;
+          vacant[{cell.depth, cell.address}] = cell.type;
+          if (selected)
+            retiredArrays[{cell.depth, cell.address}] = {cell.count, cell.width,
+                                                         cell.type};
+          identities.erase({cell.depth, cell.address});
+        } else
+          p[Answer] =
+              cell.address + (selected ? selected->index * cell.width : 0);
+        return Success;
+      }
       auto *r = region(value);
       if (!r || !r->element || r->element != type)
         return fail(F::NonConstantReference);
       if (offset(value) >= r->slots.size())
         return fail(F::InvalidOperands);
       auto &slot = r->slots[offset(value)];
-      if (operation == S::Construct || operation == S::ConstructObject) {
+      if (construct) {
         if (slot)
           return fail(F::InvalidOperands, OccupiedSlot);
+        if (operation == S::ConstructDefault && !charge(1))
+          return fail(F::ResourceLimit, ValueBudget);
         slot.emplace();
+        ++r->epochs[offset(value)];
         if (operation == S::ConstructObject) {
           require((type & recordTag) && aux <= maxBytes);
           const auto words =
@@ -916,10 +1065,16 @@ struct RequestStorage {
                           ? Word(VacantSlot)
                           : Word(0));
         if (operation == S::Destroy) {
+          ++r->epochs[offset(value)];
           nativeBytes -= slot->record.size() * sizeof(Word);
           slot.reset();
-        } else
+        } else {
           p[Answer] = slot->address();
+          if (operation == S::Read) {
+            borrowed[p[Answer]] = {value, r->epochs[offset(value)]};
+            p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
+          }
+        }
       }
       return Success;
     }
@@ -927,6 +1082,17 @@ struct RequestStorage {
     case macro_abi::Storage::Local: {
       const auto frame = operation == S::Static ? Word(0) : depth;
       require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
+      if (auto existing = borrowed.find(value); existing != borrowed.end()) {
+        const auto id = existing->second.path;
+        auto *r = region(id);
+        if (r && r->element == type && offset(id) < r->slots.size() &&
+            r->slots[offset(id)] && r->slots[offset(id)]->address() == value &&
+            r->epochs[offset(id)] == existing->second.epoch) {
+          p[Answer] = id;
+          return Success;
+        }
+        borrowed.erase(existing);
+      }
       const auto [it, added] =
           identities.try_emplace(std::pair{frame, value}, serial + 1);
       if (added) {
@@ -934,8 +1100,66 @@ struct RequestStorage {
         cells.emplace(++serial,
                       Cell{frame, value, type, aux, operation == S::Static});
       }
+      if (added && vacant.contains({frame, value})) {
+        cells.at(it->second).live = false;
+        require(vacant.at({frame, value}) == type);
+      }
       require(cells.at(it->second).type == type);
       p[Answer] = it->second;
+      return Success;
+    }
+    case S::CheckPath: {
+      Word selected = value;
+      if (selected & erasedTag) {
+        const auto index = (selected ^ erasedTag) / stride;
+        require(index < erased.size());
+        const auto &item = erased[index];
+        require(offset(item.path) == offset(selected));
+        selected = item.path;
+      }
+      require(selected / stride < paths.size());
+      for (auto node = selected / stride; node; node = paths.at(node).first)
+        if (auto captured = borrowedPaths.find(node);
+            captured != borrowedPaths.end()) {
+          auto id = captured->second.path;
+          if (id < stride) {
+            auto it = cells.find(id);
+            if (it == cells.end() || !it->second.live || !it->second.current)
+              return fail(F::NonConstantReference);
+          } else {
+            auto *r = region(id);
+            if (!r || offset(id) >= r->slots.size() || !r->slots[offset(id)] ||
+                r->epochs[offset(id)] != captured->second.epoch)
+              return fail(F::NonConstantReference);
+          }
+        }
+      return Success;
+    }
+    case S::ResetValue:
+      vacant.erase({depth, value});
+      retiredArrays.erase({depth, value});
+      return Success;
+    case S::CheckValue: {
+      const auto address = std::pair{depth, value};
+      if (vacant.contains(address))
+        return fail(F::NonConstantReference);
+      if (auto it = identities.find(address); it != identities.end()) {
+        auto cell = cells.find(it->second);
+        if (cell == cells.end() || !cell->second.live ||
+            !cell->second.current || cell->second.type != type)
+          return fail(F::NonConstantReference);
+      }
+      auto next = retiredArrays.upper_bound(address);
+      if (next != retiredArrays.begin()) {
+        --next;
+        if (next->first.first == depth && value >= next->first.second &&
+            next->second.width && next->second.type == type) {
+          const auto distance = value - next->first.second;
+          if (distance % next->second.width == 0 &&
+              distance / next->second.width < next->second.count)
+            return fail(F::NonConstantReference);
+        }
+      }
       return Success;
     }
     case macro_abi::Storage::Compare: {
@@ -966,7 +1190,7 @@ struct RequestStorage {
       auto it = cells.find(base(value));
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
-          it->second.type != type) {
+          it->second.type != type || !it->second.current || !it->second.live) {
         p[Failure] =
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
         return Failed;
@@ -988,6 +1212,8 @@ struct RequestStorage {
         cells.erase(it->second);
         identities.erase(it);
       }
+      vacant.erase(key);
+      retiredArrays.erase(key);
       return Success;
     }
     case macro_abi::Storage::Leave:
@@ -996,6 +1222,16 @@ struct RequestStorage {
         cells.erase(it->second);
         it = identities.erase(it);
       }
+      for (auto it = vacant.lower_bound({depth, 0}); it != vacant.end();)
+        it = vacant.erase(it);
+      for (auto it = retiredArrays.lower_bound({depth, 0});
+           it != retiredArrays.end();)
+        it = retiredArrays.erase(it);
+      for (auto it = cells.begin(); it != cells.end();)
+        if (it->second.depth >= depth)
+          it = cells.erase(it);
+        else
+          ++it;
       return Success;
     }
     throw std::runtime_error("invalid procedural storage service");

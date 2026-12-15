@@ -108,6 +108,7 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                    origin->intrinsic == IntrinsicKind::AllocateUniqueOwner));
   const bool relocation =
       region && (origin->intrinsic == IntrinsicKind::ObjectRelocate ||
+                 origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
                  origin->intrinsic == IntrinsicKind::ObjectRelocateRange);
   if (req[Failure] ==
       static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
@@ -219,13 +220,41 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   } else if (storage &&
              req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
+             req[Detail] == IndexedLifetime &&
+             (origin->intrinsic == IntrinsicKind::ObjectTake ||
+              origin->intrinsic == IntrinsicKind::ObjectConstruct ||
+              origin->intrinsic == IntrinsicKind::ObjectConstructOwned ||
+              origin->intrinsic == IntrinsicKind::ObjectInitializeOwned ||
+              origin->intrinsic == IntrinsicKind::ObjectRelocate ||
+              origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
+              origin->intrinsic == IntrinsicKind::ObjectRelocateRange ||
+              origin->intrinsic == IntrinsicKind::ObjectDestroy)) {
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+    result.detail =
+        "Indexed object lifetime is outside the native procedural profile.";
+  } else if (storage &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
              cast && !req[Detail]) {
     result.failure = ConstantEvaluationFailure::UnsupportedType;
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(
                      ConstantEvaluationFailure::NonConstantReference)) {
-    if (!plan.localAccess(*origin) && !cast && !offset &&
+    const bool borrowedArray =
+        origin->kind == MirInstructionKind::CallInput &&
+        origin->operands.size() == 1 && origin->operands.front().place &&
+        (origin->operands.front().kind == MirOperandKind::BorrowRead ||
+         origin->operands.front().kind == MirOperandKind::BorrowWrite) &&
+        origin->operands.front().type.kind == SemanticType::Reference &&
+        origin->operands.front().type.arguments.size() == 1 &&
+        origin->operands.front().type.arguments.front().kind ==
+            SemanticType::Array &&
+        origin->operands.front().type.arguments.front().arguments.size() == 1 &&
+        plan.elementKey(
+            origin->operands.front().type.arguments.front().arguments.front());
+    if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
+        !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
         (!region || allocate))
@@ -255,6 +284,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       invalid();
     if (restore && !req[Detail])
       result.detail = procedural::wrongRestoration;
+    else if (req[Detail] == OccupiedSlot && region &&
+             origin->intrinsic == IntrinsicKind::ObjectInitializeOwned)
+      result.detail = "An object was initialized over a live object.";
     else if (req[Detail] == OccupiedSlot && relocation)
       result.detail =
           "Relocation requires a live source and vacant destination.";
