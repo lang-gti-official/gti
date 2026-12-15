@@ -240,7 +240,10 @@ void serve() {
   require(entry);
   io.write(std::to_string(micros(start)));
   start = Clock::now();
-  auto response = execute(q, entry);
+  auto response = execute(q, entry, [&](std::string_view query) {
+    io.write(query);
+    return io.read();
+  });
   auto duration = micros(start);
   require(!dlclose(handle));
   io.write(std::to_string(duration));
@@ -314,7 +317,25 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                        static_cast<unsigned long long>(q.id), proc.pid,
                        getpid(), q.symbol.c_str(), q.image.c_str(),
                        binding.c_str());
-        auto execution = duration(pipe.read());
+        InputBroker broker(plan, r, q);
+        size_t queries = 0, serviceBytes = 0;
+        long long serviceTime = 0;
+        auto message = pipe.read();
+        // The versioned service frame starts with the binary protocol tag.
+        // Only the terminal duration is ASCII decimal.
+        while (!message.empty() &&
+               static_cast<unsigned char>(message.front()) == protocol) {
+          auto serviceStart = Clock::now();
+          if (inspection)
+            inspection->queries.push_back(message);
+          auto answer = broker.answer(message);
+          ++queries;
+          serviceBytes += message.size() + answer.size();
+          pipe.write(answer);
+          serviceTime += micros(serviceStart);
+          message = pipe.read();
+        }
+        auto execution = duration(message);
         auto reading = Clock::now();
         auto reply = pipe.read();
         auto received = micros(reading);
@@ -327,7 +348,14 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           inspection->request = q;
           inspection->response = response;
         }
-        result = validate(plan, r, q, response);
+        result = broker.finish(response);
+        if (trace && queries)
+          std::fprintf(stderr,
+                       "macro-input request=%llu queries=%zu observations=%llu "
+                       "service_us=%lld bytes=%zu receipt=%s\n",
+                       static_cast<unsigned long long>(q.id), queries,
+                       static_cast<unsigned long long>(response.observations),
+                       serviceTime, serviceBytes, response.receipt.c_str());
         if (trace)
           std::fprintf(
               stderr,

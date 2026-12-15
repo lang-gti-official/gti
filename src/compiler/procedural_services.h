@@ -198,6 +198,14 @@ struct Answer {
 
 // Request-local services shared by verified MIR and native execution.
 // Neither the MIR dispatch loop nor LLVM knows how to construct syntax.
+// Other std.macro operations only inspect a previously issued handle.
+constexpr bool requiresSnapshot(IntrinsicKind kind) {
+  using enum IntrinsicKind;
+  return kind == MacroCaller || kind == MacroDefinition ||
+         kind == MacroHasDependency || kind == MacroDependency ||
+         kind == MacroRead;
+}
+
 struct Services {
   SyntaxArena &arena;
   std::function<bool(std::size_t)> charge;
@@ -215,7 +223,8 @@ struct Services {
   Answer executeMacroInput(IntrinsicKind kind, const GetArgument &argument,
                            const Text &text, const Index &index) {
 
-    if (!inputs || !inputs->snapshot || !inputs->caller || !inputs->definition)
+    if (requiresSnapshot(kind) && (!inputs || !inputs->snapshot ||
+                                   !inputs->caller || !inputs->definition))
       throw SyntaxError(
           "File input is unavailable to this procedural invocation.");
     const auto package = [&](std::size_t i) {
@@ -273,7 +282,7 @@ struct Services {
       const auto &path = text(1);
       if (auto error = macroPathError(path); !error.empty())
         throw SyntaxError(error);
-      auto read = inputs->snapshot->read(*root, path);
+      auto read = inputs->snapshot->read(*root, path, inputs->pending);
       if (read.status == MacroFileRead::Status::Rejected)
         throw SyntaxError(read.error);
       const bool found = read.status == MacroFileRead::Status::Found;

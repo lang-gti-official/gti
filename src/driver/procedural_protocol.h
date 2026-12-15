@@ -15,7 +15,7 @@ struct ProceduralTransport {
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
-inline constexpr Word protocol = 2, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 3, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::array<Word, macro_abi::SyntaxWords>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
@@ -38,6 +38,8 @@ struct Edge {
 };
 struct Response {
   Word status = 0;
+  Word observations = 0;
+  std::string receipt;
   Packet packet{};
   SyntaxBudget storage;
   std::vector<Edge> edges;
@@ -49,11 +51,25 @@ struct Inspection {
   std::string ir, object, library;
   Request request{};
   Response response;
+  std::vector<std::string> queries;
 };
 MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit>,
                                 MirProceduralRequest &, size_t, size_t,
                                 Inspection &);
-Response execute(const Request &, macro_abi::Entry);
+using Exchange = std::function<std::string(std::string_view)>;
+Response execute(const Request &, macro_abi::Entry, const Exchange & = {});
+
+class InputBroker {
+  struct State;
+  std::unique_ptr<State> state;
+
+public:
+  InputBroker(const ProceduralLowering &, MirProceduralRequest &,
+              const Request &);
+  ~InputBroker();
+  std::string answer(std::string_view);
+  MirProceduralEvaluation finish(const Response &);
+};
 MirProceduralEvaluation validate(const ProceduralLowering &,
                                  MirProceduralRequest &, const Request &,
                                  const Response &);

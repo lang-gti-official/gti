@@ -65,8 +65,6 @@ Site service(HirFunctionInstanceId owner, MirBlockId block, MirInstructionId id,
     if (op.operands[i].type != sig.type(sig.parameters[i], t))
       reject("invalid syntax argument");
 
-  if (!terminal && op.intrinsic >= IntrinsicKind::MacroCaller)
-    reject("tracked input service unavailable");
   return {id, op.intrinsic, sig.arity(), owner, block, op.id};
 }
 

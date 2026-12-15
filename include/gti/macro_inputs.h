@@ -113,7 +113,11 @@ public:
   // root with case-exact component matching. Symbolic links are followed,
   // including to targets outside the package.
   [[nodiscard]] MacroFileRead read(const MacroPackage &package,
-                                   std::string_view path);
+                                   std::string_view path,
+                                   std::set<MacroHostInput> *pending = nullptr);
+  // A worker shares snapshot bytes but commits dependencies only after
+  // validation of its complete invocation.
+  void commit(std::set<MacroHostInput> pending);
 
   // Every file this snapshot looked for and found or found absent, sorted
   // and unique. Rejected reads fail the compilation and are not recorded.
@@ -142,6 +146,7 @@ struct MacroInputAccess {
 
   // False when the per-invocation observation limit is exhausted.
   bool observe(MacroObservation observation);
+  std::set<MacroHostInput> *pending = nullptr;
 };
 
 } // namespace lang

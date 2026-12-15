@@ -186,22 +186,31 @@ MacroInputSnapshot::package(std::string_view identity) const {
 }
 
 MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
-                                       std::string_view path) {
+                                       std::string_view path,
+                                       std::set<MacroHostInput> *pending) {
   const std::lock_guard lock(mutex_);
+  // Record cache hits too. The first lookup may have been cancelled.
+  auto record = [&](const MacroFileRead &read) {
+    if (read.status != MacroFileRead::Status::Rejected)
+      (pending ? *pending : hostInputs_)
+          .insert({package.root, std::string(path),
+                   read.status == MacroFileRead::Status::Found
+                       ? MacroObservation::Kind::File
+                       : MacroObservation::Kind::Absent,
+                   read.digest});
+    return read;
+  };
   const auto key = std::pair{package.identity, std::string(path)};
   if (const auto found = reads_.find(key); found != reads_.end())
-    return found->second;
+    return record(found->second);
   const auto remember = [&](MacroFileRead result) {
-    return reads_.emplace(key, std::move(result)).first->second;
+    return record(reads_.emplace(key, std::move(result)).first->second);
   };
   if (!package.unreadable.empty())
     return remember({.status = MacroFileRead::Status::Rejected,
                      .error = package.unreadable});
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
-    hostInputs_.insert({.root = package.root,
-                        .path = std::string(path),
-                        .kind = MacroObservation::Kind::Absent});
     return remember({.status = MacroFileRead::Status::Absent,
                      .hostPath = std::move(probe.hostPath)});
   }
@@ -223,15 +232,16 @@ MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
                      .error = std::move(probe.error)});
   bytesRead_ += bytes->size();
   const auto digest = sourceTextDigest(*bytes);
-  hostInputs_.insert({.root = package.root,
-                      .path = std::string(path),
-                      .kind = MacroObservation::Kind::File,
-                      .digest = digest});
   return remember(
       {.status = MacroFileRead::Status::Found,
        .contents = std::make_shared<const std::string>(std::move(*bytes)),
        .digest = digest,
        .hostPath = std::move(probe.hostPath)});
+}
+
+void MacroInputSnapshot::commit(std::set<MacroHostInput> pending) {
+  const std::lock_guard lock(mutex_);
+  hostInputs_.merge(pending);
 }
 
 std::vector<MacroHostInput> MacroInputSnapshot::hostInputs() const {

@@ -157,8 +157,7 @@ Request Request::decode(std::string_view bytes) {
             seen.emplace(owner, op).second &&
             kind < static_cast<Word>(IntrinsicKind::Count));
     const auto k = static_cast<IntrinsicKind>(kind);
-    require((syntaxIntrinsic(k) && k < IntrinsicKind::MacroCaller) ||
-            intrinsicTerminalFailureOutcome(k));
+    require(syntaxIntrinsic(k) || intrinsicTerminalFailureOutcome(k));
     require(procedural::serviceSignature(k).arity() == arity);
     q.sites.push_back(
         {static_cast<MirInstructionId>(id), k, static_cast<unsigned>(arity),
@@ -182,7 +181,8 @@ std::string Response::encode(std::string_view binding) const {
   w.put(packet[RequestIdentity]);
   w.put(packet[Generation]);
   w.put(packet[Invocations]);
-  w.put(0); // No external observation services admitted by this version.
+  w.put(observations);
+  w.text(receipt);
   w.put(storage.nodes);
   w.put(storage.bytes);
   w.put(storage.tokens);
@@ -209,7 +209,11 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   p[RequestIdentity] = r.get();
   p[Generation] = r.get();
   p[Invocations] = r.get();
-  require(r.get() == 0);
+  out.observations = r.get();
+  out.receipt = r.text();
+  require(
+      out.observations <= MacroInputAccess::observationLimit &&
+      (out.receipt.size() == 64 || (!out.observations && out.receipt.empty())));
   out.storage = {r.get(), r.get(), r.get()};
   out.error = r.text();
   auto count = r.get();
@@ -296,6 +300,7 @@ struct Graph {
   std::vector<Node> nodes;
   std::optional<Diagnostic> diagnostic;
   MirConstantEvaluation failure;
+  MacroInputAccess *inputs = nullptr;
   Word steps = 0, input = 0;
   Graph(const Request &q, std::vector<RelatedDiagnostic> trace = {},
         std::function<bool()> cancel = {})
@@ -377,9 +382,8 @@ struct Graph {
     for (unsigned n = 0; n < i->arity; ++n)
       if (!debit(1))
         throw SyntaxError("Invalid procedural intrinsic argument type.");
-    procedural::Services services{arena,
-                                  [this](size_t work) { return debit(work); },
-                                  diagnostic, nullptr};
+    procedural::Services services{
+        arena, [this](size_t work) { return debit(work); }, diagnostic, inputs};
     auto result = services.invoke(i->kind, std::span(args).first(i->arity));
     if (result.failure != ConstantEvaluationFailure::None) {
       failure.failure = result.failure;
@@ -415,10 +419,91 @@ struct Graph {
     return e;
   }
 };
+void writeEdge(Writer &w, const Edge &e) {
+  for (auto v :
+       {e.site, e.first, e.second, e.third, e.before, e.answer, e.after})
+    w.put(v);
+}
+Edge readEdge(Reader &r) {
+  return {r.get(), r.get(), r.get(), r.get(), r.get(), r.get(), r.get()};
+}
+bool external(const Graph &g, Word site) {
+  return procedural::requiresSnapshot(g.site(site).kind);
+}
+using File = std::shared_ptr<const procedural::MacroFileValue>;
+
+// Only the new prefix of the derivation travels with each query. Its final
+// edge is pending and must be a snapshot operation. The parent derives the
+// arguments from previously admitted leaves, never from arbitrary paths.
 struct Invocation {
   Graph &graph;
   Response &out;
+  const Exchange &exchange;
+  Word sent = 0;
+  std::string binding;
   bool invalid = false;
+  Edge query(Edge e) {
+    require(exchange && e.before > graph.steps &&
+            e.before <= graph.q.input.steps &&
+            graph.failure.failure == ConstantEvaluationFailure::None);
+    if (binding.empty())
+      binding = digest(graph.q.encode());
+    Writer w;
+    w.put(protocol);
+    w.text(binding);
+    w.text(out.receipt);
+    w.put(sent);
+    for (; sent < out.edges.size(); ++sent)
+      writeEdge(w, out.edges[sent]);
+    writeEdge(w, e);
+    ++sent;
+    auto bytes = exchange(w.bytes);
+    Reader r{bytes};
+    require(r.get() == protocol && r.text() == digest(w.bytes));
+    out.receipt = digest(bytes);
+    auto observations = r.get();
+    require(observations >= out.observations &&
+            observations <= MacroInputAccess::observationLimit);
+    out.observations = observations;
+    e.answer = r.get();
+    e.after = r.get();
+    require(e.after >= e.before && e.after <= graph.q.input.steps);
+    graph.steps = e.after;
+    auto failed = r.get();
+    const auto &site = graph.site(e.site);
+    if (failed) {
+      require(!e.answer &&
+              failed == static_cast<Word>(
+                            ConstantEvaluationFailure::InvalidOperands));
+      graph.failure.failure = ConstantEvaluationFailure::InvalidOperands;
+      graph.failure.detail = r.text();
+    } else if (site.kind == IntrinsicKind::MacroRead) {
+      auto found = r.get();
+      require(found <= 1);
+      procedural::MacroFileValue file;
+      file.path = graph.textAt(e.second);
+      if (found) {
+        file.read.status = MacroFileRead::Status::Found;
+        auto previous = r.get();
+        file.read.contents =
+            previous ? graph.get<File>(previous)->read.contents
+                     : std::make_shared<const std::string>(r.text());
+        require(file.read.contents &&
+                file.read.contents->size() <= MacroInputSnapshot::fileLimit);
+      }
+      require(graph.add(std::make_shared<const procedural::MacroFileValue>(
+                  std::move(file))) == e.answer);
+    } else if (site.kind == IntrinsicKind::MacroHasDependency) {
+      require(e.answer <= 1);
+    } else {
+      auto package = std::make_shared<MacroPackage>();
+      package->name = r.text();
+      require(graph.add(procedural::MacroPackageValue{std::move(package)}) ==
+              e.answer);
+    }
+    require(r.bytes.empty());
+    return e;
+  }
   static thread_local Invocation *active;
   static uint32_t dispatch(uint64_t *p, uint64_t size) noexcept {
     auto *s = active;
@@ -436,8 +521,11 @@ struct Invocation {
       for (unsigned i = 0; i < site.arity; ++i)
         if (sig.parameters[i] == procedural::Slot::Text)
           p[First + i] = g.lookup(p[First + i], p[TextSize]);
-      auto e =
-          g.derive(p[ServiceSite], p[First], p[Second], p[Third], p[Steps]);
+      auto e = external(g, p[ServiceSite])
+                   ? s->query({p[ServiceSite], p[First], p[Second], p[Third],
+                               p[Steps], 0, 0})
+                   : g.derive(p[ServiceSite], p[First], p[Second], p[Third],
+                              p[Steps]);
       edges.push_back(e);
       p[Steps] = e.after;
       p[Answer] = e.answer;
@@ -460,7 +548,7 @@ struct Invocation {
 };
 thread_local Invocation *Invocation::active = nullptr;
 } // namespace
-Response execute(const Request &q, Entry entry) {
+Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   Graph graph(q);
   Response out;
   auto &p = out.packet;
@@ -472,7 +560,7 @@ Response execute(const Request &q, Entry entry) {
   p[Generation] = q.generation;
   p[Callback] =
       reinterpret_cast<uintptr_t>(static_cast<Service>(&Invocation::dispatch));
-  Invocation ctx{graph, out};
+  Invocation ctx{graph, out, exchange, 0, {}};
   require(!Invocation::active && entry);
   Invocation::active = &ctx;
   out.status = entry(p.data(), p.size());
@@ -486,11 +574,112 @@ Response execute(const Request &q, Entry entry) {
 MirProceduralEvaluation validate(const ProceduralLowering &plan,
                                  MirProceduralRequest &r, const Request &q,
                                  const Response &out) {
+  return InputBroker(plan, r, q).finish(out);
+}
+
+struct InputBroker::State {
+  const ProceduralLowering &plan;
+  MirProceduralRequest &caller;
+  Graph graph;
+  MacroInputAccess access;
+  std::set<MacroHostInput> pending;
+  std::vector<Edge> prefix;
+  std::map<const std::string *, Word> issued;
+  std::string binding, receipt;
+  State(const ProceduralLowering &plan, MirProceduralRequest &r,
+        const Request &q)
+      : plan(plan), caller(r),
+        graph(q, ProceduralTransport::trace(r.arena), r.cancelled) {
+    require(plan.unit().grammar() == q.grammar &&
+            plan.literals() == q.literals &&
+            std::ranges::equal(plan.services(), q.sites));
+    require(plan.isMacro() && plan.symbol() == q.symbol && q.id &&
+            q.generation && q.generation < (Word(1) << 40) &&
+            q.input.steps < UINT64_MAX);
+    if (r.inputs) {
+      access = *r.inputs;
+      access.pending = &pending;
+      graph.inputs = &access;
+    }
+  }
+  void check() {
+    if (caller.cancelled && caller.cancelled())
+      throw SyntaxError("Syntax request cancelled.");
+  }
+  void replay(const Edge &e) {
+    require(!external(graph, e.site) &&
+            graph.derive(e.site, e.first, e.second, e.third, e.before) == e);
+  }
+  std::string answer(std::string_view bytes) {
+    check();
+    if (binding.empty())
+      binding = digest(graph.q.encode());
+    Reader r{bytes};
+    require(bytes.size() <= maxBytes && r.get() == protocol &&
+            r.text() == binding && r.text() == receipt &&
+            r.get() == prefix.size());
+    require(!r.bytes.empty() && r.bytes.size() % 56 == 0 &&
+            r.bytes.size() / 56 <= maxEdges - prefix.size());
+    while (r.bytes.size() > 56) {
+      auto e = readEdge(r);
+      replay(e);
+      prefix.push_back(e);
+    }
+    auto e = readEdge(r);
+    require(external(graph, e.site) && !e.answer && !e.after);
+    check();
+    e = graph.derive(e.site, e.first, e.second, e.third, e.before);
+    check();
+    prefix.push_back(e);
+    Writer w;
+    w.put(protocol);
+    w.text(digest(bytes));
+    w.put(access.observations.size());
+    w.put(e.answer);
+    w.put(e.after);
+    w.put(static_cast<Word>(graph.failure.failure));
+    const auto kind = graph.site(e.site).kind;
+    if (graph.failure.failure != ConstantEvaluationFailure::None) {
+      w.text(graph.failure.detail);
+    } else if (kind == IntrinsicKind::MacroRead) {
+      const auto &read = graph.get<File>(e.answer)->read;
+      bool found = read.status == MacroFileRead::Status::Found;
+      w.put(found);
+      if (found) {
+        require(read.contents &&
+                read.contents->size() <= MacroInputSnapshot::fileLimit);
+        auto [it, first] = issued.emplace(read.contents.get(), e.answer);
+        w.put(first ? 0 : it->second);
+        if (first)
+          w.text(*read.contents);
+      }
+    } else if (kind != IntrinsicKind::MacroHasDependency) {
+      w.text(graph.get<procedural::MacroPackageValue>(e.answer).package->name);
+    }
+    receipt = digest(w.bytes);
+    return std::move(w.bytes);
+  }
+};
+InputBroker::InputBroker(const ProceduralLowering &plan,
+                         MirProceduralRequest &r, const Request &q)
+    : state(std::make_unique<State>(plan, r, q)) {}
+InputBroker::~InputBroker() = default;
+std::string InputBroker::answer(std::string_view bytes) {
+  require(bool(state));
+  // An interrupted or invalid exchange consumes the transaction.
+  auto s = std::move(state);
+  auto reply = s->answer(bytes);
+  state = std::move(s);
+  return reply;
+}
+MirProceduralEvaluation InputBroker::finish(const Response &out) {
+  require(bool(state));
+  auto s = std::move(state);
+  auto &plan = s->plan;
+  auto &r = s->caller;
+  auto &graph = s->graph;
+  const auto &q = graph.q;
   const auto &p = out.packet;
-  require(plan.unit().grammar() == q.grammar && plan.literals() == q.literals &&
-          std::ranges::equal(plan.services(), q.sites));
-  require(plan.isMacro() && plan.symbol() == q.symbol && q.id && q.generation &&
-          q.generation < (Word(1) << 40) && q.input.steps < UINT64_MAX);
   require((out.status == Success || out.status == Failed) &&
           p[Version] == macro_abi::syntaxVersion && p[Invocations] == 1 &&
           p[RequestIdentity] == q.id && p[Generation] == q.generation &&
@@ -501,10 +690,13 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
     throw SyntaxError("Syntax request cancelled.");
   // Validate backwards references, syntax work and failure ordering in
   // scratch storage. Only caller data can supply bindings and source maps.
-  Graph graph(q, ProceduralTransport::trace(r.arena), r.cancelled);
-  require(graph.input == p[Input]);
-  for (auto &e : out.edges)
-    require(graph.derive(e.site, e.first, e.second, e.third, e.before) == e);
+  require(graph.input == p[Input] && out.receipt == s->receipt &&
+          out.observations ==
+              (s->receipt.empty() ? 0 : s->access.observations.size()) &&
+          out.edges.size() >= s->prefix.size() &&
+          std::equal(s->prefix.begin(), s->prefix.end(), out.edges.begin()));
+  for (auto &e : std::span(out.edges).subspan(s->prefix.size()))
+    s->replay(e);
   require(sameBudget(*graph.used, out.storage) && graph.steps <= p[Steps] &&
           out.error == graph.failure.detail);
   MirProceduralEvaluation result;
@@ -542,6 +734,11 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
   if (result.expression)
     graph.rebind(*result.expression, r.arena);
   ProceduralTransport::publish(r, q.input, out.storage);
+  if (r.inputs && !s->receipt.empty()) {
+    if (!s->pending.empty())
+      s->access.snapshot->commit(std::move(s->pending));
+    r.inputs->observations = std::move(s->access.observations);
+  }
   return result;
 }
 } // namespace lang::driver::worker

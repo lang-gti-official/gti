@@ -4692,9 +4692,26 @@ worker-local service result. The wire representation uses a typed reference
 to a producer literal or a preceding result. No native text address leaves
 the worker. Scratch binding identities avoid all input contexts. After
 validation the parent allocates fresh identities from the caller's registry,
-rebinds the tokens and reparses the sealed expression. Tracked input,
-active cleanup, general records and checked raw storage still require
-additional worker support.
+rebinds the tokens and reparses the sealed expression. Active cleanup,
+general records and checked raw storage still require additional worker
+support, including the optional records in the public file API.
+
+Transport version 3 gives the parent sole authority over package roots,
+dependency aliases and tracked reads. Each query carries a request digest,
+the previous receipt and only the new derivation edges. The parent checks
+that prefix once, including the pending service site and typed arguments,
+and invokes the same snapshot service as the interpreter. The worker
+receives the package name, a boolean, file bytes or a reference to bytes
+already issued. It has no package root or file descriptor for source input.
+File and package accessors use the projected handle locally. The parent
+reconstructs source paths for diagnostic spans from its own snapshot.
+
+The snapshot retains immutable bytes and conservative process input stamps
+even after a cancellation. The broker stages the invocation observations
+and build dependency set. A later cache hit records the dependency even
+if the first request was abandoned. Publication requires the same checked
+prefix, receipt chain and observation count in the final reply. A malformed
+exchange consumes the transaction. This adds no expansion or library reuse.
 
 The compiler-private `procedural_services.h` defines the signature of each
 syntax and tracked input intrinsic in terms of trusted declaration slots.
@@ -4733,7 +4750,7 @@ linked bytes, fresh identity, generation, limits, charged input and
 service table. The syntax archive carries spelling, text ranges, origins
 and lookup identities together. The response binds to the entire request.
 It carries a bounded derivation graph (at most 131072 edges), live failure
-frames, charges and an empty observation list. Each edge references only
+frames, charges, observation count and the last service receipt. Each edge references only
 earlier nodes and permitted sites. The parent validates the derivation
 against its own input in a scratch arena, including syntax work and the
 first error. This deliberately repeats syntax validation and parsing.

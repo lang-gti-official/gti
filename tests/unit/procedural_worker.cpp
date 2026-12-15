@@ -202,6 +202,75 @@ GTI_UNIT_TEST(procedural_worker) {
   refuses([&] { validate(plan, next.request, failure.request, corrupt); });
   auto ok = inspect(unit, next.request, 130, 2, proof);
   require(ok.expression && ok.execution.steps == 130);
+  // A second, independently extracted producer issues snapshot queries.
+  auto source = root / "tests/project/procedural_inputs/main.gti";
+  unit.reset();
+  auto analyzed = Frontend(options).analyze(
+      source, std::nullopt, {stdlib / "prelude.gti"}, {}, {stdlib});
+  require(analyzed.semanticValid && unit);
+  auto inputPlan = ProceduralLowering::macro(unit);
+  MacroInputSnapshot snapshot(nullptr, 0);
+  auto pkg = snapshot.packageFor(source);
+  MacroInputAccess inputs{&snapshot, pkg, pkg, {}};
+  Caller invocation;
+  invocation.request.inputs = &inputs;
+  Inspection roots;
+  auto chosen = inspect(unit, invocation.request, 100, 8, roots);
+  require(chosen.expression && chosen.expression->syntax->text == "v" &&
+          roots.queries.size() == 2 && roots.response.receipt.size() == 64);
+  Caller retry;
+  retry.request.inputs = &inputs;
+  bool cancelled = false;
+  retry.request.cancelled = [&]() { return cancelled; };
+  auto &queries = roots.queries;
+  for (int mode = 0; mode < 7; ++mode) {
+    InputBroker attempt(inputPlan, retry.request, roots.request);
+    auto out = roots.response;
+    auto initial = *retry.budget;
+    refuses([&] {
+      if (mode == 0)
+        attempt.answer(queries.back());
+      if (mode == 1)
+        attempt.answer(queries.front().substr(1));
+      attempt.answer(queries.front());
+      if (mode == 2)
+        attempt.answer(queries.front());
+      attempt.answer(queries.back());
+      if (mode == 3)
+        out.receipt[1] ^= 1;
+      if (mode == 4)
+        ++out.observations;
+      if (mode == 5)
+        ++out.edges.front().answer;
+      if (mode == 6)
+        cancelled = true;
+      attempt.finish(out);
+    });
+    cancelled = false;
+    require(retry.budget->nodes == initial.nodes &&
+            retry.budget->bytes == initial.bytes &&
+            retry.budget->tokens == initial.tokens &&
+            inputs.observations.empty());
+    refuses([&] { attempt.finish(roots.response); });
+  }
+  InputBroker recovered(inputPlan, retry.request, roots.request);
+  for (const auto &query : queries)
+    recovered.answer(query);
+  auto done = recovered.finish(roots.response);
+  require(done.expression && done.expression->syntax->text == "v");
+
+  // Abandoned reads keep the immutable snapshot without publishing build
+  // observations. A later cache hit must still publish both kinds.
+  std::set<MacroHostInput> pending;
+  auto file = snapshot.read(*pkg, "main.gti", &pending);
+  auto missing = snapshot.read(*pkg, "absent.txt", &pending);
+  require(file.contents && missing.status == MacroFileRead::Status::Absent &&
+          snapshot.hostInputs().empty() && pending.size() == 2);
+  pending.clear();
+  require(snapshot.read(*pkg, "main.gti", &pending).contents == file.contents);
+  require(snapshot.read(*pkg, "absent.txt", &pending).status == missing.status);
+  snapshot.commit(std::move(pending));
+  require(snapshot.hostInputs().size() == 2);
   return 0;
 }
 } // namespace
