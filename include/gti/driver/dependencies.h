@@ -45,6 +45,7 @@ struct LockedRegistryPackage {
   std::string checksum;
   std::string metadataChecksum;
   std::vector<std::string> dependencies;
+  std::vector<std::string> tags;
 };
 
 struct DependencyLock {

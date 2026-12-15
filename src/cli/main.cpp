@@ -336,11 +336,13 @@ struct UninstallOptions {
 };
 
 struct FetchOptions {
+  std::string dependency;
   bool offline = false;
   bool locked = false;
 };
 
 struct RegistryOptions {
+  std::vector<std::string> tags;
   std::string package;
   std::string requirement;
   std::string registry = "official";
@@ -412,8 +414,11 @@ void printUsage(std::ostream &stream) {
          "       gti new <path> [--name <name>]\n"
          "       gti init [path] [--name <name>] [--git]\n"
          "       gti add <package[@requirement]> [--registry <name>]\n"
-         "       gti fetch [--offline] [--locked]\n"
-         "       gti publish [--registry <name>] [--name <name>] [--dry-run]\n"
+         "       gti fetch [dependency] [--offline] [--locked]\n"
+         "       gti publish [--registry <name>] [--name <name>] [--tag "
+         "<tag>]... [--dry-run]\n"
+         "       gti tag add <package>@<version> <tag> [--registry <name>]\n"
+         "       gti tag list <package> [--registry <name>]\n"
          "       gti registry login [name] [--publish | --token | "
          "--token-stdin]\n"
          "       gti registry logout [name]\n"
@@ -1827,6 +1832,11 @@ ArgumentResult parseFetchArguments(int argc, char *argv[],
       options.locked = true;
       continue;
     }
+    if (!argument.starts_with('-') && !argument.empty() &&
+        options.dependency.empty()) {
+      options.dependency = argument;
+      continue;
+    }
     std::cerr << "gti: unknown fetch option '" << argument << "'\n";
     return ArgumentResult::ExitFailure;
   }
@@ -1847,6 +1857,14 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
     if (argument == "-h" || argument == "--help") {
       printUsage(std::cout);
       return ArgumentResult::ExitSuccess;
+    }
+    if (publish && argument == "--tag") {
+      if (++index >= argc) {
+        std::cerr << "gti: --tag needs a name\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.tags.emplace_back(argv[index]);
+      continue;
     }
     if (publish && argument == "--dry-run") {
       options.dryRun = true;
@@ -4504,7 +4522,8 @@ int runFetch(const FetchOptions &options) {
           {.requireLock = options.locked,
            .allowAcquisition = !options.offline,
            .acquireRegistry = !options.offline,
-           .materializeRegistry = true});
+           .materializeRegistry = true,
+           .fetchDependency = options.dependency});
   if (!resolution.succeeded()) {
     reportDiagnostics(resolution.diagnostics, resolution.sources);
     return exitCode(ExitStatus::Compilation);
@@ -5180,6 +5199,44 @@ int main(int argc, char *argv[]) {
     return runRegistryAuthentication(options);
   }
 
+  if (command == "tag") {
+    std::vector<std::string> args;
+    std::string registry = "official";
+    for (int i = 2; i < argc; ++i) {
+      const auto color = parseColorArgument(argc, argv, i);
+      if (color == ColorArgument::Invalid)
+        return exitCode(ExitStatus::Usage);
+      if (color == ColorArgument::Accepted)
+        continue;
+      const std::string arg = argv[i];
+      if (arg == "--help" || arg == "-h") {
+        printUsage(std::cout);
+        return exitCode(ExitStatus::Success);
+      }
+      if (arg == "--registry" && i + 1 < argc)
+        registry = argv[++i];
+      else
+        args.push_back(arg);
+    }
+    const bool list = args.size() == 2 && args[0] == "list";
+    const bool add = args.size() == 3 && args[0] == "add" && !args[2].empty() &&
+                     args[1].find('@') != std::string::npos;
+    if (!add && !list) {
+      std::cerr << "gti: use `gti tag add package@version tag` or `gti tag "
+                   "list package`\n";
+      return exitCode(ExitStatus::Usage);
+    }
+    const auto at = args[1].find('@');
+    const auto result = lang::driver::registryTagCommand(
+        registry, add ? args[1].substr(0, at) : args[1],
+        add ? args[1].substr(at + 1) : "", add ? args[2] : "");
+    if (!result.succeeded()) {
+      reportDiagnostics(result.diagnostics, result.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    std::cout << result.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  }
   if (command == "add" || command == "publish") {
     RegistryOptions options;
     const auto parsed =
@@ -5199,9 +5256,9 @@ int main(int argc, char *argv[]) {
             ? lang::driver::addRegistryDependency(
                   *directory, options.package, options.requirement,
                   options.registry, lang::cli::interactiveBuildScriptReview())
-            : lang::driver::publishRegistryPackage(*directory, options.registry,
-                                                   options.package,
-                                                   options.dryRun);
+            : lang::driver::publishRegistryPackage(
+                  *directory, options.registry, options.package, options.dryRun,
+                  options.tags);
     if (!result.succeeded()) {
       reportDiagnostics(result.diagnostics, result.sources);
       return exitCode(ExitStatus::Compilation);

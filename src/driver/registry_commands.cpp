@@ -271,10 +271,11 @@ addRegistryDependency(const std::filesystem::path &start,
   try {
     if (!validRegistryName(package) || !validRegistryName(registry) ||
         (!requirement.empty() &&
-         !PackageVersionRequirement::parse(requirement))) {
+         !PackageVersionRequirement::parse(requirement) &&
+         !validRegistryTag(requirement))) {
       throw RegistryError("GTI-B1710",
                           "Use a portable lowercase registry package name and "
-                          "a valid SemVer requirement.");
+                          "a valid SemVer requirement or package tag.");
     }
     const auto original = read(path);
     auto loaded = loadProjectManifest(path, original);
@@ -558,10 +559,50 @@ reconcileBuildScriptApprovals(const ProjectWorkspace &workspace,
   return result;
 }
 
-RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
-                                             std::string_view registry,
-                                             std::string_view publicName,
-                                             bool dryRun) {
+RegistryCommandResult registryTagCommand(std::string_view registry,
+                                         std::string_view package,
+                                         std::string_view version,
+                                         std::string_view tag) {
+  RegistryCommandResult result;
+  try {
+    if (!validRegistryName(registry) || !validRegistryName(package) ||
+        (!tag.empty() &&
+         (!validRegistryTag(tag) || !parsePackageVersion(version))) ||
+        (tag.empty() && !version.empty()))
+      throw RegistryError(
+          "GTI-B1710",
+          "Use a valid registry package, exact version and tag name.");
+    auto registries = configuredRegistries();
+    auto &backend = registries->get(registry);
+    if (tag.empty()) {
+      for (const auto &[name, target] : backend.tags(package)) {
+        if (!result.summary.empty())
+          result.summary += "\n";
+        result.summary += name + " " + target;
+      }
+      if (result.summary.empty())
+        result.summary = "No package tags.";
+    } else {
+      auto metadata = backend.metadata(package, version);
+      if (!metadata)
+        throw RegistryError("GTI-B1711",
+                            "Cannot tag an unpublished package version.");
+      (void)parseRegistryMetadata(
+          *metadata, {std::string(registry), std::string(package)}, version);
+      backend.setTag(package, version, tag);
+      result.summary = "Tagged " + std::string(package) + "@" +
+                       std::string(version) + " as " + std::string(tag) + ".";
+    }
+  } catch (const RegistryError &error) {
+    fail(result, "<registry>", error);
+  }
+  return result;
+}
+
+RegistryCommandResult
+publishRegistryPackage(const std::filesystem::path &start,
+                       std::string_view registry, std::string_view publicName,
+                       bool dryRun, const std::vector<std::string> &tags) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -570,6 +611,12 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
   }
   const auto path = *discovery.path;
   try {
+    for (const auto &tag : tags)
+      if (!validRegistryTag(tag))
+        throw RegistryError("GTI-B1710",
+                            "Invalid package tag '" + tag +
+                                "'. Use a letter followed by letters, digits, "
+                                "'.', '-' or '_' (up to 64 characters).");
     auto loaded = loadProjectManifest(path);
     result.sources = loaded.sources;
     if (!loaded.succeeded()) {
@@ -665,6 +712,20 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
       registries->get(registry).publish(name, metadata.version, archive, text);
       result.summary = "Published " + name + "@" + metadata.version + " to " +
                        std::string(registry) + " (" + metadata.checksum + ").";
+      for (const auto &tag : tags) {
+        try {
+          registries->get(registry).setTag(name, metadata.version, tag);
+          result.summary += "\nTagged as " + tag + ".";
+        } catch (const RegistryError &error) {
+          throw RegistryError(error.code,
+                              result.summary +
+                                  " Tag update failed. Retry remaining tags "
+                                  "with `gti tag add " +
+                                  name + "@" + metadata.version + " " + tag +
+                                  " --registry " + std::string(registry) +
+                                  "`. " + error.what());
+        }
+      }
     }
   } catch (const RegistryError &error) {
     fail(result, path, error);

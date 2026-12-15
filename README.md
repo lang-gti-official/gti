@@ -323,7 +323,7 @@ Pinned git dependencies are declared as
 `math = { git = "https://example.com/math.git", rev = "<full commit>" }`;
 `gti fetch` acquires them and writes `gti.lock`, builds verify the recorded
 checksums before loading source, and `--offline`/`--locked` keep compilation
-network-free. Branch and tag selectors are deliberately rejected, and a
+network-free. Git branch and tag selectors are deliberately rejected, and a
 registry is available through `gti add libc` and version requirements such as
 `libc = "^0.1.0"`. `gti fetch` prefers compatible exact lock entries and verifies
 downloaded archives; registry-backed builds and editor analysis never fetch
@@ -331,6 +331,14 @@ implicitly. `gti publish --dry-run` validates a source package without uploading
 and `gti publish --name libc` publishes a Git-tracked package inventory. The
 [registry documentation](docs/architecture/build-and-driver.md#source-package-registries)
 describes configuration, publication, cache integrity and the bootstrap limits.
+
+Registry packages also support author-defined tags. For example, publish with
+`gti publish --tag helloworld`, or move the tag with
+`gti tag add demo@1.2.3 helloworld`. Use `gti tag list demo` to see current
+targets. In a consumer, `gti add demo@helloworld` declares
+`demo = "helloworld"`. Run `gti fetch` to refresh tags or `gti fetch demo` to
+target one direct dependency. Commit the exact `gti.lock` for reproducible
+builds. `latest` and `latest-beta` are conventions chosen by publishers.
 
 On macOS, `gti registry login` prompts for your Gitea username/password and an
 optional 2FA code, creates a package-read token and saves only that token in

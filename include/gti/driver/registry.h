@@ -71,6 +71,12 @@ public:
   [[nodiscard]] virtual std::string archive(std::string_view package,
                                             std::string_view version,
                                             std::string_view file) = 0;
+  // An empty filter requests all current tags. Tags never replace package
+  // files.
+  virtual std::map<std::string, std::string> tags(std::string_view package,
+                                                  std::string_view filter = {});
+  virtual void setTag(std::string_view package, std::string_view version,
+                      std::string_view tag);
   virtual void publish(std::string_view package, std::string_view version,
                        std::string_view archive, std::string_view metadata) = 0;
 };
@@ -98,6 +104,7 @@ parseRegistryMetadata(std::string_view text, const RegistryPackageKey &key,
 renderRegistryMetadata(const RegistryPackageMetadata &metadata);
 [[nodiscard]] std::string packageChecksum(std::string_view bytes);
 [[nodiscard]] bool validPackageChecksum(std::string_view checksum);
+[[nodiscard]] bool validRegistryTag(std::string_view tag);
 [[nodiscard]] bool validRegistryName(std::string_view name);
 
 // All version solving consumes only metadata. Sources are acquired after a
@@ -106,6 +113,7 @@ renderRegistryMetadata(const RegistryPackageMetadata &metadata);
 struct RegistrySelection {
   RegistryPackageMetadata metadata;
   std::string metadataText;
+  std::vector<std::string> tags;
 };
 struct RegistryCachePolicy {
   bool allowAcquisition = false;
@@ -173,6 +181,10 @@ reconcileBuildScriptApprovals(const ProjectWorkspace &workspace,
 [[nodiscard]] RegistryCommandResult
 publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view registry = "official",
-                       std::string_view publicName = {}, bool dryRun = false);
+                       std::string_view publicName = {}, bool dryRun = false,
+                       const std::vector<std::string> &tags = {});
+[[nodiscard]] RegistryCommandResult
+registryTagCommand(std::string_view registry, std::string_view package,
+                   std::string_view version, std::string_view tag);
 
 } // namespace lang::driver

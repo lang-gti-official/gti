@@ -316,7 +316,7 @@ void testMetadataAndDeclarations() {
   const std::string prefix =
       "manifest-version = 1\n[package]\nname = \"consumer\"\nversion = "
       "\"0.1.0\"\n[dependencies]\n";
-  for (auto declaration : {"helper = \"^0.2\"\n",
+  for (auto declaration : {"helper = \"^0.2\"\n", "helper = \"not-a-range\"\n",
                            "Local = {version = \"~1.2\", package = \"helper\", "
                            "registry = \"alternate\"}\n"}) {
     write(project.root / "gti.toml", prefix + declaration);
@@ -327,7 +327,7 @@ void testMetadataAndDeclarations() {
         "short and renamed registry declarations are ordinary manifest data");
   }
   for (auto declaration :
-       {"helper = \"not-a-range\"\n",
+       {"helper = \"bad/tag\"\n",
         "helper = {version = \"^1\", path = \"src\"}\n",
         "helper = {version = \"^1\", registry = 123}\n",
         "helper = {version = true}\n",

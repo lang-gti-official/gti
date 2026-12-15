@@ -13,6 +13,27 @@ RegistryError::RegistryError(std::string id, std::string message)
 std::string RegistryPackageKey::identity() const {
   return registry + ":" + package;
 }
+bool validRegistryTag(std::string_view tag) {
+  const auto letter = [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  };
+  return !tag.empty() && tag.size() <= 64 && letter(tag.front()) &&
+         std::all_of(tag.begin(), tag.end(), [&](char c) {
+           return letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                  c == '_';
+         });
+}
+
+std::map<std::string, std::string> Registry::tags(std::string_view,
+                                                  std::string_view) {
+  throw RegistryError("GTI-B1720",
+                      "This registry does not support package tags.");
+}
+void Registry::setTag(std::string_view, std::string_view, std::string_view) {
+  throw RegistryError("GTI-B1720",
+                      "This registry does not support package tags.");
+}
+
 bool validRegistryName(std::string_view name) {
   return name.size() <= 64 && isPortableProjectName(name) &&
          std::all_of(name.begin(), name.end(), [](char c) {
@@ -146,7 +167,8 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
       }
       if (!validRegistryName(dep.key.registry) ||
           !validRegistryName(dep.key.package) ||
-          !PackageVersionRequirement::parse(dep.requirement)) {
+          (!PackageVersionRequirement::parse(dep.requirement) &&
+           !validRegistryTag(dep.requirement))) {
         fail();
       }
       result.dependencies.push_back(std::move(dep));

@@ -3,6 +3,8 @@
 #include "gti/http.h"
 #include "registry_credentials_internal.h"
 
+#include <charconv>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/Base64.h>
 #include <llvm/Support/JSON.h>
 #define TOML_EXCEPTIONS 0
@@ -267,7 +269,98 @@ public:
     require(completion, 201);
   }
 
+  std::map<std::string, std::string> tags(std::string_view package,
+                                          std::string_view filter) override {
+    std::map<std::string, std::string> result;
+    for (const auto &[tag, generation] : tagIndex(package)) {
+      if (!filter.empty() && filter != tag)
+        continue;
+      if (result.size() >= 256)
+        throw RegistryError("GTI-B1721",
+                            "Package tag listing exceeds 256 tags.");
+      result.emplace(tag, readTag(package, tag, generation));
+    }
+    return result;
+  }
+
+  void setTag(std::string_view package, std::string_view version,
+              std::string_view tag) override {
+    if (!validRegistryTag(tag) || !parsePackageVersion(version))
+      throw RegistryError("GTI-B1710", "Invalid package tag or version.");
+    if (!credential())
+      throw RegistryError("GTI-B1713",
+                          "Tagging requires a package-write token.");
+    const auto current = tagIndex(package)[std::string(tag)];
+    if (current && readTag(package, tag, current) == version)
+      return;
+    if (current >= 10000)
+      throw RegistryError("GTI-B1721", "Package tag generation limit reached.");
+    auto response =
+        request(GTI_HTTP_PUT_V1,
+                file(package, tagVersion, tagFile(tag, current + 1)), version);
+    if (response.status == 409)
+      throw RegistryError(
+          "GTI-B1719",
+          "Another writer moved the tag. Check its target before retrying.");
+    require(response, 201);
+  }
+
 private:
+  // A non-SemVer version is invisible to existing GTI version discovery.
+  // One immutable PUT claims each move, without a delete/recreate gap.
+  static constexpr std::string_view tagVersion = "gti-tags";
+  static std::string tagFile(std::string_view tag, unsigned generation) {
+    return llvm::toHex(llvm::StringRef(tag), true) + "." +
+           std::to_string(generation);
+  }
+  std::string readTag(std::string_view package, std::string_view tag,
+                      unsigned generation) {
+    auto response =
+        request(GTI_HTTP_GET_V1,
+                file(package, tagVersion, tagFile(tag, generation)), {}, 4096);
+    require(response, 200);
+    if (!parsePackageVersion(response.body))
+      throw RegistryError("GTI-B1714",
+                          "Registry returned an invalid package tag target.");
+    return response.body;
+  }
+  std::map<std::string, unsigned> tagIndex(std::string_view package) {
+    auto response =
+        request(GTI_HTTP_GET_V1,
+                apiPackage(package) + "/" + std::string(tagVersion) + "/files",
+                {}, 16U * 1024U * 1024U);
+    if (response.status == 404)
+      return {};
+    require(response, 200);
+    auto parsed = llvm::json::parse(response.body);
+    if (!parsed || !parsed->getAsArray()) {
+      if (!parsed)
+        llvm::consumeError(parsed.takeError());
+      throw RegistryError("GTI-B1714", "Malformed package tag index.");
+    }
+    std::map<std::string, unsigned> index;
+    for (const auto &item : *parsed->getAsArray()) {
+      const auto *obj = item.getAsObject();
+      auto name = obj ? obj->getString("name") : std::nullopt;
+      std::string tag;
+      unsigned generation = 0;
+      if (name && name->size() <= 134) {
+        auto [encoded, number] = name->split('.');
+        if (!number.empty() && llvm::tryGetFromHex(encoded, tag) &&
+            validRegistryTag(tag)) {
+          const auto converted =
+              std::from_chars(number.begin(), number.end(), generation);
+          if (converted.ec == std::errc() && generation != 0 &&
+              generation <= 10000 && *name == tagFile(tag, generation)) {
+            index[tag] = std::max(index[tag], generation);
+            continue;
+          }
+        }
+      }
+      throw RegistryError("GTI-B1714", "Malformed package tag entry.");
+    }
+    return index;
+  }
   Configuration config;
   std::shared_ptr<RegistryCredentialStore> credentials;
   std::string registryIdentity;

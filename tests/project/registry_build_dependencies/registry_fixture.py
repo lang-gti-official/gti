@@ -22,6 +22,7 @@ class Registry(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        self.server.reads.append(self.path)
         parts = urlsplit(self.path).path.strip("/").split("/")
         files = self.server.files
         if parts[:5] == ["api", "v1", "packages", "test", "generic"]:
@@ -49,6 +50,9 @@ class Registry(BaseHTTPRequestHandler):
             self.reply(404)
             return
         release = self.server.files.setdefault(tuple(parts[4:6]), {})
+        if (self.server.conflict and parts[5] == "gti-tags") or parts[6] in release:
+            self.reply(409)
+            return
         release[parts[6]] = self.rfile.read(int(self.headers["Content-Length"]))
         self.reply(201)
 
@@ -57,6 +61,8 @@ class Registry(BaseHTTPRequestHandler):
 def fixture_registry():
     with ThreadingHTTPServer(("127.0.0.1", 0), Registry) as server:
         server.files = {}
+        server.reads = []
+        server.conflict = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
@@ -82,7 +88,7 @@ def run(env, cwd, *args, expect=None):
     return output
 
 
-def publish(env, version, punctuation):
+def publish(env, version, punctuation, *options):
     package = ROOT / ("codegen-" + version)
     (package / "src").mkdir(parents=True)
     (package / "gti.toml").write_text(f"""manifest-version = 1
@@ -114,7 +120,92 @@ export namespace codegen {{
 """)
     subprocess.run(["git", "init", "-q"], cwd=package, check=True)
     subprocess.run(["git", "add", "gti.toml", "src"], cwd=package, check=True)
-    run(env, package, "publish")
+    run(env, package, "publish", *options)
+
+
+def check_tags(env, registry):
+    app = ROOT / "tagged"
+    app.mkdir()
+    manifest = app / "gti.toml"
+    lock = app / "gti.lock"
+    manifest.write_text("""manifest-version = 1
+[package]
+name = "tagged"
+version = "1.0.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"
+""")
+    (app / "main.gti").write_text("int main() { return 0; }\n")
+    publish(env, "0.2.0-beta.1", "!", "--tag", "helloworld", "--tag", "Team.Beta")
+    run(env, app, "add", "codegen@helloworld")
+    assert 'codegen = "helloworld"' in manifest.read_text()
+    original = lock.read_text()
+    assert 'tags = ["helloworld"]' in original and '0.2.0-beta.1' in original
+    publish(env, "0.2.0-beta.2", "?", "--tag", "helloworld")
+    tags = run(env, app, "tag", "list", "codegen")
+    assert "helloworld 0.2.0-beta.2" in tags and "Team.Beta 0.2.0-beta.1" in tags
+    registry.reads.clear()
+    run(env, app, "fetch", "--offline")
+    run(env, app, "fetch", "--locked")
+    run(env, app, "check")
+    assert not registry.reads and lock.read_text() == original
+    run(env, app, "fetch")
+    assert '0.2.0-beta.2' in lock.read_text() and "helloworld" in manifest.read_text()
+    run(env, app, "tag", "add", "codegen@0.2.0-beta.1", "helloworld")
+    run(env, app, "fetch", "codegen")
+    assert lock.read_text() == original
+    base = manifest.read_text()
+    for version in ["1.0.0", "1.0.1"]:
+        folder = ROOT / ("wrapper-" + version)
+        (folder / "src").mkdir(parents=True)
+        (folder / "gti.toml").write_text(f"""manifest-version = 1
+[package]
+name = "wrapper"
+version = "{version}"
+license = "MIT"
+description = "Transitive tag"
+[dependencies]
+codegen = "helloworld"
+[modules]
+main = "src/wrapper.gti"
+""")
+        (folder / "src/wrapper.gti").write_text("export module wrapper;\n")
+        subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+        subprocess.run(["git", "add", "."], cwd=folder, check=True)
+        run(env, folder, "publish", "--tag", "latest-beta")
+        if version == "1.0.0":
+            run(env, app, "add", "wrapper@latest-beta")
+    run(env, app, "tag", "add", "codegen@0.2.0-beta.2", "helloworld")
+    registry.reads.clear()
+    run(env, app, "fetch", "codegen")
+    assert "0.2.0-beta.2" in lock.read_text() and "1.0.0" in lock.read_text()
+    assert not any("/wrapper/gti-tags/" in path for path in registry.reads)
+    run(env, app, "fetch")
+    assert "1.0.1" in lock.read_text()
+    manifest.write_text(base)
+    run(env, app, "tag", "add", "codegen@0.2.0-beta.1", "helloworld")
+    run(env, app, "fetch")
+    assert lock.read_text() == original
+    run(env, app, "fetch", "missing", expect="GTI-B1710")
+    run(env, app, "tag", "add", "codegen@9.9.9", "unknown", expect="GTI-B1711")
+    for tag in ("1.0.0", "../bad", "a/b", "a" * 65):
+        run(env, app, "tag", "add", "codegen@0.1.0", tag, expect="GTI-B1710")
+    manifest.write_text(manifest.read_text().replace("helloworld", "missing"))
+    run(env, app, "fetch", "--locked", expect="GTI-B1701")
+    run(env, app, "fetch", expect="GTI-B1711")
+    assert lock.read_text() == original
+    registry.reads.clear()
+    run(env, folder, "publish", "--dry-run", "--tag", "trial")
+    run(env, folder, "publish", "--tag", "bad/name", expect="GTI-B1710")
+    assert not registry.reads
+    registry.conflict = True
+    run(env, folder, "publish", "--name", "partial", "--tag", "trial",
+        expect="gti tag add partial@1.0.1 trial")
+    assert "package.toml" in registry.files["partial", "1.0.1"]
+    run(env, app, "tag", "add", "codegen@0.1.0", "helloworld", expect="GTI-B1719")
+    registry.conflict = False
+    assert "helloworld 0.2.0-beta.1" in run(env, app, "tag", "list", "codegen")
 
 
 BUILD = """import codegen;
@@ -193,6 +284,7 @@ root = "main.gti"
                        cwd=app, check=True)
         run(env, app, "publish", "--dry-run",
             expect="cannot declare [build-dependencies]")
+        check_tags(env, registry)
 
 
 if __name__ == "__main__":
