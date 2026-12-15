@@ -8896,34 +8896,27 @@ private:
         }
       }
     }
-    if (((value.kind == HirValueKind::MemberAccess &&
-          value.operation == TokenKind::ARROW) ||
-         value.kind == HirValueKind::MemberSet) &&
-        value.functionTarget && !value.operands.empty()) {
-      if (const ResolvedOperatorInfo *resolved = resolvedValueOperator;
-          resolved != nullptr && resolved->kind == OverloadedOperator::Arrow) {
-        return splitOverloadedArrowProjection(std::move(value), *resolved,
-                                              body);
-      }
-    }
-
-    // A condition's operator bool, or a declaration's implicit conversion,
-    // calls the conversion operator on this value. Both share its source; the
-    // call is the source's last value, so the context consumes its result.
-    if (const ResolvedOperatorInfo *resolved =
-            model.findContextualConversion(*raw);
-        resolved != nullptr && contextualConversionTarget) {
-      const HirValueId receiverValue = value.id;
+    // A split arrow access produces two values. The contextual operator
+    // consumes the projected member, just as it consumes an ordinary value.
+    const HirValueId receiverValue = [&] {
+      if (((value.kind == HirValueKind::MemberAccess &&
+            value.operation == TokenKind::ARROW) ||
+           value.kind == HirValueKind::MemberSet) &&
+          value.functionTarget && !value.operands.empty() &&
+          resolvedValueOperator &&
+          resolvedValueOperator->kind == OverloadedOperator::Arrow)
+        return splitOverloadedArrowProjection(std::move(value),
+                                              *resolvedValueOperator, body);
+      const HirValueId id = value.id;
       body.values.push_back(std::move(value));
-      output.program.sourceValueIds[raw].push_back(receiverValue);
+      output.program.sourceValueIds[raw].push_back(id);
+      return id;
+    }();
+    if (const auto *resolved = model.findContextualConversion(*raw);
+        resolved && contextualConversionTarget)
       return appendContextualConversion(
           *raw, *resolved, *contextualConversionTarget, receiverValue, body);
-    }
-
-    const HirValueId id = value.id;
-    body.values.push_back(std::move(value));
-    output.program.sourceValueIds[raw].push_back(id);
-    return id;
+    return receiverValue;
   }
 
   TargetInfo target;

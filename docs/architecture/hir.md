@@ -1113,7 +1113,9 @@ slices.
 
 A contextual conversion, a condition's `operator bool` or a declaration's
 implicit conversion operator, is an explicit synthetic HIR call whose receiver
-operand is the already lowered source expression. It has its own target,
+operand is the already lowered source expression. For an overloaded arrow,
+the receiver is the projected field after the arrow call. The conversion
+has its own target,
 dispatch, failure, borrow, receiver, and call-plan identity, and the
 conversion's result type and traits; the source value keeps its own. When one
 source expression therefore produces both a value and an outer conversion
