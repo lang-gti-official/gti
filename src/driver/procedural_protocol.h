@@ -42,6 +42,14 @@ struct Response {
   std::string encode(std::string_view binding) const;
   static Response decode(std::string_view, std::string_view binding);
 };
+struct Inspection {
+  std::string ir, object, library;
+  Request request{};
+  Response response;
+};
+MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit>,
+                                MirProceduralRequest &, size_t, size_t,
+                                Inspection &);
 Response execute(const Request &, macro_abi::Entry);
 MirProceduralEvaluation validate(const ProceduralLowering &,
                                  MirProceduralRequest &, const Request &,

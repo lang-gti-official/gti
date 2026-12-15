@@ -181,7 +181,7 @@ void launch(Child &child, int socket, const std::filesystem::path &path) {
                                               0));
 #ifdef __APPLE__
   require(!posix_spawnattr_setflags(&a.attr, POSIX_SPAWN_CLOEXEC_DEFAULT));
-#elif defined(__GLIBC__) && __GLIBC_PREREQ(2, 34)
+#elif defined(__GLIBC__) && ((__GLIBC__ * 100 + __GLIBC_MINOR__) >= 234)
   require(!posix_spawn_file_actions_addclosefrom_np(&a.files, 5));
 #else
   throw std::runtime_error("host lacks closed descriptor spawn");
@@ -253,8 +253,8 @@ long long duration(const std::string &s) {
   return n;
 }
 MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
-                            MirProceduralRequest &r, size_t steps,
-                            size_t depth) {
+                            MirProceduralRequest &r, size_t steps, size_t depth,
+                            Inspection *inspection = nullptr) {
   const bool trace = std::getenv("GTI_TRACE_MACRO_UNITS");
   // Separate process epochs as well as successive invocations. A handle
   // embeds the generation, and the full request identity binds each packet.
@@ -267,7 +267,10 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     throw SyntaxError("Syntax request cancelled.");
   auto start = Clock::now();
   auto plan = ProceduralLowering::macro(unit);
-  auto object = ProceduralObject::emit(plan);
+  if (steps == UINT64_MAX || plan.services().size() > maxEdges)
+    throw std::runtime_error("unsupported worker budget or service count");
+  auto object =
+      ProceduralObject::emit(plan, inspection ? &inspection->ir : nullptr);
   auto emission = micros(start);
   Request q{};
   q.generation = next.fetch_add(1);
@@ -315,6 +318,12 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         proc.finish(pipe);
         auto transfer = micros(startup) - loading - execution;
         auto response = Response::decode(reply, binding);
+        if (inspection) {
+          inspection->object = object.bytes();
+          inspection->library = std::string(bytes);
+          inspection->request = q;
+          inspection->response = response;
+        }
         result = validate(plan, r, q, response);
         if (trace)
           std::fprintf(
@@ -355,6 +364,13 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
   }
 }
 } // namespace
+#if defined(__APPLE__) || defined(__linux__)
+MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit> unit,
+                                MirProceduralRequest &r, size_t steps,
+                                size_t depth, Inspection &inspection) {
+  return run(std::move(unit), r, steps, depth, &inspection);
+}
+#endif
 int workerMain() {
 #if defined(__APPLE__) || defined(__linux__)
   try {

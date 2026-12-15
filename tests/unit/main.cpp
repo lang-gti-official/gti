@@ -2,6 +2,7 @@
 // in its own child process so that exits, aborts, crashes, signal handlers
 // and environment changes stay inside one case. See unit_test.h.
 
+#include "../../src/driver/procedural_worker.h"
 #include "unit_test.h"
 
 #include <poll.h>
@@ -181,6 +182,9 @@ gti_unit::Registration::Registration(const char *name, const char *file,
 }
 
 int main(int argc, char **argv) {
+  // The compiler-owned worker only accepts its own parent executable.
+  if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
+    return lang::driver::worker::workerMain();
   // A case that re-executes argv[0] reaches its own code again.
   if (const char *name = std::getenv(caseEnvironment)) {
     const Case *entry = findCase(name);

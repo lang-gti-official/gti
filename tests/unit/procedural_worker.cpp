@@ -1,0 +1,183 @@
+// Mutate the real worker's reply before publication into a fresh caller.
+#include "../../src/driver/procedural_protocol.h"
+#include "gti/frontend.h"
+#include "gti/lexer.h"
+#include "unit_test.h"
+#include <fstream>
+#include <iostream>
+
+namespace {
+using namespace lang;
+using namespace lang::driver::worker;
+namespace abi = lang::macro_abi;
+
+template <class F> void refuses(F operation) {
+  try {
+    operation();
+  } catch (const std::runtime_error &) {
+    return;
+  }
+  throw std::runtime_error("unexpected worker admission");
+}
+
+struct Caller {
+  std::shared_ptr<SyntaxBudget> budget = std::make_shared<SyntaxBudget>();
+  SyntaxArena arena{1, 2, []() {return 3; }, {}, {}, {}, budget};
+  MirProceduralRequest request{.arena = arena};
+  Caller() {
+    Lexer lexer;
+    std::string text = "{v}";
+    auto tokens = lexer.scan(text, "app.gti");
+    require(!lexer.hadError());
+    tokens.pop_back();
+    request.input = arena.capture(captureSyntax(tokens, text));
+  }
+};
+
+GTI_UNIT_TEST(procedural_worker) {
+  auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  auto stdlib = root / "stdlib";
+  std::shared_ptr<const VerifiedMacroUnit> unit;
+  FrontendOptions options;
+  options.stopAfter = FrontendPhase::Semantics;
+  auto target = parseTargetTriple(TargetInfo::host().os == "macos"
+                                      ? "x86_64-unknown-linux-gnu"
+                                      : "arm64-apple-macos");
+  require(target.has_value());
+  options.target = *target;
+  options.onMacroUnit = [&](auto verified) { unit = std::move(verified); };
+  auto result = Frontend(options).analyze(
+      root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
+      {stdlib / "prelude.gti"}, {}, {stdlib});
+  require(result.semanticValid && unit && unit->hostTarget().os != target->os);
+  const auto plan = ProceduralLowering::macro(unit);
+  Caller caller;
+  Inspection proof;
+  auto expansion = inspect(unit, caller.request, 130, 2, proof);
+  require(expansion.expression && expansion.execution.steps == 130 &&
+          expansion.expression->syntax->text == "v" &&
+          expansion.expression->syntax->tokens.at(0).expansion == 2);
+  require(proof.ir.find("call i1 @gti.helper.2(") != std::string::npos &&
+          proof.ir.find("llvm.smul.with.overflow.i32") != std::string::npos &&
+          proof.ir.find(plan.symbol()) != std::string::npos &&
+          proof.ir.find("main(") == std::string::npos);
+  const auto &q = proof.request;
+  const auto &out = proof.response;
+  require(out.edges.size() == 4 && out.packet[abi::Invocations] == 1);
+  const auto bytes = q.encode(), binding = digest(bytes),
+             reply = out.encode(binding);
+  if (argc > 1) {
+    std::filesystem::path dir(argv[1]);
+    std::filesystem::create_directories(dir);
+    auto save = [&](const char *name, const std::string &data) {
+      std::ofstream stream(dir / name, std::ios::binary);
+      stream << data;
+      require(stream.good());
+    };
+    save("choose.ll", proof.ir);
+    save("choose.o", proof.object);
+    save(plan.host().os == "macos" ? "choose.dylib" : "choose.so",
+         proof.library);
+    save("request.bin", bytes);
+    save("response.bin", reply);
+    std::cout << q.symbol << " " << q.image << " " << binding
+              << " steps=" << out.packet[abi::Steps] << "\n";
+  }
+  require(digest(proof.library) == q.image);
+  refuses([&] { verifyImage(proof.library, plan.symbol() + "_other"); });
+  refuses([&] { verifyImage(proof.library.substr(0, 7), plan.symbol()); });
+  for (auto i : {0u, 8u}) {
+    auto bad = bytes;
+    bad[i] ^= 1;
+    refuses([&] { Request::decode(bad); });
+  }
+  auto unauthorized = q;
+  unauthorized.sites.front().kind = IntrinsicKind::None;
+  refuses([&] { Request::decode(unauthorized.encode()); });
+  unauthorized = q;
+  unauthorized.sites.push_back(q.sites.front());
+  refuses([&] { Request::decode(unauthorized.encode()); });
+  refuses([&] { Request::decode(bytes.substr(0, bytes.size() - 1)); });
+  refuses([&] { Response::decode(reply, digest(bytes + "obsolete")); });
+  for (size_t n = 0; n < reply.size(); ++n)
+    refuses([&] {
+      Response::decode(std::string_view(reply).substr(0, n), binding);
+    });
+  refuses([&] { Response::decode(reply + "x", binding); });
+  auto bad = reply;
+  bad[0] ^= 1;
+  refuses([&] { Response::decode(bad, binding); });
+  // Observation count follows the version, length-prefixed binding, status,
+  // scalar words, request identity, generation and call count (no frames).
+  bad = reply;
+  bad.at(8 + 8 + binding.size() + 8 + 8 * abi::Trace + 24) = 1;
+  refuses([&] { Response::decode(bad, binding); });
+
+  Caller clean;
+  const auto unchanged = [&] {
+    const auto &b = q.input.storage;
+    require(clean.budget->nodes == b.nodes && clean.budget->bytes == b.bytes &&
+            clean.budget->tokens == b.tokens);
+  };
+  auto reject = [&](auto change) {
+    auto altered = out;
+    change(altered);
+    refuses([&] {
+      validate(plan, clean.request, q,
+               Response::decode(altered.encode(binding), binding));
+    });
+    unchanged();
+  };
+  for (auto index :
+       {unsigned(abi::Input), unsigned(abi::Version), unsigned(abi::StepLimit),
+        unsigned(abi::DepthLimit), unsigned(abi::Owner), unsigned(abi::Site),
+        unsigned(abi::RequestIdentity), unsigned(abi::Generation),
+        unsigned(abi::Invocations)})
+    reject([&](auto &x) { x.packet[index]++; });
+  reject([](auto &x) { x.packet[abi::Steps]++; });
+  reject([](auto &x) { x.packet[abi::Result] = x.packet[abi::Input]; });
+  reject([](auto &x) { x.packet[abi::Result] ^= 1ull << 24; });
+  reject([](auto &x) { x.packet[abi::Result] ^= 1ull << 20; });
+  reject([](auto &x) { x.packet[abi::Result] |= 0xfffff; });
+  reject([](auto &x) { x.edges.back().first = x.edges.back().answer; });
+  reject([](auto &x) { x.edges.front().first ^= 1ull << 24; });
+  reject([](auto &x) { x.edges.front().before = UINT64_MAX; });
+  reject([](auto &x) { x.edges.front().after++; });
+  reject([](auto &x) { x.edges.front().site = 0; });
+  reject([](auto &x) { x.edges.front().answer++; });
+  reject([](auto &x) { x.storage.nodes++; });
+  reject([](auto &x) { x.storage.tokens++; });
+  reject([](auto &x) { x.storage.bytes++; });
+  reject([](auto &x) { x.error = "injected"; });
+  reject([](auto &x) {
+    x.status = abi::Failed;
+    x.packet[abi::Result] = 0;
+    x.packet[abi::Failure] = 1;
+  });
+  clean.request.cancelled = []() { return true; };
+  refuses([&] { validate(plan, clean.request, q, out); });
+  unchanged();
+  clean.request.cancelled = {};
+  Caller stale;
+  stale.arena.reset();
+  refuses([&] { validate(plan, stale.request, q, out); });
+  auto restored =
+      validate(plan, clean.request, q, Response::decode(reply, binding));
+  require(restored.expression && restored.expression->syntax->text == "v");
+  Caller limit;
+  Inspection failure;
+  auto stopped = inspect(unit, limit.request, 129, 2, failure);
+  require(!stopped.expression &&
+          stopped.execution.exhaustedLimit == &CompileLimits::constexprSteps &&
+          stopped.execution.steps == 130 && failure.request.id != q.id);
+  Caller next;
+  refuses([&] { validate(plan, next.request, failure.request, out); });
+  auto corrupt = failure.response;
+  corrupt.packet[abi::Instruction] = UINT64_MAX;
+  refuses([&] { validate(plan, next.request, failure.request, corrupt); });
+  auto ok = inspect(unit, next.request, 130, 2, proof);
+  require(ok.expression && ok.execution.steps == 130);
+  return 0;
+}
+} // namespace

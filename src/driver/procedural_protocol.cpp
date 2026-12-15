@@ -1,6 +1,7 @@
 #include "procedural_protocol.h"
 #include "sha256.h"
 #include <algorithm>
+#include <set>
 #include <variant>
 
 namespace lang {
@@ -18,6 +19,8 @@ void ProceduralTransport::publish(MirProceduralRequest &r,
                                   SyntaxBudget updated) {
   auto &a = r.arena;
   (void)a.get(r.input); // Recheck generation and cancellation at commit.
+  driver::worker::require(a.definitionContext_ == input.definition &&
+                          a.callerContext_ == input.caller);
   auto &b = *a.budget_;
   driver::worker::require(b.nodes == input.storage.nodes &&
                           b.bytes == input.storage.bytes &&
@@ -127,14 +130,33 @@ Request Request::decode(std::string_view bytes) {
           q.input.steps < UINT64_MAX);
   const auto n = r.get();
   require(n <= maxEdges);
+  std::set<Word> seen;
   for (Word i = 0; i < n; i++) {
     auto id = r.get(), kind = r.get(), arity = r.get(), msg = r.get();
-    require(id && id <= UINT32_MAX && kind <= UINT32_MAX && arity > 0 &&
-            arity <= 3 && msg <= UINT32_MAX);
+    require(id && seen.insert(id).second && id <= UINT32_MAX &&
+            kind <= UINT32_MAX && arity > 0 && arity <= 3 && msg <= UINT32_MAX);
     q.sites.push_back({static_cast<MirInstructionId>(id),
                        static_cast<IntrinsicKind>(kind),
                        static_cast<unsigned>(arity),
                        static_cast<MirInstructionId>(msg), r.text()});
+  }
+  for (const auto &s : q.sites) {
+    switch (s.kind) {
+    case IntrinsicKind::SyntaxSize:
+    case IntrinsicKind::SyntaxParse:
+      require(s.arity == 1);
+      break;
+    case IntrinsicKind::SyntaxSlice:
+    case IntrinsicKind::SyntaxSpan:
+      require(s.arity == 3);
+      break;
+    case IntrinsicKind::SyntaxFail:
+      require(s.arity == 2 && s.messageId);
+      continue;
+    default:
+      require(false);
+    }
+    require(!s.messageId && s.message.empty());
   }
   require(r.bytes.empty() && q.encode() == bytes);
   return q;
@@ -242,6 +264,12 @@ struct Graph {
                           [&](auto &s) { return s.id == e.site; });
     require(i != q.sites.end() && (i->arity > 1 || !e.second) &&
             (i->arity > 2 || !e.third));
+    // A refused work charge cannot excuse a forged graph reference.
+    if (i->kind == IntrinsicKind::SyntaxFail) {
+      (void)get<SyntaxSpan>(e.first);
+      require(i->messageId && e.second == i->messageId);
+    } else
+      (void)get<SyntaxTokens>(e.first);
     // Match the exact-argument checks and bulk charges of the syntax API.
     for (unsigned n = 0; n < i->arity; n++) {
       if (steps >= q.input.steps)
@@ -258,7 +286,6 @@ struct Graph {
     case IntrinsicKind::SyntaxParse:
       return add(arena.parse(get<SyntaxTokens>(e.first)));
     case IntrinsicKind::SyntaxFail:
-      require(i->messageId && e.second == i->messageId);
       charge(i->message.size());
       diagnostic = arena.failure(get<SyntaxSpan>(e.first), i->message);
       throw SyntaxError(diagnostic->message);
@@ -346,12 +373,16 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
                                  MirProceduralRequest &r, const Request &q,
                                  const Response &out) {
   const auto &p = out.packet;
+  require(plan.isMacro() && plan.symbol() == q.symbol && q.id && q.generation &&
+          q.generation < (Word(1) << 40) && q.input.steps < UINT64_MAX);
   require((out.status == Success || out.status == Failed) &&
           p[Version] == macro_abi::version && p[Invocations] == 1 &&
           p[RequestIdentity] == q.id && p[Generation] == q.generation &&
           p[StepLimit] == q.input.steps && p[DepthLimit] == q.depth &&
           p[Depth] < maxFrames && p[Steps] <= q.input.steps + 1 &&
           p[Depth] <= q.depth && out.edges.size() <= maxEdges);
+  if (r.cancelled && r.cancelled())
+    throw SyntaxError("Syntax request cancelled.");
   // Validate backwards references, syntax work and failure ordering in
   // scratch storage. Only caller data can supply bindings and source maps.
   Graph graph(q, ProceduralTransport::trace(r.arena), r.cancelled);
@@ -366,7 +397,23 @@ MirProceduralEvaluation validate(const ProceduralLowering &plan,
             p[Failure] == static_cast<Word>(graph.failure.failure) &&
             !p[Result] && !p[Depth] && !p[Owner] && !p[Block] &&
             !p[Instruction] && !p[Site] && !p[Detail]);
+    // Syntax exceptions are caught at the originating call by the
+    // interpreter. Recover that exact verified site, including the block,
+    // never a source coordinate supplied by the child.
     result.execution = graph.failure;
+    auto &origin = result.execution;
+    origin.function = plan.root();
+    origin.body = {MirBodyKind::Function, plan.root()};
+    const auto &body = plan.mir().findFunctionInstance(plan.root())->body;
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        if (op.id == out.edges.back().site &&
+            op.intrinsic != IntrinsicKind::None) {
+          require(!origin.instruction);
+          origin.instruction = op.id;
+          origin.block = block.id;
+        }
+    require(origin.instruction);
     result.diagnostic = std::move(graph.diagnostic);
   } else if (out.status == Success) {
     require(!p[Failure] && !p[Depth] && !p[Owner] && !p[Block] &&

@@ -42,75 +42,77 @@ void verifyImage(std::string_view bytes, std::string_view symbol) {
             n != ".init" && n != ".fini");
   }
 #if defined(__APPLE__)
-  using namespace llvm::MachO;
-  auto *mach = llvm::dyn_cast<MachOObjectFile>(file.get());
-  require(mach && mach->getHeader64().filetype == MH_DYLIB);
-  bool system = false, identity = false;
-  for (auto &cmd : mach->load_commands()) {
-    switch (cmd.C.cmd) {
-    case LC_ID_DYLIB:
-    case LC_LOAD_DYLIB: {
-      const auto offset = mach->getDylibIDLoadCommand(cmd).dylib.name;
-      require(offset < cmd.C.cmdsize);
-      std::string_view name(cmd.Ptr + offset, cmd.C.cmdsize - offset);
-      auto end = name.find('\0');
-      require(end != name.npos);
-      name = name.substr(0, end);
-      if (cmd.C.cmd == LC_ID_DYLIB) {
-        require(!identity &&
-                name == "@rpath/" + std::string(symbol) + ".dylib");
-        identity = true;
-      } else {
-        require(!system && name == "/usr/lib/libSystem.B.dylib");
-        system = true;
-      }
-      break;
-    }
-    case LC_SEGMENT_64:
-    case LC_DYLD_CHAINED_FIXUPS:
-    case LC_DYLD_EXPORTS_TRIE:
-    case LC_SYMTAB:
-    case LC_DYSYMTAB:
-    case LC_UUID:
-    case LC_BUILD_VERSION:
-    case LC_SOURCE_VERSION:
-    case LC_FUNCTION_STARTS:
-    case LC_DATA_IN_CODE:
-    case LC_CODE_SIGNATURE:
-    case LC_DYLD_INFO_ONLY:
-      break;
-    default:
-      throw std::runtime_error("unexpected procedural load command");
-    }
-  }
-  require(identity && system);
-  for (auto s : mach->symbols())
-    check(s);
+  require(file->isMachO());
 #elif defined(__linux__)
-  using namespace llvm::ELF;
-  auto *elf = llvm::dyn_cast<ELF64LEObjectFile>(file.get());
-  require(elf && elf->getELFFile().getHeader().e_type == ET_DYN);
-  for (auto &d : checked(elf->getELFFile().dynamicEntries()))
-    switch (d.getTag()) {
-    case DT_NEEDED:
-    case DT_RPATH:
-    case DT_RUNPATH:
-    case DT_INIT:
-    case DT_FINI:
-    case DT_INIT_ARRAY:
-    case DT_FINI_ARRAY:
-    case DT_PREINIT_ARRAY:
-    case DT_AUDIT:
-    case DT_DEPAUDIT:
-    case DT_FILTER:
-    case DT_AUXILIARY:
-      require(false);
-    }
-  for (auto s : elf->getDynamicSymbolIterators())
-    check(s);
+  require(file->isELF());
 #else
-  (void)check;
+  throw std::runtime_error("unsupported worker image format");
 #endif
+  if (file->isMachO()) {
+    using namespace llvm::MachO;
+    auto *mach = llvm::dyn_cast<MachOObjectFile>(file.get());
+    require(mach && mach->getHeader64().filetype == MH_DYLIB);
+    bool system = false, identity = false;
+    for (auto &cmd : mach->load_commands()) {
+      switch (cmd.C.cmd) {
+      case LC_ID_DYLIB:
+      case LC_LOAD_DYLIB: {
+        const auto offset = mach->getDylibIDLoadCommand(cmd).dylib.name;
+        require(offset < cmd.C.cmdsize);
+        std::string_view name(cmd.Ptr + offset, cmd.C.cmdsize - offset);
+        auto end = name.find('\0');
+        require(end != name.npos);
+        name = name.substr(0, end);
+        if (cmd.C.cmd == LC_ID_DYLIB) {
+          require(!identity &&
+                  name == "@rpath/" + std::string(symbol) + ".dylib");
+          identity = true;
+        } else {
+          require(!system && name == "/usr/lib/libSystem.B.dylib");
+          system = true;
+        }
+        break;
+      }
+      case LC_SEGMENT_64:
+      case LC_DYLD_CHAINED_FIXUPS:
+      case LC_DYLD_EXPORTS_TRIE:
+      case LC_SYMTAB:
+      case LC_DYSYMTAB:
+      case LC_UUID:
+      case LC_BUILD_VERSION:
+      case LC_SOURCE_VERSION:
+      case LC_FUNCTION_STARTS:
+      case LC_DATA_IN_CODE:
+      case LC_CODE_SIGNATURE:
+      case LC_DYLD_INFO_ONLY:
+        break;
+      default:
+        throw std::runtime_error("unexpected procedural load command");
+      }
+    }
+    require(identity && system);
+    for (auto s : mach->symbols())
+      check(s);
+  } else {
+    using namespace llvm::ELF;
+    auto *elf = llvm::dyn_cast<ELF64LEObjectFile>(file.get());
+    require(elf && elf->getELFFile().getHeader().e_type == ET_DYN);
+    for (auto &d : checked(elf->getELFFile().dynamicEntries()))
+      switch (d.getTag()) {
+      case DT_NULL:
+      case DT_HASH:
+      case DT_GNU_HASH:
+      case DT_STRTAB:
+      case DT_SYMTAB:
+      case DT_STRSZ:
+      case DT_SYMENT:
+        break;
+      default:
+        throw std::runtime_error("unexpected procedural dynamic tag");
+      }
+    for (auto s : elf->getDynamicSymbolIterators())
+      check(s);
+  }
   require(found);
 }
 } // namespace lang::driver::worker
