@@ -381,10 +381,10 @@ if(GTI_BUNDLE_LLVM)
   set(LLVM_NATIVE_ARCH "${GTI_LLVM_NATIVE_TARGET}")
 endif()
 llvm_map_components_to_libnames(
-  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes)
+  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes orcjit)
 if(NOT GTI_LLVM_BACKEND_DIRECT_LIBRARIES)
   message(FATAL_ERROR
-          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes")
+          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes/orcjit")
 endif()
 
 function(gti_collect_llvm_library_closure output)
@@ -788,6 +788,7 @@ add_library(
   "src/compiler/llvm/admission.cpp"
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
+  "src/compiler/llvm/native_macro.cpp"
   "src/compiler/llvm/optimized_units.cpp"
   "src/compiler/llvm/package_code.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
@@ -1368,3 +1369,12 @@ endif()
 if(BUILD_TESTING)
   add_subdirectory("tests")
 endif()
+
+# Keep LLVM out of gti_compiler. Only hosts with an execution backend
+# register the optional native procedural macro service.
+foreach(host IN ITEMS gti gti_lsp gti-test gti_unit_tests gti_procedural_html_tests)
+  if(TARGET ${host})
+    target_sources(${host} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/driver/native_macro.cpp")
+    target_link_libraries(${host} PRIVATE gti_llvm_backend)
+  endif()
+endforeach()
