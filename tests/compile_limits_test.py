@@ -132,6 +132,7 @@ def test_project(gti, root):
 
     # Every limit key is accepted; invalid tables and values are attributed
     # manifest diagnostics.
+    write(app / "src/main.gti", program(200000))
     every = "".join(f"{key} = 64\n" for key in LIMIT_KEYS[1:])
     write(app / "gti.toml",
           manifest("app", "constexpr-steps = 4000000\n" + every))
