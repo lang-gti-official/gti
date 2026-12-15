@@ -300,6 +300,27 @@ consumers = [
 ]
 
 [[area]]
+area = "procedural-execution"
+paths = [
+  "src/compiler/llvm/native_macro.cpp",
+  "src/compiler/mir_native_macro.h",
+  "src/compiler/mir_constant_evaluator.cpp",
+  "src/driver/native_macro.h",
+  "tests/procedural_html_tests.cpp",
+]
+owners = [
+  "procedural_execution_example",
+  "procedural_html_semantics",
+  "gti_unit_tests",
+]
+consumers = [
+  "procedural_html_lsp",
+  "procedural_html_workflow",
+  "procedural_html_installed",
+  "procedural_html_cost",
+]
+
+[[area]]
 area = "constexpr"
 paths = [
   "src/compiler/compile_limits.cpp",
