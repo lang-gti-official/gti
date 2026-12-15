@@ -119,6 +119,24 @@ inline bool directInvocation(const MirInstruction &op) {
          op.kind == MirInstructionKind::Call && op.functionTarget &&
          op.dispatch == CallDispatch::Static;
 }
+// Admission and lowering must agree on the exact array that an element
+// address designates. A symbol root must refer to read-only storage.
+inline const MirPlace *addressedArray(const MirBody &body,
+                                      const MirPlace &place) {
+  if (place.projections.size() != 1 ||
+      place.projections.front().kind != MirProjectionKind::Index ||
+      (place.root != MirPlaceRootKind::Binding &&
+       !(place.root == MirPlaceRootKind::Symbol &&
+         place.access == AccessMode::ReadOnly)))
+    return nullptr;
+  auto base = std::ranges::find_if(body.places, [&](const auto &p) {
+    return p.root == place.root && p.binding == place.binding &&
+           p.symbol == place.symbol && p.projections.empty() &&
+           p.type.kind == SemanticType::Array && p.type.arguments.size() == 1 &&
+           p.type.arguments.front() == place.type;
+  });
+  return base == body.places.end() ? nullptr : &*base;
+}
 // Canonical MIR uses an unconsumed address to check an index before
 // evaluating the next index or argument. It never escapes as a pointer.
 inline const MirPlace *indexGuard(const MirBody &body,

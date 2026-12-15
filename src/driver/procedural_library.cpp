@@ -247,7 +247,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         origin->operands.size() == 2 &&
         origin->operands[0].type.kind == SemanticType::RawPointer &&
         origin->operands[1].type.kind == SemanticType::RawPointer;
-    if (!comparison && !offset && !region && !plan.localAccess(*origin))
+    if (!comparison && !offset && !region && !plan.localAccess(*origin) &&
+        origin->operation != MirOperation::PointerDifference &&
+        origin->operation != MirOperation::AddressOf)
       invalid();
     if (req[Detail] == OccupiedSlot && relocation)
       result.detail =

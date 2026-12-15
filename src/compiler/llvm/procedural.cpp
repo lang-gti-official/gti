@@ -404,7 +404,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         continue;
       }
       if (p.kind != MirProjectionKind::Dereference &&
-          p.kind != MirProjectionKind::RawDereference)
+          p.kind != MirProjectionKind::RawDereference &&
+          p.kind != MirProjectionKind::RawIndex)
         ++length;
       if (!retain)
         continue;
@@ -520,7 +521,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   }
   if (row.operation == MirOperation::AddressOf) {
     ir.CreateStore(path(row.operands.front(), true, true), slot(1));
-    budget.debit(block, op, 1, AddressBudget);
+    const auto &parts = body.findPlace(row.operands.front().place)->projections;
+    if (parts.size() != 1 || parts.front().kind != MirProjectionKind::Index)
+      budget.debit(block, op, 1, AddressBudget);
     return;
   }
   if (row.kind == MirInstructionKind::CleanupBeforeAssign) {
@@ -850,7 +853,7 @@ llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                                : ir.getInt64(0),
                          ir.getInt64(type)};
   llvm::Value *length = nullptr;
-  if (kind == macro_abi::Storage::Local) {
+  if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static) {
     auto *scratch =
         ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
     length = ir.CreateLoad(ir.getInt64Ty(),

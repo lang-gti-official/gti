@@ -278,12 +278,17 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   const bool pointerArithmetic =
       plan.isMacro() && op.kind == MirInstructionKind::Compute &&
       (op.operation == MirOperation::PointerAdd ||
-       op.operation == MirOperation::PointerSubtract) &&
+       op.operation == MirOperation::PointerSubtract ||
+       op.operation == MirOperation::PointerDifference) &&
       op.unsafeOperation == UnsafeOperationKind::PointerArithmetic;
   if (pointerArithmetic &&
       (op.operands.size() != 2 ||
        op.operands[0].type.kind != SemanticType::RawPointer ||
-       !constantIntegerDomain(op.operands[1].type) || !op.result))
+       (op.operation == MirOperation::PointerDifference
+            ? (op.operands[1].type.kind != SemanticType::RawPointer ||
+               op.info.type != SemanticType::Int64)
+            : !constantIntegerDomain(op.operands[1].type)) ||
+       !op.result))
     reject("unsupported pointer offset");
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
@@ -407,6 +412,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
     break;
   case MirOperation::PointerAdd:
   case MirOperation::PointerSubtract:
+  case MirOperation::PointerDifference:
     if (!pointerArithmetic)
       reject("unsupported pointer offset");
     break;
@@ -424,6 +430,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
            place->access == AccessMode::ReadOnly) ||
           (place->root == MirPlaceRootKind::Binding &&
            place->projections.empty()) ||
+          procedural::addressedArray(body, *place) ||
           (place->root == MirPlaceRootKind::This &&
            !place->projections.empty() &&
            std::ranges::all_of(
@@ -627,7 +634,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
     }
     if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
         place.projections.size() == 1 &&
-        place.projections.front().kind == MirProjectionKind::RawDereference &&
+        (place.projections.front().kind == MirProjectionKind::RawDereference ||
+         place.projections.front().kind == MirProjectionKind::RawIndex) &&
         localScalar(place.type) && !place.foreignStorage) {
       auto *source = body.findValue(place.value);
       if (!source || source->info.type.kind != SemanticType::RawPointer ||
@@ -839,7 +847,8 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
   return op.rawMemoryAccess &&
-         op.unsafeOperation == UnsafeOperationKind::RawDereference &&
+         (op.unsafeOperation == UnsafeOperationKind::RawDereference ||
+          op.unsafeOperation == UnsafeOperationKind::RawIndex) &&
          (op.kind == MirInstructionKind::Load ||
           (op.kind == MirInstructionKind::Assign &&
            op.operation == MirOperation::Assign));

@@ -47,3 +47,18 @@ compare("stale", "int* p=stale(); int* q=stale(); return read(p)==12;", 39, 3)
 compare("stale-equality", "int* p=stale(); return p==p;", 25, 5)
 compare("null-check", "int* p=stale(); return p!=nullptr;", 58)
 compare("live", body, 60)
+
+# A fixed-array designator can travel across calls. A one-past endpoint
+# supports subtraction, while a load requires an actual element.
+compare("index", "mut int xs[3]={20,21,42}; unsafe { auto p=&xs[0]; return p[2]==42; }", 69)
+compare("write-array", "mut int xs[3]={20,21,40}; unsafe { auto p=&xs[0]; *(p+2)=42; } return xs[2]==42;", 81)
+compare("range", "mut int xs[3]={20,21,42}; unsafe { auto p=&xs[0]; auto q=p+3; return q-p==3 && p-q == -3 && q-1==&xs[2] && *(q-1)==42; }", 109)
+compare("one-past", "mut int xs[3]={20,21,42}; unsafe { auto p=&xs[0]; return *(p+3)==42; }", 34, 5)
+compare("different", "mut int xs[2]={1,2}; mut int ys[2]={1,2}; unsafe { return &xs[0]-&ys[0]==0; }", 37, 5)
+compare("read-through", "mut int xs[3]={20,21,42}; unsafe { return read(&xs[1]+1)==42; }", 73)
+compare("negative", "mut int xs[3]={20,21,42}; int n=-1; unsafe { auto p=&xs[n]; return p!=nullptr; }", 29, 5)
+compare("past", "mut int xs[3]={20,21,42}; unsafe { auto p=&xs[0]; return (p+4)!=nullptr; }", 31, 5)
+# Only the nested helper takes an address. Static backing must survive
+# that frame and be retired by the request root.
+original = original.replace("constexpr int* stale", "constexpr int values[3]={20,21,42};\nconstexpr int* stale")
+compare("static", "unsafe { auto p=&values[0]; return *(p+2)==42; }", 67)

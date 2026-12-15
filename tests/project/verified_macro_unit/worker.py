@@ -18,7 +18,7 @@ output = Path("worker-result")
 trace = os.environ.get("GTI_WORKER_TEST_LOG")
 worker = re.compile(
     r"^macro-worker request=(\d+) pid=(\d+) parent=(\d+) "
-    r"entry=gti_macro_syntax_v9_([a-f0-9]{64})_1 image=([a-f0-9]{64}) "
+    r"entry=gti_macro_syntax_v10_([a-f0-9]{64})_1 image=([a-f0-9]{64}) "
     r"binding=([a-f0-9]{64})$", re.M,
 )
 

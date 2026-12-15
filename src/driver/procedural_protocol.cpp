@@ -529,13 +529,40 @@ struct RequestStorage {
     auto it = regions.find(id / stride);
     return it == regions.end() ? nullptr : &it->second;
   }
-  bool live(Word id) {
-    return id < stride ? cells.contains(id) : region(id) != nullptr;
-  }
   struct Cell {
     Word depth, address, type, length;
     bool immutable;
+    Word count = 0, width = 0;
   };
+  // Fixed arrays retain the full logical index, separately from their
+  // cell identity. Only a successful resolve forms a native address.
+  static constexpr Word arrayTag = Word{1} << 63;
+  struct Element {
+    Word cell, index;
+  };
+  std::vector<Element> elements;
+  std::map<std::pair<Word, Word>, Word> elementIds;
+  Word designate(Word cell, Word index, Word limit) {
+    const auto [it, added] = elementIds.try_emplace(std::pair{cell, index},
+                                                    arrayTag | elements.size());
+    if (added) {
+      require(elements.size() < limit &&
+              elements.size() < maxBytes / sizeof(Element));
+      elements.push_back({cell, index});
+    }
+    return it->second;
+  }
+  const Element *element(Word id) const {
+    return id & arrayTag ? &elements.at(id ^ arrayTag) : nullptr;
+  }
+  Word base(Word id) const {
+    const auto *e = element(id);
+    return e ? e->cell : id;
+  }
+  bool live(Word id) {
+    id = base(id);
+    return id < stride ? cells.contains(id) : region(id) != nullptr;
+  }
   std::map<Word, Cell> cells;
   std::map<std::pair<Word, Word>, Word> identities;
   Word serial = 0;
@@ -545,6 +572,18 @@ struct RequestStorage {
     using F = ConstantEvaluationFailure;
     if (!count)
       return F::None;
+    if (auto *e = element(pointer)) {
+      auto it = cells.find(e->cell);
+      if (it == cells.end() || it->second.type != SemanticType::Char ||
+          it->second.width != 1)
+        return F::NonConstantReference;
+      auto &cell = it->second;
+      if (e->index >= cell.count || count > cell.count - e->index)
+        return F::InvalidOperands;
+      output.append(reinterpret_cast<const char *>(cell.address) + e->index,
+                    count);
+      return F::None;
+    }
     if (auto it = cells.find(pointer); it != cells.end()) {
       if (it->second.type != SemanticType::Char)
         return F::NonConstantReference;
@@ -714,9 +753,9 @@ struct RequestStorage {
         return fail(F::NonConstantReference);
       if (element == SemanticType::Void)
         return Success;
-      if (value < stride)
-        return cells.at(value).type == element ? Success
-                                               : fail(F::UnsupportedType);
+      if (base(value) < stride)
+        return cells.at(base(value)).type == element ? Success
+                                                     : fail(F::UnsupportedType);
       auto &r = *region(value);
       if (r.element)
         return r.element == element ? Success : fail(F::UnsupportedType);
@@ -737,15 +776,51 @@ struct RequestStorage {
       r.slots.resize(count);
       return Success;
     }
-    case S::Advance: {
-      require(aux < 4);
-      if (!value || (aux < 2 && type > INT64_MAX) || type == (Word(1) << 63))
+    case S::ArrayElement: {
+      const auto count = offset(aux), width = (aux / stride) & 0xffff;
+      const bool signedIndex = aux >> 48;
+      if (signedIndex && type > INT64_MAX)
         return fail(F::InvalidOperands);
+      auto &cell = cells.at(value);
+      require(width &&
+              (!cell.width || (cell.width == width && cell.count == count)));
+      cell.count = count;
+      cell.width = width;
+      p[Answer] = designate(value, type, p[StepLimit]);
+      return Success;
+    }
+    case S::Difference: {
+      if (!value || !type)
+        return fail(F::InvalidOperands);
+      const auto *left = element(value), *right = element(type);
+      if (left || right) {
+        if (!left || !right || left->cell != right->cell || !live(value))
+          return fail(F::InvalidOperands);
+        p[Answer] = left->index - right->index;
+      } else if (value / stride != type / stride)
+        return fail(F::InvalidOperands);
+      else if (value >= stride)
+        p[Answer] = offset(value) - offset(type);
+      // Scalar frame locations both have logical offset zero.
+      return Success;
+    }
+    case S::Advance: {
+      require(aux < 4 || aux == 4 || aux == 6);
+      if (!value || (!(aux & 2) && type > INT64_MAX) || type == (Word(1) << 63))
+        return fail(aux & 4 ? F::NonConstantReference : F::InvalidOperands);
       if (!live(value))
         return fail(F::NonConstantReference);
       auto delta = std::bit_cast<int64_t>(type);
       if (aux & 1)
         delta = -delta;
+      if (auto *e = element(value)) {
+        const auto count = cells.at(e->cell).count;
+        if (e->index > INT64_MAX || delta < -int64_t(e->index) ||
+            delta > int64_t(count) - int64_t(e->index))
+          return fail(F::InvalidOperands);
+        p[Answer] = designate(e->cell, e->index + delta, p[StepLimit]);
+        return Success;
+      }
       auto *r = region(value);
       auto index = r ? offset(value) : 0;
       auto count = r ? r->slots.size() : 0;
@@ -850,7 +925,7 @@ struct RequestStorage {
     }
     case S::ResolveWrite:
     case macro_abi::Storage::Resolve: {
-      if (value >= stride) {
+      if (base(value) >= stride) {
         auto *r = region(value);
         if (!r || !r->element || r->element != type)
           return fail(F::NonConstantReference);
@@ -862,7 +937,7 @@ struct RequestStorage {
         p[Answer] = slot->address();
         return Success;
       }
-      auto it = cells.find(value);
+      auto it = cells.find(base(value));
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
           it->second.type != type) {
@@ -870,11 +945,15 @@ struct RequestStorage {
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
         return Failed;
       }
+      const auto *selected = element(value);
+      if (selected && selected->index >= it->second.count)
+        return fail(F::InvalidOperands);
       if (!charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
         return fail(F::ResourceLimit, ValueBudget);
       }
-      p[Answer] = it->second.address;
+      p[Answer] = it->second.address +
+                  (selected ? selected->index * it->second.width : 0);
       return operation == S::ResolveWrite ? rebuild(it->second.length)
                                           : Success;
     }

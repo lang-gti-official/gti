@@ -22,7 +22,9 @@ public:
          std::span<const ConcretePackParameter> packs = {});
   // Only the procedural profile resolves guest designators before
   // issuing an ordinary native load or store.
-  std::function<llvm::Value *(llvm::Value *, const SemanticType &)> resolveRaw;
+  std::function<llvm::Value *(llvm::Value *, const SemanticType &,
+                              llvm::Value *, bool)>
+      resolveRaw;
   void allocate(const std::map<SymbolId, llvm::GlobalVariable *> &globals);
   [[nodiscard]] llvm::Value *address(MirPlaceId id);
   [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections);

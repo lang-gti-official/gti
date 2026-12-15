@@ -2580,6 +2580,50 @@ private:
         break;
       }
       if (instruction.operation == MirOperation::AddressOf) {
+        const auto *source = input.findPlace(instruction.operands.at(0).place);
+        if (auto *plan = session.procedural();
+            plan && !procedural::indexGuard(input, instruction) && source &&
+            source->projections.size() == 1 &&
+            source->projections.front().kind == MirProjectionKind::Index) {
+          // Do not form an unchecked native GEP. An address can name a
+          // logical endpoint, while only a live element may be accessed.
+          const auto &index = source->projections.front();
+          const auto *basePlace = procedural::addressedArray(input, *source);
+          if (!basePlace)
+            throw std::logic_error("unverified array address");
+          const auto &array = *basePlace;
+          auto *offset = index.index ? values.at(index.index)
+                                     : ir.getInt64(*index.constantIndex);
+          const bool isSigned =
+              index.index &&
+              constantIntegerDomain(input.findValue(index.index)->info.type)
+                  ->signedValue;
+          auto frame =
+              ProceduralFrame(ir, failureDestination, plan->frame(address));
+          auto *base =
+              frame.storage(source->root == MirPlaceRootKind::Symbol
+                                ? macro_abi::Storage::Static
+                                : macro_abi::Storage::Local,
+                            current->id, instruction.id,
+                            memory.address(array.id), source->type.kind);
+          const auto width = session.layouts().get(source->type).size;
+          if (array.type.arrayLength > UINT32_MAX || width > UINT16_MAX ||
+              !width)
+            throw BackendUnsupportedError(
+                "unsupported procedural fixed array extent");
+          llvm::Value *args[] = {
+              ir.getInt64(
+                  static_cast<uint64_t>(macro_abi::Storage::ArrayElement)),
+              ir.CreatePtrToInt(base, ir.getInt64Ty()),
+              ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
+          auto shape = uint64_t(array.type.arrayLength) |
+                       uint64_t(width) << 32 | uint64_t(isSigned) << 48;
+          auto *token = frame.service(0, args, ir.getInt64(shape), nullptr,
+                                      current->id, instruction.id);
+          frame.debit(current->id, instruction.id, 1, macro_abi::AddressBudget);
+          result = ir.CreateIntToPtr(token, ir.getPtrTy());
+          break;
+        }
         result = memory.selected(instruction.operands.at(0));
         if (session.procedural() && procedural::indexGuard(input, instruction))
           break;
@@ -2607,7 +2651,17 @@ private:
         if (reversed)
           std::swap(left, right);
         if (instruction.operation == MirOperation::PointerDifference) {
-          result = memory.difference(left, right, type.arguments.at(0));
+          if (auto *plan = session.procedural()) {
+            llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                                       macro_abi::Storage::Difference)),
+                                   ir.CreatePtrToInt(left, ir.getInt64Ty()),
+                                   ir.CreatePtrToInt(right, ir.getInt64Ty())};
+            result =
+                ProceduralFrame(ir, failureDestination, plan->frame(address))
+                    .service(0, args, nullptr, nullptr, current->id,
+                             instruction.id);
+          } else
+            result = memory.difference(left, right, type.arguments.at(0));
         } else {
           const auto domain = constantIntegerDomain(
               instruction.operands[reversed ? 0 : 1].type);
@@ -3687,7 +3741,11 @@ private:
       break;
     }
     case MirTerminatorKind::Return: {
-      if (!addressTaken.empty())
+      // A nested helper may have registered immutable storage at depth
+      // zero even when the root itself never takes an address.
+      if (auto *plan = session.procedural();
+          !addressTaken.empty() ||
+          (plan && plan->isMacro() && plan->frame(address) == plan->root()))
         ProceduralFrame(ir, failureDestination,
                         session.procedural()->frame(address))
             .storage(macro_abi::Storage::Leave, block.id, 0);
@@ -4226,14 +4284,25 @@ private:
           if (op.operation == MirOperation::AddressOf)
             addressTaken.insert(
                 input.findPlace(op.operands.at(0).place)->binding);
-      memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type) {
+      memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
+                              llvm::Value *offset, bool isSigned) {
         if (!stage || !session.procedural()->localAccess(*stage))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
-        return ProceduralFrame(ir, failureDestination,
-                               session.procedural()->frame(address))
-            .storage(stage->destination ? macro_abi::Storage::ResolveWrite
-                                        : macro_abi::Storage::Resolve,
-                     current->id, stage->id, pointer, type.kind);
+        ProceduralFrame frame(ir, failureDestination,
+                              session.procedural()->frame(address));
+        if (offset) {
+          llvm::Value *args[] = {
+              ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
+              ir.CreatePtrToInt(pointer, ir.getInt64Ty()), offset};
+          pointer = ir.CreateIntToPtr(
+              frame.service(0, args, ir.getInt64(4 + 2 * isSigned), nullptr,
+                            current->id, stage->id),
+              ir.getPtrTy());
+        }
+        return frame.storage(stage->destination
+                                 ? macro_abi::Storage::ResolveWrite
+                                 : macro_abi::Storage::Resolve,
+                             current->id, stage->id, pointer, type.kind);
       };
       work.emplace(session, ir, failureDestination, address, input, memory,
                    thisAddress, values);

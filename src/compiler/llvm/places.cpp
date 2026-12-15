@@ -458,7 +458,7 @@ llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
           session.procedural()) {
         if (!resolveRaw)
           throw std::logic_error("missing checked procedural pointer");
-        address = resolveRaw(address, type.arguments.at(0));
+        address = resolveRaw(address, type.arguments.at(0), nullptr, false);
       }
       {
         auto element = type.arguments.at(0);
@@ -480,9 +480,15 @@ llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
       offset = ir.CreateIntCast(offset, ir.getInt64Ty(),
                                 domain && domain->signedValue);
       if (projection.kind == MirProjectionKind::RawIndex) {
-        address =
-            ir.CreateGEP(session.layouts().get(type.arguments.at(0)).storage,
-                         load(address, type), offset);
+        if (session.procedural()) {
+          if (!resolveRaw)
+            throw std::logic_error("missing checked procedural index");
+          address = resolveRaw(load(address, type), type.arguments.at(0),
+                               offset, domain && domain->signedValue);
+        } else
+          address =
+              ir.CreateGEP(session.layouts().get(type.arguments.at(0)).storage,
+                           load(address, type), offset);
       } else {
         address = index(address, type, offset, true);
       }
