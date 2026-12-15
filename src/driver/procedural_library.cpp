@@ -100,7 +100,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   const bool allocate =
       region && origin->intrinsic == IntrinsicKind::ConstantAllocate;
   const bool relocation =
-      region && origin->intrinsic == IntrinsicKind::ObjectRelocateRange;
+      region && (origin->intrinsic == IntrinsicKind::ObjectRelocate ||
+                 origin->intrinsic == IntrinsicKind::ObjectRelocateRange);
   if (req[Failure] ==
       static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
     result.failure = ConstantEvaluationFailure::ResourceLimit;

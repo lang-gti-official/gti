@@ -495,10 +495,21 @@ struct RequestStorage {
   // The upper word is zero for frame designators and a one-based
   // allocation serial otherwise. Offsets are in target elements. No
   // target byte count is ever used as a host allocation size.
+  // Only live aggregate slots allocate native backing. The target layout
+  // determines element counts. The host layout determines copy width.
+  struct Slot {
+    Word scalar = 0;
+    std::vector<Word> record{};
+    uintptr_t address() {
+      return reinterpret_cast<uintptr_t>(record.empty() ? &scalar
+                                                        : record.data());
+    }
+  };
+  Word nativeBytes = 0;
   struct Region {
     Word bytes, alignment;
     Word element = 0;
-    std::vector<std::optional<Word>> slots{};
+    std::vector<std::optional<Slot>> slots{};
   };
   static constexpr Word stride = Word(1) << 32;
   static Word offset(Word id) { return id % stride; }
@@ -547,7 +558,7 @@ struct RequestStorage {
       auto &slot = r->slots[start + i];
       if (!slot)
         return F::NonConstantReference;
-      output.push_back(static_cast<char>(*slot));
+      output.push_back(static_cast<char>(slot->scalar));
     }
     return F::None;
   }
@@ -610,7 +621,12 @@ struct RequestStorage {
       auto *r = region(value);
       if (!r)
         return fail(F::NonConstantReference);
-      // Only passive scalar slots have been admitted.
+      for (auto &slot : r->slots)
+        if (slot) {
+          if (r->element & liveCleanup)
+            return fail(F::InvalidOperands);
+          nativeBytes -= slot->record.size() * sizeof(Word);
+        }
       units -= r->slots.size();
       regions.erase(value / stride);
       return Success;
@@ -688,11 +704,13 @@ struct RequestStorage {
              &dst = to->slots[offset(value) + i];
         if (!src || dst)
           return fail(F::InvalidOperands, OccupiedSlot);
-        dst = *src;
+        dst = std::move(src);
         src.reset();
       }
       return Success;
     }
+    case S::ConstructObject:
+    case S::BorrowObject:
     case S::Construct:
     case S::Destroy:
     case S::Read: {
@@ -702,18 +720,31 @@ struct RequestStorage {
       if (offset(value) >= r->slots.size())
         return fail(F::InvalidOperands);
       auto &slot = r->slots[offset(value)];
-      if (operation == S::Construct) {
+      if (operation == S::Construct || operation == S::ConstructObject) {
         if (slot)
           return fail(F::InvalidOperands, OccupiedSlot);
-        slot = aux;
+        slot.emplace();
+        if (operation == S::ConstructObject) {
+          require((type & recordTag) && aux <= maxBytes);
+          const auto words =
+              std::max<Word>(1, (aux + sizeof(Word) - 1) / sizeof(Word));
+          require(words <= (maxBytes - nativeBytes) / sizeof(Word));
+          nativeBytes += words * sizeof(Word);
+          slot->record.resize(words);
+          p[Answer] = slot->address();
+        } else
+          slot->scalar = aux;
       } else {
         if (!slot)
           return fail(F::NonConstantReference,
-                      operation == S::Destroy ? Word(VacantSlot) : Word(0));
-        if (operation == S::Destroy)
+                      (operation == S::Destroy || operation == S::BorrowObject)
+                          ? Word(VacantSlot)
+                          : Word(0));
+        if (operation == S::Destroy) {
+          nativeBytes -= slot->record.size() * sizeof(Word);
           slot.reset();
-        else
-          p[Answer] = reinterpret_cast<uintptr_t>(&*slot);
+        } else
+          p[Answer] = slot->address();
       }
       return Success;
     }
@@ -754,7 +785,7 @@ struct RequestStorage {
         auto &slot = r->slots[offset(value)];
         if (!slot)
           return fail(F::NonConstantReference);
-        p[Answer] = reinterpret_cast<uintptr_t>(&*slot);
+        p[Answer] = slot->address();
         return Success;
       }
       auto it = cells.find(value);

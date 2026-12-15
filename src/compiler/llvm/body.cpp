@@ -1483,21 +1483,39 @@ private:
         return ir.CreateIntToPtr(invoke(S::Allocate, word(1)), ir.getPtrTy());
       if (instruction.intrinsic == ConstantRelease)
         invoke(S::Release, ir.getInt64(0));
+      else if (instruction.intrinsic == ObjectRelocate)
+        invoke(S::Relocate, word(1), ir.getInt64(1));
       else if (instruction.intrinsic == ObjectRelocateRange)
         invoke(S::Relocate, word(1), word(2));
       else {
-        auto *type =
-            ir.getInt64(instruction.operands[0].type.arguments.at(0).kind);
+        const auto &element = instruction.operands[0].type.arguments.at(0);
+        auto *type = ir.getInt64(plan->elementKey(element));
         if (instruction.intrinsic == ObjectBorrowOwned ||
             instruction.intrinsic == ObjectBorrowOwnedMut)
           return ir.CreateIntToPtr(invoke(S::Read, type), ir.getPtrTy());
-        if (instruction.intrinsic == ObjectConstructOwned)
-          invoke(S::Construct, type, word(2));
-        else if (instruction.intrinsic == ObjectConstruct)
-          invoke(S::Construct, type, word(1));
-        else if (instruction.intrinsic == ObjectDestroy)
+        if (instruction.intrinsic == ObjectConstructOwned ||
+            instruction.intrinsic == ObjectConstruct) {
+          size_t source = instruction.intrinsic == ObjectConstructOwned ? 2 : 1;
+          if (element.kind == SemanticType::Class) {
+            auto layout = session.layouts().get(element);
+            if (layout.alignment > alignof(uint64_t))
+              throw BackendUnsupportedError(
+                  "unsupported procedural record alignment");
+            auto *slot = ir.CreateIntToPtr(
+                invoke(S::ConstructObject, type, ir.getInt64(layout.size)),
+                ir.getPtrTy());
+            store(operand(instruction.operands.at(source)), slot, element);
+          } else
+            invoke(S::Construct, type, word(source));
+        } else if (instruction.intrinsic == ObjectDestroy) {
+          if (auto *item = plan->cleanup(address, instruction);
+              item && item->requiresActiveCleanup) {
+            auto *slot =
+                ir.CreateIntToPtr(invoke(S::BorrowObject, type), ir.getPtrTy());
+            destroyProcedural(instruction, *item, slot, ir.getInt64(0));
+          }
           invoke(S::Destroy, type);
-        else
+        } else
           throw std::logic_error("missing procedural storage implementation");
       }
       return nullptr;
@@ -2174,6 +2192,51 @@ private:
         ir.CreateStore(ir.getTrue(), live.at(event.target));
     }
   }
+  void destroyProcedural(const MirInstruction &instruction,
+                         const MirDropType &recipe, llvm::Value *storage,
+                         llvm::Value *sourcePath) {
+    auto *plan = session.procedural();
+    if (plan->cleanup(this->address, instruction) != &recipe)
+      throw std::logic_error("unsealed procedural cleanup");
+    ProceduralFrame frame(ir, failureDestination, plan->frame(this->address));
+    const auto destroy = [&](auto &visit, const MirDropType &item,
+                             llvm::Value *storage, size_t level,
+                             llvm::Value *path) -> void {
+      if (!item.requiresActiveCleanup)
+        return;
+      frame.beginCleanup(current->id, instruction.id, level);
+      if (item.destructor)
+        lifetimes.sourceDestructor(
+            ir, item, item.type, storage, failureDestination,
+            [&](llvm::Function *callee, std::vector<llvm::Value *> &args,
+                bool) {
+              frame.pushDestructor(current->id, instruction.id, level, path);
+              return ir.CreateCall(callee, args);
+            },
+            [&](llvm::Value *status) {
+              auto *failed = llvm::BasicBlock::Create(session.context(),
+                                                      "drop.failed", &function);
+              auto *success = llvm::BasicBlock::Create(
+                  session.context(), "drop.success", &function);
+              Failures::branchOnSuccess(ir, status, success, failed);
+              ir.SetInsertPoint(failed);
+              ir.CreateRet(ir.getFalse());
+              ir.SetInsertPoint(success);
+              for (size_t i = 0; i < level + 2; ++i)
+                frame.pop();
+            });
+      if (!item.aggregate.empty()) {
+        auto *child = frame.project(current->id, instruction.id, path,
+                                    plan->mir()
+                                        .findClassInstance(*item.classInstance)
+                                        ->declaredFields.size());
+        for (auto &field : item.aggregate)
+          visit(visit, field, lifetimes.childAddress(ir, item, field, storage),
+                level + 1, child);
+      }
+    };
+    destroy(destroy, recipe, storage, 0, sourcePath);
+  }
   void drop(const MirInstruction &instruction) {
     const MirDropObligation *obligation = nullptr;
     for (const auto &event : instruction.lifecycle)
@@ -2218,54 +2281,15 @@ private:
       ir.SetInsertPoint(run);
     }
     if (auto *plan = session.procedural()) {
-      if (plan->cleanup(this->address, instruction) != recipe)
-        throw std::logic_error("unsealed procedural cleanup");
-      ProceduralFrame frame(ir, failureDestination, plan->frame(this->address));
-      const auto destroy = [&](auto &visit, const MirDropType &item,
-                               llvm::Value *storage, size_t level,
-                               llvm::Value *path) -> void {
-        if (!item.requiresActiveCleanup)
-          return;
-        frame.beginCleanup(current->id, instruction.id, level);
-        if (item.destructor)
-          lifetimes.sourceDestructor(
-              ir, item, item.type, storage, failureDestination,
-              [&](llvm::Function *callee, std::vector<llvm::Value *> &args,
-                  bool) {
-                frame.pushDestructor(current->id, instruction.id, level, path);
-                return ir.CreateCall(callee, args);
-              },
-              [&](llvm::Value *status) {
-                auto *failed = llvm::BasicBlock::Create(
-                    session.context(), "drop.failed", &function);
-                auto *success = llvm::BasicBlock::Create(
-                    session.context(), "drop.success", &function);
-                Failures::branchOnSuccess(ir, status, success, failed);
-                ir.SetInsertPoint(failed);
-                ir.CreateRet(ir.getFalse());
-                ir.SetInsertPoint(success);
-                for (size_t i = 0; i < level + 2; ++i)
-                  frame.pop();
-              });
-        if (!item.aggregate.empty()) {
-          auto *child =
-              frame.project(current->id, instruction.id, path,
-                            plan->mir()
-                                .findClassInstance(*item.classInstance)
-                                ->declaredFields.size());
-          for (auto &field : item.aggregate)
-            visit(visit, field,
-                  lifetimes.childAddress(ir, item, field, storage), level + 1,
-                  child);
-        }
-      };
+      auto *selected =
+          memory.address(instruction.destination ? *instruction.destination
+                                                 : obligation->place);
       auto *sourcePath = instruction.replacementCleanup
-                             ? frame.replacementPath()
+                             ? ProceduralFrame(ir, failureDestination,
+                                               plan->frame(this->address))
+                                   .replacementPath()
                              : ir.getInt64(0);
-      destroy(destroy, *recipe,
-              memory.address(instruction.destination ? *instruction.destination
-                                                     : obligation->place),
-              0, sourcePath);
+      destroyProcedural(instruction, *recipe, selected, sourcePath);
       ir.CreateBr(done);
       ir.SetInsertPoint(done);
       return;
@@ -2484,7 +2508,8 @@ private:
               fact.object.alignment > UINT32_MAX)
             throw BackendUnsupportedError(
                 "procedural scalar layout exceeds packet");
-          designation |= uint64_t(fact.observation) << 32;
+          designation =
+              plan->elementKey(element) | (uint64_t(fact.observation) << 32);
         }
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Type)),

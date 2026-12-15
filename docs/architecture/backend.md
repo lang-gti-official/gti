@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 7 syntax entry accepts both token and source
+is in progress. The version 8 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4707,7 +4707,11 @@ neither native addresses nor the cell table enter the wire response.
 For constant byte allocations the worker assigns a fresh region number.
 A typed view checks the selected target's element size and alignment and
 charges the number of logical slots before reserving host storage. The
-current allocation path supports passive scalar elements. It distinguishes
+worker keeps scalar values and records in typed slots. Live records use
+the host layout and alignment. Relocation transfers the slot and retires
+the source. Element destruction calls the same verified destructor and
+field cleanup sequence as local destruction, before retiring the slot.
+Releasing a region with live active elements fails. The worker distinguishes
 a valid one-past pointer from a readable slot and checks construction,
 access, relocation, destruction and release. Completion rejects surviving
 allocations. An earlier failure retains its original site and charges.

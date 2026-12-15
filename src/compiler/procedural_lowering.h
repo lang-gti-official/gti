@@ -12,7 +12,11 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 7;
+inline constexpr std::uint64_t syntaxVersion = 8;
+// Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
+// use their verified instance number and the cleanup requirement.
+inline constexpr uint64_t recordTag = uint64_t{1} << 30;
+inline constexpr uint64_t liveCleanup = uint64_t{1} << 31;
 // Service site zero is private to the worker, never a syntax edge.
 enum class Storage : uint64_t {
   Local = 1,
@@ -31,7 +35,9 @@ enum class Storage : uint64_t {
   Project,
   Rebuild,
   ResolveWrite,
-  Static
+  Static,
+  ConstructObject,
+  BorrowObject
 };
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
@@ -123,7 +129,8 @@ public:
   bool isHandle(const SemanticType &) const;
   const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
   size_t fieldCount(SymbolId) const;
-  static bool storageCall(const MirInstruction &);
+  uint64_t elementKey(const SemanticType &) const;
+  bool storageCall(const MirInstruction &) const;
   static bool localAccess(const MirInstruction &);
   bool refusesCall(const MirInstruction &) const;
   struct LayoutFact {

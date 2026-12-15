@@ -288,7 +288,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
           op.operands[0].type.kind != SemanticType::RawPointer ||
           op.info.type.arguments.size() != 1 ||
           (op.info.type.arguments[0] != SemanticType::Void &&
-           !localScalar(op.info.type.arguments[0])))
+           !plan.elementKey(op.info.type.arguments[0])))
         reject("unsupported raw conversion");
       if (op.info.type.arguments[0] != SemanticType::Void)
         (void)plan.layout(op.info.type.arguments[0]);
@@ -654,7 +654,18 @@ size_t ProceduralLowering::fieldCount(SymbolId symbol) const {
         return instance.declaredFields.size();
   reject("missing procedural field");
 }
-bool ProceduralLowering::storageCall(const MirInstruction &op) {
+uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
+  if (localScalar(type))
+    return type.kind;
+  if (type.kind != SemanticType::Class || !isMacro() || !supported(type, *this))
+    return 0;
+  auto *object = record(mir(), type);
+  if (!object || object->id >= macro_abi::recordTag)
+    return 0;
+  return macro_abi::recordTag | object->id |
+         (object->requiresActiveCleanup ? macro_abi::liveCleanup : 0);
+}
+bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   if (op.kind != MirInstructionKind::Call || op.receiver || op.functionTarget ||
       op.constructorTarget || op.rawMemoryAccess ||
       op.operands.size() != op.parameterTypes.size())
@@ -677,7 +688,7 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) {
     return op.operands.size() == 1 && !op.result &&
            type == SemanticType::Void &&
            op.unsafeOperation == UnsafeOperationKind::None;
-  if (!localScalar(type))
+  if (!elementKey(type))
     return false;
   if (op.intrinsic == ObjectBorrowOwned || op.intrinsic == ObjectBorrowOwnedMut)
     return op.result && op.operands.size() == 2 &&
@@ -693,6 +704,10 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) {
     return !op.result && op.operands.size() == 2 &&
            op.operands[1].type == type &&
            op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
+  if (op.intrinsic == ObjectRelocate)
+    return !op.result && op.operands.size() == 2 &&
+           op.operands[1].type == op.operands[0].type &&
+           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
   if (op.intrinsic == ObjectRelocateRange)
     return !op.result && op.operands.size() == 3 &&
            op.operands[1].type == op.operands[0].type &&
@@ -701,7 +716,8 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) {
   if (op.intrinsic == ObjectDestroy)
     return !op.result && op.operands.size() == 1 &&
            op.unsafeOperation == UnsafeOperationKind::ObjectLifetime &&
-           (!op.elementCleanup || !op.elementCleanup->requiresActiveCleanup);
+           (!op.elementCleanup || (op.elementCleanup->type == type &&
+                                   ordinaryCleanup(*op.elementCleanup)));
   return false;
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
@@ -774,6 +790,9 @@ ProceduralLowering::ProceduralLowering(
           enqueue({MirBodyKind::Destructor, target});
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
+        if (op.elementCleanup && op.elementCleanup->requiresActiveCleanup)
+          for (auto target : mirDropDestructorTargets(*op.elementCleanup))
+            enqueue({MirBodyKind::Destructor, target});
         if (op.replacementCleanup)
           for (auto target : mirDropDestructorTargets(*op.replacementCleanup))
             enqueue({MirBodyKind::Destructor, target});
@@ -883,6 +902,9 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
 }
 const MirDropType *ProceduralLowering::cleanup(MirBodyAddress address,
                                                const MirInstruction &op) const {
+  if (isMacro() && op.intrinsic == IntrinsicKind::ObjectDestroy &&
+      op.elementCleanup)
+    return &*op.elementCleanup;
   if (isMacro() && op.kind == MirInstructionKind::CleanupBeforeAssign &&
       op.replacementCleanup)
     return &*op.replacementCleanup;
