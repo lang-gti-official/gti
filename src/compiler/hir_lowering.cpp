@@ -319,6 +319,7 @@ private:
   void initialize(const SemanticModel &semantics,
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
+    maximumDiscoveredInstances = provider.genericInstanceLimit();
     packageKeys.reset();
     packageRoots.reset();
     baseModel = &semantics;
@@ -378,8 +379,7 @@ private:
   // instances never consume another step in the discovery chain.
   static constexpr std::size_t maximumDiscoveryDepth =
       GenericInstantiationLimits::maximumDepth;
-  static constexpr std::size_t maximumDiscoveredInstances =
-      GenericInstantiationLimits::maximumDistinctInstances;
+  std::size_t maximumDiscoveredInstances = 0;
 
   // The first request distinguishes callers of a generic wrapper. A library
   // assertion can also identify the application call that crossed into it.
@@ -449,6 +449,10 @@ private:
     diagnostic.related.push_back(
         {tokenSpan(declaration),
          "Declaration requiring this concrete instance."});
+    if (!depthLimit)
+      diagnostic.hints.push_back(
+          compileLimitHint(compileLimitInfo(&CompileLimits::genericInstances),
+                           maximumDiscoveredInstances));
     diagnostic.hints.emplace_back(
         "Ensure type/value-changing generic recursion terminates through a "
         "selected compile-time branch or exact specialization; runtime "
@@ -8896,27 +8900,34 @@ private:
         }
       }
     }
-    // A split arrow access produces two values. The contextual operator
-    // consumes the projected member, just as it consumes an ordinary value.
-    const HirValueId receiverValue = [&] {
-      if (((value.kind == HirValueKind::MemberAccess &&
-            value.operation == TokenKind::ARROW) ||
-           value.kind == HirValueKind::MemberSet) &&
-          value.functionTarget && !value.operands.empty() &&
-          resolvedValueOperator &&
-          resolvedValueOperator->kind == OverloadedOperator::Arrow)
-        return splitOverloadedArrowProjection(std::move(value),
-                                              *resolvedValueOperator, body);
-      const HirValueId id = value.id;
-      body.values.push_back(std::move(value));
-      output.program.sourceValueIds[raw].push_back(id);
+    // The source may produce multiple values (operator-> followed by a
+    // projection). Convert its final value, never the intermediate receiver.
+    const auto applyConversion = [&](HirValueId id) {
+      if (contextualConversionTarget) {
+        if (const auto *conversion = model.findContextualConversion(*raw)) {
+          return appendContextualConversion(
+              *raw, *conversion, *contextualConversionTarget, id, body);
+        }
+      }
       return id;
-    }();
-    if (const auto *resolved = model.findContextualConversion(*raw);
-        resolved && contextualConversionTarget)
-      return appendContextualConversion(
-          *raw, *resolved, *contextualConversionTarget, receiverValue, body);
-    return receiverValue;
+    };
+
+    if (((value.kind == HirValueKind::MemberAccess &&
+          value.operation == TokenKind::ARROW) ||
+         value.kind == HirValueKind::MemberSet) &&
+        value.functionTarget && !value.operands.empty()) {
+      if (const ResolvedOperatorInfo *resolved = resolvedValueOperator;
+          resolved != nullptr && resolved->kind == OverloadedOperator::Arrow) {
+        const HirValueId field =
+            splitOverloadedArrowProjection(std::move(value), *resolved, body);
+        return applyConversion(field);
+      }
+    }
+
+    const HirValueId id = value.id;
+    body.values.push_back(std::move(value));
+    output.program.sourceValueIds[raw].push_back(id);
+    return applyConversion(id);
   }
 
   TargetInfo target;

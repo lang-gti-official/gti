@@ -1,0 +1,33 @@
+// Lambda declarations and their enclosing generic instances discriminate shared allocations.
+//@ run-pass
+import std.memory;
+interface Entry {};
+struct Output<F> : public Entry {
+  int value;
+  Output(int value) : value(value) {}
+};
+int read<F>(F render, mut std::shared_ptr<Entry>& stored) {
+  if (stored == nullptr) {
+    int value = render();
+    stored = std::upcast_shared<Entry, Output<F>>(std::make_shared<Output<F>>(value));
+  }
+  auto hit = stored.downcast<Output<F>>();
+  if (hit == nullptr) return -1;
+  return hit->value;
+}
+int check<T, uint64_t N>(int value, mut std::shared_ptr<Entry>& stored) {
+  return read([value]() { return value; }, stored);
+}
+int main() {
+  mut std::shared_ptr<Entry> stored{};
+  if (check<int, 1>(41, stored) != 41) return 1;
+  if (check<int, 1>(42, stored) != 41) return 2;
+  if (check<int, 2>(41, stored) != -1) return 3;
+  if (check<uint32_t, 1>(41, stored) != -1) return 4;
+  int value = 2;
+  mut std::shared_ptr<Entry> item{};
+  if (read([value]() { return value; }, item) != 2) return 5;
+  if (read([value]() { return value; }, item) != -1) return 6;
+  if (item.use_count() != 1 || stored.use_count() != 1) return 7;
+  return 0;
+}

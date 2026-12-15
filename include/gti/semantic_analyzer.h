@@ -35,6 +35,11 @@ class SemanticInstanceProvider {
 public:
   virtual ~SemanticInstanceProvider() = default;
 
+  // HIR uses the request's budget even for staged and edited-body providers.
+  [[nodiscard]] virtual std::size_t genericInstanceLimit() const {
+    return CompileLimits{}.genericInstances;
+  }
+
   [[nodiscard]] virtual SemanticTypeTraits
   traitsFor(const SemanticType &type) const = 0;
   [[nodiscard]] virtual bool
@@ -172,6 +177,7 @@ public:
   [[nodiscard]] SemanticType expressionType() const;
   [[nodiscard]] const SemanticModel &model() const;
   [[nodiscard]] SemanticModel takeModel();
+  [[nodiscard]] std::size_t genericInstanceLimit() const override;
   [[nodiscard]] SemanticTypeTraits
   traitsFor(const SemanticType &type) const override;
   [[nodiscard]] bool

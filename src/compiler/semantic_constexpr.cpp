@@ -195,6 +195,9 @@ public:
                          ValidateResult validate)
       : facts(facts), acquire(std::move(acquire)),
         validate(std::move(validate)) {}
+  std::size_t genericInstanceLimit() const override {
+    return facts.genericInstanceLimit();
+  }
   SemanticTypeTraits traitsFor(const SemanticType &type) const override {
     return facts.traitsFor(type);
   }

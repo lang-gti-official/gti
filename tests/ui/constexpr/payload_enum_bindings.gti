@@ -1,0 +1,54 @@
+// Constexpr bindings and static_assert construct payload enums directly, as a constexpr function returning them does.
+//@ run-pass
+import std.string_view;
+
+enum class Item {
+  Plain(int value),
+  Text(std::string_view<static> value),
+  Empty,
+};
+
+enum Signal<T> { empty, value(T payload) };
+
+struct Wrapper {
+  Item item;
+  int weight;
+  constexpr Wrapper(Item item, int weight) : item(item), weight(weight) {}
+};
+
+constexpr Item global = Item::Plain(1);
+constexpr Item text = Item::Text("abc");
+constexpr Wrapper nested = Wrapper(Item::Plain(5), 2);
+constexpr Signal<int> generic = Signal<int>::value(7);
+
+static_assert(Item::Plain(4) == Item::Plain(4));
+static_assert(!(Item::Plain(4) == Item::Plain(5)));
+static_assert(Item::Text("abc") == Item::Text("abc"));
+static_assert(Wrapper(Item::Empty, 1).item == Item::Empty);
+
+constexpr Item made() { return Item::Plain(2); }
+
+int plain(Item item) {
+  switch (item) {
+  case Item::Plain(value): return value;
+  case Item::Text(value): return int(value.size());
+  case Item::Empty: return -1;
+  }
+}
+
+int main() {
+  constexpr Item local = Item::Plain(3);
+  constexpr Item called = made();
+  constexpr Wrapper local_nested = Wrapper(Item::Text("hello"), 3);
+  if (plain(global) != 1 || plain(local) != 3 || plain(called) != 2) return 1;
+  if (plain(text) != 3 || !(text == Item::Text("abc"))) return 2;
+  if (plain(nested.item) != 5 || nested.weight != 2) return 3;
+  if (plain(local_nested.item) != 5 || local_nested.weight != 3) return 4;
+  switch (generic) {
+  case Signal<int>::value(payload):
+    if (payload != 7) return 5;
+    break;
+  case Signal<int>::empty: return 6;
+  }
+  return 0;
+}

@@ -1112,8 +1112,20 @@ struct LambdaCaptureInfo {
   SymbolId bindingSymbol = 0;
 };
 
+// Lexical identity independent of the order in which bodies are checked.
+// Position is a byte offset in the identified source unit. A constexpr
+// iteration adds its one-based copy number.
+struct LambdaSite {
+  enum Kind { Bracket, MacroBody, MacroArgument, Iteration };
+  Kind kind;
+  SourceUnitId unit;
+  std::size_t position;
+  std::size_t copy = 0;
+};
+
 struct LambdaInfo {
   LambdaId id = 0;
+  std::vector<LambdaSite> sites;
   // Each additional parameter tuple owns distinct AST keys for its checked
   // body. Only the lexical declaration evaluates the capture list.
   std::shared_ptr<const ExpressionStmt> specialization;
