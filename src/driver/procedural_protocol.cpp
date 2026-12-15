@@ -454,6 +454,76 @@ bool external(const Graph &g, Word site) {
 }
 using File = std::shared_ptr<const procedural::MacroFileValue>;
 
+// Raw values in native GTI code are opaque, invocation-local designators.
+// Only compiler-generated address-of can register a frame cell. A storage
+// service cannot read, write or export its bytes. Native code accesses them
+// through Places after resolving the same live, typed cell.
+struct LocalStorage {
+  struct Cell {
+    Word depth, address, type;
+  };
+  std::map<Word, Cell> cells;
+  std::map<std::pair<Word, Word>, Word> identities;
+  Word serial = 0;
+
+  uint32_t invoke(Word *p) {
+    const auto depth = p[Depth], value = p[Second], type = p[Third];
+    const auto key = std::pair{depth, value};
+    p[Answer] = 0;
+    switch (static_cast<macro_abi::Storage>(p[First])) {
+    case macro_abi::Storage::Local: {
+      require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
+      const auto [it, added] = identities.try_emplace(key, serial + 1);
+      if (added) {
+        require(serial < p[StepLimit]);
+        cells.emplace(++serial, Cell{depth, value, type});
+      }
+      require(cells.at(it->second).type == type);
+      p[Answer] = it->second;
+      return Success;
+    }
+    case macro_abi::Storage::Compare: {
+      // Comparing against null does not inspect a referent. Two non-null
+      // local pointers require live frames even for an equality check.
+      const auto right = p[Third];
+      if (value && right &&
+          (!cells.contains(value) || !cells.contains(right))) {
+        p[Failure] =
+            static_cast<Word>(ConstantEvaluationFailure::InvalidOperands);
+        return Failed;
+      }
+      return Success;
+    }
+    case macro_abi::Storage::Resolve: {
+      auto it = cells.find(value);
+      if (it == cells.end() || it->second.depth > depth ||
+          it->second.type != type) {
+        p[Failure] =
+            static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
+        return Failed;
+      }
+      p[Answer] = it->second.address;
+      return Success;
+    }
+    case macro_abi::Storage::Retire: {
+      if (auto it = identities.find(key); it != identities.end()) {
+        cells.erase(it->second);
+        identities.erase(it);
+      }
+      return Success;
+    }
+    case macro_abi::Storage::Leave:
+      for (auto it = identities.lower_bound({depth, 0});
+           it != identities.end();) {
+        cells.erase(it->second);
+        it = identities.erase(it);
+      }
+      return Success;
+    }
+    throw std::runtime_error("invalid procedural storage service");
+  }
+};
+
 // Only the new prefix of the derivation travels with each query. Its final
 // edge is pending and must be a snapshot operation. The parent derives the
 // arguments from previously admitted leaves, never from arbitrary paths.
@@ -464,6 +534,7 @@ struct Invocation {
   Word sent = 0;
   std::string binding;
   bool invalid = false;
+  LocalStorage locals{};
   Edge query(Edge e) {
     require(exchange && e.before > graph.steps &&
             e.before <= graph.q.input.steps &&
@@ -542,7 +613,10 @@ struct Invocation {
       require(p[Version] == macro_abi::syntaxVersion &&
               p[RequestIdentity] == g.q.id && p[Generation] == g.q.generation &&
               p[Depth] < p[DepthLimit] && p[DepthLimit] == g.q.depth &&
-              edges.size() < maxEdges);
+              p[Steps] <= p[StepLimit] && p[StepLimit] == g.q.input.steps);
+      if (!p[ServiceSite])
+        return s->locals.invoke(p);
+      require(edges.size() < maxEdges);
       const auto &site = g.site(p[ServiceSite]);
       auto sig = procedural::serviceSignature(site.kind);
       for (unsigned i = 0; i < site.arity; ++i)
@@ -595,8 +669,10 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   out.status = entry(p.data(), p.size());
   Invocation::active = nullptr;
   require(!ctx.invalid && !p[Scratch]);
-  if (out.status == Success)
+  if (out.status == Success) {
+    require(ctx.locals.cells.empty() && ctx.locals.identities.empty());
     (void)graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
+  }
   out.storage = *graph.used;
   return out;
 }

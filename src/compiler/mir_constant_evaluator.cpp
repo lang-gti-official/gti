@@ -615,8 +615,7 @@ private:
     if (procedural && detail.empty() &&
         (failure == ConstantEvaluationFailure::UnsupportedExpression ||
          failure == ConstantEvaluationFailure::NonConstantReference))
-      detail = "This operation is outside the procedural constant-execution "
-               "profile.";
+      detail = procedural::outsideProfile;
     return {.failure = failure,
             .function = frame.address.kind == MirBodyKind::Function
                             ? frame.address.owner

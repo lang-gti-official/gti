@@ -238,7 +238,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate) {
       break;
     }
     for (auto &projection : place->projections)
-      if (projection.kind != MirProjectionKind::Dereference)
+      if (projection.kind != MirProjectionKind::Dereference &&
+          projection.kind != MirProjectionKind::RawDereference)
         ++length;
   } else if (arg.kind == MirOperandKind::Loan)
     loan(arg.loan);
@@ -274,8 +275,15 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
+  if (row.operation == MirOperation::AddressOf) {
+    path(row.operands.front(), true);
+    budget.debit(block, op, 1, AddressBudget);
+    return;
+  }
   for (auto &arg : row.operands)
     read(arg);
+  if (plan.localAccess(row) && row.destination)
+    budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::TextViewNarrow)
     budget.debit(block, op, path(row.operands.at(0), true), ValueBudget);
   if (row.intrinsic == IntrinsicKind::ObjectSize ||
@@ -465,10 +473,21 @@ void ProceduralFrame::pop() {
   req.write(Depth, ir.CreateSub(req.read(Depth), ir.getInt64(1)));
 }
 
+llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
+                                      MirInstructionId op, llvm::Value *value,
+                                      uint64_t type) {
+  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(kind)),
+                         value ? ir.CreatePtrToInt(value, ir.getInt64Ty())
+                               : ir.getInt64(0),
+                         ir.getInt64(type)};
+  auto *answer = service(0, args, nullptr, nullptr, block, op);
+  return ir.CreateIntToPtr(answer, ir.getPtrTy());
+}
 llvm::Value *ProceduralFrame::service(MirInstructionId site,
                                       std::span<llvm::Value *> args,
                                       llvm::Value *textSize,
-                                      llvm::Type *textResult) {
+                                      llvm::Type *textResult, MirBlockId block,
+                                      MirInstructionId op) {
   Request req{ir, request};
   req.set(ServiceSite, site);
   req.write(TextSize, textSize ? textSize : ir.getInt64(0));
@@ -484,6 +503,11 @@ llvm::Value *ProceduralFrame::service(MirInstructionId site,
   auto *fail = llvm::BasicBlock::Create(ir.getContext(), "syntax.failed", fn);
   ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt32(Success)), ok, fail);
   ir.SetInsertPoint(fail);
+  if (!site) {
+    req.set(Owner, owner);
+    req.set(Block, block);
+    req.set(Instruction, op);
+  }
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(ok);
   auto *answer = req.read(Answer);

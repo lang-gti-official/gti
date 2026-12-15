@@ -12,7 +12,9 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 5;
+inline constexpr std::uint64_t syntaxVersion = 6;
+// Service site zero is private to the worker, never a syntax edge.
+enum class Storage : uint64_t { Local = 1, Resolve, Retire, Leave, Compare };
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -67,6 +69,7 @@ enum Limit : std::uint64_t {
   ValueBudget,
   FieldBudget,
   PathBudget,
+  AddressBudget,
   CleanupDepthBudget
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
@@ -95,6 +98,7 @@ public:
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
   const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
+  static bool localAccess(const MirInstruction &);
   bool refusesCall(const MirInstruction &) const;
   struct LayoutFact {
     ObjectLayout object;

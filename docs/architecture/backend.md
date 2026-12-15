@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 5 syntax entry accepts both token and source
+is in progress. The version 6 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4694,6 +4694,15 @@ native profile agree on which of these edges are direct. Null pointers may
 be carried and compared. Pointer access requires separate admission.
 The internal constant-evaluation query selects the compile-time branch
 for macros and the runtime branch for applications.
+
+For scalar locals, address formation returns a worker-local identity for
+the live cell. Repeated address formation preserves equality. Reinitializing
+a binding or returning from the owning frame retires its identity. A later
+frame at the same depth cannot revive it. The worker resolves each raw
+access against the active request and scalar type before production LLVM
+code loads or stores. Storage callbacks use the reserved service number
+zero inside the process. They cannot issue syntax or input edges, and
+neither native addresses nor the cell table enter the wire response.
 
 The worker derives syntax using the 26 operations in `std.syntax`.
 A text view in emitted code borrows private constant bytes or a stable

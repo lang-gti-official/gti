@@ -115,7 +115,12 @@ Site service(HirFunctionInstanceId owner, MirBlockId block, MirInstructionId id,
   return {id, op.intrinsic, sig.arity(), owner, block, op.id};
 }
 
-void admit(const MirInstruction &op, const ProceduralLowering &plan) {
+bool localScalar(const SemanticType &type) {
+  return constantIntegerDomain(type).has_value() ||
+         type == SemanticType::Bool || type == SemanticType::Char;
+}
+void admit(const MirInstruction &op, const ProceduralLowering &plan,
+           const MirBody &body) {
   const bool syntax =
       plan.isMacro() && (syntaxIntrinsic(op.intrinsic) ||
                          intrinsicTerminalFailureOutcome(op.intrinsic));
@@ -180,11 +185,13 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
       plan.refusesCall(op) &&
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
+  const bool localAccess = plan.isMacro() && plan.localAccess(op);
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
-      (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
-      (!boundary && !narrow && !refusal &&
+      (op.tracksCaller && !plan.isMacro()) ||
+      (op.rawMemoryAccess && !localAccess) ||
+      (!boundary && !narrow && !refusal && !localAccess &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && op.intrinsic != IntrinsicKind::None) ||
@@ -244,6 +251,20 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   case MirOperation::None:
   case MirOperation::Literal:
     break;
+  case MirOperation::AddressOf: {
+    const auto *place = op.operands.size() == 1
+                            ? body.findPlace(op.operands.front().place)
+                            : nullptr;
+    if (!plan.isMacro() || !place || op.kind != MirInstructionKind::Compute ||
+        !op.result || op.operands.front().kind != MirOperandKind::Address ||
+        !localScalar(place->type) || place->root != MirPlaceRootKind::Binding ||
+        !place->projections.empty() ||
+        op.info.type.kind != SemanticType::RawPointer ||
+        op.info.type.arguments.size() != 1 ||
+        op.info.type.arguments.front() != place->type)
+      reject("unsupported local address");
+    break;
+  }
   case MirOperation::PayloadConstruct:
   case MirOperation::PayloadExtract:
   case MirOperation::EnumConstant:
@@ -387,6 +408,17 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
         reject("requires verified constant storage");
       continue;
     }
+    if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
+        place.projections.size() == 1 &&
+        place.projections.front().kind == MirProjectionKind::RawDereference &&
+        localScalar(place.type) && !place.foreignStorage) {
+      auto *source = body.findValue(place.value);
+      if (!source || source->info.type.kind != SemanticType::RawPointer ||
+          source->info.type.arguments.size() != 1 ||
+          source->info.type.arguments[0] != place.type)
+        reject("unverified pointer designation");
+      continue;
+    }
     if ((place.root != MirPlaceRootKind::Binding &&
          !(plan.isMacro() && (place.root == MirPlaceRootKind::This ||
                               place.root == MirPlaceRootKind::Loan ||
@@ -447,7 +479,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       reject("unsupported terminator");
     }
     for (const auto &op : block.instructions) {
-      admit(op, plan);
+      admit(op, plan, body);
       if (op.intrinsic == IntrinsicKind::TextViewNarrow ||
           syntaxIntrinsic(op.intrinsic) ||
           intrinsicTerminalFailureOutcome(op.intrinsic))
@@ -499,6 +531,13 @@ ProceduralLowering::layout(const SemanticType &type) const {
       return {*fact.object, fact.native ? index : 0};
   }
   reject("requires verified target layout");
+}
+bool ProceduralLowering::localAccess(const MirInstruction &op) {
+  return op.rawMemoryAccess &&
+         op.unsafeOperation == UnsafeOperationKind::RawDereference &&
+         (op.kind == MirInstructionKind::Load ||
+          (op.kind == MirInstructionKind::Assign &&
+           op.operation == MirOperation::Assign));
 }
 bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
   if (!isMacro() || !op.functionTarget || op.kind != MirInstructionKind::Call ||
@@ -638,7 +677,7 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.value = true;
     return result;
   }
-  if (cleanup(id, *op))
+  if (cleanup(id, *op) || localAccess(*op))
     result.value = true;
   for (auto &arg : op->operands)
     input(arg);

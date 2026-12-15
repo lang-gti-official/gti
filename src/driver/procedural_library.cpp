@@ -99,8 +99,12 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail =
           "The constant receiver does not retain an exact live value.";
-    } else if (req[Detail] == DispatchBudget &&
-               result.steps == req[StepLimit] + 1) {
+    } else if ((req[Detail] == DispatchBudget &&
+                result.steps == req[StepLimit] + 1) ||
+               (req[Detail] == AddressBudget && origin && plan.isMacro() &&
+                origin->operation == MirOperation::AddressOf &&
+                result.steps == req[StepLimit] &&
+                req[Depth] < req[DepthLimit])) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
     } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget ||
@@ -142,6 +146,27 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       invalid();
     result.failure = ConstantEvaluationFailure::UnsupportedExpression;
     result.detail = procedural::unavailableDestructor;
+  } else if (req[Failure] ==
+             static_cast<unsigned>(
+                 ConstantEvaluationFailure::NonConstantReference)) {
+    if (!plan.isMacro() || !origin || !plan.localAccess(*origin) || req[Site] ||
+        req[Detail] || !result.steps || result.steps > req[StepLimit] ||
+        req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::NonConstantReference;
+    result.detail = procedural::outsideProfile;
+  } else if (!req[Site] &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::InvalidOperands)) {
+    if (!plan.isMacro() || !origin || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
+        (origin->operation != MirOperation::Equal &&
+         origin->operation != MirOperation::NotEqual) ||
+        origin->operands.size() != 2 ||
+        origin->operands[0].type.kind != SemanticType::RawPointer ||
+        origin->operands[1].type.kind != SemanticType::RawPointer)
+      invalid();
+    result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::RuntimeOnlyCall)) {
     if (!origin || !plan.refusesCall(*origin) || req[Site] || req[Detail] ||

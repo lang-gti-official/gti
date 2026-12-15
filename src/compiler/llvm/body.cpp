@@ -419,6 +419,7 @@ private:
   llvm::Value *returnDestination = nullptr, *failureDestination = nullptr;
   llvm::Value *callerSite = nullptr, *callerArtifact = nullptr;
   llvm::Value *nativeArgumentCount = nullptr, *nativeArguments = nullptr;
+  std::set<HirBindingId> addressTaken;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
   llvm::Value *cleanupToken = nullptr;
@@ -2402,6 +2403,11 @@ private:
       }
       if (instruction.operation == MirOperation::AddressOf) {
         result = memory.selected(instruction.operands.at(0));
+        if (auto *plan = session.procedural())
+          result = ProceduralFrame(ir, failureDestination, plan->frame(address))
+                       .storage(macro_abi::Storage::Local, current->id,
+                                instruction.id, result,
+                                instruction.info.type.arguments.at(0).kind);
         break;
       }
       if (instruction.operation == MirOperation::PointerAdd ||
@@ -2435,6 +2441,17 @@ private:
               .value->isPointerTy()) {
         auto *left = operand(instruction.operands[0]);
         auto *right = operand(instruction.operands[1]);
+        if (auto *plan = session.procedural();
+            plan &&
+            instruction.operands[0].type.kind == SemanticType::RawPointer &&
+            instruction.operands[1].type.kind == SemanticType::RawPointer) {
+          llvm::Value *args[] = {
+              ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Compare)),
+              ir.CreatePtrToInt(left, ir.getInt64Ty()),
+              ir.CreatePtrToInt(right, ir.getInt64Ty())};
+          ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .service(0, args, nullptr, nullptr, current->id, instruction.id);
+        }
         result = instruction.operation == MirOperation::Equal
                      ? ir.CreateICmpEQ(left, right)
                      : ir.CreateICmpNE(left, right);
@@ -2622,6 +2639,14 @@ private:
     case MirInstructionKind::Initialize:
     case MirInstructionKind::Assign: {
       const auto &place = *input.findPlace(*instruction.destination);
+      if (!addressTaken.empty() &&
+          instruction.kind == MirInstructionKind::Initialize &&
+          place.root == MirPlaceRootKind::Binding &&
+          place.projections.empty() && addressTaken.contains(place.binding))
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .storage(macro_abi::Storage::Retire, current->id, instruction.id,
+                     memory.address(place.id));
       if (instruction.kind == MirInstructionKind::Assign &&
           instruction.operation == MirOperation::Assign &&
           instruction.operands.size() == 1 &&
@@ -3455,6 +3480,10 @@ private:
       break;
     }
     case MirTerminatorKind::Return: {
+      if (!addressTaken.empty())
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .storage(macro_abi::Storage::Leave, block.id, 0);
       if (input.kind == MirBodyKind::Constructor && owner)
         lifetimes.active(ir, thisAddress, owner->type, true);
       auto *value = term.value ? operand(*term.value) : nullptr;
@@ -3985,6 +4014,19 @@ private:
     if (session.procedural()) {
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
+      for (const auto &block : input.blocks)
+        for (const auto &op : block.instructions)
+          if (op.operation == MirOperation::AddressOf)
+            addressTaken.insert(
+                input.findPlace(op.operands.at(0).place)->binding);
+      memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type) {
+        if (!stage || !session.procedural()->localAccess(*stage))
+          throw BackendUnsupportedError("unadmitted procedural pointer use");
+        return ProceduralFrame(ir, failureDestination,
+                               session.procedural()->frame(address))
+            .storage(macro_abi::Storage::Resolve, current->id, stage->id,
+                     pointer, type.kind);
+      };
       work.emplace(session, ir, failureDestination, address, input, thisAddress,
                    values);
       work->enter(abi, parameters, receiverType ? &*receiverType : nullptr);

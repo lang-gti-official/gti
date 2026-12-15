@@ -441,6 +441,12 @@ llvm::Value *Places::address(MirPlaceId id) {
     case MirProjectionKind::Dereference:
     case MirProjectionKind::RawDereference:
       address = load(address, type);
+      if (projection.kind == MirProjectionKind::RawDereference &&
+          session.procedural()) {
+        if (!resolveRaw)
+          throw std::logic_error("missing checked procedural pointer");
+        address = resolveRaw(address, type.arguments.at(0));
+      }
       {
         auto element = type.arguments.at(0);
         type = std::move(element);
