@@ -875,6 +875,9 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // still fit, exactly like a replayed result.
   std::size_t steps = 0;
   std::size_t depth = 0;
+  // The pending constexpr definitions it calls, sorted: HIR lowered them as
+  // declarations, so the closure is stale once any of them is complete.
+  std::vector<FunctionId> pendingCallees;
   std::vector<Diagnostic> warnings;
   bool nativeObjectLayout = false;
   std::size_t estimatedBytes = 0;
@@ -888,9 +891,10 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
                    hir.sourceStatementOwners(), mir.payloadEnums(),
                    mir.integralEnums(), mir.failureMetadata().sites(),
-                   mir.failureMetadata().assignments(), warnings,
-                   key.typeArguments, key.valueArguments, key.parameterTypes,
-                   key.defaultArguments, key.designatedArguments);
+                   mir.failureMetadata().assignments(), pendingCallees,
+                   warnings, key.typeArguments, key.valueArguments,
+                   key.parameterTypes, key.defaultArguments,
+                   key.designatedArguments);
     for (const auto &enumeration : hir.enumDeclarations())
       estimatedBytes += tableBytes(enumeration.enumerators);
     if (const auto *startup = mir.hostedStartup())
@@ -906,7 +910,8 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
 };
 
 auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
-    const Key &key, std::size_t depth, std::size_t remainingSteps)
+    const Key &key, std::size_t depth, std::size_t remainingSteps,
+    const std::vector<FunctionId> &completed)
     -> std::shared_ptr<const Closure> {
   if (!enabled)
     return nullptr;
@@ -914,8 +919,15 @@ auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
   for (auto it = first; it != last; ++it) {
     auto &entry = it->second;
     const auto &closure = entry.closure;
+    // A callee completed since lowering would execute as a declaration.
+    const auto stale = [&] {
+      return std::ranges::any_of(
+          closure->pendingCallees, [&](FunctionId callee) {
+            return std::ranges::find(completed, callee) != completed.end();
+          });
+    };
     if (same(closure->key, key) && closure->depth >= depth &&
-        closure->steps <= remainingSteps) {
+        closure->steps <= remainingSteps && !stale()) {
       entry.uses = std::min(entry.uses + 1, 4U);
       entry.priority =
           evictionAge + entry.uses * closure->preparationCostPerByte;
@@ -959,8 +971,11 @@ auto SemanticVisitor::Impl::StagedConstantResults::recordClosure(
   for (auto it = first; it != last; ++it) {
     const auto &entry = it->second;
     if (same(entry.closure->key, closure->key)) {
-      // A deeper lowering proves the shallower ones too.
-      if (entry.closure->depth >= closure->depth)
+      // A deeper lowering proves the shallower ones too, unless it lacks a
+      // body this one has (see Closure::pendingCallees).
+      if (entry.closure->depth >= closure->depth &&
+          std::ranges::includes(closure->pendingCallees,
+                                entry.closure->pendingCallees))
         return;
       uses = entry.uses;
       closureBytes -= entry.closure->estimatedBytes;
@@ -1617,9 +1632,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   std::shared_ptr<const StagedConstantResults::Closure> closure =
       closureKey && context.work->steps <= compileLimits.constexprSteps
-          ? stagedConstants->findClosure(*closureKey, depth,
-                                         compileLimits.constexprSteps -
-                                             context.work->steps)
+          ? stagedConstants->findClosure(
+                *closureKey, depth,
+                compileLimits.constexprSteps - context.work->steps, completed)
           : nullptr;
   std::string stagedDetail =
       function ? info->qualifiedName : std::string("constructor");
@@ -1869,6 +1884,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     lowered->requiresMir = stagedClosureRequiresMir(staged->program());
     lowered->steps = context.work->steps - stepsBefore;
     lowered->depth = depth;
+    // The key counts these as available (keyCompleted); HIR did not.
+    for (const HirFunctionInstance &instance : hir.program.functionInstances())
+      if (std::ranges::find(keyCompleted, instance.declaration) !=
+              keyCompleted.end() &&
+          std::ranges::find(completed, instance.declaration) == completed.end())
+        lowered->pendingCallees.push_back(instance.declaration);
+    std::ranges::sort(lowered->pendingCallees);
+    const auto duplicates = std::ranges::unique(lowered->pendingCallees);
+    lowered->pendingCallees.erase(duplicates.begin(), duplicates.end());
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
     lowered->hir = std::move(hir.program);
