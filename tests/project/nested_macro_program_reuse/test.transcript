@@ -16,6 +16,15 @@ $ gti run --verbose
 stderr: restored 2 compiled procedural macro programs
 stderr: reran 5 dependency macro programs
 !stderr: dependency macro expansion
+// A body edit that skips wrap must leave its program available for a later edit.
+$ python3 ../edit.py pause
+$ gti run --verbose
+? 6
+$ python3 ../edit.py resume
+$ gti run --verbose
+? 16
+stderr: restored 3 compiled procedural macro programs
+stderr: reran 6 dependency macro programs
 env GTI_COMPILER_VALIDATION=1
 $ gti run --no-cache
 ? 16
@@ -28,3 +37,12 @@ env GTI_COMPILER_VALIDATION=1
 $ gti build --no-cache
 ? 65
 stderr: $DIR/app/src/main.gti:5:17: error[GTI-S2001]: Undefined name 'local'.
+// The final macro's program must survive even when earlier results fill the syntax cache.
+$ python3 ../edit.py fill
+$ gti run --verbose
+? 7
+$ python3 ../edit.py last
+unset GTI_COMPILER_VALIDATION
+$ gti run --verbose
+? 8
+stderr: reran 2 dependency macro programs

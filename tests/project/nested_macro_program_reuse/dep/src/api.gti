@@ -5,6 +5,10 @@ export #macro(proc) std::syntax::expr select(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
 }
 
+export #macro(proc) std::syntax::expr extra(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
+
 // Model a view macro generating an invocation of a style macro.
 export #macro(proc) std::syntax::expr wrap(std::syntax::tokens input) {
   auto origin = std::syntax::location(input, 0u64, 1u64);

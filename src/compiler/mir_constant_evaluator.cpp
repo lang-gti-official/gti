@@ -4556,85 +4556,109 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   return result;
 }
 
-// Interpreter-only artifacts from a previous build, never lowering results
-// for this build. Two slots accommodate alternating outer and generated
-// macros. Pin the program during execution, including reentrant layout work.
+// Interpreter-only artifacts from a previous build. No invocation state,
+// diagnostic metadata or executable lowering escapes through this cache.
 struct MacroReplayCache {
+  using Program = std::shared_ptr<const StagedMirProgram>;
   struct Entry {
     std::string reference;
-    std::shared_ptr<const StagedMirProgram> program;
+    Program staged;
+    std::size_t bytes;
   };
-  std::array<Entry, 2> recent;
+
+  Program find(std::string_view reference, const SemanticAnalysisSeal &seal) {
+    for (auto it = recent.begin(); it != recent.end(); ++it) {
+      const auto &mir = it->staged->program();
+      if (it->reference == reference &&
+          mir.semanticSnapshot() == seal.programSnapshot &&
+          seal.matchesTarget(mir.target())) {
+        std::rotate(recent.begin(), it, it + 1);
+        return recent.front().staged;
+      }
+    }
+    return {};
+  }
+
+  void retain(std::string_view reference, Program staged, std::size_t decoded) {
+    // Charge the decoder's allocation estimate, not the compact wire size.
+    // Oversized programs can execute once without evicting smaller ones.
+    constexpr std::size_t capacity = 128U << 20;
+    constexpr std::size_t maxPrograms = 16;
+    const auto bytes = decoded + reference.size();
+    if (bytes > capacity)
+      return;
+    while (recent.size() >= maxPrograms || bytes > capacity - held) {
+      held -= recent.back().bytes;
+      recent.pop_back();
+    }
+    recent.insert(recent.begin(),
+                  Entry{std::string(reference), std::move(staged), bytes});
+    held += bytes;
+  }
+
+private:
+  std::vector<Entry> recent;
+  std::size_t held = 0;
 };
 
 std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(
     MirVerificationCache &cache, const SemanticModel &model,
-    FunctionId function, std::string_view key, MirProceduralRequest &request,
+    FunctionId function, const std::string &key, MirProceduralRequest &request,
     MirConstantLimits limits, bool &nativeLayout,
     std::shared_ptr<MacroReplayCache> &replays) {
   using Codec = mir_detail::StagedProgramCodec;
   const auto *store = cache.stagedMacroStore();
   if (!store || !cache.stagedDependencies || loweredProgramSealValidation())
     return {};
-  const auto reference = cache.stagedDependencies->find(std::string(key));
+  const auto reference = cache.stagedDependencies->find(key);
   if (reference.empty())
     return {};
   const auto invocation = Codec::invocation(reference);
   if (!invocation || invocation->steps > limits.steps)
     return {};
-  std::shared_ptr<const StagedMirProgram> program;
-  const auto &seal = model.analysisSeal();
-  if (replays) {
-    for (auto &entry : replays->recent) {
-      if (entry.reference == reference && entry.program &&
-          entry.program->program().semanticSnapshot() == seal.programSnapshot &&
-          seal.matchesTarget(entry.program->program().target())) {
-        program = entry.program;
-        std::swap(entry, replays->recent.front());
-        break;
-      }
-    }
-  }
-  const bool loaded = !program;
-  if (loaded) {
+  // Pin the program during execution, including reentrant layout work.
+  auto staged =
+      replays ? replays->find(reference, model.analysisSeal()) : nullptr;
+  std::size_t decoded = 0;
+  if (!staged) {
     const auto bytes = store->read(invocation->key);
     if (!bytes)
       return {};
     auto restored = Codec::restore(*bytes, model, invocation->locals,
-                                   invocation->placeSnapshot);
+                                   invocation->placeSnapshot, &decoded);
     if (!restored || !restored->valid())
       return {};
-    program.reset(new StagedMirProgram(std::move(*restored)));
+    staged.reset(new StagedMirProgram(std::move(*restored)));
   }
-  const auto *root = program->program().findFunctionInstance(invocation->root);
+  const auto &mir = staged->program();
+  const auto *root = mir.findFunctionInstance(invocation->root);
   if (!root || root->declaration != function || !root->proceduralFunction)
     return {};
   // A macro may only execute declarations in the immutable import
   // graph. Never grant an edited application helper an old body.
   const auto &fixed = *cache.stagedDependencies;
-  for (const auto &f : program->program().functionInstances()) {
+  for (const auto &f : mir.functionInstances()) {
     const auto *info = model.findFunction(f.declaration);
-    if (!info || !fixed.fixed(info->sourceUnit))
+    if (!info || !fixed.fixedForProgram(info->sourceUnit))
       return {};
   }
-  for (const auto &c : program->program().classInstances()) {
+  for (const auto &c : mir.classInstances()) {
     const auto *info = model.findClassType(c.declaration);
-    if (!info || info->sourceUnit != c.sourceUnit || !fixed.fixed(c.sourceUnit))
+    if (!info || info->sourceUnit != c.sourceUnit ||
+        !fixed.fixedForProgram(c.sourceUnit))
       return {};
   }
   limits.steps -= invocation->steps;
-  auto result = program->evaluateProcedural(invocation->root, request, limits);
+  auto result = staged->evaluateProcedural(invocation->root, request, limits);
   if (!result.expression || !result.execution || result.diagnostic)
     return {};
   result.execution.steps += invocation->steps;
   nativeLayout = invocation->nativeLayout;
-  if (loaded) {
+  if (decoded) {
     cache.recordStagedMacroReplay();
     if (!replays)
       replays = std::make_shared<MacroReplayCache>();
-    auto &recent = replays->recent;
-    recent.back() = std::move(recent.front());
-    recent.front() = {std::string(reference), std::move(program)};
+    replays->retain(reference, std::move(staged), decoded);
   }
   return result;
 }

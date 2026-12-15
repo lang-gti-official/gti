@@ -488,15 +488,15 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
     const bool independent =
-        reuseConstantEvaluations && cache &&
-        cache->fixed(function->sourceUnit) && !proceduralWork->stagingDepth &&
+        reuseConstantEvaluations && cache && !proceduralWork->stagingDepth &&
         !definition.name().generated && !definition.name().expansion &&
         (!effects || effects->invalidInstances.empty());
     std::string dependencyKey;
     std::optional<ProceduralCachedExpansion> restored;
     const auto *reused =
         local == proceduralExpansions.end() ? nullptr : &*local;
-    if (!reused && independent && portable && macroExpansionDepth == 1) {
+    if (!reused && independent && portable && macroExpansionDepth == 1 &&
+        cache->fixed(function->sourceUnit)) {
       dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
                       std::to_string(definition.name().position) + ":" +
                       portableKey;
@@ -529,10 +529,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     std::optional<ProceduralCachedExpansion> pendingCache;
     std::optional<SealedSyntaxExpression> sealed;
     std::string programKey;
-    if (independent && !requestSession.layoutAssertionWork &&
-        proceduralVerificationCache &&
+    if (independent && cache->fixedForProgram(function->sourceUnit) &&
+        !requestSession.layoutAssertionWork && proceduralVerificationCache &&
         proceduralVerificationCache->stagedDependencies == cache) {
-      programKey = "program-v2:" + std::to_string(function->sourceUnit) + ":" +
+      programKey = StagedDependencyCache::programPrefix +
+                   std::to_string(function->sourceUnit) + ":" +
                    std::to_string(definition.name().position) + ":" +
                    std::to_string(function->id) + ":" + grammar + ":" +
                    compileLimitsIdentity(compileLimits);
@@ -724,6 +725,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         }
       }
       sealed = std::move(context.proceduralResult);
+      // Keep clean program references independent of the per-analysis
+      // syntax budget. A late macro still benefits on the next edit even
+      // if earlier results used all the expansion slots.
+      if (diagnostics.size() != warningsBefore)
+        request.programReference.clear();
       const auto storage =
           SyntaxBudget{proceduralSyntaxBudget->nodes - storageBefore.nodes,
                        proceduralSyntaxBudget->bytes - storageBefore.bytes,
@@ -771,8 +777,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       currentType = SemanticType::Unknown;
       return true;
     }
-    if (pendingCache && !programKey.empty() &&
-        !request.programReference.empty() && pendingCache->warnings.empty()) {
+    if (!programKey.empty() && !request.programReference.empty()) {
       writeBodyDependentCache([cache, key = std::move(programKey),
                                value = std::move(request.programReference)] {
         cache->retain(key, value);

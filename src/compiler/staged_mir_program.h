@@ -31,7 +31,7 @@ public:
   // escapes this interpreter-only operation, including on a cache miss.
   static std::optional<MirProceduralEvaluation>
   replayMacro(MirVerificationCache &, const SemanticModel &, FunctionId,
-              std::string_view key, MirProceduralRequest &, MirConstantLimits,
+              const std::string &key, MirProceduralRequest &, MirConstantLimits,
               bool &nativeLayout, std::shared_ptr<MacroReplayCache> &);
 
   [[nodiscard]] const MirProgram &program() const { return program_; }

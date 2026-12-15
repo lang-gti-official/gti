@@ -1090,9 +1090,14 @@ output counts reused expansions separately from restored programs.
 
 When the invocation tokens change, that same table can link a macro in
 a fixed dependency to its authenticated, verified interpreter program.
-Only portable top-level calls can import a saved expansion. A generated
-or nested call can run the program with its own tokens. The record binds
-the definition, input grammar, limits, local symbols and staging cost. Both records must authenticate.
+An imported local module also qualifies for program reuse when the
+authenticated outline covers its full source and every transitive import,
+including implementation peers. The entry unit and units with omitted
+bodies cannot participate. This authority is limited to interpreter programs.
+Only portable top-level calls to fixed dependencies can import a saved
+expansion. A generated or nested call can run the program with its own
+tokens. The record binds the definition, input grammar, limits, local
+symbols and staging cost. Both records must authenticate.
 The interpreter checks declaration ownership and reissues intrinsic
 contracts against the current model. Its private copy has no current
 failure metadata and cannot be emitted. The compiler runs it with fresh
@@ -1102,14 +1107,21 @@ including queries reached only by the new input. A diagnostic or failed
 execution discards the attempt and stages normally with the original
 budget and arena. Seal-validation mode always uses the ordinary path.
 
-One frontend analysis keeps the two most recently restored dependency
-programs for alternating outer and nested calls. Each use matches the exact
+One frontend analysis keeps recently restored programs for repeated and
+alternating calls. It evicts the least recently used programs to stay
+within 16 entries and 128 MiB of estimated decoder allocations and
+reference bytes. Larger programs run without retention. Each use matches the exact
 authenticated invocation record, semantic snapshot and target, rechecks the
 root and fixed declarations, and runs a new interpreter. Verbose output
 counts actual restorations separately from invocations. When an edited
 build widens its set of callers or retries the whole program, each frontend
 pass starts again from the previous build's authenticated records. An
-abandoned pass cannot contribute results to its successor.
+abandoned pass cannot contribute results to its successor. The persisted
+program reference stays eligible even if the analysis has already filled
+its local syntax cache. When an edit temporarily removes a macro call,
+the compiler carries forward the authenticated program link if space
+remains after this build's entries. Reuse still requires a matching
+outline, an authenticated program and the same declaration checks.
 
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first
@@ -1119,7 +1131,8 @@ availability and execution limits. Storage addresses, interpreter allocations,
 unresolved arguments and nested staging stay on the fresh path. A changed
 argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
-current build. It contains no borrow proofs for the caller.
+current build and retained program links. It contains no borrow proofs
+for the caller.
 
 GTI generates initial LLVM IR on a target miss, except for the functions that
 [an edit leaves alone](#rebuilding-edited-functions). Debug information and

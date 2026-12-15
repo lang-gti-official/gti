@@ -443,12 +443,14 @@ StagedProgramCodec::invocation(std::string_view bytes) {
 std::optional<MirProgram>
 StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
                             const StagedLocals &locals,
-                            std::uint64_t placeSnapshot) {
+                            std::uint64_t placeSnapshot,
+                            std::size_t *decodedBytes) {
   if (bytes.size() > limit || !bytes.starts_with(format))
     return {};
   try {
     MirProgram program;
     Archive<true> archive;
+    const auto initialBudget = archive.budget;
     archive.model = &model;
     archive.locals = &locals;
     archive.snapshot = model.analysisSeal().programSnapshot;
@@ -459,6 +461,8 @@ StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
       return {};
     program.target_ = model.analysisSeal().target;
     program.semanticSnapshot_ = archive.snapshot;
+    if (decodedBytes)
+      *decodedBytes = sizeof(MirProgram) + initialBudget - archive.budget;
     return program;
   } catch (const BadArchive &) {
     return {};
@@ -507,8 +511,10 @@ constexpr std::size_t maxResultRows = 8192;
 
 void StagedDependencyCache::prepare(std::string outline,
                                     std::vector<bool> fixed,
-                                    std::string_view authenticated) {
+                                    std::string_view authenticated,
+                                    std::vector<bool> programsFixed) {
   identity = std::move(outline);
+  programUnits = std::move(programsFixed);
   fixedUnits = std::move(fixed);
   previous.clear();
   current.clear();
@@ -555,9 +561,16 @@ void StagedDependencyCache::retain(const std::string &key,
     bytes += key.size() + value.size();
 }
 
-std::string StagedDependencyCache::snapshot() const {
+std::string StagedDependencyCache::snapshot() {
   if (identity.empty() || current.empty())
     return {};
+  // Keep previously authenticated program links across body edits that
+  // temporarily skip their macro. Current entries get first claim on both
+  // bounds. No previous syntax or constant is carried over this way.
+  if (!programUnits.empty())
+    for (const auto &[key, value] : previous)
+      if (key.starts_with(programPrefix))
+        retain(key, value);
   mir_detail::Archive<false> out;
   out.output = resultFormat;
   out.field(identity);

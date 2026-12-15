@@ -10,8 +10,27 @@ $ gti run --verbose -D OVERRIDE
 ? 17
 !stderr: compiled procedural macro programs
 $ sh -c "sed 's/{8}/{9}/' main.gti > edit && mv edit main.gti"
+unset GTI_COMPILER_VALIDATION
 $ gti run --verbose -D OVERRIDE
 ? 17
 stderr: compiled procedural macro programs
+stderr: reran 1 dependency macro program
+!stderr: dependency macro expansion
+// Changing a transitive helper invalidates the local macro's verified program.
+$ sh -c "sed 's/17/19/' helper.gti > edit && mv edit helper.gti"
+$ gti run --verbose -D OVERRIDE
+? 19
+!stderr: dependency macro program
+// A module whose ordinary bodies were omitted from the outline cannot be fixed.
+$ sh -c "echo 'export int unrelated() { return 0; }' >> helper.gti"
+$ gti run --verbose -D OVERRIDE
+? 19
+$ sh -c "sed 's/{9}/{6}/' main.gti > edit && mv edit main.gti"
+$ gti run --verbose -D OVERRIDE
+? 19
+!stderr: dependency macro program
+env GTI_COMPILER_VALIDATION=1
+$ gti run --no-cache -D OVERRIDE
+? 19
 $ gti run --no-cache
-? 9
+? 6
