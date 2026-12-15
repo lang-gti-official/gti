@@ -1409,7 +1409,13 @@ int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
         -> std::optional<lang::ObjectLayout> {
       if (type == lang::SemanticType::Char)
         return lang::ObjectLayout{.size = 1};
-      // The source allocator also queries the target's C size limit.
+      // On Linux the allocator's c_size_t resolves to plain uint64_t.
+      if (type == lang::SemanticType::UInt64) {
+        if (auto layout = lang::TargetInfo::host().dataLayout.scalarLayout(
+                lang::TargetScalarKind::UInt64))
+          return lang::ObjectLayout{.size = layout->sizeBytes,
+                                    .alignment = layout->abiAlignmentBytes};
+      }
       if (auto scalar =
               lang::TargetInfo::host().nativeCScalar(type.nativeCScalar))
         return lang::ObjectLayout{.size = scalar->layout.sizeBytes,
