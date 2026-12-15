@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lang {
@@ -161,6 +162,19 @@ inline constexpr const char *runtimeOnlyCallHint =
     "Only operations that execute during compilation must be constexpr. "
     "Declare the callee constexpr, or keep this call off the path that "
     "compile-time evaluation takes.";
+
+struct ProceduralFailureText {
+  std::string message;
+  // Empty when the failure has no specific remedy.
+  std::string hint;
+};
+
+// The message for a procedural macro whose execution failed without
+// publishing its own diagnostic. The message names the macro and is never
+// empty, whatever detail the evaluator supplied.
+[[nodiscard]] ProceduralFailureText
+proceduralFailureText(std::string_view macro, ConstantEvaluationFailure failure,
+                      const std::string &detail);
 
 class SemanticDiagnosticReporter {
 public:
