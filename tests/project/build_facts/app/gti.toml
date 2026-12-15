@@ -1,0 +1,21 @@
+manifest-version = 1
+[package]
+name = "client"
+version = "0.1.0"
+[dependencies]
+probe = { path = "../dep" }
+[package.native]
+c-sources = ["check.c"]
+forward-defines = ["CLIENT"]
+[profiles.dev]
+defines = ["CLIENT", "LOCAL"]
+optimization = 1
+[profiles.instrumented]
+optimization = 2
+debug-info = true
+[targets.app]
+kind = "executable"
+root = "main.gti"
+[targets.unit]
+kind = "test"
+root = "main.gti"

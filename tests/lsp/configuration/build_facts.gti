@@ -1,0 +1,20 @@
+// The editor selects the project's dev profile and the unambiguous test target.
+//@ definition @use: @decl
+// --- main.gti
+#if build.debug && build.test && build.debug_info && build.optimization == 2
+int /*@decl*/selected() { return 1; }
+#else
+#error "wrong editor configuration"
+#endif
+int main() { return /*@use*/selected(); }
+// --- gti.toml
+manifest-version = 1
+[package]
+name = "editor"
+version = "0.1.0"
+[profiles.dev]
+optimization = 2
+debug-info = true
+[targets.unit]
+kind = "test"
+root = "main.gti"

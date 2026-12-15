@@ -49,6 +49,12 @@ completion accounting is separate from test-language assertions. Integrated
 coverage, benchmarking, fuzzing, named parameterized cases and source-level
 ignored-test attributes remain follow-on goals, not implemented by these controls.
 
+Consumer build facts now drive conditional compilation, native source
+definitions, and read-only editor analysis. Native tables can opt individual
+configuration names into local C and C++ compilation with `forward-defines`.
+The project transcript under `tests/project/build_facts` exercises these
+settings across profile and package boundaries.
+
 Configuration defines are implemented in `[build]`, `[profiles.<name>]` and
 `[targets.<name>]`. One driver-owned normalized union combines the selected
 package/dependency build flags, consumer profile, consumer target and CLI

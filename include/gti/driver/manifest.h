@@ -35,6 +35,7 @@ struct ProjectNativePlatform {
   std::optional<std::string> vendor;
   std::optional<std::string> arch;
   NativeInputs inputs;
+  ConfigurationFlags forwardDefines;
   std::vector<SourceSpan> includeDirectoryDeclarations;
   std::vector<SourceSpan> cSourceDeclarations;
   std::vector<SourceSpan> cppSourceDeclarations;
@@ -46,6 +47,7 @@ struct ProjectNativePlatform {
 
 struct ProjectNativeSettings {
   NativeInputs inputs;
+  ConfigurationFlags forwardDefines;
   std::vector<SourceSpan> includeDirectoryDeclarations;
   std::vector<SourceSpan> cSourceDeclarations;
   std::vector<SourceSpan> cppSourceDeclarations;

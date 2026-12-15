@@ -430,7 +430,8 @@ MIR_RECEIPT_FIELDS(MirReferentStore, destination, source)
 MIR_RECEIPT_FIELDS(PublishedTextField, parameter, field)
 MIR_RECEIPT_FIELDS(ForeignStorageInfo, symbol, type, access, externalSymbol)
 MIR_RECEIPT_FIELDS(TargetInfo, os, vendor, arch, dataLayout, executionProfile,
-                   runtimeCapabilities)
+                   runtimeCapabilities, build)
+MIR_RECEIPT_FIELDS(BuildFacts, profile, optimization, debugInfo, test)
 MIR_RECEIPT_FIELDS(TargetInfo::RuntimeCapabilities, threads)
 MIR_RECEIPT_FIELDS(TargetTypeLayout, sizeBytes, abiAlignmentBytes,
                    preferredAlignmentBytes)

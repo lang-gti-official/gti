@@ -189,7 +189,7 @@ See [`examples/annotated-tests`](../../examples/annotated-tests/README.md).
 ## 6.2 Target And Configuration Selection
 
 `#if`, `#elif`, and `#else` select declarations, class members, or block items
-using target properties and valueless configuration flags. `#ifdef NAME` is
+using build facts, target properties and valueless configuration flags. `#ifdef NAME` is
 equivalent to `#if defined(NAME)`; `#ifndef NAME` is equivalent to
 `#if !defined(NAME)`. Conditions compose target comparisons and `defined(...)`
 with `!`, `&&`, `||`, and parentheses using ordinary boolean precedence.
@@ -214,6 +214,32 @@ Flags carry no value and never replace tokens. A replacement list such as
 flag is the value-bearing alternative. Function-like macros, stringification,
 token pasting, arithmetic flag expressions, and predefined compiler-identity
 flags are not part of GTI.
+
+Build conditions use the effective settings of the consuming build, including
+command-line overrides. They work in macro definitions and imported modules.
+They require no runtime state.
+
+| Condition | Meaning |
+| --- | --- |
+| `build.debug` | The profile is named `dev`. |
+| `build.release` | The profile is named `release`. |
+| `build.profile == "instrumented"` | Exact profile name, case-sensitive. |
+| `build.optimization == 2` | Effective optimization level (one digit from 0 through 3). |
+| `build.debug_info` | Debug information is enabled. |
+| `build.test` | The consuming target is a test, including when built without running. |
+
+Both comparisons also support `!=`. Boolean properties compose with `!`,
+`&&`, `||` and parentheses. Unknown properties and malformed comparisons are
+parse errors. A custom profile selects neither built-in boolean. Direct file
+compilation uses the name `direct`, its actual optimization and debug settings,
+and a false test flag. Defining or undefining `DEBUG` or `NDEBUG` does not change
+these properties.
+
+```gti
+#if (build.debug || defined(TRACE_UI)) && target.os == "macos"
+  install_tools();
+#endif
+```
 
 An invocation may seed the initial flag set with repeatable `-D NAME` options.
 A project may seed it for every target/profile plan in `gti.toml`:

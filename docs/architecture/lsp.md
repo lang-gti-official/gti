@@ -1458,7 +1458,9 @@ variable. Neovim sends its configured `settings.gti.profile` after startup;
 `:GTIProfile <name>` changes it for servers attached to the current buffer,
 `:GTIProfile!` resets it, and `:GTIProfile`/`:GTIInfo` report the requested choice.
 
-The configuration includes package and selected-profile defines. Driver facts
+The configuration includes the effective profile name, optimization level,
+debug information setting, test target status, and package and selected-profile
+defines. An ambiguous target defaults to a false `build.test` condition. Driver facts
 infer target defines for a unique matching entry root, or any document in a
 single-target package. Shared files and ambiguous entry roots in multi-target
 packages receive no target defines: unrelated target sets are never combined.

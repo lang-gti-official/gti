@@ -194,8 +194,13 @@ compile-or             = compile-and { "||" compile-and } ;
 compile-and            = compile-unary { "&&" compile-unary } ;
 compile-unary          = "!" compile-unary | compile-primary ;
 compile-primary        = "defined" "(" IDENTIFIER ")"
-                       | target-condition
+                       | target-condition | build-condition
                        | "(" compile-condition ")" ;
+
+build-condition        = "build" "."
+                         ( "debug" | "release" | "test" | "debug_info"
+                         | "profile" ( "==" | "!=" ) STRING_LITERAL
+                         | "optimization" ( "==" | "!=" ) ( "0" | "1" | "2" | "3" ) ) ;
 
 target-condition       = "target" "." target-property
                          ( "==" | "!=" ) STRING_LITERAL ;

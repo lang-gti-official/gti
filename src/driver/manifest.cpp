@@ -484,6 +484,18 @@ void parseNativeInputs(Settings &settings, const toml::table &table,
                        std::string_view source,
                        std::vector<Diagnostic> &diagnostics) {
   NativeInputs &inputs = settings.inputs;
+  std::vector<SourceSpan> spans;
+  settings.forwardDefines =
+      stringArray(table, "forward-defines", context, sourceName, source,
+                  diagnostics, &spans);
+  for (std::size_t i = 0; i < settings.forwardDefines.size(); ++i) {
+    const auto &name = settings.forwardDefines[i];
+    if (!isConfigurationFlagName(name) || name.starts_with("GTI_BUILD_"))
+      diagnostics.push_back(buildDiagnostic(
+          "GTI-B1005", spans[i],
+          "Native forward-defines requires an ordinary identifier outside the "
+          "reserved GTI_BUILD_ namespace."));
+  }
   inputs.includeDirectories = containedPaths(
       table, "include-dirs", packageRoot, context, "directory", sourceName,
       source, settings.includeDirectoryDeclarations, diagnostics);
@@ -621,10 +633,10 @@ ProjectNativeSettings parseNativeSettings(
     std::string_view context, std::string_view sourceName,
     std::string_view source, std::vector<Diagnostic> &diagnostics) {
   static const std::vector<std::string_view> nativeFields{
-      "include-dirs", "c-sources",    "c-standard", "c-compile-args",
-      "cpp-sources",  "library-dirs", "link-files", "libraries",
-      "frameworks",   "compile-args", "link-args",  "raw-args",
-      "platforms"};
+      "include-dirs", "c-sources",      "c-standard", "c-compile-args",
+      "cpp-sources",  "library-dirs",   "link-files", "libraries",
+      "frameworks",   "compile-args",   "link-args",  "raw-args",
+      "platforms",    "forward-defines"};
   validateFields(table, nativeFields, context, sourceName, source, diagnostics);
 
   ProjectNativeSettings settings;
@@ -647,10 +659,10 @@ ProjectNativeSettings parseNativeSettings(
   }
 
   const std::vector<std::string_view> platformFields{
-      "os",         "vendor",         "arch",        "include-dirs",
-      "c-sources",  "c-compile-args", "cpp-sources", "library-dirs",
-      "link-files", "libraries",      "frameworks",  "compile-args",
-      "link-args",  "raw-args"};
+      "os",         "vendor",         "arch",           "include-dirs",
+      "c-sources",  "c-compile-args", "cpp-sources",    "library-dirs",
+      "link-files", "libraries",      "frameworks",     "compile-args",
+      "link-args",  "raw-args",       "forward-defines"};
   settings.platforms.reserve(platforms->size());
   for (const toml::node &platformNode : *platforms) {
     const toml::table *platformTable = platformNode.as_table();

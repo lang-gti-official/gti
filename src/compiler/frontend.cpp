@@ -1247,6 +1247,7 @@ std::string syntaxCacheContext(const FrontendOptions &options) {
       std::string(
           targetEndiannessName(options.target.dataLayout.endianness())) +
       '\n' + std::to_string(options.target.dataLayout.pointerWidthBits());
+  result += "\nbuild:" + options.target.build.key();
   result += "\nsource-debug:";
   result += sourceDebugProfileName(options.sourceDebugProfile);
   for (const std::string &flag : flags) {
