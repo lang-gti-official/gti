@@ -643,6 +643,7 @@ private:
          .syntaxKind = declaration->syntaxKind,
          .lifecycleBoundBorrowCarrier = lifecycleBoundBorrowCarrier,
          .mutexGuardBorrowCarrier = declaration->mutexGuardBorrowCarrier,
+         .unobservedDrop = declaration->unobservedDrop,
          .transferPolicy = declaration->transferPolicy,
          .sharePolicy = declaration->sharePolicy,
          .transferCondition = concreteCondition(declaration->transferCondition),

@@ -483,6 +483,7 @@ public:
              << instance.lifecycleBoundBorrowCarrier
              << " mutex-guard-borrow-carrier="
              << instance.mutexGuardBorrowCarrier
+             << " unobserved-drop=" << instance.unobservedDrop
              << " abstract=" << instance.abstract
              << " polymorphic=" << instance.polymorphic
              << " c-abi=" << instance.cAbiRecord

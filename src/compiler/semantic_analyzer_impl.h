@@ -1975,6 +1975,9 @@ private:
     // `[[not_across_await]]`: values may not be live across a suspension.
     bool notAcrossAwait = false;
     bool unsafeDisjoint = false;
+    // `[[unsafe_drop_unobserved]]`: the source destructor destroys what the
+    // object holds without reading a borrowed value in it.
+    bool unobservedDrop = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1999,6 +2002,7 @@ private:
     std::optional<Token> unsafeOwnedSource;
     std::optional<Token> notAcrossAwaitSource;
     std::optional<Token> unsafeDisjointSource;
+    std::optional<Token> unobservedDropSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;
