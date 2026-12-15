@@ -653,8 +653,10 @@ parameter type can discover another concrete instance. A fixed pass over the
 initial declarations is therefore incorrect.
 
 Canonical discovery is bounded to 64 new-instance levels along one request
-chain and 16,384 distinct generic class/function/constructor/destructor instances per
-HIR request (ordinary or staged constant closure). Reusing an exact instance
+chain and, by default, 32,768 distinct generic class/function/constructor/destructor instances per
+HIR request (ordinary or staged constant closure). The semantic instance
+provider supplies the effective `generic-instances` limit, including during
+edited-body analysis. Reusing an exact instance
 does not consume another discovery level. The bounds are deterministic compiler
 resource limits, not a proof that polymorphic recursion terminates: a runtime
 condition does not stop concrete body discovery. Exceeding a bound reports

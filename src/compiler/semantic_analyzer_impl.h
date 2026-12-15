@@ -111,6 +111,10 @@ class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
 public:
+  std::size_t genericInstanceLimit() const override {
+    return compileLimits.genericInstances;
+  }
+
   enum class ThreadTransferBoundary { Owned, Scoped };
 
   [[nodiscard]] std::optional<ScopedThreadTaskShape>

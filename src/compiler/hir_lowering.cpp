@@ -319,6 +319,7 @@ private:
   void initialize(const SemanticModel &semantics,
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
+    maximumDiscoveredInstances = provider.genericInstanceLimit();
     packageKeys.reset();
     packageRoots.reset();
     baseModel = &semantics;
@@ -378,8 +379,7 @@ private:
   // instances never consume another step in the discovery chain.
   static constexpr std::size_t maximumDiscoveryDepth =
       GenericInstantiationLimits::maximumDepth;
-  static constexpr std::size_t maximumDiscoveredInstances =
-      GenericInstantiationLimits::maximumDistinctInstances;
+  std::size_t maximumDiscoveredInstances = 0;
 
   // The first request distinguishes callers of a generic wrapper. A library
   // assertion can also identify the application call that crossed into it.
@@ -449,6 +449,10 @@ private:
     diagnostic.related.push_back(
         {tokenSpan(declaration),
          "Declaration requiring this concrete instance."});
+    if (!depthLimit)
+      diagnostic.hints.push_back(
+          compileLimitHint(compileLimitInfo(&CompileLimits::genericInstances),
+                           maximumDiscoveredInstances));
     diagnostic.hints.emplace_back(
         "Ensure type/value-changing generic recursion terminates through a "
         "selected compile-time branch or exact specialization; runtime "

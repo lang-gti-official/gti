@@ -470,6 +470,10 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   return worker->diagnostics;
 }
 
+std::size_t SemanticVisitor::genericInstanceLimit() const {
+  return impl->genericInstanceLimit();
+}
+
 SemanticTypeTraits SemanticVisitor::traitsFor(const SemanticType &type) const {
   return impl->traitsFor(type);
 }
