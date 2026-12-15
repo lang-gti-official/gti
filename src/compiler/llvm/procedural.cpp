@@ -33,7 +33,7 @@ void ProceduralFrame::locate(MirBlockId block, MirInstructionId op,
 }
 void ProceduralFrame::failure(MirBlockId block, const MirInstruction &op,
                               DefinedFailureOutcome outcome) {
-  locate(block, op.id, proceduralFailure(outcome.code));
+  locate(block, op.id, proceduralFailure(op, outcome.code));
   Request req{ir, request};
   req.set(Site, Failures::originSite(op, outcome));
   req.set(Detail, static_cast<unsigned>(outcome.detail));
@@ -270,6 +270,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     return;
   for (auto &arg : row.operands)
     read(arg);
+  if (row.intrinsic == IntrinsicKind::TextViewNarrow)
+    budget.debit(block, op, path(row.operands.at(0), true), ValueBudget);
   if (row.intrinsic == IntrinsicKind::ObjectSize ||
       row.intrinsic == IntrinsicKind::ObjectAlignment)
     budget.observeLayout(plan.layout(*row.objectLayoutType).observation);
@@ -317,6 +319,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                      row.operands.front().place))
       values[*row.result] = path(row.operands.front(), true);
   }
+  if (row.receiver && !row.functionTarget)
+    read(*row.receiver);
   if (row.functionTarget || row.constructorTarget) {
     auto &params = row.functionTarget
                        ? plan.mir()

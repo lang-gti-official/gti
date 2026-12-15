@@ -116,11 +116,14 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       if (origin->localFailureSites.at(i) == req[Site])
         for (auto outcome : origin->definedFailure.localOrigins[i].outcomes)
           if (req[Detail] == static_cast<unsigned>(outcome.detail) &&
-              req[Failure] ==
-                  static_cast<unsigned>(proceduralFailure(outcome.code)))
-            result.failure = proceduralFailure(outcome.code);
+              req[Failure] == static_cast<unsigned>(
+                                  proceduralFailure(*origin, outcome.code)))
+            result.failure = proceduralFailure(*origin, outcome.code);
     if (result.failure == ConstantEvaluationFailure::None)
       invalid();
+    if (origin->intrinsic == IntrinsicKind::StorageBoundsCheck &&
+        result.failure == ConstantEvaluationFailure::Panicked)
+      result.detail = "Defined failure: index_out_of_bounds.";
   }
   validateProceduralCallers(plan, req, result);
   return result;

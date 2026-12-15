@@ -4689,8 +4689,12 @@ The scalar-only entry keeps its original ABI and admission rules.
 The worker derives syntax using the 26 operations in `std.syntax`.
 A text view in emitted code borrows private constant bytes or a stable
 worker-local service result. The wire representation uses a typed reference
-to a producer literal or a preceding result. No native text address leaves
-the worker. Scratch binding identities avoid all input contexts. After
+to a producer literal or a preceding result. A narrowed view retains its
+original backing. Before emitting the pointer offset, the procedural path
+checks the range against that backing and charges the entire byte count.
+The worker records the source text reference, offset and count as one
+derivation. The parent checks the same range and work before accepting its
+use in subsequent syntax. No native text address leaves the worker. Scratch binding identities avoid all input contexts. After
 validation the parent allocates fresh identities from the caller's registry,
 rebinds the tokens and reparses the sealed expression. Passive records
 use the ordinary record layout, constructor, reference, field and drop

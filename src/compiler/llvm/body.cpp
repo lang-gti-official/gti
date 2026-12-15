@@ -1816,6 +1816,19 @@ private:
         // the source precondition keeps every other offset in its extent.
         auto *place = operand(instruction.operands.at(0));
         llvm::Value *view = load(place, SemanticType::StringView);
+        if (auto *plan = session.procedural()) {
+          // The checked service validates the slice and charges its bytes
+          // before forming any pointer. The same derivation lets the parent
+          // resolve later syntax arguments without trusting worker addresses.
+          auto &site = plan->serviceSite(plan->frame(address), instruction.id);
+          std::array<llvm::Value *, 3> args{
+              ir.CreatePtrToInt(ir.CreateExtractValue(view, 0),
+                                ir.getInt64Ty()),
+              operand(instruction.operands.at(1)),
+              operand(instruction.operands.at(2))};
+          ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .service(site.id, args, ir.CreateExtractValue(view, 1), nullptr);
+        }
         auto *address =
             ir.CreateInBoundsGEP(ir.getInt8Ty(), ir.CreateExtractValue(view, 0),
                                  operand(instruction.operands.at(1)));

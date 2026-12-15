@@ -159,7 +159,8 @@ Request Request::decode(std::string_view bytes) {
             seen.emplace(owner, op).second &&
             kind < static_cast<Word>(IntrinsicKind::Count));
     const auto k = static_cast<IntrinsicKind>(kind);
-    require(syntaxIntrinsic(k) || intrinsicTerminalFailureOutcome(k));
+    require(syntaxIntrinsic(k) || intrinsicTerminalFailureOutcome(k) ||
+            k == IntrinsicKind::TextViewNarrow);
     require(procedural::serviceSignature(k).arity() == arity);
     q.sites.push_back(
         {static_cast<MirInstructionId>(id), k, static_cast<unsigned>(arity),
@@ -375,6 +376,18 @@ struct Graph {
         args[n].handle = nodeAt(words[n]);
         require(args[n].handle.index() == static_cast<unsigned>(slot));
       }
+    }
+    if (i->kind == IntrinsicKind::TextViewNarrow) {
+      auto &value = *args[0].text;
+      auto offset = args[1].index, count = args[2].index;
+      if (offset > value.size() || count > value.size() - offset) {
+        failure.failure = ConstantEvaluationFailure::InvalidOperands;
+        return 0;
+      }
+      if (!debit(count))
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Constant MIR execution-step limit exceeded.");
+      return intern(value.substr(offset, count));
     }
     if (intrinsicTerminalFailureOutcome(i->kind)) {
       failure.failure = ConstantEvaluationFailure::Panicked;

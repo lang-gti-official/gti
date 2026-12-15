@@ -144,6 +144,8 @@ constexpr Signature signature(IntrinsicKind kind) {
 }
 
 inline Signature serviceSignature(IntrinsicKind kind) {
+  if (kind == IntrinsicKind::TextViewNarrow)
+    return {Slot::Text, {Slot::Text, Slot::Index, Slot::Index}};
   if (intrinsicTerminalFailureOutcome(kind))
     return kind == IntrinsicKind::Panic
                ? Signature{Slot::None, {Slot::Text, Slot::None, Slot::None}}

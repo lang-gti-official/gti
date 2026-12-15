@@ -126,7 +126,8 @@ private:
   std::vector<MirBodyAddress> bodies_;
 };
 
-[[nodiscard]] ConstantEvaluationFailure proceduralFailure(DefinedFailureCode);
+[[nodiscard]] ConstantEvaluationFailure
+proceduralFailure(const MirInstruction &, DefinedFailureCode);
 
 class ProceduralObject final {
 public:

@@ -90,6 +90,10 @@ Site service(HirFunctionInstanceId owner, MirBlockId block, MirInstructionId id,
   const auto &t = unit.syntaxTypes();
 
   const auto sig = procedural::serviceSignature(op.intrinsic);
+  // The MIR verifier checked exactTextViewNarrowContract, including
+  // mutable access. The worker sees the current text, never its address.
+  if (op.intrinsic == IntrinsicKind::TextViewNarrow)
+    return {id, op.intrinsic, sig.arity(), owner, block, op.id};
   const auto terminal = intrinsicTerminalFailureOutcome(op.intrinsic);
   if (terminal &&
       (op.definedFailure.localOrigins.size() != 1 ||
@@ -110,6 +114,11 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   const bool syntax =
       plan.isMacro() && (syntaxIntrinsic(op.intrinsic) ||
                          intrinsicTerminalFailureOutcome(op.intrinsic));
+  bool narrow = plan.isMacro() &&
+                op.intrinsic == IntrinsicKind::TextViewNarrow &&
+                op.unsafeOperation == UnsafeOperationKind::PointerArithmetic;
+  bool bounds =
+      plan.isMacro() && op.intrinsic == IntrinsicKind::StorageBoundsCheck;
   const bool layout =
       plan.isMacro() && (op.intrinsic == IntrinsicKind::ObjectSize ||
                          op.intrinsic == IntrinsicKind::ObjectAlignment);
@@ -138,12 +147,19 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
     reject("missing constructor target");
   const bool move = plan.isMacro() && op.kind == MirInstructionKind::Move &&
                     op.intrinsic == IntrinsicKind::Move;
+  // A verified full-expression boundary inherits its source unsafe marker
+  // but performs no operation. Its producer is admitted independently.
+  const bool boundary = plan.isMacro() &&
+                        op.kind == MirInstructionKind::Lifecycle &&
+                        op.fullExpressionEnd && !op.result && !op.destination &&
+                        op.operands.empty() && !op.receiver;
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
-      op.unsafeOperation != UnsafeOperationKind::None ||
-      (!syntax && !size && !layout && !move &&
+      (!boundary && !narrow &&
+       op.unsafeOperation != UnsafeOperationKind::None) ||
+      (!syntax && !size && !layout && !move && !narrow && !bounds &&
        op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
@@ -155,7 +171,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
       op.synchronization.kind != SynchronizationOperationKind::None ||
       op.dispatch != CallDispatch::Static ||
       (op.kind == MirInstructionKind::Call) !=
-          (op.functionTarget.has_value() || syntax || size || layout) ||
+          (op.functionTarget.has_value() || syntax || size || layout ||
+           narrow || bounds) ||
       (syntax && op.functionTarget))
     reject("unsupported operation or non-static dependency");
   for (const auto &operand : op.operands)
@@ -232,7 +249,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
     if (intrinsicTerminalFailureOutcome(op.intrinsic))
       continue;
     for (auto outcome : op.definedFailure.localOrigins[i].outcomes)
-      (void)proceduralFailure(outcome.code);
+      (void)proceduralFailure(op, outcome.code);
   }
 }
 
@@ -370,7 +387,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
     }
     for (const auto &op : block.instructions) {
       admit(op, plan);
-      if (syntaxIntrinsic(op.intrinsic) ||
+      if (op.intrinsic == IntrinsicKind::TextViewNarrow ||
+          syntaxIntrinsic(op.intrinsic) ||
           intrinsicTerminalFailureOutcome(op.intrinsic))
         services.push_back(
             service(plan.frame(address), block.id,
@@ -380,10 +398,13 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   }
 }
 } // namespace
-ConstantEvaluationFailure proceduralFailure(DefinedFailureCode code) {
+ConstantEvaluationFailure proceduralFailure(const MirInstruction &op,
+                                            DefinedFailureCode code) {
   switch (code) {
   case DefinedFailureCode::IndexOutOfBounds:
-    return ConstantEvaluationFailure::InvalidOperands;
+    return op.intrinsic == IntrinsicKind::StorageBoundsCheck
+               ? ConstantEvaluationFailure::Panicked
+               : ConstantEvaluationFailure::InvalidOperands;
   case DefinedFailureCode::NegativeShiftCount:
     return ConstantEvaluationFailure::NegativeShiftCount;
   case DefinedFailureCode::ShiftCountOutOfRange:
