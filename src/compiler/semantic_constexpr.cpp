@@ -1939,8 +1939,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (context.procedural) {
       auto &request = *context.procedural;
       auto execution = closure->macro->evaluate(
-          request.arena, request.input, request.cancelled, limits.steps,
-          limits.callDepth, nativeObjectLayout);
+          request, limits.steps, limits.callDepth, nativeObjectLayout);
       if (nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       context.procedural->programReference.clear();

@@ -50,8 +50,8 @@ public:
   [[nodiscard]] std::string_view functionName(HirFunctionInstanceId) const;
   [[nodiscard]] std::size_t retainedBytes() const;
   [[nodiscard]] MirProceduralEvaluation
-  evaluate(SyntaxArena &, SyntaxTokens, const std::function<bool()> &cancelled,
-           std::size_t steps, std::size_t callDepth, bool &nativeLayout) const;
+  evaluate(MirProceduralRequest &invocation, std::size_t steps,
+           std::size_t callDepth, bool &nativeLayout) const;
   static constexpr std::string_view profile = "gti-procedural-mir-v1";
   VerifiedMacroUnit(const VerifiedMacroUnit &) = delete;
   VerifiedMacroUnit &operator=(const VerifiedMacroUnit &) = delete;

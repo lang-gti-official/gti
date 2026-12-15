@@ -4573,12 +4573,11 @@ StagedMirProgram::evaluate(MirBodyAddress root,
 }
 
 MirProceduralEvaluation
-VerifiedMacroUnit::evaluate(SyntaxArena &arena, SyntaxTokens tokens,
-                            const std::function<bool()> &cancelled,
-                            std::size_t steps, std::size_t callDepth,
-                            bool &nativeLayout) const {
-  MirProceduralRequest request{
-      .arena = arena, .input = tokens, .types = types, .cancelled = cancelled};
+VerifiedMacroUnit::evaluate(MirProceduralRequest &request, std::size_t steps,
+                            std::size_t callDepth, bool &nativeLayout) const {
+  // Supply trusted identities from the unit. Keep the caller's actual service
+  // context so observations, cancellation and hygiene belong to this run.
+  request.types = types;
   MirConstantLimits limits{.steps = steps, .callDepth = callDepth};
   limits.objectLayout =
       [this,

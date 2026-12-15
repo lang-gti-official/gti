@@ -84,6 +84,11 @@ std::unique_ptr<const VerifiedMacroUnit> VerifiedMacroUnit::extract(
       program.target() != hir.analysisSeal().target)
     return nullptr;
   for (std::size_t i = 0; i < syntax.size(); ++i) {
+    // Tokens through Source are mandatory. Additional capability categories
+    // may be declared only when their service module is imported.
+    if (i > static_cast<std::size_t>(SyntaxCategory::Source) &&
+        syntax[i].kind == SemanticType::Unknown)
+      continue;
     const auto *info = model.findClassType(syntax[i].classId);
     if (syntax[i].kind != SemanticType::Class || !info ||
         info->syntaxKind != static_cast<CompileTimeSyntaxKind>(i + 1))
