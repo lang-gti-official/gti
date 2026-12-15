@@ -767,7 +767,8 @@ ProjectBuildPlan makeBuildPlan(
     NativeInputs nativeInputs, std::vector<BuildScriptPlan> buildScripts,
     const ProjectBuildOverrides &overrides, RuntimeProfile runtimeProfile,
     ResolvedProjectToolchain toolchain,
-    const std::vector<CompiledLibraryImport> &sourceSelections) {
+    const std::vector<CompiledLibraryImport> &sourceSelections,
+    bool testBuild) {
   for (BuildScriptPlan &script : buildScripts) {
     script.outputDirectory /= portableProjectNameKey(selectedTarget.name);
   }
@@ -815,8 +816,39 @@ ProjectBuildPlan makeBuildPlan(
   PackageWarningPolicy packageWarningPolicy(
       selectedProfile.dependencyWarnings, selectedPackageIdentity,
       std::move(dependencyWarningIdentities));
+  auto configuredTarget = target;
+  configuredTarget.build = {selectedProfile.name,
+                            static_cast<unsigned>(optimization), debugInfo,
+                            testBuild};
+  // Resolve the allowlist in the owning package only. This also covers
+  // sources contributed by that package's build program after planning.
+  const auto forward =
+      [&](auto &c, auto &cpp,
+          std::initializer_list<const ProjectNativeSettings *> scopes) {
+        ConfigurationFlags names;
+        for (const auto *scope : scopes) {
+          append(names, scope->forwardDefines);
+          for (const auto &platform : scope->platforms)
+            if (matches(platform, target))
+              append(names, platform.forwardDefines);
+        }
+        normalizeConfigurationFlags(names);
+        for (const auto &name : names)
+          if (std::binary_search(configurationFlags.begin(),
+                                 configurationFlags.end(), name)) {
+            c.push_back("-D" + name + "=1");
+            cpp.push_back("-D" + name + "=1");
+          }
+      };
+  forward(nativeInputs.cCompilerArguments, nativeInputs.compilerArguments,
+          {&manifest.package().native, &selectedProfile.native,
+           &selectedTarget.native});
+  for (auto &group : nativeInputs.dependencyGroups)
+    if (const auto *owner = workspace.findPackage(group.packageIdentity))
+      forward(group.cMacroDefinitions, group.cppMacroDefinitions,
+              {&owner->manifest.package().native});
   const AnalysisConfiguration configuration(
-      target,
+      configuredTarget,
       overrides.executionProfile.value_or(selectedProfile.executionProfile),
       runtimeProfile, std::move(configurationFlags),
       workspace.declaredConfigurationFlags());
@@ -1240,7 +1272,8 @@ std::optional<ProjectBuildPlan> makeCompiledBuildPlan(
     auto plan =
         makeBuildPlan(workspace, *sources, owner.manifest, expanded, profile,
                       target, std::move(*native), std::move(producerScripts),
-                      overrides, runtimeProfile, toolchain, sourceSelections);
+                      overrides, runtimeProfile, toolchain, sourceSelections,
+                      selected.kind == ProjectTargetKind::Test);
     active.pop_back();
     completed.emplace(key, plan);
     if (!root)

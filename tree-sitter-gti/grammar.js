@@ -242,11 +242,31 @@ module.exports = grammar({
         prec(3, seq(field("operator", "!"), $.compile_condition)),
         $.defined_condition,
         $.target_condition,
+        $.build_condition,
         seq("(", $.compile_condition, ")"),
       ),
 
     defined_condition: ($) =>
       seq("defined", "(", field("flag", $.identifier), ")"),
+
+    build_condition: ($) =>
+      seq(
+        "build",
+        ".",
+        choice(
+          field("property", choice("debug", "release", "debug_info", "test")),
+          seq(
+            field("property", "profile"),
+            field("operator", choice("==", "!=")),
+            field("value", $.string_literal),
+          ),
+          seq(
+            field("property", "optimization"),
+            field("operator", choice("==", "!=")),
+            field("value", $.integer_literal),
+          ),
+        ),
+      ),
 
     target_condition: ($) =>
       seq(

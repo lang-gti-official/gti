@@ -1,0 +1,11 @@
+export module probe;
+extern "C" { c_int dependency(); }
+export int expected_flag() {
+#if defined(LOCAL)
+  return dependency() - 1;
+#elif defined(EXPLICIT)
+  return dependency() - 2;
+#else
+  return dependency();
+#endif
+}

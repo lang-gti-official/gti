@@ -81,6 +81,7 @@ struct ProjectFactsProfile {
   bool rawPointerAuditLibraryFindings = false;
   WarningPolicy warningPolicy;
   bool dependencyWarnings = true;
+  bool debugInfo = false;
   ConfigurationFlags defines;
 };
 

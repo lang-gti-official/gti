@@ -228,6 +228,10 @@
     name: (scoped_identifier
       name: (identifier) @function.call)))
 
+(build_condition
+  "build" @constant.builtin
+  property: ["debug" "release" "debug_info" "test" "profile" "optimization"] @property)
+
 (target_condition
   "target" @constant.builtin
   property: [

@@ -401,6 +401,7 @@ environment(const CompilationRequest &request,
     // The archive's unit digests cover whatever flags selected.
     field(config, "gti.toolchain-package.1");
   } else {
+    field(config, request.target().build.key());
     field(config, std::to_string(request.configurationFlags().size()));
     for (const auto &flag : request.configurationFlags())
       field(config, flag);

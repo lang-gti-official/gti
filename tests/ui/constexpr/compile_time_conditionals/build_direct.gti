@@ -1,0 +1,5 @@
+// Direct compilation never infers a named project profile from optimization.
+#if build.profile != "direct" || build.debug || build.release || build.test
+#error "expected direct compilation"
+#endif
+int main() { return 0; }

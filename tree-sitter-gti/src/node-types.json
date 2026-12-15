@@ -866,6 +866,70 @@
     "fields": {}
   },
   {
+    "type": "build_condition",
+    "named": true,
+    "fields": {
+      "operator": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "!=",
+            "named": false
+          },
+          {
+            "type": "==",
+            "named": false
+          }
+        ]
+      },
+      "property": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "debug",
+            "named": false
+          },
+          {
+            "type": "debug_info",
+            "named": false
+          },
+          {
+            "type": "optimization",
+            "named": false
+          },
+          {
+            "type": "profile",
+            "named": false
+          },
+          {
+            "type": "release",
+            "named": false
+          },
+          {
+            "type": "test",
+            "named": false
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "integer_literal",
+            "named": true
+          },
+          {
+            "type": "string_literal",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "call_expression",
     "named": true,
     "fields": {
@@ -1291,6 +1355,10 @@
       "multiple": false,
       "required": false,
       "types": [
+        {
+          "type": "build_condition",
+          "named": true
+        },
         {
           "type": "compile_condition",
           "named": true
@@ -7259,6 +7327,10 @@
     "named": false
   },
   {
+    "type": "build",
+    "named": false
+  },
+  {
     "type": "case",
     "named": false
   },
@@ -7309,6 +7381,14 @@
   },
   {
     "type": "continue",
+    "named": false
+  },
+  {
+    "type": "debug",
+    "named": false
+  },
+  {
+    "type": "debug_info",
     "named": false
   },
   {
@@ -7488,6 +7568,10 @@
     "named": false
   },
   {
+    "type": "optimization",
+    "named": false
+  },
+  {
     "type": "or",
     "named": false
   },
@@ -7508,11 +7592,19 @@
     "named": false
   },
   {
+    "type": "profile",
+    "named": false
+  },
+  {
     "type": "protected",
     "named": false
   },
   {
     "type": "public",
+    "named": false
+  },
+  {
+    "type": "release",
     "named": false
   },
   {
