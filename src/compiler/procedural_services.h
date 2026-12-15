@@ -12,6 +12,18 @@ inline bool runtimeOnly(const MirFunctionInstance &fn, bool macro) {
          (!fn.constexprFunction && !(macro && fn.proceduralFunction)) ||
          fn.linkage != LanguageLinkage::Gti;
 }
+// A capability on a statically resolved method describes receiver use,
+// including consumption. It does not by itself imply indirect dispatch.
+inline bool directInvocation(const MirInstruction &op) {
+  if (!op.callableInvocation)
+    return true;
+  const auto kind = *op.callableInvocation;
+  return (kind == CallableInvocationCapability::Read ||
+          kind == CallableInvocationCapability::Mutable ||
+          kind == CallableInvocationCapability::Once) &&
+         op.kind == MirInstructionKind::Call && op.functionTarget &&
+         op.dispatch == CallDispatch::Static;
+}
 struct RawSource {
   SyntaxTokens capture;
 };

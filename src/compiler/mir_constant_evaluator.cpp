@@ -2460,16 +2460,7 @@ private:
       return {};
     }
     if (instruction.bodyTarget || instruction.lambdaTarget ||
-        (instruction.callableInvocation &&
-         ((*instruction.callableInvocation !=
-               CallableInvocationCapability::Read &&
-           *instruction.callableInvocation !=
-               CallableInvocationCapability::Mutable &&
-           *instruction.callableInvocation !=
-               CallableInvocationCapability::Once) ||
-          instruction.kind != MirInstructionKind::Call ||
-          !instruction.functionTarget ||
-          instruction.dispatch != CallDispatch::Static))) {
+        !procedural::directInvocation(instruction)) {
       return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
                   "Operation is outside the constant MIR execution profile.");
     }

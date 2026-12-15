@@ -23,6 +23,11 @@ const MirClassInstance *record(const MirProgram &mir,
 }
 bool supported(const SemanticType &type, const ProceduralLowering &plan) {
   if (plan.isMacro()) {
+    // Pointer representation alone grants no access. Address producers,
+    // projections and memory operations each require separate admission.
+    if (type == SemanticType::NullPtr ||
+        (type.kind == SemanticType::RawPointer && type.arguments.size() == 1))
+      return true;
     if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
       return supported(type.arguments.front(), plan);
     if (type.kind == SemanticType::Enum) {
@@ -119,6 +124,24 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
                 op.unsafeOperation == UnsafeOperationKind::PointerArithmetic;
   bool bounds =
       plan.isMacro() && op.intrinsic == IntrinsicKind::StorageBoundsCheck;
+  const bool arithmetic =
+      plan.isMacro() && integerArithmeticIntrinsic(op.intrinsic).has_value();
+  if (arithmetic) {
+    const auto kind = *integerArithmeticIntrinsic(op.intrinsic);
+    if (op.operands.size() != 2 || !op.result || op.functionTarget ||
+        op.receiver || !constantIntegerDomain(op.operands[0].type) ||
+        op.operands[0].type != op.operands[1].type ||
+        op.info.type != (kind.mode == IntegerArithmeticMode::OverflowPredicate
+                             ? SemanticType::Bool
+                             : op.operands[0].type))
+      reject("invalid integer intrinsic");
+  }
+  const bool query =
+      plan.isMacro() && op.intrinsic == IntrinsicKind::ConstantEvaluation;
+  if (query &&
+      (op.receiver || !op.operands.empty() || op.functionTarget || !op.result ||
+       !op.parameterTypes.empty() || op.info.type != SemanticType::Bool))
+    reject("invalid constant evaluation query");
   const bool layout =
       plan.isMacro() && (op.intrinsic == IntrinsicKind::ObjectSize ||
                          op.intrinsic == IntrinsicKind::ObjectAlignment);
@@ -164,19 +187,21 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
       (!boundary && !narrow && !refusal &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
-       op.intrinsic != IntrinsicKind::None) ||
+       !arithmetic && !query && op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() || op.kind != MirInstructionKind::Construct)) ||
       op.lambdaTarget || op.functionPointerFunctionTarget ||
       op.functionPointerLambdaTarget || op.nativeCalleeType ||
-      op.callableInvocation || op.nativeCallbackAdapter ||
-      op.threadTaskAdapter || op.threadLocalStorage ||
+      (op.callableInvocation &&
+       (!plan.isMacro() || !procedural::directInvocation(op))) ||
+      op.nativeCallbackAdapter || op.threadTaskAdapter ||
+      op.threadLocalStorage ||
       op.synchronization.kind != SynchronizationOperationKind::None ||
       op.dispatch != CallDispatch::Static ||
       (op.kind == MirInstructionKind::Call) !=
           (op.functionTarget.has_value() || syntax || size || layout ||
-           narrow || bounds) ||
+           narrow || bounds || arithmetic || query) ||
       (syntax && op.functionTarget))
     reject("unsupported operation or non-static dependency");
   for (const auto &operand : op.operands)
@@ -188,6 +213,11 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
       reject("unsupported cleanup");
     break;
   case MirInstructionKind::Compute:
+    if (op.operation == MirOperation::Convert &&
+        (op.info.type.kind == SemanticType::RawPointer ||
+         (!op.operands.empty() &&
+          op.operands.front().type.kind == SemanticType::RawPointer)))
+      reject("unsupported raw conversion");
     if (op.info.type == SemanticType::StringView &&
         (op.operation != MirOperation::Literal || !op.literal ||
          !std::holds_alternative<std::string>(*op.literal)))

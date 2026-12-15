@@ -848,9 +848,10 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
     relocate(instruction, inputs);
     return {true};
   case IntrinsicKind::ConstantEvaluation:
-    // Native code is never constant evaluation; the evaluator-only branch
-    // folds away.
-    return {true, ir.getFalse()};
+    // The execution profile, independent of code representation, selects
+    // the compile-time or application branch.
+    return {true, ir.getInt1(session.procedural() &&
+                             session.procedural()->isMacro())};
   case IntrinsicKind::ConstantAllocate:
   case IntrinsicKind::ConstantRelease: {
     // Evaluator-owned storage has no native representation. A guarded call

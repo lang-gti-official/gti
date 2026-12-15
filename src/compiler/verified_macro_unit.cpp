@@ -2,6 +2,7 @@
 #include "gti/mir_effects.h"
 #include "gti/source_graph.h"
 #include "gti/support.h"
+#include "procedural_services.h"
 #include "staged_mir_program.h"
 #include <map>
 
@@ -27,7 +28,7 @@ namespace {
 // services have explicit handlers in the MIR interpreter. A new intrinsic
 // defaults to interpreter-only until audited against the procedural profile.
 bool hasProceduralService(IntrinsicKind kind) {
-  if (syntaxIntrinsic(kind))
+  if (syntaxIntrinsic(kind) || integerArithmeticIntrinsic(kind))
     return true;
   switch (kind) {
   case IntrinsicKind::AllocateUniqueOwner:
@@ -41,6 +42,7 @@ bool hasProceduralService(IntrinsicKind kind) {
   case IntrinsicKind::FailEmptyOwner:
   case IntrinsicKind::FailInactiveError:
   case IntrinsicKind::FailInactiveValue:
+  case IntrinsicKind::Move:
   case IntrinsicKind::NumericAliasConversion:
   case IntrinsicKind::NumericTypeParameterConversion:
   case IntrinsicKind::ObjectAlignment:
@@ -200,7 +202,7 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
         if (op.dispatch != CallDispatch::Static || op.lambdaTarget ||
             op.functionPointerFunctionTarget ||
             op.functionPointerLambdaTarget || op.nativeCalleeType ||
-            op.callableInvocation ||
+            !procedural::directInvocation(op) ||
             (op.kind == MirInstructionKind::Call && !op.functionTarget &&
              !op.constructorTarget && op.intrinsic == IntrinsicKind::None))
           blocked.insert(Restriction::IndirectCall);

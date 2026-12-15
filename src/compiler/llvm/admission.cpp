@@ -3943,7 +3943,7 @@ public:
              (!stage.elementCleanup ||
               dispatchProofs.cleanup(*stage.elementCleanup).has_value());
     }
-    // Native code is never constant evaluation: the query lowers to false and
+    // In an application the query lowers to false and
     // evaluator-owned storage operations lower to a trap if ever reached.
     if (stage.intrinsic == IntrinsicKind::ConstantEvaluation ||
         stage.intrinsic == IntrinsicKind::ConstantAllocate ||

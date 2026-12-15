@@ -4686,6 +4686,15 @@ syntax call has a service number bound to the verified function, block,
 instruction and signature. Helpers can issue the same calls as the root.
 The scalar-only entry keeps its original ABI and admission rules.
 
+The syntax profile shares wrapping, saturating and overflow-predicate
+operations with application LLVM lowering. A receiver capability on a
+statically resolved call can describe consumption of an ordinary value,
+including a checked arithmetic result. The verified unit, interpreter and
+native profile agree on which of these edges are direct. Null pointers may
+be carried and compared. Pointer access requires separate admission.
+The internal constant-evaluation query selects the compile-time branch
+for macros and the runtime branch for applications.
+
 The worker derives syntax using the 26 operations in `std.syntax`.
 A text view in emitted code borrows private constant bytes or a stable
 worker-local service result. The wire representation uses a typed reference
