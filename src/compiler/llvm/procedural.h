@@ -20,7 +20,7 @@ private:
   llvm::IRBuilder<> &ir;
   llvm::Value *request;
   HirFunctionInstanceId owner;
-  void stopIf(llvm::Value *, MirBlockId, MirInstructionId, macro_abi::Word);
+  void stopIf(llvm::Value *, MirBlockId, MirInstructionId, macro_abi::Limit);
   void locate(MirBlockId, MirInstructionId, ConstantEvaluationFailure);
 };
 } // namespace lang::native_llvm

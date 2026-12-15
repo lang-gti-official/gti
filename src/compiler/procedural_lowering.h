@@ -25,9 +25,9 @@ enum Word : unsigned {
   Site,
   Detail,
   Trace,
-  Words = Trace + 3 * maxFrames,
-  ArgumentLimit
+  Words = Trace + 3 * maxFrames
 };
+enum Limit : std::uint64_t { ArgumentBudget = 1, DispatchBudget, DepthBudget };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
 } // namespace macro_abi

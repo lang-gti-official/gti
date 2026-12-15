@@ -37,10 +37,22 @@ constexpr int recurse(int n) {
   return recurse(n-1);
 }
 constexpr bool flag(int n) {return n>0;}
+int runtime(int n) {return n;}
+constexpr int dormant(int n) {
+  if(n==0) return 0;
+  return runtime(n);
+}
+struct Guard {
+  int n;
+  constexpr Guard(int n) : n(n) {}
+  ~Guard() { if(this.n<0) {int zero=0; int fail=1/zero;} }
+};
+constexpr int guarded(int n) { Guard g{n}; return n; }
 )"
                                : "";
-  std::string check =
-      negative ? " || dependent(0)!=0 || recurse(0)!=0 || flag(0)" : "";
+  std::string check = negative ? " || dependent(0)!=0 || recurse(0)!=0 || "
+                                 "flag(0) || dormant(0)!=0 || guarded(1)!=1"
+                               : "";
   const auto frontend = Frontend(options).analyze(
       root / "caller.gti",
       R"(import "library.gti"; int main(){return pick!({1});})",
@@ -142,6 +154,16 @@ void exercise(const Unit &unit, const std::string &name, int argc,
   std::string ir;
   const auto object = ProceduralObject::emit(plan, &ir);
   const auto emitted = Clock::now();
+  if (loop) {
+    const auto &body = unit->program().findFunctionInstance(root)->body;
+    unsigned boundaries = 0;
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        if (op.kind == MirInstructionKind::Lifecycle)
+          ++boundaries;
+    require(boundaries > 0 && body.dropObligations.empty(),
+            "missing scalar lifecycle schedule");
+  }
   const auto has = [&](std::string_view s) {
     return ir.find(s) != std::string::npos;
   };
@@ -296,8 +318,12 @@ GTI_UNIT_TEST(procedural_host_admission) {
   refused(unit, 0);
   refused(unit, unit->entry());
   refused(unit, unit->program().functionInstances().size() + 1);
-  for (auto name : {"lookup", "dependent", "recurse", "flag"})
+  for (auto name : {"lookup", "dependent", "recurse", "flag", "dormant",
+                    "runtime", "guarded"})
     refused(unit, find(unit, name));
+  const auto *guard =
+      unit->program().findFunctionInstance(find(unit, "guarded"));
+  require(!guard->body.dropObligations.empty(), "missing cleanup obligation");
   (void)ProceduralLowering(unit, find(unit, "shift"));
   // Apply the application admission predicate to actual syntax operations.
   unsigned operations = 0;

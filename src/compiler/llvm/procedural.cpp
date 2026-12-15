@@ -37,7 +37,7 @@ void ProceduralFrame::failure(MirBlockId block, const MirInstruction &op,
   req.set(Detail, static_cast<unsigned>(outcome.detail));
 }
 void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
-                             MirInstructionId op, Word limit) {
+                             MirInstructionId op, Limit limit) {
   auto *function = ir.GetInsertBlock()->getParent();
   auto *failed =
       llvm::BasicBlock::Create(ir.getContext(), "budget.exhausted", function);
@@ -52,13 +52,13 @@ void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
 void ProceduralFrame::enter(MirBlockId entry, size_t parameters) {
   Request req{ir, request};
   stopIf(ir.CreateICmpUGE(req.read(Depth), req.read(DepthLimit)), entry, 0,
-         DepthLimit);
+         DepthBudget);
   // Evaluation::exactValue charges one unit per scalar argument before
   // binding it. Unlike instruction dispatch, a refused charge consumes zero.
   for (size_t i = 0; i < parameters; ++i) {
     auto *steps = req.read(Steps);
     stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), entry, 0,
-           ArgumentLimit);
+           ArgumentBudget);
     req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
   }
 }
@@ -66,7 +66,8 @@ void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
   Request req{ir, request};
   auto *steps = req.read(Steps);
   req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
-  stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), block, op, StepLimit);
+  stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), block, op,
+         DispatchBudget);
 }
 // Admission bounds the longest acyclic path to maxFrames. Successful
 // returns pop. On failure the retained path describes only live callers.
@@ -108,15 +109,19 @@ void emitEntry(Session &session) {
                    ir.CreateICmpEQ(entry->getArg(1), ir.getInt64(Words))),
       header, invalid);
   ir.SetInsertPoint(header);
-  ir.CreateCondBr(ir.CreateICmpEQ(req.read(Version), ir.getInt64(version)),
-                  invoke, invalid);
+  auto *input = req.read(Input);
+  auto *arg = ir.CreateTrunc(input, ir.getInt32Ty());
+  auto *canonical = ir.CreateICmpEQ(input, ir.CreateSExt(arg, ir.getInt64Ty()));
+  ir.CreateCondBr(
+      ir.CreateAnd(canonical,
+                   ir.CreateICmpEQ(req.read(Version), ir.getInt64(version))),
+      invoke, invalid);
   ir.SetInsertPoint(invalid);
   ir.CreateRet(ir.getInt32(Invalid));
   ir.SetInsertPoint(invoke);
   for (unsigned word = Steps; word < Trace; ++word)
     req.set(word, 0);
   auto *result = ir.CreateAlloca(ir.getInt32Ty());
-  auto *arg = ir.CreateTrunc(req.read(Input), ir.getInt32Ty());
   auto *call = ir.CreateCall(helper, {result, req.base, arg});
   const auto &fn = *plan.mir().findFunctionInstance(plan.root());
   session.abi().gti(fn.returnType, fn.parameterTypes, true).applyTo(*call);

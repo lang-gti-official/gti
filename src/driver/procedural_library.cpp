@@ -41,8 +41,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan, const Packet &req,
   result.steps = req[Steps];
   if (status == Success) {
     const auto value = std::bit_cast<int64_t>(req[Result]);
-    if (req[Failure] || req[Depth] || req[Site] ||
-        result.steps > req[StepLimit] || value < INT32_MIN || value > INT32_MAX)
+    if (req[Failure] || req[Depth] || req[Site] || req[Detail] || req[Owner] ||
+        req[Block] || req[Instruction] || result.steps > req[StepLimit] ||
+        value < INT32_MIN || value > INT32_MAX)
       invalid();
     result.value =
         ConstantInteger{value < 0,
@@ -64,22 +65,23 @@ MirConstantEvaluation decode(const ProceduralLowering &plan, const Packet &req,
     result.failure = ConstantEvaluationFailure::ResourceLimit;
     if (req[Site])
       invalid();
-    if (req[Detail] == StepLimit && result.steps == req[StepLimit] + 1) {
+    if (req[Detail] == DispatchBudget && result.steps == req[StepLimit] + 1) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
-    } else if (req[Detail] == ArgumentLimit && result.steps == req[StepLimit] &&
-               !origin) {
+    } else if (req[Detail] == ArgumentBudget &&
+               result.steps == req[StepLimit] && !origin) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail =
           "Constant argument does not have the exact parameter type.";
-    } else if (req[Detail] == DepthLimit && req[Depth] == req[DepthLimit] &&
+    } else if (req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
                !origin && result.steps <= req[StepLimit]) {
       result.exhaustedLimit = &CompileLimits::constexprDepth;
       result.detail = "The constexpr call depth exceeded the compiler limit.";
     } else
       invalid();
   } else {
-    if (!origin || !req[Site] || result.steps > req[StepLimit])
+    if (!origin || !req[Site] || result.steps > req[StepLimit] ||
+        req[Depth] >= req[DepthLimit])
       invalid();
     for (size_t i = 0; i < origin->definedFailure.localOrigins.size(); ++i)
       if (origin->localFailureSites.at(i) == req[Site])
@@ -94,7 +96,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan, const Packet &req,
   for (auto i = req[Depth]; i > 0; --i) {
     const auto *frame = req.data() + Trace + 3 * (i - 1);
     const auto *call = locate(plan, frame[0], frame[1], frame[2]);
-    if (!call || call->functionTarget != callee)
+    if (!call || call->kind != MirInstructionKind::Call ||
+        call->functionTarget != callee)
       invalid();
     callee = frame[0];
     result.recordCaller(
@@ -112,8 +115,9 @@ ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
                                      const ProceduralLowering &expected,
                                      uint64_t abi, Inspection *inspection)
     : plan(object.plan()) {
-  if (abi != macro_abi::version || expected.symbol() != plan.symbol() ||
-      object.bytes().empty() || plan.host() != TargetInfo::host())
+  if (abi != macro_abi::version || &expected.mir() != &plan.mir() ||
+      expected.symbol() != plan.symbol() || object.bytes().empty() ||
+      plan.host() != TargetInfo::host())
     throw std::invalid_argument("incompatible procedural entry");
 #if defined(__APPLE__) || defined(__linux__)
   using Clock = std::chrono::steady_clock;
@@ -137,7 +141,8 @@ ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
   std::vector<std::string> command{
       "/usr/bin/clang", "-dynamiclib", "-nostdlib",
       // Darwin requires the system umbrella even with no symbol imports.
-      "-lSystem", "-Wl,-exported_symbol,_" + plan.symbol()};
+      "-lSystem", "-Wl,-install_name,@rpath/" + plan.symbol() + ".dylib",
+      "-Wl,-exported_symbol,_" + plan.symbol()};
 #else
   const auto library = directory / "helper.so";
   std::vector<std::string> command{"/usr/bin/ld", "-shared", "-z",

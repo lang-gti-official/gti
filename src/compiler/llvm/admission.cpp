@@ -6667,6 +6667,8 @@ LlvmAdmissionPlan::LlvmAdmissionPlan(VerifiedLoweredProgram program,
 bool LlvmCoverageUse::unsupported() const {
   if (!required)
     return false;
+  if (!entry)
+    return true;
   return (entry->state == LlvmCoverageState::Pending &&
           (!implementedShape ||
            implementedShape->state != LlvmCoverageState::Implemented)) ||
