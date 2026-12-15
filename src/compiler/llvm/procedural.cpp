@@ -179,10 +179,22 @@ void ProceduralWork::enter(const FunctionAbi &abi,
     units = ir.CreateAdd(units, exact(lane.type, fn->getArg(i)));
   }
   budget.debit(body.entry, 0, units, ArgumentBudget);
+  block = body.entry;
+  op = 0;
+  for (const auto &loan : body.loans)
+    if (loan.entry) {
+      MirOperand source{};
+      source.place = loan.source;
+      auto *selected = path(source, true, true);
+      budget.debit(block, 0, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
+                   ValueBudget);
+      loans[loan.id] = selected;
+    }
 }
 // Locating an inherited path is a single bulk check. Additional
 // projections and reads each consume one step per selection.
-llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate) {
+llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
+                                  bool retain) {
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
   llvm::Value *base = ir.getInt64(0);
   auto value = [&](MirValueId id) {
@@ -245,12 +257,22 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate) {
     loan(arg.loan);
   else if (arg.kind == MirOperandKind::Value)
     value(arg.value);
+  auto *count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
   if (locate) {
-    budget.debit(block, op, base, PathBudget);
+    budget.debit(block, op, count, PathBudget);
     if (place)
       budget.debit(block, op, place->projections.size(), ValueBudget);
   }
-  return ir.CreateAdd(base, ir.getInt64(length));
+  if (!retain)
+    return ir.CreateAdd(count, ir.getInt64(length));
+  if (place)
+    for (auto &p : place->projections) {
+      if (p.kind == MirProjectionKind::Field)
+        base = budget.project(block, op, base, plan.fieldCount(p.field));
+      else if (p.kind == MirProjectionKind::Index)
+        base = ir.CreateAdd(base, ir.getInt64(1));
+    }
+  return base;
 }
 void ProceduralWork::read(const MirOperand &arg) {
   auto *work = path(arg, arg.kind != MirOperandKind::Value);
@@ -276,12 +298,35 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (!plan.isMacro())
     return;
   if (row.operation == MirOperation::AddressOf) {
-    path(row.operands.front(), true);
+    ir.CreateStore(path(row.operands.front(), true, true), slot(1));
     budget.debit(block, op, 1, AddressBudget);
     return;
   }
+  if (row.kind == MirInstructionKind::CleanupBeforeAssign) {
+    MirOperand dest{};
+    dest.place = *row.destination;
+    auto *selected = path(dest, true, true);
+    ir.CreateStore(selected, slot(1));
+    auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
+    if (!row.replacementCleanup->requiresActiveCleanup)
+      budget.debit(block, op, length, ValueBudget);
+  }
   for (auto &arg : row.operands)
     read(arg);
+  if (row.kind == MirInstructionKind::Assign && row.destination &&
+      !plan.localAccess(row)) {
+    MirOperand dest{};
+    dest.place = *row.destination;
+    auto *selected = path(dest, true, true);
+    if (!llvm::isa<llvm::ConstantInt>(selected) ||
+        !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
+      budget.debit(block, op, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
+                   ValueBudget);
+      llvm::Value *args[] = {
+          ir.getInt64(static_cast<uint64_t>(Storage::Rebuild)), selected};
+      budget.service(0, args, nullptr, nullptr, block, op);
+    }
+  }
   if (plan.localAccess(row) && row.destination)
     budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::TextViewNarrow)
@@ -303,12 +348,12 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     }
   }
   if (row.kind == MirInstructionKind::Borrow && row.loan)
-    loans[*row.loan] = path(row.operands.front(), true);
+    loans[*row.loan] = path(row.operands.front(), true, true);
   if (row.kind == MirInstructionKind::Initialize && row.destination) {
     auto &target = *body.findPlace(*row.destination);
     if (target.type.kind == SemanticType::Reference &&
         target.projections.empty()) {
-      auto *length = path(row.operands.front(), true);
+      auto *length = path(row.operands.front(), true, true);
       auto &binding = bindings[target.binding];
       if (!binding) {
         auto &entry = ir.GetInsertBlock()->getParent()->getEntryBlock();
@@ -331,7 +376,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
           row.callInputKind == HirCallInputKind::MoveValue));
     if (borrowed || (row.info.type.kind == SemanticType::Reference &&
                      row.operands.front().place))
-      values[*row.result] = path(row.operands.front(), true);
+      values[*row.result] = path(row.operands.front(), true, true);
   }
   if (plan.refusesCall(row))
     return;
@@ -347,10 +392,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                              ->parameterTypes;
     for (size_t i = 0; i < params.size(); ++i)
       if (params[i].kind == SemanticType::Reference)
-        ir.CreateStore(path(row.operands.at(i), true), slot(2 + i));
+        ir.CreateStore(path(row.operands.at(i), true, true), slot(2 + i));
     if (row.receiver) {
       read(*row.receiver);
-      ir.CreateStore(path(*row.receiver, true), slot(0));
+      ir.CreateStore(path(*row.receiver, true, true), slot(0));
     }
   }
 }
@@ -395,7 +440,7 @@ void ProceduralWork::finish(const MirBlock &bb) {
     read(*term.value);
     if (term.kind == MirTerminatorKind::Return &&
         body.returnType.kind == SemanticType::Reference)
-      ir.CreateStore(path(*term.value, true), slot(1));
+      ir.CreateStore(path(*term.value, true, true), slot(1));
   }
   if (term.kind == MirTerminatorKind::Return &&
       address.kind == MirBodyKind::Constructor) {
@@ -437,31 +482,45 @@ void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op,
                           req.read(DepthLimit)),
          block, op, CleanupDepthBudget);
 }
+// Keep the number of selections in the low word. The high word names
+// the sequence of enclosing aggregate sizes, used only for a write.
+llvm::Value *ProceduralFrame::project(MirBlockId block, MirInstructionId op,
+                                      llvm::Value *base, size_t count) {
+  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Project)),
+                         base, ir.getInt64(count)};
+  return service(0, args, nullptr, nullptr, block, op);
+}
+llvm::Value *ProceduralFrame::replacementPath() {
+  auto *scratch =
+      ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
+  return ir.CreateLoad(ir.getInt64Ty(),
+                       ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, 1));
+}
 void ProceduralFrame::pushDestructor(MirBlockId block, MirInstructionId op,
-                                     size_t level) {
+                                     size_t level, llvm::Value *path) {
   Request req{ir, request};
   // Reading a projected receiver charges once per field. Constant
   // destruction diagnoses a failed read before entering the source body.
-  if (level) {
+  auto *length = ir.CreateAnd(path, ir.getInt64(UINT32_MAX));
+  if (level || !llvm::isa<llvm::ConstantInt>(length) ||
+      !llvm::cast<llvm::ConstantInt>(length)->isZero()) {
     auto *steps = req.read(Steps);
     auto *limit = req.read(StepLimit);
     auto *failed = llvm::BasicBlock::Create(ir.getContext(), "drop.unavailable",
                                             ir.GetInsertBlock()->getParent());
     auto *ready = llvm::BasicBlock::Create(ir.getContext(), "drop.ready",
                                            ir.GetInsertBlock()->getParent());
-    ir.CreateCondBr(
-        ir.CreateICmpULT(ir.CreateSub(limit, steps), ir.getInt64(level)),
-        failed, ready);
+    ir.CreateCondBr(ir.CreateICmpULT(ir.CreateSub(limit, steps), length),
+                    failed, ready);
     ir.SetInsertPoint(failed);
     req.write(Steps, limit);
     locate(block, op, ConstantEvaluationFailure::UnsupportedExpression);
     req.set(Detail, level);
     ir.CreateRet(ir.getFalse());
     ir.SetInsertPoint(ready);
-    req.write(Steps, ir.CreateAdd(steps, ir.getInt64(level)));
+    req.write(Steps, ir.CreateAdd(steps, length));
   }
-  ir.CreateStore(ir.getInt64(level),
-                 ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()));
+  ir.CreateStore(path, ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()));
   // Reserve instruction zero for implicit recipe levels, so repeated
   // calls through a recursive destructor cannot coalesce into one edge.
   for (size_t i = 0; i <= level; ++i)
@@ -480,7 +539,14 @@ llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                          value ? ir.CreatePtrToInt(value, ir.getInt64Ty())
                                : ir.getInt64(0),
                          ir.getInt64(type)};
-  auto *answer = service(0, args, nullptr, nullptr, block, op);
+  llvm::Value *length = nullptr;
+  if (kind == macro_abi::Storage::Local) {
+    auto *scratch =
+        ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
+    length = ir.CreateLoad(ir.getInt64Ty(),
+                           ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, 1));
+  }
+  auto *answer = service(0, args, length, nullptr, block, op);
   return ir.CreateIntToPtr(answer, ir.getPtrTy());
 }
 llvm::Value *ProceduralFrame::service(MirInstructionId site,

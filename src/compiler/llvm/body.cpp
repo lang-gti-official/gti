@@ -1042,7 +1042,10 @@ private:
       ProceduralFrame(ir, failureDestination,
                       session.procedural()->frame(address))
           .failure(current->id, *stage, outcome);
-      failedOperation();
+      if (terminalAllocation)
+        ir.CreateRet(ir.getFalse());
+      else
+        failedOperation();
     } else if (terminalAllocation) {
       auto *channel = scratchChannel();
       failures.originate(ir, channel, *stage, outcome, callerSite,
@@ -1458,6 +1461,45 @@ private:
   }
   [[nodiscard]] llvm::Value *call(const MirInstruction &instruction,
                                   llvm::Value *constructed = nullptr) {
+    if (const auto *plan = session.procedural();
+        plan && plan->isMacro() && plan->storageCall(instruction)) {
+      using enum IntrinsicKind;
+      using S = macro_abi::Storage;
+      ProceduralFrame frame(ir, failureDestination, plan->frame(address));
+      auto word = [&](unsigned index) {
+        auto *v = operand(instruction.operands.at(index));
+        return v->getType()->isPointerTy()
+                   ? ir.CreatePtrToInt(v, ir.getInt64Ty())
+                   : ir.CreateZExtOrTrunc(v, ir.getInt64Ty());
+      };
+      auto invoke = [&](S code, llvm::Value *second,
+                        llvm::Value *aux = nullptr) {
+        llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(code)),
+                               word(0), second};
+        return frame.service(0, args, aux, nullptr, current->id,
+                             instruction.id);
+      };
+      if (instruction.intrinsic == ConstantAllocate)
+        return ir.CreateIntToPtr(invoke(S::Allocate, word(1)), ir.getPtrTy());
+      if (instruction.intrinsic == ConstantRelease)
+        invoke(S::Release, ir.getInt64(0));
+      else if (instruction.intrinsic == ObjectRelocateRange)
+        invoke(S::Relocate, word(1), word(2));
+      else {
+        auto *type =
+            ir.getInt64(instruction.operands[0].type.arguments.at(0).kind);
+        if (instruction.intrinsic == ObjectBorrowOwned ||
+            instruction.intrinsic == ObjectBorrowOwnedMut)
+          return ir.CreateIntToPtr(invoke(S::Read, type), ir.getPtrTy());
+        if (instruction.intrinsic == ObjectConstruct)
+          invoke(S::Construct, type, word(1));
+        else if (instruction.intrinsic == ObjectDestroy)
+          invoke(S::Destroy, type);
+        else
+          throw std::logic_error("missing procedural storage implementation");
+      }
+      return nullptr;
+    }
     if (const auto *plan = session.procedural();
         plan && plan->refusesCall(instruction)) {
       // Do not declare or reference an application symbol in the host
@@ -2168,7 +2210,8 @@ private:
         throw std::logic_error("unsealed procedural cleanup");
       ProceduralFrame frame(ir, failureDestination, plan->frame(this->address));
       const auto destroy = [&](auto &visit, const MirDropType &item,
-                               llvm::Value *storage, size_t level) -> void {
+                               llvm::Value *storage, size_t level,
+                               llvm::Value *path) -> void {
         if (!item.requiresActiveCleanup)
           return;
         frame.beginCleanup(current->id, instruction.id, level);
@@ -2177,7 +2220,7 @@ private:
               ir, item, item.type, storage, failureDestination,
               [&](llvm::Function *callee, std::vector<llvm::Value *> &args,
                   bool) {
-                frame.pushDestructor(current->id, instruction.id, level);
+                frame.pushDestructor(current->id, instruction.id, level, path);
                 return ir.CreateCall(callee, args);
               },
               [&](llvm::Value *status) {
@@ -2192,11 +2235,25 @@ private:
                 for (size_t i = 0; i < level + 2; ++i)
                   frame.pop();
               });
-        for (auto &field : item.aggregate)
-          visit(visit, field, lifetimes.childAddress(ir, item, field, storage),
-                level + 1);
+        if (!item.aggregate.empty()) {
+          auto *child =
+              frame.project(current->id, instruction.id, path,
+                            plan->mir()
+                                .findClassInstance(*item.classInstance)
+                                ->declaredFields.size());
+          for (auto &field : item.aggregate)
+            visit(visit, field,
+                  lifetimes.childAddress(ir, item, field, storage), level + 1,
+                  child);
+        }
       };
-      destroy(destroy, *recipe, memory.address(obligation->place), 0);
+      auto *sourcePath = instruction.replacementCleanup
+                             ? frame.replacementPath()
+                             : ir.getInt64(0);
+      destroy(destroy, *recipe,
+              memory.address(instruction.destination ? *instruction.destination
+                                                     : obligation->place),
+              0, sourcePath);
       ir.CreateBr(done);
       ir.SetInsertPoint(done);
       return;
@@ -2401,6 +2458,32 @@ private:
           result = ir.CreateNot(result);
         break;
       }
+      if (auto *plan = session.procedural();
+          plan && instruction.operation == MirOperation::Convert &&
+          instruction.info.type.kind == SemanticType::RawPointer) {
+        auto &element = instruction.info.type.arguments.at(0);
+        ProceduralFrame frame(ir, failureDestination, plan->frame(address));
+        auto *pointer = operand(instruction.operands.at(0));
+        uint64_t layout = 0, designation = element.kind;
+        if (element != SemanticType::Void) {
+          auto fact = plan->layout(element);
+          layout = fact.object.size | (uint64_t(fact.object.alignment) << 32);
+          if (fact.observation > UINT32_MAX || fact.object.size > UINT32_MAX ||
+              fact.object.alignment > UINT32_MAX)
+            throw BackendUnsupportedError(
+                "procedural scalar layout exceeds packet");
+          designation |= uint64_t(fact.observation) << 32;
+        }
+        llvm::Value *args[] = {
+            ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Type)),
+            ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
+            ir.getInt64(designation)};
+        result = ir.CreateIntToPtr(frame.service(0, args, ir.getInt64(layout),
+                                                 nullptr, current->id,
+                                                 instruction.id),
+                                   ir.getPtrTy());
+        break;
+      }
       if (instruction.operation == MirOperation::AddressOf) {
         result = memory.selected(instruction.operands.at(0));
         if (auto *plan = session.procedural())
@@ -2426,6 +2509,22 @@ private:
         } else {
           const auto domain = constantIntegerDomain(
               instruction.operands[reversed ? 0 : 1].type);
+          if (auto *plan = session.procedural()) {
+            const bool negative =
+                instruction.operation == MirOperation::PointerSubtract;
+            auto *offset =
+                ir.CreateIntCast(right, ir.getInt64Ty(), domain->signedValue);
+            llvm::Value *args[] = {
+                ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
+                ir.CreatePtrToInt(left, ir.getInt64Ty()), offset};
+            auto *next =
+                ProceduralFrame(ir, failureDestination, plan->frame(address))
+                    .service(0, args,
+                             ir.getInt64(negative + 2 * domain->signedValue),
+                             nullptr, current->id, instruction.id);
+            result = ir.CreateIntToPtr(next, ir.getPtrTy());
+            break;
+          }
           result = memory.advance(
               left, type.arguments.at(0), right, domain && domain->signedValue,
               instruction.operation == MirOperation::PointerSubtract);
@@ -4024,8 +4123,9 @@ private:
           throw BackendUnsupportedError("unadmitted procedural pointer use");
         return ProceduralFrame(ir, failureDestination,
                                session.procedural()->frame(address))
-            .storage(macro_abi::Storage::Resolve, current->id, stage->id,
-                     pointer, type.kind);
+            .storage(stage->destination ? macro_abi::Storage::ResolveWrite
+                                        : macro_abi::Storage::Resolve,
+                     current->id, stage->id, pointer, type.kind);
       };
       work.emplace(session, ir, failureDestination, address, input, thisAddress,
                    values);

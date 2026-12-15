@@ -23,7 +23,9 @@ public:
   void charge(MirBlockId, MirInstructionId);
   void push(MirBlockId, MirInstructionId, bool macro);
   void beginCleanup(MirBlockId, MirInstructionId, size_t);
-  void pushDestructor(MirBlockId, MirInstructionId, size_t);
+  void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
+  llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t);
+  llvm::Value *replacementPath();
   void pop();
   void failure(MirBlockId, const MirInstruction &, DefinedFailureOutcome);
 
@@ -66,7 +68,7 @@ private:
   MirInstructionId op = 0;
   llvm::Value *slot(size_t);
   llvm::Value *exact(const SemanticType &, llvm::Value *);
-  llvm::Value *path(const MirOperand &, bool);
+  llvm::Value *path(const MirOperand &, bool, bool retain = false);
   void read(const MirOperand &);
 };
 } // namespace lang::native_llvm

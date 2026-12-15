@@ -119,6 +119,7 @@ bool localScalar(const SemanticType &type) {
   return constantIntegerDomain(type).has_value() ||
          type == SemanticType::Bool || type == SemanticType::Char;
 }
+bool ordinaryCleanup(const MirDropType &);
 void admit(const MirInstruction &op, const ProceduralLowering &plan,
            const MirBody &body) {
   const bool syntax =
@@ -177,6 +178,13 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
                     op.intrinsic == IntrinsicKind::Move;
   // A verified full-expression boundary inherits its source unsafe marker
   // but performs no operation. Its producer is admitted independently.
+  const bool projectedLoan =
+      plan.isMacro() &&
+      (op.kind == MirInstructionKind::Borrow ||
+       op.kind == MirInstructionKind::EndBorrow) &&
+      (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
+       op.unsafeOperation == UnsafeOperationKind::RawDereference) &&
+      op.loan;
   const bool boundary = plan.isMacro() &&
                         op.kind == MirInstructionKind::Lifecycle &&
                         op.fullExpressionEnd && !op.result && !op.destination &&
@@ -186,15 +194,37 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
+  const bool storage = plan.isMacro() && plan.storageCall(op);
+  const bool checked =
+      plan.isMacro() && intrinsicBooleanFailureOutcome(op.intrinsic) &&
+      op.kind == MirInstructionKind::Call && !op.functionTarget && !op.result &&
+      !op.receiver && op.operands.size() == 1 &&
+      op.operands.front().type == SemanticType::Bool;
+  const bool direct =
+      plan.isMacro() && op.functionTarget &&
+      op.kind == MirInstructionKind::Call &&
+      op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall;
+  const bool pointerArithmetic =
+      plan.isMacro() && op.kind == MirInstructionKind::Compute &&
+      (op.operation == MirOperation::PointerAdd ||
+       op.operation == MirOperation::PointerSubtract) &&
+      op.unsafeOperation == UnsafeOperationKind::PointerArithmetic;
+  if (pointerArithmetic &&
+      (op.operands.size() != 2 ||
+       op.operands[0].type.kind != SemanticType::RawPointer ||
+       !constantIntegerDomain(op.operands[1].type) || !op.result))
+    reject("unsupported pointer offset");
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) ||
       (op.rawMemoryAccess && !localAccess) ||
-      (!boundary && !narrow && !refusal && !localAccess &&
+      (!boundary && !projectedLoan && !narrow && !refusal && !localAccess &&
+       !direct && !storage && !pointerArithmetic &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
-       !arithmetic && !query && op.intrinsic != IntrinsicKind::None) ||
+       !arithmetic && !query && !storage && !checked &&
+       op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() || op.kind != MirInstructionKind::Construct)) ||
@@ -208,13 +238,22 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       op.dispatch != CallDispatch::Static ||
       (op.kind == MirInstructionKind::Call) !=
           (op.functionTarget.has_value() || syntax || size || layout ||
-           narrow || bounds || arithmetic || query) ||
+           narrow || bounds || arithmetic || query || storage || checked) ||
       (syntax && op.functionTarget))
-    reject("unsupported operation or non-static dependency");
+    reject(("unsupported operation or non-static dependency at instruction " +
+            std::to_string(op.id) + " (intrinsic " +
+            std::to_string(static_cast<unsigned>(op.intrinsic)) + ")")
+               .c_str());
   for (const auto &operand : op.operands)
     if (!supported(operand.type, plan))
       reject("unsupported operand type");
   switch (op.kind) {
+  case MirInstructionKind::CleanupBeforeAssign:
+    if (!plan.isMacro() || !op.destination || !op.replacementCleanup ||
+        !supported(op.replacementCleanup->type, plan) ||
+        !ordinaryCleanup(*op.replacementCleanup))
+      reject("unsupported replacement");
+    break;
   case MirInstructionKind::Drop:
     if (!plan.isMacro() || op.replacementCleanup)
       reject("unsupported cleanup");
@@ -223,8 +262,17 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
     if (op.operation == MirOperation::Convert &&
         (op.info.type.kind == SemanticType::RawPointer ||
          (!op.operands.empty() &&
-          op.operands.front().type.kind == SemanticType::RawPointer)))
-      reject("unsupported raw conversion");
+          op.operands.front().type.kind == SemanticType::RawPointer))) {
+      if (!plan.isMacro() || op.operands.size() != 1 || !op.result ||
+          op.info.type.kind != SemanticType::RawPointer ||
+          op.operands[0].type.kind != SemanticType::RawPointer ||
+          op.info.type.arguments.size() != 1 ||
+          (op.info.type.arguments[0] != SemanticType::Void &&
+           !localScalar(op.info.type.arguments[0])))
+        reject("unsupported raw conversion");
+      if (op.info.type.arguments[0] != SemanticType::Void)
+        (void)plan.layout(op.info.type.arguments[0]);
+    }
     if (op.info.type == SemanticType::StringView &&
         (op.operation != MirOperation::Literal || !op.literal ||
          !std::holds_alternative<std::string>(*op.literal)))
@@ -251,14 +299,25 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   case MirOperation::None:
   case MirOperation::Literal:
     break;
+  case MirOperation::PointerAdd:
+  case MirOperation::PointerSubtract:
+    if (!pointerArithmetic)
+      reject("unsupported pointer offset");
+    break;
   case MirOperation::AddressOf: {
     const auto *place = op.operands.size() == 1
                             ? body.findPlace(op.operands.front().place)
                             : nullptr;
     if (!plan.isMacro() || !place || op.kind != MirInstructionKind::Compute ||
         !op.result || op.operands.front().kind != MirOperandKind::Address ||
-        !localScalar(place->type) || place->root != MirPlaceRootKind::Binding ||
-        !place->projections.empty() ||
+        !localScalar(place->type) ||
+        !((place->root == MirPlaceRootKind::Binding &&
+           place->projections.empty()) ||
+          (place->root == MirPlaceRootKind::This &&
+           !place->projections.empty() &&
+           std::ranges::all_of(
+               place->projections,
+               [](auto &p) { return p.kind == MirProjectionKind::Field; }))) ||
         op.info.type.kind != SemanticType::RawPointer ||
         op.info.type.arguments.size() != 1 ||
         op.info.type.arguments.front() != place->type)
@@ -367,7 +426,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
         (fn.owner &&
          (!plan.isMacro() || !plan.mir().findClassInstance(*fn.owner) ||
           !local(plan.mir().findClassInstance(*fn.owner)->type))) ||
-        fn.async || fn.requiresUnsafe || (fn.tracksCaller && !plan.isMacro()) ||
+        fn.async || (fn.requiresUnsafe && !plan.isMacro()) ||
+        (fn.tracksCaller && !plan.isMacro()) ||
         fn.linkage != LanguageLinkage::Gti || !body.entry ||
         !body.findBlock(body.entry) ||
         (!local(fn.returnType) &&
@@ -493,6 +553,9 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
 } // namespace
 ConstantEvaluationFailure proceduralFailure(const MirInstruction &op,
                                             DefinedFailureCode code) {
+  if (auto outcome = intrinsicBooleanFailureOutcome(op.intrinsic);
+      outcome && outcome->code == code)
+    return ConstantEvaluationFailure::Panicked;
   switch (code) {
   case DefinedFailureCode::IndexOutOfBounds:
     return op.intrinsic == IntrinsicKind::StorageBoundsCheck
@@ -531,6 +594,58 @@ ProceduralLowering::layout(const SemanticType &type) const {
       return {*fact.object, fact.native ? index : 0};
   }
   reject("requires verified target layout");
+}
+size_t ProceduralLowering::fieldCount(SymbolId symbol) const {
+  for (const auto &instance : mir().classInstances())
+    for (const auto &field : instance.declaredFields)
+      if (field.symbol == symbol)
+        return instance.declaredFields.size();
+  reject("missing procedural field");
+}
+bool ProceduralLowering::storageCall(const MirInstruction &op) {
+  if (op.kind != MirInstructionKind::Call || op.receiver || op.functionTarget ||
+      op.constructorTarget || op.rawMemoryAccess ||
+      op.operands.size() != op.parameterTypes.size())
+    return false;
+  using enum IntrinsicKind;
+  if (op.intrinsic == ConstantAllocate)
+    return op.operands.size() == 2 &&
+           op.operands[0].type == SemanticType::UInt64 &&
+           op.operands[1].type == SemanticType::UInt64 &&
+           op.info.type.kind == SemanticType::RawPointer &&
+           op.info.type.arguments.size() == 1 &&
+           op.info.type.arguments[0] == SemanticType::Void &&
+           op.unsafeOperation == UnsafeOperationKind::None;
+  if (op.operands.empty() ||
+      op.operands.front().type.kind != SemanticType::RawPointer ||
+      op.operands.front().type.arguments.size() != 1)
+    return false;
+  const auto &type = op.operands.front().type.arguments.at(0);
+  if (op.intrinsic == ConstantRelease)
+    return op.operands.size() == 1 && !op.result &&
+           type == SemanticType::Void &&
+           op.unsafeOperation == UnsafeOperationKind::None;
+  if (!localScalar(type))
+    return false;
+  if (op.intrinsic == ObjectBorrowOwned || op.intrinsic == ObjectBorrowOwnedMut)
+    return op.result && op.operands.size() == 2 &&
+           op.operands[1].kind == MirOperandKind::Loan &&
+           op.info.type == type &&
+           op.unsafeOperation == UnsafeOperationKind::RawDereference;
+  if (op.intrinsic == ObjectConstruct)
+    return !op.result && op.operands.size() == 2 &&
+           op.operands[1].type == type &&
+           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
+  if (op.intrinsic == ObjectRelocateRange)
+    return !op.result && op.operands.size() == 3 &&
+           op.operands[1].type == op.operands[0].type &&
+           op.operands[2].type == SemanticType::UInt64 &&
+           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
+  if (op.intrinsic == ObjectDestroy)
+    return !op.result && op.operands.size() == 1 &&
+           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime &&
+           (!op.elementCleanup || !op.elementCleanup->requiresActiveCleanup);
+  return false;
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
   return op.rawMemoryAccess &&
@@ -602,6 +717,9 @@ ProceduralLowering::ProceduralLowering(
           enqueue({MirBodyKind::Destructor, target});
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
+        if (op.replacementCleanup)
+          for (auto target : mirDropDestructorTargets(*op.replacementCleanup))
+            enqueue({MirBodyKind::Destructor, target});
         if (op.functionTarget && !refusesCall(op))
           enqueue({MirBodyKind::Function, *op.functionTarget});
         if (op.constructorTarget)
@@ -669,6 +787,9 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.value = true;
   };
   if (!op) {
+    if (block == body.entry &&
+        std::ranges::any_of(body.loans, [](auto &loan) { return loan.entry; }))
+      result.value = result.path = true;
     auto &term = body.findBlock(block)->terminator;
     if (term.value)
       input(*term.value);
@@ -677,8 +798,11 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.value = true;
     return result;
   }
-  if (cleanup(id, *op) || localAccess(*op))
+  if (cleanup(id, *op) || localAccess(*op) || storageCall(*op))
     result.value = true;
+  if (op->kind == MirInstructionKind::CleanupBeforeAssign ||
+      op->kind == MirInstructionKind::Assign)
+    result.value = result.path = true;
   for (auto &arg : op->operands)
     input(arg);
   if (op->receiver)
@@ -697,6 +821,9 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
 }
 const MirDropType *ProceduralLowering::cleanup(MirBodyAddress address,
                                                const MirInstruction &op) const {
+  if (isMacro() && op.kind == MirInstructionKind::CleanupBeforeAssign &&
+      op.replacementCleanup)
+    return &*op.replacementCleanup;
   if (isMacro() && op.kind == MirInstructionKind::Drop)
     for (const auto &event : op.lifecycle)
       if (event.kind == MirLifecycleEventKind::Drop && event.source) {

@@ -3,6 +3,7 @@
 #include "gti/parser.h"
 #include "sha256.h"
 #include <algorithm>
+#include <bit>
 #include <deque>
 #include <map>
 #include <set>
@@ -458,9 +459,33 @@ using File = std::shared_ptr<const procedural::MacroFileValue>;
 // Only compiler-generated address-of can register a frame cell. A storage
 // service cannot read, write or export its bytes. Native code accesses them
 // through Places after resolving the same live, typed cell.
-struct LocalStorage {
+struct RequestStorage {
+  // The upper word is zero for frame designators and a one-based
+  // allocation serial otherwise. Offsets are in target elements. No
+  // target byte count is ever used as a host allocation size.
+  struct Region {
+    Word bytes, alignment;
+    Word element = 0;
+    std::vector<std::optional<Word>> slots{};
+  };
+  static constexpr Word stride = Word(1) << 32;
+  static Word offset(Word id) { return id % stride; }
+  std::map<Word, Region> regions;
+  // Intern immutable paths by parent and aggregate width. Even deeply
+  // nested mutable loans share all common prefixes within this request.
+  std::map<std::pair<Word, Word>, Word> indexes;
+  std::vector<std::pair<Word, Word>> paths{{0, 0}};
+  Word allocations = 0, units = 0;
+  const MirConstantLimits limits{};
+  Region *region(Word id) {
+    auto it = regions.find(id / stride);
+    return it == regions.end() ? nullptr : &it->second;
+  }
+  bool live(Word id) {
+    return id < stride ? cells.contains(id) : region(id) != nullptr;
+  }
   struct Cell {
-    Word depth, address, type;
+    Word depth, address, type, length;
   };
   std::map<Word, Cell> cells;
   std::map<std::pair<Word, Word>, Word> identities;
@@ -470,13 +495,174 @@ struct LocalStorage {
     const auto depth = p[Depth], value = p[Second], type = p[Third];
     const auto key = std::pair{depth, value};
     p[Answer] = 0;
-    switch (static_cast<macro_abi::Storage>(p[First])) {
+    using S = macro_abi::Storage;
+    using F = ConstantEvaluationFailure;
+    const auto operation = static_cast<S>(p[First]);
+    const Word aux = p[TextSize];
+    auto fail = [&](F failure, Word detail = 0) {
+      p[Failure] = static_cast<Word>(failure);
+      p[Detail] = detail;
+      return Failed;
+    };
+    auto charge = [&](Word amount) {
+      if (amount > p[StepLimit] - p[Steps])
+        return false;
+      p[Steps] += amount;
+      return true;
+    };
+    auto rebuild = [&](Word path) {
+      for (auto node = path / stride; node;) {
+        auto [parent, width] = paths.at(node);
+        if (!charge(width))
+          return fail(F::ResourceLimit, RebuildBudget);
+        node = parent;
+      }
+      return Success;
+    };
+    switch (operation) {
+    case S::Project: {
+      require(type && value / stride < paths.size() &&
+              offset(value) < UINT32_MAX);
+      auto key = std::pair{value / stride, type};
+      auto [it, added] = indexes.try_emplace(key, paths.size());
+      if (added) {
+        require(paths.size() < stride && paths.size() <= p[StepLimit]);
+        paths.push_back(key);
+      }
+      p[Answer] = it->second * stride + offset(value) + 1;
+      return Success;
+    }
+    case S::Rebuild:
+      return rebuild(value);
+    case S::Allocate:
+      if (!charge(1))
+        return fail(F::ResourceLimit, ValueBudget);
+      if (allocations >= limits.allocations)
+        return fail(F::ResourceLimit, HeapBudget);
+      if (!value || !std::has_single_bit(type))
+        return fail(F::InvalidOperands);
+      regions.emplace(++allocations, Region{value, type});
+      p[Answer] = allocations * stride;
+      return Success;
+    case S::Release: {
+      if (value < stride || offset(value))
+        return fail(F::InvalidOperands);
+      auto *r = region(value);
+      if (!r)
+        return fail(F::NonConstantReference);
+      // Only passive scalar slots have been admitted.
+      units -= r->slots.size();
+      regions.erase(value / stride);
+      return Success;
+    }
+    case S::Type: {
+      const auto element = offset(type);
+      p[Answer] = value;
+      if (!value)
+        return Success;
+      if (!live(value))
+        return fail(F::NonConstantReference);
+      if (element == SemanticType::Void)
+        return Success;
+      if (value < stride)
+        return cells.at(value).type == element ? Success
+                                               : fail(F::UnsupportedType);
+      auto &r = *region(value);
+      if (r.element)
+        return r.element == element ? Success : fail(F::UnsupportedType);
+      // Null conversions and already-typed views never query target layout.
+      if (auto observation = type / stride)
+        p[NativeLayout] = observation;
+      const auto size = aux % stride, alignment = aux / stride;
+      require(size && std::has_single_bit(alignment));
+      if (r.bytes % size || alignment > r.alignment)
+        return fail(F::UnsupportedType);
+      const auto count = r.bytes / size;
+      if (count > limits.heapUnits - units)
+        return fail(F::ResourceLimit, HeapBudget);
+      if (!charge(count))
+        return fail(F::ResourceLimit, RegionBudget);
+      r.element = element;
+      units += count;
+      r.slots.resize(count);
+      return Success;
+    }
+    case S::Advance: {
+      require(aux < 4);
+      if (!value || (aux < 2 && type > INT64_MAX) || type == (Word(1) << 63))
+        return fail(F::InvalidOperands);
+      if (!live(value))
+        return fail(F::NonConstantReference);
+      auto delta = std::bit_cast<int64_t>(type);
+      if (aux & 1)
+        delta = -delta;
+      auto *r = region(value);
+      auto index = r ? offset(value) : 0;
+      auto count = r ? r->slots.size() : 0;
+      if (index > count || delta < -int64_t(index) ||
+          delta > int64_t(count - index))
+        return fail(F::InvalidOperands);
+      p[Answer] = value + delta;
+      return Success;
+    }
+    case S::Relocate: {
+      if (aux > INT64_MAX)
+        return fail(F::InvalidOperands);
+      if (!charge(aux))
+        return fail(F::ResourceLimit, RangeBudget);
+      if (!aux)
+        return Success;
+      auto *to = region(value), *from = region(type);
+      if (!to || !to->element)
+        return fail(F::NonConstantReference);
+      if (offset(value) >= to->slots.size())
+        return fail(F::InvalidOperands);
+      if (!from || !from->element)
+        return fail(F::NonConstantReference);
+      require(to->element == from->element);
+      for (Word i = 0; i < aux; ++i) {
+        if (offset(value) + i >= to->slots.size() ||
+            offset(type) + i >= from->slots.size())
+          return fail(F::InvalidOperands);
+        auto &src = from->slots[offset(type) + i],
+             &dst = to->slots[offset(value) + i];
+        if (!src || dst)
+          return fail(F::InvalidOperands, OccupiedSlot);
+        dst = *src;
+        src.reset();
+      }
+      return Success;
+    }
+    case S::Construct:
+    case S::Destroy:
+    case S::Read: {
+      auto *r = region(value);
+      if (!r || !r->element || r->element != type)
+        return fail(F::NonConstantReference);
+      if (offset(value) >= r->slots.size())
+        return fail(F::InvalidOperands);
+      auto &slot = r->slots[offset(value)];
+      if (operation == S::Construct) {
+        if (slot)
+          return fail(F::InvalidOperands, OccupiedSlot);
+        slot = aux;
+      } else {
+        if (!slot)
+          return fail(F::NonConstantReference,
+                      operation == S::Destroy ? Word(VacantSlot) : Word(0));
+        if (operation == S::Destroy)
+          slot.reset();
+        else
+          p[Answer] = reinterpret_cast<uintptr_t>(&*slot);
+      }
+      return Success;
+    }
     case macro_abi::Storage::Local: {
       require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
       const auto [it, added] = identities.try_emplace(key, serial + 1);
       if (added) {
-        require(serial < p[StepLimit]);
-        cells.emplace(++serial, Cell{depth, value, type});
+        require(serial < p[StepLimit] && serial + 1 < stride);
+        cells.emplace(++serial, Cell{depth, value, type, aux});
       }
       require(cells.at(it->second).type == type);
       p[Answer] = it->second;
@@ -486,15 +672,27 @@ struct LocalStorage {
       // Comparing against null does not inspect a referent. Two non-null
       // local pointers require live frames even for an equality check.
       const auto right = p[Third];
-      if (value && right &&
-          (!cells.contains(value) || !cells.contains(right))) {
+      if (value && right && (!live(value) || !live(right))) {
         p[Failure] =
             static_cast<Word>(ConstantEvaluationFailure::InvalidOperands);
         return Failed;
       }
       return Success;
     }
+    case S::ResolveWrite:
     case macro_abi::Storage::Resolve: {
+      if (value >= stride) {
+        auto *r = region(value);
+        if (!r || !r->element || r->element != type)
+          return fail(F::NonConstantReference);
+        if (offset(value) >= r->slots.size())
+          return fail(F::InvalidOperands);
+        auto &slot = r->slots[offset(value)];
+        if (!slot)
+          return fail(F::NonConstantReference);
+        p[Answer] = reinterpret_cast<uintptr_t>(&*slot);
+        return Success;
+      }
       auto it = cells.find(value);
       if (it == cells.end() || it->second.depth > depth ||
           it->second.type != type) {
@@ -502,8 +700,13 @@ struct LocalStorage {
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
         return Failed;
       }
+      if (!charge(offset(it->second.length))) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, ValueBudget);
+      }
       p[Answer] = it->second.address;
-      return Success;
+      return operation == S::ResolveWrite ? rebuild(it->second.length)
+                                          : Success;
     }
     case macro_abi::Storage::Retire: {
       if (auto it = identities.find(key); it != identities.end()) {
@@ -534,7 +737,7 @@ struct Invocation {
   Word sent = 0;
   std::string binding;
   bool invalid = false;
-  LocalStorage locals{};
+  RequestStorage locals{};
   Edge query(Edge e) {
     require(exchange && e.before > graph.steps &&
             e.before <= graph.q.input.steps &&
@@ -671,7 +874,15 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   require(!ctx.invalid && !p[Scratch]);
   if (out.status == Success) {
     require(ctx.locals.cells.empty() && ctx.locals.identities.empty());
-    (void)graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
+    if (!ctx.locals.regions.empty()) {
+      // Like the reference evaluator, reject escaped allocations after
+      // a normal return. No more specific source failure may be displaced.
+      out.status = Failed;
+      p[Result] = 0;
+      p[Failure] =
+          static_cast<Word>(ConstantEvaluationFailure::UnsupportedExpression);
+    } else
+      (void)graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
   }
   out.storage = *graph.used;
   return out;
@@ -833,7 +1044,24 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
         graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
     result.execution.voidResult = true;
   } else {
-    result.execution = decodeProceduralFailure(plan, p);
+    if (!p[Owner] && !p[Depth] && !p[Block] && !p[Instruction] && !p[Detail] &&
+        !p[Site] && !p[Result] &&
+        p[Failure] == static_cast<Word>(
+                          ConstantEvaluationFailure::UnsupportedExpression)) {
+      require(p[Steps] && p[Steps] <= p[StepLimit] && q.depth &&
+              std::ranges::any_of(plan.bodies(), [&](auto id) {
+                for (auto &block : findMirBody(plan.mir(), id)->blocks)
+                  for (auto &op : block.instructions)
+                    if (op.intrinsic == IntrinsicKind::ConstantAllocate)
+                      return true;
+                return false;
+              }));
+      result.execution.failure =
+          ConstantEvaluationFailure::UnsupportedExpression;
+      result.execution.detail = "Every constant allocation must be destroyed "
+                                "before constant evaluation finishes.";
+    } else
+      result.execution = decodeProceduralFailure(plan, p);
   }
   if (auto index = p[NativeLayout]) {
     const auto &facts = plan.unit().objectLayouts();

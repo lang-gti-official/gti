@@ -188,6 +188,14 @@ void Places::store(llvm::Value *value, llvm::Value *address,
     if (value == address)
       return;
     const auto layout = session.layouts().get(type);
+    if (session.procedural()) {
+      // The private host library cannot acquire a libc dependency when
+      // LLVM selects a copy for a fixed-size aggregate.
+      ir.CreateMemCpyInline(address, llvm::MaybeAlign(layout.alignment), value,
+                            llvm::MaybeAlign(layout.alignment),
+                            ir.getInt64(layout.size));
+      return;
+    }
     ir.CreateMemCpy(address, llvm::MaybeAlign(layout.alignment), value,
                     llvm::MaybeAlign(layout.alignment), layout.size);
     return;

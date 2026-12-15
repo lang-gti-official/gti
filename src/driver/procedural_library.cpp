@@ -2,6 +2,7 @@
 #include "../compiler/procedural_services.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/process.h"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdlib>
@@ -85,6 +86,21 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.body.kind == MirBodyKind::Function ? result.body.owner : 0;
   result.block = req[Block];
   result.instruction = req[Instruction];
+  const bool storage = plan.isMacro() && origin && !req[Site] && result.steps &&
+                       result.steps <= req[StepLimit] &&
+                       req[Depth] < req[DepthLimit];
+  const bool cast = storage && origin->operation == MirOperation::Convert &&
+                    origin->info.type.kind == SemanticType::RawPointer;
+  const bool offset =
+      storage && (origin->operation == MirOperation::PointerAdd ||
+                  origin->operation == MirOperation::PointerSubtract);
+  const bool region = storage && plan.storageCall(*origin);
+  const bool release =
+      region && origin->intrinsic == IntrinsicKind::ConstantRelease;
+  const bool allocate =
+      region && origin->intrinsic == IntrinsicKind::ConstantAllocate;
+  const bool relocation =
+      region && origin->intrinsic == IntrinsicKind::ObjectRelocateRange;
   if (req[Failure] ==
       static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
     result.failure = ConstantEvaluationFailure::ResourceLimit;
@@ -105,6 +121,22 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                 origin->operation == MirOperation::AddressOf &&
                 result.steps == req[StepLimit] &&
                 req[Depth] < req[DepthLimit])) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail = "Constant MIR execution-step limit exceeded.";
+    } else if (storage && req[Detail] == HeapBudget && (allocate || cast)) {
+      // The logical heap limit is independent of the step and depth limits.
+    } else if (storage && req[Detail] == RegionBudget && cast &&
+               req[StepLimit] - result.steps < MirConstantLimits{}.heapUnits) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+    } else if (storage && req[Detail] == RebuildBudget &&
+               origin->kind == MirInstructionKind::Assign &&
+               std::ranges::any_of(plan.mir().classInstances(),
+                                   [&](auto &item) {
+                                     return item.declaredFields.size() >
+                                            req[StepLimit] - result.steps;
+                                   })) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+    } else if (storage && req[Detail] == RangeBudget && relocation) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
     } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget ||
@@ -146,25 +178,43 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       invalid();
     result.failure = ConstantEvaluationFailure::UnsupportedExpression;
     result.detail = procedural::unavailableDestructor;
-  } else if (req[Failure] ==
-             static_cast<unsigned>(
-                 ConstantEvaluationFailure::NonConstantReference)) {
-    if (!plan.isMacro() || !origin || !plan.localAccess(*origin) || req[Site] ||
-        req[Detail] || !result.steps || result.steps > req[StepLimit] ||
-        req[Depth] >= req[DepthLimit])
+  } else if (storage &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
+             cast && !req[Detail]) {
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (storage &&
+             req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::NonConstantReference)) {
+    if (!plan.localAccess(*origin) && !cast && !offset && (!region || allocate))
       invalid();
     result.failure = ConstantEvaluationFailure::NonConstantReference;
-    result.detail = procedural::outsideProfile;
-  } else if (!req[Site] &&
+    if (req[Detail] == VacantSlot && region &&
+        origin->intrinsic == IntrinsicKind::ObjectDestroy)
+      result.detail = "A destroyed object was not alive.";
+    else if (req[Detail])
+      invalid();
+    else
+      result.detail = procedural::outsideProfile;
+  } else if (storage &&
              req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::InvalidOperands)) {
-    if (!plan.isMacro() || !origin || req[Detail] || !result.steps ||
-        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
-        (origin->operation != MirOperation::Equal &&
-         origin->operation != MirOperation::NotEqual) ||
-        origin->operands.size() != 2 ||
-        origin->operands[0].type.kind != SemanticType::RawPointer ||
-        origin->operands[1].type.kind != SemanticType::RawPointer)
+    const bool comparison =
+        (origin->operation == MirOperation::Equal ||
+         origin->operation == MirOperation::NotEqual) &&
+        origin->operands.size() == 2 &&
+        origin->operands[0].type.kind == SemanticType::RawPointer &&
+        origin->operands[1].type.kind == SemanticType::RawPointer;
+    if (!comparison && !offset && !region && !plan.localAccess(*origin))
+      invalid();
+    if (req[Detail] == OccupiedSlot && relocation)
+      result.detail =
+          "Relocation requires a live source and vacant destination.";
+    else if (req[Detail] == OccupiedSlot && region &&
+             origin->intrinsic == IntrinsicKind::ObjectConstruct)
+      result.detail = "An object was constructed over a live object.";
+    else if (req[Detail])
       invalid();
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
@@ -188,10 +238,19 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
             result.failure = proceduralFailure(*origin, outcome.code);
     if (result.failure == ConstantEvaluationFailure::None)
       invalid();
+    if (auto check = intrinsicBooleanFailureOutcome(origin->intrinsic);
+        check && result.failure == ConstantEvaluationFailure::Panicked)
+      result.detail = "Defined failure: " +
+                      std::string(definedFailureCodeName(check->code)) + " (" +
+                      std::string(definedFailureDetailName(check->detail)) +
+                      ").";
     if (origin->intrinsic == IntrinsicKind::StorageBoundsCheck &&
         result.failure == ConstantEvaluationFailure::Panicked)
       result.detail = "Defined failure: index_out_of_bounds.";
   }
+  if (release && result.failure != ConstantEvaluationFailure::ResourceLimit)
+    result.detail = "Constant storage was released while it still held live "
+                    "objects, or was not a live constant allocation.";
   validateProceduralCallers(plan, req, result);
   return result;
 }

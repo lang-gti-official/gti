@@ -4679,7 +4679,7 @@ controlled in-process harness runs only these admitted helpers.
 [RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
 added a separate admission route for the verified macro root.
 The [Phase 4 implementation](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
-is in progress. The version 6 syntax entry accepts both token and source
+is in progress. The version 7 syntax entry accepts both token and source
 grammars. The production emitter lowers integer operations, conversions,
 branches, direct calls, passive syntax cleanup and text comparisons. Each
 syntax call has a service number bound to the verified function, block,
@@ -4703,6 +4703,23 @@ access against the active request and scalar type before production LLVM
 code loads or stores. Storage callbacks use the reserved service number
 zero inside the process. They cannot issue syntax or input edges, and
 neither native addresses nor the cell table enter the wire response.
+
+For constant byte allocations the worker assigns a fresh region number.
+A typed view checks the selected target's element size and alignment and
+charges the number of logical slots before reserving host storage. The
+current allocation path supports passive scalar elements. It distinguishes
+a valid one-past pointer from a readable slot and checks construction,
+access, relocation, destruction and release. Completion rejects surviving
+allocations. An earlier failure retains its original site and charges.
+Fixed-size aggregate copies in the procedural profile use inline LLVM
+memory intrinsics to keep the private image free of external imports.
+
+A projected write pays for locating its destination, descending through
+the aggregate and rebuilding each enclosing record in reverse order.
+The worker interns the sequence of enclosing field counts, so a receiver
+or loan can carry this information through nested calls and replacement
+cleanup. The native code updates the actual field in place. An individual
+bulk charge that exceeds the remaining limit consumes none of that charge.
 
 The worker derives syntax using the 26 operations in `std.syntax`.
 A text view in emitted code borrows private constant bytes or a stable
