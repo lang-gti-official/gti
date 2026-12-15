@@ -12,8 +12,11 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_support.h"
 #include "staged_mir_program.h"
+#include "verified_macro_unit.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -91,9 +94,14 @@ public:
              MirProceduralRequest *procedural = nullptr)
       : program(program), limits(limits), procedural(procedural) {}
 
-  Evaluation(const StagedMirProgram &staged, MirConstantLimits limits,
-             MirProceduralRequest *procedural = nullptr)
-      : Evaluation(staged.program(), limits, procedural) {
+  Evaluation(const StagedMirProgram &staged, MirConstantLimits limits)
+      : Evaluation(staged.program(), limits) {
+    verified = true;
+  }
+
+  Evaluation(const VerifiedMacroUnit &unit, MirConstantLimits limits,
+             MirProceduralRequest &request)
+      : Evaluation(unit.program(), limits, &request) {
     verified = true;
   }
 
@@ -4470,7 +4478,7 @@ private:
 };
 } // namespace
 
-std::unique_ptr<const StagedMirProgram>
+std::unique_ptr<StagedMirProgram>
 StagedMirProgram::lower(const HirProgram &source,
                         const FailureMetadata &metadata,
                         mir_detail::VerificationSession *reuse,
@@ -4483,11 +4491,11 @@ StagedMirProgram::lower(const HirProgram &source,
     errors = std::move(result.errors);
     return nullptr;
   }
-  return std::unique_ptr<const StagedMirProgram>(
+  return std::unique_ptr<StagedMirProgram>(
       new StagedMirProgram(std::move(result.program)));
 }
 
-std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
+std::unique_ptr<StagedMirProgram> StagedMirProgram::prepareCached(
     const HirProgram &hir, const FailureMetadata &metadata,
     const SourceGraph &graph, const SemanticModel &model,
     MirVerificationCache &cache, mir_detail::VerificationSession &reuse,
@@ -4507,10 +4515,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   constexpr std::string_view pendingHint =
       "retry-incomplete-procedural-closure-v1";
   if (reference && procedural && !key.empty()) {
-    mir_detail::MacroInvocation invocation{
-        .key = key,
-        .locals = locals,
-        .placeSnapshot = hir.module().placeDomain.snapshot};
+    mir_detail::MacroInvocation invocation{.key = key};
     *reference = mir_detail::StagedProgramCodec::reference(invocation);
   }
   if (!key.empty()) {
@@ -4527,7 +4532,9 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
         auto program = mir_detail::StagedProgramCodec::decode(
             *entry, hir, metadata, model, locals);
         if (program && program->valid() &&
-            (!loweredProgramSealValidation() ||
+            ((!procedural && !loweredProgramSealValidation() &&
+              std::ranges::none_of(program->functionInstances(),
+                                   &MirFunctionInstance::proceduralFunction)) ||
              (verifyFailureMetadata(metadata).valid() &&
               mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
                                                              &reuse)
@@ -4536,8 +4543,10 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
             cache.recordStagedMacroReplay();
           else
             cache.recordStagedConstantReplay();
-          return std::unique_ptr<const StagedMirProgram>(
+          auto result = std::unique_ptr<StagedMirProgram>(
               new StagedMirProgram(std::move(*program)));
+          result->restored_ = true;
+          return result;
         }
       }
     }
@@ -4555,54 +4564,6 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   return result;
 }
 
-std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(
-    MirVerificationCache &cache, const SemanticModel &model,
-    FunctionId function, std::string_view key, MirProceduralRequest &request,
-    MirConstantLimits limits, bool &nativeLayout) {
-  using Codec = mir_detail::StagedProgramCodec;
-  const auto *store = cache.stagedMacroStore();
-  if (!store || !cache.stagedDependencies || loweredProgramSealValidation())
-    return {};
-  const auto reference = cache.stagedDependencies->find(std::string(key));
-  if (reference.empty())
-    return {};
-  const auto invocation = Codec::invocation(reference);
-  if (!invocation || invocation->steps > limits.steps)
-    return {};
-  const auto bytes = store->read(invocation->key);
-  if (!bytes)
-    return {};
-  auto restored = Codec::restore(*bytes, model, invocation->locals,
-                                 invocation->placeSnapshot);
-  if (!restored || !restored->valid())
-    return {};
-  const auto *root = restored->findFunctionInstance(invocation->root);
-  if (!root || root->declaration != function || !root->proceduralFunction)
-    return {};
-  // A macro may only execute declarations in the immutable import
-  // graph. Never grant an edited application helper an old body.
-  const auto &fixed = *cache.stagedDependencies;
-  for (const auto &f : restored->functionInstances()) {
-    const auto *info = model.findFunction(f.declaration);
-    if (!info || !fixed.fixed(info->sourceUnit))
-      return {};
-  }
-  for (const auto &c : restored->classInstances()) {
-    const auto *info = model.findClassType(c.declaration);
-    if (!info || info->sourceUnit != c.sourceUnit || !fixed.fixed(c.sourceUnit))
-      return {};
-  }
-  limits.steps -= invocation->steps;
-  StagedMirProgram program(std::move(*restored));
-  auto result = program.evaluateProcedural(invocation->root, request, limits);
-  if (!result.expression || !result.execution || result.diagnostic)
-    return {};
-  result.execution.steps += invocation->steps;
-  nativeLayout = invocation->nativeLayout;
-  cache.recordStagedMacroReplay();
-  return result;
-}
-
 MirConstantEvaluation
 StagedMirProgram::evaluate(MirBodyAddress root,
                            std::span<const ConstantValue> arguments,
@@ -4612,10 +4573,28 @@ StagedMirProgram::evaluate(MirBodyAddress root,
 }
 
 MirProceduralEvaluation
-StagedMirProgram::evaluateProcedural(HirFunctionInstanceId function,
-                                     MirProceduralRequest &request,
-                                     MirConstantLimits limits) const {
-  return Evaluation(*this, limits, &request).runProcedural(function);
+VerifiedMacroUnit::evaluate(SyntaxArena &arena, SyntaxTokens tokens,
+                            const std::function<bool()> &cancelled,
+                            std::size_t steps, std::size_t callDepth,
+                            bool &nativeLayout) const {
+  MirProceduralRequest request{
+      .arena = arena, .input = tokens, .types = types, .cancelled = cancelled};
+  MirConstantLimits limits{.steps = steps, .callDepth = callDepth};
+  limits.objectLayout =
+      [this,
+       &nativeLayout](const SemanticType &type) -> std::optional<ObjectLayout> {
+    for (const auto &fact : layouts)
+      if (fact.type == type) {
+        nativeLayout |= fact.native;
+        return fact.object;
+      }
+    throw std::logic_error("Missing verified macro layout dependency");
+  };
+  auto result = Evaluation(*this, limits, request).runProcedural(root);
+  if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+    std::fprintf(stderr, "macro-run %s steps=%zu\n", identity.c_str(),
+                 result.execution.steps);
+  return result;
 }
 
 MirConstantEvaluation evaluateMirConstantFunction(
@@ -4631,12 +4610,6 @@ MirConstantEvaluation evaluateMirConstantConstructor(
     std::span<const ConstantValue> arguments, MirConstantLimits limits) {
   return Evaluation(program, limits)
       .run({MirBodyKind::Constructor, constructor}, arguments, {});
-}
-
-MirProceduralEvaluation evaluateMirProceduralFunction(
-    const MirProgram &program, HirFunctionInstanceId function,
-    MirProceduralRequest &request, MirConstantLimits limits) {
-  return Evaluation(program, limits, &request).runProcedural(function);
 }
 
 } // namespace lang

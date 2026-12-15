@@ -635,6 +635,7 @@ add_library(
   "src/compiler/configuration_directive_processor.cpp"
   "src/compiler/constant_evaluator.cpp"
   "src/compiler/mir_constant_evaluator.cpp"
+  "src/compiler/verified_macro_unit.cpp"
   "src/compiler/build_inputs.cpp"
   "src/compiler/diagnostic.cpp"
   "src/compiler/documentation.cpp"

@@ -33,7 +33,18 @@ enum class ReceiptSpace {
   Statement,
   Values,
   Carrier,
-  BodyOwner
+  BodyOwner,
+  // These fields remain exact numbers for existing receipts and archives.
+  // Only producer evidence normalizes the complete program's external IDs.
+  HostSource,
+  HostSymbol,
+  HostClass,
+  HostEnum,
+  HostFunction,
+  HostAlias,
+  HostExpansion,
+  HostParameter,
+  HostLambda
 };
 
 struct FunctionReceiptIdentities;

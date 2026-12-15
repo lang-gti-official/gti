@@ -1085,18 +1085,15 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
-When the invocation tokens change, that same table can link a top-level
-macro in a fixed dependency to its authenticated, verified interpreter
-program. The record binds the definition, input grammar, limits, local
-symbols and staging cost. Both records must authenticate.
-The interpreter checks declaration ownership and reissues intrinsic
-contracts against the current model. Its private copy has no current
-failure metadata and cannot be emitted. The compiler runs it with fresh
-input and hygiene, charges the recorded staging cost, and checks the
-generated expression normally. Layout queries use the current frontend,
-including queries reached only by the new input. A diagnostic or failed
-execution discards the attempt and stages normally with the original
-budget and arena. Seal-validation mode always uses the ordinary path.
+When invocation tokens change, a fixed dependency can retain a reference
+to the authenticated program key and entry. A reference is accounting
+evidence only. Even on a match, staging supplies current HIR, failure
+metadata, contracts and layouts and verifies the restored MIR before
+extracting a [procedural host unit](semantic-analysis.md#verified-procedural-host-units).
+The compiler counts a dependency program replay only when that entry
+actually runs successfully from a matching restored program. A damaged or
+missing program takes the ordinary lowering path. Staging charges come
+from the current preparation and execution receives a fresh input and arena.
 
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first

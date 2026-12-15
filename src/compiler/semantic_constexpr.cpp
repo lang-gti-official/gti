@@ -9,6 +9,7 @@
 #include "mir_verification_session.h"
 #include "staged_dependency_results.h"
 #include "staged_mir_program.h"
+#include "verified_macro_unit.h"
 
 #include <algorithm>
 #include <chrono>
@@ -870,7 +871,13 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // The result key without arguments or receiver.
   Key key;
   HirProgram hir;
+  // Ordinary constexpr retains its source HIR. Procedural execution owns
+  // just the independent unit after preparation.
   std::unique_ptr<const StagedMirProgram> staged;
+  std::unique_ptr<const VerifiedMacroUnit> macro;
+  const MirProgram &program() const {
+    return macro ? macro->program() : staged->program();
+  }
   MirBodyAddress root;
   bool requiresMir = false;
   // Steps lowering consumed (nested staged constants of concrete reanalysis)
@@ -884,10 +891,10 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   double preparationCostPerByte = 0;
 
   void measureRetention(std::chrono::steady_clock::duration preparation) {
-    const auto &mir = staged->program();
+    const auto &mir = program();
     estimatedBytes =
-        sizeof(*this) + sizeof(*staged) + programBytes(hir) +
-        programBytes(mir) +
+        sizeof(*this) + (macro ? macro->retainedBytes() : sizeof(*staged)) +
+        programBytes(hir) + programBytes(mir) +
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
                    hir.sourceStatementOwners(), mir.payloadEnums(),
                    mir.integralEnums(), mir.failureMetadata().sites(),
@@ -1874,8 +1881,30 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     lowered->depth = depth;
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
-    lowered->hir = std::move(hir.program);
-    lowered->staged = std::move(staged);
+    if (context.procedural) {
+      const PhaseTimeScope extractionScope("procedural-host-extract");
+      context.restoredProceduralProgram = staged->restored();
+      lowered->macro = VerifiedMacroUnit::extract(
+          std::move(staged), hir.program, *sourceGraph, stagingModel,
+          root.owner, context.procedural->types,
+          [this](const SemanticType &type) {
+            const auto layout = evaluateLayout(type);
+            VerifiedMacroUnit::Layout fact{.type = type};
+            if (layout) {
+              fact.object = ObjectLayout{.size = layout.sizeBytes,
+                                         .alignment = layout.abiAlignmentBytes};
+              fact.native = layout.nativeRepresentation;
+            }
+            return fact;
+          });
+      if (!lowered->macro) {
+        needPendingCallees();
+        return std::nullopt;
+      }
+    } else {
+      lowered->hir = std::move(hir.program);
+      lowered->staged = std::move(staged);
+    }
     // Like a result, a closure lowered while a layout query exhausted its
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||
@@ -1890,7 +1919,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     closure = std::move(lowered);
   }
   const HirProgram &hirProgram = closure->hir;
-  const MirProgram &mirProgram = closure->staged->program();
+  const MirProgram &mirProgram = closure->program();
   const MirBodyAddress root = closure->root;
   MirConstantLimits limits{
       .steps = compileLimits.constexprSteps -
@@ -1905,31 +1934,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           ? mir_detail::StagedProgramCodec::invocation(
                 context.procedural->programReference)
           : std::nullopt;
-  limits.objectLayout =
-      [this, &nativeObjectLayout](
-          const SemanticType &type) -> std::optional<ObjectLayout> {
-    const LayoutEvaluation layout = evaluateLayout(type);
-    if (!layout)
-      return std::nullopt;
-    if (layout.nativeRepresentation) {
-      nativeObjectLayout = true;
-      semanticModel.requireNativeObjectLayout();
-    }
-    return ObjectLayout{.size = layout.sizeBytes,
-                        .alignment = layout.abiAlignmentBytes};
-  };
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
     if (context.procedural) {
-      auto execution = closure->staged->evaluateProcedural(
-          root.owner, *context.procedural, limits);
+      auto &request = *context.procedural;
+      auto execution = closure->macro->evaluate(
+          request.arena, request.input, request.cancelled, limits.steps,
+          limits.callDepth, nativeObjectLayout);
+      if (nativeObjectLayout)
+        semanticModel.requireNativeObjectLayout();
       context.procedural->programReference.clear();
       if (invocation && execution.expression && execution.execution &&
           !execution.diagnostic && closure->warnings.empty() &&
           !enclosingDepth && !context.callDepth && !expressionRoot &&
           storageDependencies.empty() && !requestSession.layoutAssertionWork) {
-        invocation->steps = closure->steps;
-        invocation->nativeLayout = closure->nativeObjectLayout;
         invocation->root = root.owner;
         context.procedural->programReference =
             mir_detail::StagedProgramCodec::reference(*invocation);
@@ -1939,6 +1957,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       context.proceduralDiagnostic = std::move(execution.diagnostic);
       return std::move(execution.execution);
     }
+    limits.objectLayout =
+        [this, &nativeObjectLayout](
+            const SemanticType &type) -> std::optional<ObjectLayout> {
+      const LayoutEvaluation layout = evaluateLayout(type);
+      if (!layout)
+        return std::nullopt;
+      if (layout.nativeRepresentation) {
+        nativeObjectLayout = true;
+        semanticModel.requireNativeObjectLayout();
+      }
+      return ObjectLayout{.size = layout.sizeBytes,
+                          .alignment = layout.abiAlignmentBytes};
+    };
     return closure->staged->evaluate(root, arguments, limits,
                                      construction ? std::nullopt : receiver);
   }();
@@ -1949,18 +1980,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // does, for the request's resource-limit diagnostic.
     std::string executing;
     if (result.body.kind == MirBodyKind::Function) {
-      if (const auto *instance =
-              hirProgram.findFunctionInstance(result.body.owner))
+      if (closure->macro)
+        executing = closure->macro->functionName(result.body.owner);
+      else if (const auto *instance =
+                   mirProgram.findFunctionInstance(result.body.owner))
         if (const auto *callee =
                 stagingModel.findFunction(instance->declaration))
           executing = callee->qualifiedName;
     } else if (result.body.kind == MirBodyKind::Constructor) {
       const auto *instance =
-          hirProgram.findConstructorInstance(result.body.owner);
+          mirProgram.findConstructorInstance(result.body.owner);
       if (instance != nullptr && instance->owner != 0 &&
-          instance->owner <= hirProgram.classInstances().size())
+          instance->owner <= mirProgram.classInstances().size())
         executing =
-            typeSpelling(hirProgram.classInstances()[instance->owner - 1].type);
+            typeSpelling(mirProgram.classInstances()[instance->owner - 1].type);
     }
     recordLimitExhaustion(context, result.exhaustedLimit, executing);
   }
@@ -2011,6 +2044,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const auto sourceLocation =
       [&](MirBodyAddress address, MirBlockId blockId,
           MirInstructionId instructionId) -> std::optional<Token> {
+    if (closure->macro) {
+      if (const auto *site =
+              closure->macro->location(address, blockId, instructionId))
+        return *site;
+      return std::nullopt;
+    }
     const auto *mirBody = findMirBody(mirProgram, address);
     const HirBody *hirBody = nullptr;
     if (address.kind == MirBodyKind::Function) {

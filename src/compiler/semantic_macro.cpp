@@ -1,9 +1,9 @@
 #include "gti/mir_verification_cache.h"
 #include "gti/parser.h"
 #include "gti/staged_dependency_cache.h"
+#include "mir_staged_program_codec.h"
 #include "semantic_analyzer_impl.h"
 #include "staged_dependency_results.h"
-#include "staged_mir_program.h"
 
 #include <type_traits>
 #include <utility>
@@ -364,8 +364,6 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       return groupStart == 0 ? captured : arena.group(captured, groupStart);
     };
     auto arena = makeArena();
-    const auto beforeCapture = *proceduralSyntaxBudget;
-    const auto beforeCaptureSteps = proceduralWork->steps;
     const auto input = captureInput(arena);
     MirProceduralRequest request{
         .arena = arena, .input = input, .cancelled = [&] {
@@ -654,58 +652,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       context.procedural = &request;
       if (workMetrics)
         ++workMetrics->proceduralExecutions;
-      if (!programKey.empty() && !cache->find(programKey).empty()) {
-        // A failed attempt can consume syntax handles and create hygiene
-        // contexts. Keep its arena separate from the ordinary staging path.
-        const auto expansionBefore = nextExpansion;
-        const auto contextsBefore = freshContexts.size();
-        auto speculative = makeArena();
-        *proceduralSyntaxBudget = beforeCapture;
-        proceduralWork->steps = beforeCaptureSteps;
-        MirProceduralRequest attempt{.arena = speculative,
-                                     .input = captureInput(speculative),
-                                     .types = request.types,
-                                     .cancelled = request.cancelled};
-        MirConstantLimits limits{
-            .steps = compileLimits.constexprSteps -
-                     std::min(stepsBefore, compileLimits.constexprSteps),
-            .callDepth = compileLimits.constexprDepth};
-        // The new tokens can take a path which needs different layouts.
-        // Query the current frontend just like ordinary staged evaluation,
-        // committing the target requirement only after successful execution.
-        bool nativeLayout = false;
-        limits.objectLayout =
-            [this, &nativeLayout](
-                const SemanticType &type) -> std::optional<ObjectLayout> {
-          const auto layout = evaluateLayout(type);
-          if (!layout)
-            return std::nullopt;
-          nativeLayout |= layout.nativeRepresentation;
-          return ObjectLayout{.size = layout.sizeBytes,
-                              .alignment = layout.abiAlignmentBytes};
-        };
-        auto replay = StagedMirProgram::replayMacro(
-            *proceduralVerificationCache, semanticModel, function->id,
-            programKey, attempt, limits, context.proceduralNativeLayout);
-        if (replay) {
-          context.proceduralNativeLayout |= nativeLayout;
-          if (context.proceduralNativeLayout)
-            semanticModel.requireNativeObjectLayout();
-          ++cache->programs;
-          proceduralWork->steps += replay->execution.steps;
-          context.proceduralResult = std::move(replay->expression);
-          cache->retain(programKey, cache->find(programKey));
-        } else {
-          while (freshContexts.size() > contextsBefore) {
-            macroLookup.erase(freshContexts.back());
-            freshContexts.pop_back();
-          }
-          nextExpansion = expansionBefore;
-          *proceduralSyntaxBudget = storageBefore;
-          proceduralWork->steps = stepsBefore;
-        }
-      }
-      if (!context.proceduralResult) {
+      // A program reference alone lacks current failure and source maps.
+      // Rebuild the root HIR and verify restored MIR before admitting a unit.
+      {
         if (deferred && !complete())
           return true;
         const auto result = executeStagedConstexpr(&definition, {}, {}, {},
@@ -733,6 +682,14 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           currentType = SemanticType::Unknown;
           return true;
         }
+      }
+      if (context.restoredProceduralProgram && !programKey.empty()) {
+        using Codec = mir_detail::StagedProgramCodec;
+        const auto before = Codec::invocation(cache->find(programKey));
+        const auto after = Codec::invocation(request.programReference);
+        if (before && after && before->key == after->key &&
+            before->root == after->root)
+          ++cache->programs;
       }
       sealed = std::move(context.proceduralResult);
       const auto storage =

@@ -146,17 +146,46 @@ is then analysed in its own scope like any other expansion. Generated or already
 expanded arguments are reused only for the exact invocation and context that
 produced them. Failed expansions are never retained.
 
-Successful expansions may be reused only inside the same immutable semantic
-snapshot. The exact-invocation key includes the declaration, input and origins,
-caller lookup, generic substitutions and limits. Module, configuration and target
-identities belong to that snapshot. Reuse replays logical work/storage charges and clones the
-retained syntax with fresh expansion/binding identities. The bounded cache stores
-sealed syntax, never raw arena handles; it is cleared on a new analysis. Failed
-expansions are not cached. The HTML library in `examples/demo` exercises ordinary
+Across compiler processes the driver can authenticate a fixed dependency's
+[expansion or program](build-and-driver.md) separately. The HTML library in `examples/demo` exercises ordinary
 module scheduling, source dependency invalidation and installed external imports.
 Its grammar, owned node model, escaping and collection policy are GTI source;
 no HTML spelling selects a compiler path. See
 [RFC 0001](https://github.com/lang-gti-official/rfcs/pull/1) for its acceptance contract.
+
+### Verified procedural host units
+
+On an expansion miss, `HirLowerer::lowerConstantFunction` seeds exactly the
+demanded entry. Its instance worklist discovers resolved targets, including
+untaken branches, generic substitutions, lifecycle operations and required
+storage. Recursive edges reuse existing instance IDs. The existing body
+scheduler resolves pending definitions and reports cycles. Signature-only
+edges still fail only when execution reaches them. The staged grammar
+currently rejects lambda bodies before MIR construction.
+
+`VerifiedMacroUnit::extract` consumes the verified staging result by ownership
+transfer. The unit retains the entire single-entry MIR graph, including
+cleanup, effects, failure metadata and all pre-optimization charge sites.
+It copies value origins and trusted syntax identities and resolves every
+object query and raw pointer conversion layout before discarding HIR.
+Unavailable layouts remain explicit failed queries. Only an executed query
+can publish a native layout requirement. The caller still owns retry decisions,
+diagnostics policy, the arena, cancellation, hygiene and remaining budgets.
+The interpreter receives the immutable unit and those per-call resources.
+No application analysis, HIR or staging cache participates in execution.
+
+The versioned producer digest covers structural MIR, normalized declaration
+and symbol references, source and failure mappings, resolved imports,
+configuration, application and host targets, entry grammar and layouts.
+Local instance IDs come from root-only discovery. External numbering is
+translated by first use and declaration identity. Caller arguments and
+expansion contexts stay out of the producer. The digest is evidence for
+comparison, never authority to execute or restore code. Set
+`GTI_TRACE_MACRO_UNITS=1` to see extracted entries, concrete members and
+per-invocation identities and step counts. Known runtime-only edges,
+indirect calls, unavailable bodies or layouts and unaudited services block
+future native admission. An empty restriction set is not a native proof.
+The interpreter remains the only engine.
 
 `semantic_macro.cpp` owns typed `#macro` expansion independently of public
 library names. The declaration's macro identity, not an attribute or public

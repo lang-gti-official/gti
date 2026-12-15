@@ -28,8 +28,4 @@ struct MirProceduralEvaluation {
   std::optional<Diagnostic> diagnostic;
 };
 
-[[nodiscard]] MirProceduralEvaluation evaluateMirProceduralFunction(
-    const MirProgram &program, HirFunctionInstanceId function,
-    MirProceduralRequest &request, MirConstantLimits limits = {});
-
 } // namespace lang

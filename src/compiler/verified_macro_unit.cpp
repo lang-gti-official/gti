@@ -1,0 +1,239 @@
+#include "verified_macro_unit.h"
+#include "gti/source_graph.h"
+#include "staged_mir_program.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <ranges>
+
+namespace lang {
+namespace {
+// Inventory, never permission to emit an arbitrary runtime call. These
+// services have explicit handlers in the MIR interpreter. A new intrinsic
+// defaults to interpreter-only until audited against the procedural profile.
+bool hasProceduralService(IntrinsicKind kind) {
+  if (syntaxIntrinsic(kind))
+    return true;
+  switch (kind) {
+  case IntrinsicKind::AllocateUniqueOwner:
+  case IntrinsicKind::ArrayRangeBegin:
+  case IntrinsicKind::ArraySize:
+  case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantEvaluation:
+  case IntrinsicKind::ConstantRelease:
+  case IntrinsicKind::DefaultTypeParameterConstruction:
+  case IntrinsicKind::EraseReference:
+  case IntrinsicKind::FailEmptyOwner:
+  case IntrinsicKind::FailInactiveError:
+  case IntrinsicKind::FailInactiveValue:
+  case IntrinsicKind::NumericAliasConversion:
+  case IntrinsicKind::NumericTypeParameterConversion:
+  case IntrinsicKind::ObjectAlignment:
+  case IntrinsicKind::ObjectBorrowOwned:
+  case IntrinsicKind::ObjectBorrowOwnedMut:
+  case IntrinsicKind::ObjectConstruct:
+  case IntrinsicKind::ObjectConstructOwned:
+  case IntrinsicKind::ObjectDestroy:
+  case IntrinsicKind::ObjectInitializeOwned:
+  case IntrinsicKind::ObjectRelocate:
+  case IntrinsicKind::ObjectRelocateOwned:
+  case IntrinsicKind::ObjectRelocateRange:
+  case IntrinsicKind::ObjectSize:
+  case IntrinsicKind::ObjectTake:
+  case IntrinsicKind::Panic:
+  case IntrinsicKind::RawBorrow:
+  case IntrinsicKind::RawBorrowMut:
+  case IntrinsicKind::RestoreReference:
+  case IntrinsicKind::StorageBoundsCheck:
+  case IntrinsicKind::StringViewEmpty:
+  case IntrinsicKind::StringViewSize:
+  case IntrinsicKind::TextViewFromAddress:
+  case IntrinsicKind::TextViewNarrow:
+  case IntrinsicKind::UniqueOwnerBorrow:
+  case IntrinsicKind::UniqueOwnerBorrowMut:
+  case IntrinsicKind::UniqueOwnerIsNull:
+  case IntrinsicKind::UniqueOwnerSwap:
+    return true;
+  default:
+    return false;
+  }
+}
+} // namespace
+
+std::unique_ptr<const VerifiedMacroUnit> VerifiedMacroUnit::extract(
+    std::unique_ptr<StagedMirProgram> verified, const HirProgram &hir,
+    const SourceGraph &graph, const SemanticModel &model,
+    HirFunctionInstanceId entry, const SyntaxTypes &syntax,
+    const QueryLayout &query) {
+  if (!verified || !hir.valid() || !query ||
+      !hir.analysisSeal().activeStatements.empty() || entry != 1)
+    return nullptr;
+  const auto &program = verified->program();
+  const auto *fn = program.findFunctionInstance(entry);
+  const auto *source = hir.findFunctionInstance(entry);
+  if (!fn || !source ||
+      program.semanticSnapshot() != model.analysisSeal().programSnapshot ||
+      fn->declaration != source->declaration || !fn->proceduralFunction ||
+      fn->definitionKind != MirDefinitionKind::Source ||
+      fn->body.blocks.empty() || fn->parameterTypes.size() != 1 ||
+      fn->returnType != syntax[1] ||
+      (fn->parameterTypes.front() != syntax[0] &&
+       fn->parameterTypes.front() != syntax[5]) ||
+      program.semanticSnapshot() != hir.analysisSeal().programSnapshot ||
+      program.target() != hir.analysisSeal().target)
+    return nullptr;
+  for (std::size_t i = 0; i < syntax.size(); ++i) {
+    const auto *info = model.findClassType(syntax[i].classId);
+    if (syntax[i].kind != SemanticType::Class || !info ||
+        info->syntaxKind != static_cast<CompileTimeSyntaxKind>(i + 1))
+      return nullptr;
+  }
+
+  // lowerConstantFunction seeds one root and interns concrete instances to
+  // a fixed point, before MIR verification. Take that complete graph, including
+  // signature-only rejection edges. Filtering by the first execution would
+  // lose cleanup, storage and untaken targets and invalidate the proof.
+  const auto grammar = fn->parameterTypes.front() == syntax[5]
+                           ? SyntaxCategory::Source
+                           : SyntaxCategory::Tokens;
+  auto unit = std::unique_ptr<VerifiedMacroUnit>(
+      new VerifiedMacroUnit(std::move(verified->program_), entry, syntax));
+  unit->input = grammar;
+  const auto &mir = unit->mir;
+  auto &blocked = unit->restrictions;
+  for (const auto &function : mir.functionInstances()) {
+    const auto *info = model.findFunction(function.declaration);
+    if (!info)
+      return nullptr;
+    unit->names.push_back(info->qualifiedName);
+    if (info->intrinsic == IntrinsicKind::None &&
+        (function.definitionKind != MirDefinitionKind::Source ||
+         (!function.constexprFunction && !function.proceduralFunction) ||
+         function.linkage != LanguageLinkage::Gti))
+      blocked.insert(Restriction::UnavailableFunction);
+    if (function.async)
+      blocked.insert(Restriction::RuntimeOperation);
+  }
+  for (const auto &ctor : mir.constructorInstances())
+    if (ctor.definitionKind != MirDefinitionKind::Source ||
+        (!ctor.constexprConstructor && !ctor.generatedDefault) ||
+        ctor.requiresUnsafe)
+      blocked.insert(Restriction::UnavailableConstructor);
+  for (const auto &dtor : mir.destructorInstances())
+    if (dtor.definitionKind != MirDefinitionKind::Source)
+      blocked.insert(Restriction::UnavailableDestructor);
+  if (!mir.lambdaInstances().empty() || !mir.threadLocalStorage().empty() ||
+      !mir.foreignStorageDeclarations().empty() || mir.hostedStartup())
+    blocked.insert(Restriction::RuntimeOperation);
+
+  const auto rememberLayout = [&](const SemanticType &type) {
+    if (std::ranges::find(unit->layouts, type, &Layout::type) !=
+        unit->layouts.end())
+      return;
+    auto fact = query(type);
+    if (!fact.object)
+      blocked.insert(Restriction::UnavailableLayout);
+    if (fact.type != type)
+      throw std::logic_error("Mismatched macro layout query");
+    unit->layouts.push_back(std::move(fact));
+  };
+  for (const auto address : enumerateMirBodyAddresses(mir)) {
+    const auto *body = findMirBody(mir, address);
+    for (const auto &block : body->blocks)
+      for (const auto &op : block.instructions) {
+        if (op.intrinsic != IntrinsicKind::None) {
+          unit->services.insert(op.intrinsic);
+          if (!hasProceduralService(op.intrinsic))
+            blocked.insert(Restriction::UnsupportedIntrinsic);
+        }
+        if (op.dispatch != CallDispatch::Static || op.lambdaTarget ||
+            op.functionPointerFunctionTarget ||
+            op.functionPointerLambdaTarget || op.nativeCalleeType ||
+            op.callableInvocation ||
+            (op.kind == MirInstructionKind::Call && !op.functionTarget &&
+             !op.constructorTarget && op.intrinsic == IntrinsicKind::None))
+          blocked.insert(Restriction::IndirectCall);
+        if (op.nativeCallbackAdapter || op.threadTaskAdapter ||
+            op.threadLocalStorage ||
+            op.synchronization.kind != SynchronizationOperationKind::None)
+          blocked.insert(Restriction::RuntimeOperation);
+        if (op.objectLayoutType)
+          rememberLayout(*op.objectLayoutType);
+        if (op.operation == MirOperation::Convert &&
+            op.info.type.kind == SemanticType::RawPointer &&
+            !op.info.type.arguments.empty() &&
+            op.info.type.arguments[0] != SemanticType::Void)
+          rememberLayout(op.info.type.arguments[0]);
+      }
+  }
+
+  auto capture = [&](const HirBody &body) {
+    for (const auto &value : body.values)
+      if (value.source)
+        unit->origins.push_back(
+            {value.id, expressionAnchorToken(*value.source)});
+  };
+  capture(hir.module());
+  for (const auto &record : hir.classInstances()) {
+    capture(record.fieldInitializers);
+    capture(record.staticFieldInitializers);
+  }
+  for (const auto &function : hir.functionInstances())
+    capture(function.body);
+  for (const auto &ctor : hir.constructorInstances())
+    capture(ctor.body);
+  for (const auto &dtor : hir.destructorInstances())
+    capture(dtor.body);
+  for (const auto &lambda : hir.lambdaInstances())
+    capture(lambda.body);
+  std::ranges::sort(unit->origins, {}, &Origin::value);
+  unit->sealIdentity(hir, graph, model);
+  if (std::getenv("GTI_TRACE_MACRO_UNITS")) {
+    std::fprintf(stderr,
+                 "macro-unit %s %s %s functions=%zu constructors=%zu "
+                 "destructors=%zu restrictions=%zu\n",
+                 unit->names[entry - 1].c_str(), unit->identity.c_str(),
+                 grammar == SyntaxCategory::Source ? "source" : "tokens",
+                 unit->names.size(), mir.constructorInstances().size(),
+                 mir.destructorInstances().size(), blocked.size());
+    for (const auto &name : unit->names)
+      std::fprintf(stderr, "macro-member %s\n", name.c_str());
+  }
+  return unit;
+}
+
+const Token *VerifiedMacroUnit::location(MirBodyAddress address,
+                                         MirBlockId block,
+                                         MirInstructionId instruction) const {
+  const auto *body = findMirBody(mir, address);
+  const auto *bb = body ? body->findBlock(block) : nullptr;
+  if (!bb)
+    return nullptr;
+  for (const auto &op : bb->instructions)
+    if (op.id == instruction) {
+      auto it =
+          std::ranges::lower_bound(origins, op.hirValue, {}, &Origin::value);
+      return it != origins.end() && it->value == op.hirValue ? &it->token
+                                                             : nullptr;
+    }
+  return nullptr;
+}
+
+std::string_view
+VerifiedMacroUnit::functionName(HirFunctionInstanceId id) const {
+  return id && id <= names.size() ? std::string_view(names[id - 1])
+                                  : std::string_view{};
+}
+
+std::size_t VerifiedMacroUnit::retainedBytes() const {
+  auto size = sizeof(*this) + layouts.capacity() * sizeof(Layout) +
+              origins.capacity() * sizeof(Origin);
+  for (const auto &origin : origins)
+    size += origin.token.lexeme.capacity();
+  for (const auto *strings : {&names, &sources})
+    for (const auto &s : *strings)
+      size += sizeof(s) + s.capacity();
+  return size;
+}
+} // namespace lang
