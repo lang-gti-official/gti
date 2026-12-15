@@ -146,17 +146,69 @@ is then analysed in its own scope like any other expansion. Generated or already
 expanded arguments are reused only for the exact invocation and context that
 produced them. Failed expansions are never retained.
 
-Successful expansions may be reused only inside the same immutable semantic
-snapshot. The exact-invocation key includes the declaration, input and origins,
-caller lookup, generic substitutions and limits. Module, configuration and target
-identities belong to that snapshot. Reuse replays logical work/storage charges and clones the
-retained syntax with fresh expansion/binding identities. The bounded cache stores
-sealed syntax, never raw arena handles; it is cleared on a new analysis. Failed
-expansions are not cached. The HTML library in `examples/demo` exercises ordinary
+Across compiler processes the driver can authenticate a fixed dependency's
+[expansion or program](build-and-driver.md) separately. The HTML library in `examples/demo` exercises ordinary
 module scheduling, source dependency invalidation and installed external imports.
 Its grammar, owned node model, escaping and collection policy are GTI source;
 no HTML spelling selects a compiler path. See
 [RFC 0001](https://github.com/lang-gti-official/rfcs/pull/1) for its acceptance contract.
+
+### Verified procedural host units
+
+On an expansion miss, `HirLowerer::lowerConstantFunction` seeds exactly the
+demanded entry. Its instance worklist discovers resolved targets, including
+untaken branches, generic substitutions, lifecycle operations and required
+storage. Recursive edges reuse existing instance IDs. The existing body
+scheduler resolves pending definitions and reports cycles. Signature-only
+edges still fail only when execution reaches them. The staged HIR pass
+currently rejects lambda bodies before MIR construction.
+
+`VerifiedMacroUnit::extract` consumes the verified staging result by ownership
+transfer. The unit retains the entire single-entry MIR graph, including
+cleanup, effects, failure metadata and all pre-optimization charge sites.
+It copies value origins and trusted syntax identities and resolves every
+object query and raw pointer conversion layout before discarding HIR.
+Unavailable layouts remain explicit failed queries. Only an executed query
+can publish a native layout requirement. The caller still owns retry decisions,
+diagnostics policy, the arena, cancellation, hygiene and remaining budgets.
+The interpreter receives the immutable unit and those per-call resources.
+No application analysis, HIR or staging cache participates in execution.
+
+The versioned producer digest covers structural MIR, normalized declaration
+and symbol references, source and failure mappings, resolved imports,
+configuration, application and host targets, entry grammar and layouts.
+Local instance IDs come from root-only discovery. External numbering is
+translated by first use and declaration identity. Dynamic index selections
+are numbered by first use within each body, consistently across ownership
+events, place keys and MIR projections. The actual index computation,
+constant indices and initialized storage remain in the digest. Caller
+arguments and expansion contexts stay out of the producer. The digest is
+evidence for comparison, never authority to execute or restore code. Set
+`GTI_TRACE_MACRO_UNITS=1` to see extracted entries, concrete members and
+per-invocation identities and step counts. Known runtime-only edges,
+indirect calls, unavailable bodies or layouts and unaudited services block
+native admission. An empty restriction set is insufficient for emission.
+The interpreter remains the default engine. An embedding host can install
+a compiler-owned executor once before analysis threads start. The CLI
+selects the [native worker](backend.md#native-procedural-macro-worker)
+with `GTI_MACRO_ENGINE=aot`. This disables local, relocated and persistent
+expansion reuse and publication. Engine selection applies when analysis
+runs. Use a direct source build or disable the project build cache for
+an execution proof. An unsupported macro is a forced-mode error.
+The executor receives the same immutable producer, remaining limits,
+caller capture and cancellation hook as the interpreter. The worker derives syntax
+from the caller's capture, producer literals and local syntax operations.
+Validation checks their provenance and rebinds fresh identities in the
+caller's lookup registry. Normal semantic analysis checks the sealed result.
+The language server continues to use the default executor. A synchronous
+observer may retain the verified producer on extraction for the
+[controlled scalar host profile](backend.md#procedural-host-libraries).
+Observing the producer neither runs native code nor changes expansion reuse.
+The old raw-program procedural
+evaluation entry point has been removed. Ordinary constant evaluation still
+has its own verified MIR entry points.
+
+### Typed expansion and caller lookup
 
 `semantic_macro.cpp` owns typed `#macro` expansion independently of public
 library names. The declaration's macro identity, not an attribute or public

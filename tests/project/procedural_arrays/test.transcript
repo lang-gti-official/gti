@@ -1,0 +1,2 @@
+// Compare checked array writes, borrowed reads, string views and failure costs.
+$ python3 arrays.py "$GTI"

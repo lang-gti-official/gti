@@ -1,0 +1,40 @@
+#pragma once
+#include "../compiler/procedural_lowering.h"
+#include "gti/mir_constant_evaluator.h"
+#include <chrono>
+#include <filesystem>
+
+namespace lang::driver {
+// One controlled load, never a path, manifest, or application link request.
+class ProceduralLibrary final {
+public:
+  struct Inspection {
+    std::chrono::nanoseconds link{}, load{};
+    std::vector<std::string> command;
+    std::string library;
+  };
+  ProceduralLibrary(const ProceduralObject &,
+                    const ProceduralLowering &expected, std::uint64_t version,
+                    Inspection *inspection = nullptr);
+  ~ProceduralLibrary();
+  ProceduralLibrary(const ProceduralLibrary &) = delete;
+  ProceduralLibrary &operator=(const ProceduralLibrary &) = delete;
+  [[nodiscard]] MirConstantEvaluation
+  invoke(std::int32_t input, std::size_t steps = CompileLimits{}.constexprSteps,
+         std::size_t depth = 64) const;
+
+private:
+  ProceduralLowering plan;
+  void *handle = nullptr;
+  macro_abi::Entry entry = nullptr;
+};
+using LinkedConsumer =
+    std::function<void(const std::filesystem::path &, std::string_view)>;
+void linkProcedural(const ProceduralObject &, ProceduralLibrary::Inspection *,
+                    const LinkedConsumer &);
+void validateProceduralCallers(const ProceduralLowering &,
+                               std::span<const uint64_t>,
+                               MirConstantEvaluation &);
+MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &,
+                                              std::span<const uint64_t>);
+} // namespace lang::driver

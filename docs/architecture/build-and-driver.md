@@ -1085,18 +1085,15 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
-When the invocation tokens change, that same table can link a top-level
-macro in a fixed dependency to its authenticated, verified interpreter
-program. The record binds the definition, input grammar, limits, local
-symbols and staging cost. Both records must authenticate.
-The interpreter checks declaration ownership and reissues intrinsic
-contracts against the current model. Its private copy has no current
-failure metadata and cannot be emitted. The compiler runs it with fresh
-input and hygiene, charges the recorded staging cost, and checks the
-generated expression normally. Layout queries use the current frontend,
-including queries reached only by the new input. A diagnostic or failed
-execution discards the attempt and stages normally with the original
-budget and arena. Seal-validation mode always uses the ordinary path.
+When invocation tokens change, a fixed dependency can retain a reference
+to the authenticated program key and entry. A reference is accounting
+evidence only. Even on a match, staging supplies current HIR, failure
+metadata, contracts and layouts and verifies the restored MIR before
+extracting a [procedural host unit](semantic-analysis.md#verified-procedural-host-units).
+The compiler counts a dependency program replay only when that entry
+actually runs successfully from a matching restored program. A damaged or
+missing program takes the ordinary lowering path. Staging charges come
+from the current preparation and execution receives a fresh input and arena.
 
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first
@@ -3294,6 +3291,20 @@ The current key includes:
 - embedded file inputs by requesting unit and call offset, with the exact
   loaded bytes hashed by SHA-256. Changing only an asset invalidates the cache,
   and a missing asset cannot reuse the last successful executable;
+- the files procedural macros read through `std.macro` (RFC 0018) in this
+  target's previous build, each as its package root, package-relative path and
+  current state: its content digest, or that the case-exact path is absent.
+  Such files are not known before semantic analysis, so after each successful
+  compile the driver records the set the build observed in
+  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  observed set differs from the one its keys covered publishes nothing under
+  those keys (the whole-program entry, the compiled-object entry and the
+  verified-unit queries) and records the new set; the next build is keyed by
+  it. A content edit therefore misses at once, while a change in which files
+  are read costs one extra compile before the result is cached. Targets whose
+  macros read nothing add nothing to the key. The checked-library cache sees
+  the same reads through `BuildInputs`, and an expansion that read files is
+  never stored in the cross-run expansion cache;
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);

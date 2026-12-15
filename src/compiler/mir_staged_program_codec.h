@@ -4,17 +4,10 @@
 
 #include "mir_body_verification_key.h"
 
-namespace lang {
-class StagedMirProgram;
-}
 namespace lang::mir_detail {
 struct MacroInvocation {
   std::string key;
-  StagedLocals locals;
-  std::uint64_t placeSnapshot = 0;
   HirFunctionInstanceId root = 0;
-  std::size_t steps = 0;
-  bool nativeLayout = false;
 };
 // A cache artifact for the staged MIR interpreter. The driver authenticates
 // the bytes. Only a verified staging request may publish or accept them.
@@ -33,9 +26,7 @@ struct StagedProgramCodec {
                                           const StagedLocals &locals);
 
 private:
-  friend class ::lang::StagedMirProgram;
-  // Interpreter-only restoration. This program lacks fresh diagnostic
-  // metadata and must never cross the staging boundary.
+  // Decode must bind current failure metadata before this may escape.
   static std::optional<MirProgram> restore(std::string_view,
                                            const SemanticModel &,
                                            const StagedLocals &,

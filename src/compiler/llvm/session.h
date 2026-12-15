@@ -1,7 +1,9 @@
 #pragma once
 
+#include "../procedural_lowering.h"
 #include "gti/llvm_admission.h"
 #include "optimized_units.h"
+#include <variant>
 
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringMap.h>
@@ -82,6 +84,11 @@ bool specializeBoundedRecursion(llvm::Module &module);
 class Session final {
 public:
   explicit Session(VerifiedLoweredProgram program, LlvmBackendOptions options);
+  explicit Session(const ProceduralLowering &plan);
+  const ProceduralLowering *procedural() const {
+    return std::get_if<ProceduralLowering>(&input_);
+  }
+  const MirProgram &mir() const { return *mir_; }
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
   ~Session();
@@ -126,10 +133,13 @@ public:
   [[nodiscard]] llvm::GlobalVariable *textLiteral(std::string_view text);
   // Rejects unresolved GTI definitions, then verifies before and after the
   // selected LLVM pipeline. Never returns partial object bytes on failure.
-  [[nodiscard]] BackendArtifact emitObject();
+  [[nodiscard]] BackendArtifact emitObject(std::string *inspection = nullptr);
 
 private:
-  VerifiedLoweredProgram input_;
+  void initialize(const TargetInfo &target);
+  BackendArtifact emitModule(std::string *inspection);
+  std::variant<VerifiedLoweredProgram, ProceduralLowering> input_;
+  const MirProgram *mir_;
   LlvmBackendOptions options_;
   std::vector<std::string> diagnostics_;
   std::vector<llvm::Function *> requiredDefinitions_;

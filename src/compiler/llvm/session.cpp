@@ -525,9 +525,20 @@ void verifyTargetLayout(const TargetInfo &target,
 }
 
 Session::Session(VerifiedLoweredProgram program, LlvmBackendOptions options)
-    : input_(std::move(program)), options_(options),
-      machine_(makeMachine(input_.program().target(), options)),
+    : input_(std::move(program)), mir_(&this->program().mir()),
+      options_(options),
+      machine_(makeMachine(this->program().target(), options)),
       module_("gti.native.v" + std::to_string(executionAbiVersion), context_) {
+  initialize(this->program().target());
+}
+
+Session::Session(const ProceduralLowering &plan)
+    : input_(plan), mir_(&plan.mir()), options_(),
+      machine_(makeMachine(plan.host(), options_)),
+      module_("gti.procedural", context_) {
+  initialize(plan.host());
+}
+void Session::initialize(const TargetInfo &target) {
   context_.setDiagnosticHandler(
       std::make_unique<Diagnostics>(diagnostics_, diagnosticError_));
   module_.setDataLayout(machine_->createDataLayout());
@@ -536,7 +547,7 @@ Session::Session(VerifiedLoweredProgram program, LlvmBackendOptions options)
 #else
   module_.setTargetTriple(machine_->getTargetTriple().str());
 #endif
-  verifyTargetLayout(input_.program().target(), dataLayout(), context_);
+  verifyTargetLayout(target, dataLayout(), context_);
   module_.addModuleFlag(llvm::Module::Error, "gti.execution.abi",
                         executionAbiVersion);
   layouts_ = std::unique_ptr<Layouts>(new Layouts(*this));
@@ -547,8 +558,12 @@ Session::Session(VerifiedLoweredProgram program, LlvmBackendOptions options)
 }
 
 Session::~Session() = default;
-const LoweredProgram &Session::program() const { return input_.program(); }
+const LoweredProgram &Session::program() const {
+  return std::get<VerifiedLoweredProgram>(input_).program();
+}
 std::string Session::instanceSuffix(MirBodyAddress address) const {
+  if (procedural())
+    return std::to_string(address.owner);
   const auto &ids = program().instanceIdentities();
   auto suffix = [&](const std::vector<std::string> &keys) {
     if (address.owner && address.owner <= keys.size() &&
@@ -631,7 +646,7 @@ void Session::verify() const {
 #endif
     throw std::logic_error("LLVM module changed its planned target triple");
   // Like Clang and rustc, trust the generated IR outside validation.
-  if (!loweredProgramSealValidation())
+  if (!procedural() && !loweredProgramSealValidation())
     return;
   std::string error;
   llvm::raw_string_ostream stream(error);
@@ -2204,7 +2219,7 @@ BackendArtifact Session::emitOptimizedProgram() {
   return emitOptimizedUnits(module_, program().target(), options_, home);
 }
 
-BackendArtifact Session::emitObject() {
+BackendArtifact Session::emitObject(std::string *inspection) {
   if (emissionStarted_)
     throw std::logic_error("LLVM emission sessions are single-use");
   if (options_.replacement) {
@@ -2221,6 +2236,8 @@ BackendArtifact Session::emitObject() {
     debugInfo_->finalize();
   verify();
   emissionStarted_ = true;
+  if (procedural())
+    return emitModule(inspection);
   if (auto *package = options_.packageCode) {
     std::vector<std::pair<MirBodyAddress, llvm::Function *>> definitions;
     for (const auto &[id, function] : sourceDefinitions_)
@@ -2398,6 +2415,11 @@ BackendArtifact Session::emitObject() {
                      buckets);
         });
   }
+  return emitModule(inspection);
+}
+
+BackendArtifact Session::emitModule(std::string *inspection) {
+  const auto mode = diagnosticMode(options_.instrumentation);
   ModuleAnalyses analyses;
   auto &modules = analyses.modules;
   if (fullyOptimizes(options_)) {
@@ -2417,13 +2439,16 @@ BackendArtifact Session::emitObject() {
       debugInfo_->prepareCodegen();
     verify();
   }
-  if (options_.textualIr) {
+  if (inspection || options_.textualIr) {
     // The same module, stopped where target code generation would begin.
     std::string text;
     llvm::raw_string_ostream stream(text);
     module_.print(stream, nullptr);
     stream.flush();
-    return {BackendArtifactKind::Source, std::move(text), ".ll"};
+    if (inspection)
+      *inspection = text;
+    if (options_.textualIr)
+      return {BackendArtifactKind::Source, std::move(text), ".ll"};
   }
   if (options_.codegen.units > 1) {
     if (diagnosticError_)

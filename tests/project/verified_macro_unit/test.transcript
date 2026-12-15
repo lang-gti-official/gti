@@ -1,0 +1,9 @@
+// The verified producer is shared across inputs, with separate execution, caller and runtime state.
+$ gti main.gti -o example
+$ ./example
+? 20
+$ python3 worker.py "$GTI"
+$ gti caller.gti -o shared
+$ ./shared
+? 8
+$ python3 check.py "$GTI"

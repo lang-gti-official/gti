@@ -1,0 +1,78 @@
+export module macro;
+
+// Tracked file input for procedural macros (RFC 0018). A procedural body can
+// name packages and read their files. Every read is recorded with the
+// expansion, so editing, creating or deleting an observed file re-expands
+// the invocations that observed it. Like std.syntax handles, these values
+// exist only while a procedural macro runs.
+import std.optional;
+import std.syntax;
+
+namespace std {
+namespace macro {
+/// A file a procedural macro read, with its bytes fixed for the whole build.
+export @compiler_type("macro_file") struct file {
+public:
+  /// The file's bytes, verbatim.
+  constexpr std::string_view contents() {
+    return gti_internal::macro_file_contents(this);
+  }
+  /// The package-relative path it was read at.
+  constexpr std::string_view path() {
+    return gti_internal::macro_file_path(this);
+  }
+  /// A location covering bytes [begin, end), so a diagnostic can point into
+  /// this file.
+  constexpr std::syntax::span span(uint64_t begin, uint64_t end) {
+    return gti_internal::macro_file_span(this, begin, end);
+  }
+};
+
+/// A package whose files a procedural macro can read.
+export @compiler_type("macro_package") struct package {
+public:
+  /// The package's manifest name.
+  constexpr std::string_view name() {
+    return gti_internal::macro_package_name(this);
+  }
+  /// The dependency this package's manifest names `alias`, as the build
+  /// resolved it, or nothing when there is no such dependency.
+  constexpr std::optional<package> dependency(std::string_view alias) {
+    if (!gti_internal::macro_has_dependency(this, alias))
+      return std::nullopt;
+    return gti_internal::macro_dependency(this, alias);
+  }
+  /// Reads the file at the package-relative `path`. A missing file returns
+  /// nothing, and its absence is recorded: creating it later re-expands.
+  /// An invalid path, a directory or an unreadable file is an error.
+  constexpr std::optional<file> read(std::string_view path) {
+    file found = gti_internal::macro_read(this, path);
+    if (!gti_internal::macro_file_found(found))
+      return std::nullopt;
+    return found;
+  }
+};
+
+/// The package containing the outermost written invocation.
+export constexpr package caller() { return gti_internal::macro_caller(); }
+/// The package that declares the running macro.
+export constexpr package definition() {
+  return gti_internal::macro_definition();
+}
+}
+}
+
+export namespace gti_internal {
+std::macro::package macro_caller();
+std::macro::package macro_definition();
+std::string_view macro_package_name(std::macro::package root);
+bool macro_has_dependency(std::macro::package root, std::string_view alias);
+std::macro::package macro_dependency(std::macro::package root,
+                                     std::string_view alias);
+std::macro::file macro_read(std::macro::package root, std::string_view path);
+bool macro_file_found(std::macro::file input);
+std::string_view macro_file_contents(std::macro::file input);
+std::string_view macro_file_path(std::macro::file input);
+std::syntax::span macro_file_span(std::macro::file input, uint64_t begin,
+                                  uint64_t end);
+}

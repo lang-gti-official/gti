@@ -1,0 +1,25 @@
+// Nested records retain caller syntax across constructor, method and reference calls.
+export module records;
+import std.syntax;
+
+struct Leaf {
+    std::syntax::tokens body;
+    constexpr Leaf(std::syntax::tokens t) : body(t) {}
+    constexpr std::syntax::tokens read() { return this.body; }
+};
+struct Envelope {
+    uint64_t count;
+    Leaf item;
+    constexpr Envelope(uint64_t n, Leaf leaf) : count(n), item(leaf) {}
+};
+constexpr std::syntax::expr emit(Envelope& e) {
+    if (e.count == 0u64)
+        return std::syntax::fail(std::syntax::location(e.item.body, 0u64, 0u64), "empty");
+    return std::syntax::parse(e.item.body);
+}
+export #macro(proc) std::syntax::expr unwrap(std::syntax::tokens t) {
+    auto value = std::syntax::slice(t, 1u64, std::syntax::size(t) - 1u64);
+    Leaf leaf{value};
+    Envelope envelope{std::syntax::size(leaf.read()), leaf};
+    return emit(envelope);
+}

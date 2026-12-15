@@ -55,6 +55,16 @@ struct MirConstantEvaluation {
   // four when necessary. Failure-only evidence; no AST or source ownership.
   std::vector<CallSite> calls;
   std::size_t omittedCalls = 0;
+  void recordCaller(CallSite site) {
+    constexpr std::size_t limit = 8;
+    if (calls.empty())
+      calls.reserve(limit);
+    if (calls.size() == limit) {
+      calls.erase(calls.begin() + limit / 2);
+      ++omittedCalls;
+    }
+    calls.push_back(site);
+  }
 
   [[nodiscard]] explicit operator bool() const {
     return failure == ConstantEvaluationFailure::None &&

@@ -1,0 +1,2 @@
+// Exercise native ownership, mutation, transfer, rollback and checked cleanup.
+$ python3 owners.py "$GTI"

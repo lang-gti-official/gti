@@ -105,6 +105,10 @@ void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
 }
 
+void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
+  impl->onMacroUnit = std::move(observer);
+}
+
 void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache) {
   impl->proceduralVerificationCache = std::move(cache);

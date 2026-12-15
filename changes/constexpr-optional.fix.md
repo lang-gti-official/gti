@@ -1,0 +1,1 @@
+`std::optional` can be created, tested and read in constant evaluation, including inside procedural macros. Its constructors and members are now `constexpr`, as `std::expected`'s already were; reading an empty optional at compile time is a located error.

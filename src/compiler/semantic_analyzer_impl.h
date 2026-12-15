@@ -310,6 +310,7 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
@@ -1902,6 +1903,8 @@ private:
     SyntaxBinding,
     SyntaxDecodedString,
     SyntaxSource,
+    MacroPackage,
+    MacroFile,
   };
 
   static constexpr ComputedTypeProjectionKind
@@ -2391,6 +2394,7 @@ private:
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
     bool proceduralNativeLayout = false;
+    bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -6783,6 +6787,10 @@ private:
     TokenSourceName source;
     std::size_t sourceBegin = 0, sourceEnd = 0;
     int sourceLine = 0;
+    // Files the evaluation observed through std.macro (RFC 0018). Within one
+    // analysis every read comes from the same build snapshot, so a reuse
+    // observes the same bytes and needs no revalidation.
+    std::vector<MacroObservation> observations;
   };
   // Reuse within this analysis only; no editor-preamble or process cache
   // retains these frontend contexts. Bound retained cache memory. An exact

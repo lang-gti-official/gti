@@ -1,0 +1,1620 @@
+#include "procedural_protocol.h"
+#include "../compiler/procedural_services.h"
+#include "gti/parser.h"
+#include "sha256.h"
+#include <algorithm>
+#include <bit>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <set>
+#include <variant>
+
+namespace lang {
+StagedExpansion ProceduralTransport::snapshot(MirProceduralRequest &r) {
+  auto &a = r.arena;
+  StagedExpansion result;
+  result.syntax = *a.materialize(a.get(r.input));
+  result.caller = a.callerContext_;
+  result.definition = a.definitionContext_;
+  result.storage = *a.budget_;
+  return result;
+}
+void ProceduralTransport::publish(MirProceduralRequest &r,
+                                  const StagedExpansion &input,
+                                  SyntaxBudget updated) {
+  auto &a = r.arena;
+  (void)a.get(r.input); // Recheck generation and cancellation at commit.
+  driver::worker::require(a.definitionContext_ == input.definition &&
+                          a.callerContext_ == input.caller);
+  auto &b = *a.budget_;
+  driver::worker::require(b.nodes == input.storage.nodes &&
+                          b.bytes == input.storage.bytes &&
+                          b.tokens == input.storage.tokens);
+  b = updated;
+}
+} // namespace lang
+namespace lang::driver::worker {
+using namespace macro_abi;
+void require(bool ok) {
+  if (!ok)
+    throw std::runtime_error("invalid procedural worker contract");
+}
+std::string digest(std::string_view bytes) {
+  Sha256 hash;
+  hash.update(bytes);
+  return hash.finishHex();
+}
+namespace {
+struct Writer {
+  std::string bytes;
+  void put(Word w) {
+    require(bytes.size() <= maxBytes - 8);
+    for (unsigned i = 0; i < 8; ++i)
+      bytes.push_back(static_cast<char>((w >> (i * 8)) & 255));
+  }
+  void text(std::string_view s) {
+    put(s.size());
+    require(s.size() <= maxBytes - bytes.size());
+    bytes.append(s);
+  }
+};
+struct Reader {
+  std::string_view bytes;
+  Word get() {
+    require(bytes.size() >= 8);
+    Word w = 0;
+    for (unsigned i = 0; i < 8; ++i)
+      w |= Word(static_cast<unsigned char>(bytes[i])) << (i * 8);
+    bytes.remove_prefix(8);
+    return w;
+  }
+  std::string text() {
+    auto n = get();
+    require(n <= bytes.size());
+    std::string s(bytes.substr(0, n));
+    bytes.remove_prefix(n);
+    return s;
+  }
+};
+void writeEdge(Writer &w, const Edge &e) {
+  for (auto v :
+       {e.site, e.first, e.second, e.third, e.before, e.answer, e.after})
+    w.put(v);
+  w.text(e.bytes);
+}
+Edge readEdge(Reader &r) {
+  return {r.get(), r.get(), r.get(), r.get(),
+          r.get(), r.get(), r.get(), r.text()};
+}
+std::string host() {
+  const auto t = TargetInfo::host();
+  return t.arch + "-" + t.vendor + "-" + t.os;
+}
+bool sameBudget(SyntaxBudget x, SyntaxBudget y) {
+  return x.nodes == y.nodes && x.tokens == y.tokens && x.bytes == y.bytes;
+}
+} // namespace
+std::string Request::encode() const {
+  Writer w;
+  w.put(protocol);
+  w.put(macro_abi::syntaxVersion);
+  w.text(host());
+  w.text(symbol);
+  w.text(image);
+  w.put(id);
+  w.put(generation);
+  w.put(depth);
+  w.put(limits.nodes);
+  w.put(limits.bytes);
+  w.put(limits.tokens);
+  w.put(limits.depth);
+  auto encoded = encodeStagedExpansion(input);
+  require(!encoded.empty());
+  w.text(encoded);
+  w.put(static_cast<Word>(grammar));
+  w.put(literals.size());
+  for (const auto &literal : literals)
+    w.text(literal);
+  w.put(sites.size());
+  for (auto &s : sites) {
+    w.put(s.id);
+    w.put(static_cast<Word>(s.kind));
+    w.put(s.arity);
+    w.put(s.owner);
+    w.put(s.block);
+    w.put(s.instruction);
+  }
+  return w.bytes;
+}
+Request Request::decode(std::string_view bytes) {
+  require(bytes.size() <= maxBytes);
+  Reader r{bytes};
+  require(r.get() == protocol && r.get() == macro_abi::syntaxVersion &&
+          r.text() == host());
+  Request q{};
+  q.symbol = r.text();
+  q.image = r.text();
+  require(q.symbol.starts_with("gti_macro_syntax_v" +
+                               std::to_string(macro_abi::syntaxVersion) +
+                               "_") &&
+          q.symbol.find('\0') == std::string::npos && q.image.size() == 64);
+  q.id = r.get();
+  q.generation = r.get();
+  q.depth = r.get();
+  require(q.depth <= maxSyntaxDepth());
+  require(q.id && q.generation && q.generation < (Word(1) << 40));
+  q.limits = {r.get(), r.get(), r.get(), r.get()};
+  auto input = decodeStagedExpansion(r.text());
+  require(input.has_value());
+  q.input = std::move(*input);
+  const auto &used = q.input.storage;
+  require(used.nodes && used.nodes <= q.limits.nodes &&
+          used.bytes <= q.limits.bytes && used.tokens <= q.limits.tokens &&
+          q.input.steps < UINT64_MAX);
+
+  auto grammar = r.get();
+  require(grammar == static_cast<Word>(SyntaxCategory::Tokens) ||
+          grammar == static_cast<Word>(SyntaxCategory::Source));
+  q.grammar = static_cast<SyntaxCategory>(grammar);
+  auto literals = r.get();
+  require(literals <= maxEdges);
+  for (Word i = 0; i < literals; ++i)
+    q.literals.push_back(r.text());
+  const auto n = r.get();
+  require(n <= maxEdges);
+  std::set<std::pair<Word, Word>> seen;
+  for (Word i = 1; i <= n; ++i) {
+    auto id = r.get(), kind = r.get(), arity = r.get(), owner = r.get(),
+         block = r.get(), op = r.get();
+    require(id == i && owner && owner <= UINT32_MAX && block &&
+            block <= UINT32_MAX && op && op <= UINT32_MAX &&
+            seen.emplace(owner, op).second &&
+            kind < static_cast<Word>(IntrinsicKind::Count));
+    const auto k = static_cast<IntrinsicKind>(kind);
+    require(syntaxIntrinsic(k) || intrinsicTerminalFailureOutcome(k) ||
+            k == IntrinsicKind::TextViewNarrow ||
+            k == IntrinsicKind::TextViewFromAddress);
+    require(procedural::serviceSignature(k).arity() == arity);
+    q.sites.push_back(
+        {static_cast<MirInstructionId>(id), k, static_cast<unsigned>(arity),
+         static_cast<HirFunctionInstanceId>(owner),
+         static_cast<MirBlockId>(block), static_cast<MirInstructionId>(op)});
+  }
+  require(r.bytes.empty() && q.encode() == bytes);
+  return q;
+}
+std::string Response::encode(std::string_view binding) const {
+  Writer w;
+  w.put(protocol);
+  w.text(binding);
+  require(packet.size() >= SyntaxWords &&
+          packet[DepthLimit] <= maxSyntaxDepth() &&
+          packet.size() == syntaxWords(packet[DepthLimit]) &&
+          packet[Depth] <= packet[DepthLimit]);
+  w.put(status);
+  // Only logical scalar words and the live call chain cross the wire.
+  for (unsigned i = 0; i < Trace; i++)
+    w.put(packet[i]);
+  for (unsigned i = 0; i < 3 * packet[Depth]; ++i)
+    w.put(packet[SyntaxWords + i]);
+  w.put(packet[RequestIdentity]);
+  w.put(packet[Generation]);
+  w.put(packet[Invocations]);
+  w.put(observations);
+  w.put(packet[NativeLayout]);
+  w.text(receipt);
+  w.put(storage.nodes);
+  w.put(storage.bytes);
+  w.put(storage.tokens);
+  w.text(error);
+  w.put(edges.size());
+  for (const auto &e : edges)
+    writeEdge(w, e);
+  return w.bytes;
+}
+Response Response::decode(std::string_view bytes, std::string_view binding) {
+  require(bytes.size() <= maxBytes);
+  Reader r{bytes};
+  require(r.get() == protocol && r.text() == binding);
+  Response out;
+  out.status = r.get();
+  auto &p = out.packet;
+  for (unsigned i = 0; i < Trace; i++)
+    p[i] = r.get();
+  require(p[DepthLimit] <= maxSyntaxDepth() && p[Depth] <= p[DepthLimit]);
+  p.resize(syntaxWords(p[DepthLimit]));
+  for (unsigned i = 0; i < 3 * p[Depth]; ++i)
+    p[SyntaxWords + i] = r.get();
+  p[RequestIdentity] = r.get();
+  p[Generation] = r.get();
+  p[Invocations] = r.get();
+  out.observations = r.get();
+  p[NativeLayout] = r.get();
+  out.receipt = r.text();
+  require(
+      out.observations <= MacroInputAccess::observationLimit &&
+      (out.receipt.size() == 64 || (!out.observations && out.receipt.empty())));
+  out.storage = {r.get(), r.get(), r.get()};
+  out.error = r.text();
+  auto count = r.get();
+  require(count <= maxEdges && r.bytes.size() >= count * 64);
+  for (Word i = 0; i < count; ++i)
+    out.edges.push_back(readEdge(r));
+  require(r.bytes.empty());
+  return out;
+}
+
+namespace {
+// The wire graph is a derivation from the captured input, not an AST.
+// Leaves are caller-owned token ranges, sealed literal sites and byte
+// strings produced at checked text construction sites. Bytes do not
+// confer spans, bindings or syntax identities.
+// No edge can mint spelling, lookup contexts, locations or observations.
+struct Graph {
+  const Request &q;
+  std::shared_ptr<SyntaxBudget> used = std::make_shared<SyntaxBudget>();
+  // Scratch identities never enter frontend lookup. Only after the
+  // complete graph has checked do we bind them to real fresh contexts.
+  std::set<uint32_t> reserved;
+  uint32_t nextFresh = UINT32_MAX;
+  std::vector<uint32_t> fresh;
+  uint32_t allocate() {
+    while (reserved.contains(nextFresh))
+      --nextFresh;
+    require(nextFresh && fresh.size() < maxEdges);
+    fresh.push_back(nextFresh--);
+    return fresh.back();
+  }
+  void rebind(SealedSyntaxExpression &sealed, SyntaxArena &caller) {
+    if (fresh.empty())
+      return;
+    std::map<uint32_t, uint32_t> mapped;
+    for (auto id : fresh) {
+      auto actual = ProceduralTransport::fresh(caller);
+      require(actual && reserved.insert(actual).second);
+      mapped.emplace(id, actual);
+    }
+    auto syntax = std::make_shared<SyntaxCapture>(*sealed.syntax);
+    for (auto &token : syntax->tokens)
+      if (auto it = mapped.find(token.expansion); it != mapped.end())
+        token.expansion = it->second;
+    Parser parser(syntax);
+    auto expression = parser.parseExpression();
+    require(expression && !parser.hadError());
+    sealed.syntax = std::move(syntax);
+    sealed.expression = std::move(expression);
+  }
+  SyntaxArena arena;
+  // Strings are retained in stable storage for the invocation only.
+  // Wire references resolve against this deterministic table in both
+  // processes. The native callback never exports an address.
+  std::deque<std::string> texts;
+  std::map<std::string_view, Word, std::less<>> textIDs;
+  Word bytes = 0;
+  Word intern(std::string text) {
+    if (auto it = textIDs.find(text); it != textIDs.end())
+      return it->second;
+    require(text.size() <= maxBytes - bytes && texts.size() < 2 * maxEdges);
+    bytes += text.size();
+    texts.push_back(std::move(text));
+    auto id = (q.generation << 24) | (Word(15) << 20) | texts.size();
+    textIDs.emplace(texts.back(), id);
+    return id;
+  }
+  const std::string &textAt(Word ref) const {
+    auto i = ref & 0xfffff;
+    require((ref >> 24) == q.generation && ((ref >> 20) & 15) == 15 && i &&
+            i <= texts.size());
+    return texts[i - 1];
+  }
+  Word lookup(Word address, Word size) const {
+    require(size <= maxBytes && (address || !size));
+    auto it = textIDs.find(std::string_view(
+        address ? reinterpret_cast<const char *>(address) : "", size));
+    require(it != textIDs.end());
+    return it->second;
+  }
+  const ServiceDescriptor &site(Word id) const {
+    require(id && id <= q.sites.size() && q.sites[id - 1].id == id);
+    return q.sites[id - 1];
+  }
+  using Node = procedural::SyntaxValue;
+  std::vector<Node> nodes;
+  std::optional<Diagnostic> diagnostic;
+  MirConstantEvaluation failure;
+  MacroInputAccess *inputs = nullptr;
+  Word steps = 0, input = 0;
+  Graph(const Request &q, std::vector<RelatedDiagnostic> trace = {},
+        std::function<bool()> cancel = {})
+      : q(q),
+        arena(
+            q.input.definition, q.input.caller, [this]() { return allocate(); },
+            q.limits, std::move(cancel), std::move(trace), used) {
+    // Import a previously charged leaf. Subsequent allocations debit the
+    // caller's remaining account; neither process gets a second budget.
+    reserved.insert(q.input.caller);
+    reserved.insert(q.input.definition);
+    for (const auto &token : q.input.syntax.tokens)
+      reserved.insert(token.expansion);
+    for (const auto &text : q.literals)
+      intern(text);
+    auto tokens = arena.capture(q.input.syntax);
+    input = q.grammar == SyntaxCategory::Source
+                ? add(procedural::RawSource{tokens})
+                : add(tokens);
+    *used = q.input.storage;
+    arena.exchangeWorkCharge([this](size_t work) { charge(work); });
+  }
+  Word add(Node node) {
+    require(nodes.size() < maxEdges + 1);
+    nodes.push_back(node);
+    return (q.generation << 24) | (Word(node.index() + 1) << 20) | nodes.size();
+  }
+
+  const Node &nodeAt(Word ref) const {
+    auto i = ref & 0xfffff;
+    require((ref >> 24) == q.generation && i && i <= nodes.size());
+    const auto &node = nodes[i - 1];
+    require(((ref >> 20) & 15) == node.index() + 1);
+    return node;
+  }
+  template <class T> T get(Word ref) const {
+    auto &node = nodeAt(ref);
+    require(std::holds_alternative<T>(node));
+    return std::get<T>(node);
+  }
+  bool debit(Word work) {
+    if (work > q.input.steps - steps)
+      return false;
+    steps += work;
+    return true;
+  }
+  void charge(Word work) {
+    if (!debit(work))
+      throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                             "Procedural constexpr-steps limit exceeded.");
+  }
+  Word apply(const Edge &e) {
+
+    const auto *i = &site(e.site);
+    require((i->arity || !e.first) && (i->arity > 1 || !e.second) &&
+            (i->arity > 2 || !e.third));
+    if (i->kind == IntrinsicKind::TextViewFromAddress) {
+      // A native byte string is data, never a typed syntax handle. Validate
+      // the same bulk debit before accepting a complete bounded payload.
+      using F = ConstantEvaluationFailure;
+      if (e.first > INT64_MAX) {
+        require(!e.second && e.bytes.empty());
+        failure.failure = F::InvalidOperands;
+        return 0;
+      }
+      if (!debit(e.first)) {
+        require(!e.second && e.bytes.empty());
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Constant MIR execution-step limit exceeded.");
+      }
+      if (e.second) {
+        require(e.first && e.bytes.empty() &&
+                (e.second == Word(F::InvalidOperands) ||
+                 e.second == Word(F::NonConstantReference)));
+        failure.failure = static_cast<F>(e.second);
+        if (failure.failure == F::NonConstantReference)
+          failure.detail = procedural::outsideProfile;
+        return 0;
+      }
+      require(e.first == e.bytes.size() &&
+              e.first <= MirConstantLimits{}.heapUnits);
+      return intern(e.bytes);
+    }
+    require(e.bytes.empty());
+    // Authenticate references before evaluating even a refused work charge.
+    const auto sig = procedural::serviceSignature(i->kind);
+    const std::array words{e.first, e.second, e.third};
+    std::array<procedural::Argument, 3> args{};
+    for (unsigned n = 0; n < i->arity; ++n) {
+      auto slot = sig.parameters[n];
+      if (slot == procedural::Slot::Index)
+        args[n].index = words[n];
+      else if (slot == procedural::Slot::Text) {
+        args[n].text = &textAt(words[n]);
+      } else {
+        args[n].handle = nodeAt(words[n]);
+        require(args[n].handle.index() == static_cast<unsigned>(slot));
+      }
+    }
+    if (i->kind == IntrinsicKind::TextViewNarrow) {
+      auto &value = *args[0].text;
+      auto offset = args[1].index, count = args[2].index;
+      if (offset > value.size() || count > value.size() - offset) {
+        failure.failure = ConstantEvaluationFailure::InvalidOperands;
+        return 0;
+      }
+      if (!debit(count))
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Constant MIR execution-step limit exceeded.");
+      return intern(value.substr(offset, count));
+    }
+    if (intrinsicTerminalFailureOutcome(i->kind)) {
+      failure.failure = ConstantEvaluationFailure::Panicked;
+      failure.detail = procedural::terminalMessage(
+          i->kind,
+          args[0].text ? std::string_view(*args[0].text) : std::string_view{});
+      return 0;
+    }
+    for (unsigned n = 0; n < i->arity; ++n)
+      if (!debit(1))
+        throw SyntaxError("Invalid procedural intrinsic argument type.");
+    procedural::Services services{
+        arena, [this](size_t work) { return debit(work); }, diagnostic, inputs};
+    auto result = services.invoke(i->kind, std::span(args).first(i->arity));
+    if (result.failure != ConstantEvaluationFailure::None) {
+      failure.failure = result.failure;
+      return 0;
+    }
+    if (auto *node = std::get_if<Node>(&result.value)) {
+      require(node->index() == static_cast<unsigned>(sig.result));
+      return add(std::move(*node));
+    }
+    if (sig.result == procedural::Slot::Boolean)
+      return std::get<bool>(result.value);
+    if (sig.result == procedural::Slot::Text)
+      return intern(std::get<std::string>(std::move(result.value)));
+    require(sig.result == procedural::Slot::Index);
+    return std::get<uint64_t>(result.value);
+  }
+  Edge derive(Word site, Word a, Word b, Word c, Word before,
+              std::string bytes = {}) {
+    require(before > steps && before <= q.input.steps &&
+            failure.failure == ConstantEvaluationFailure::None);
+    steps = before;
+    Edge e{site, a, b, c, before, 0, 0, std::move(bytes)};
+    try {
+      e.answer = apply(e);
+    } catch (const SyntaxLimitError &err) {
+      failure.failure = ConstantEvaluationFailure::ResourceLimit;
+      failure.exhaustedLimit = err.limit;
+      failure.detail = err.what();
+    } catch (const SyntaxError &err) {
+      failure.failure = ConstantEvaluationFailure::InvalidOperands;
+      failure.detail = err.what();
+    }
+    e.after = steps;
+    return e;
+  }
+};
+bool external(const Graph &g, Word site) {
+  return procedural::requiresSnapshot(g.site(site).kind);
+}
+using File = std::shared_ptr<const procedural::MacroFileValue>;
+
+// Raw values in native GTI code are opaque, invocation-local designators.
+// Only compiler-generated address-of can register a frame cell. A storage
+// service cannot read, write or export its bytes. Native code accesses them
+// through Places after resolving the same live, typed cell.
+struct RequestStorage {
+  // The upper word is zero for frame designators and a one-based
+  // allocation serial otherwise. Offsets are in target elements. No
+  // target byte count is ever used as a host allocation size.
+  // Only live aggregate slots allocate native backing. The target layout
+  // determines element counts. The host layout determines copy width.
+  struct Slot {
+    Word scalar = 0;
+    std::vector<Word> record{};
+    uintptr_t address() {
+      return reinterpret_cast<uintptr_t>(record.empty() ? &scalar
+                                                        : record.data());
+    }
+  };
+  Word nativeBytes = 0;
+  struct Owned {
+    std::vector<Word> data;
+    Word units, nodes;
+  };
+  std::map<Word, Owned> owners;
+  struct Region {
+    Word bytes, alignment;
+    Word element = 0;
+    std::vector<std::optional<Slot>> slots{};
+    std::vector<Word> epochs{};
+  };
+  static constexpr Word stride = Word(1) << 32;
+  static Word offset(Word id) { return id % stride; }
+  std::map<Word, Region> regions;
+  // An address taken through a borrow still designates the same region
+  // slot. These keys are worker-local and retired with the live object.
+  struct Borrowed {
+    Word path, epoch;
+  };
+  std::map<Word, Borrowed> borrowed;
+  // Intern immutable paths by parent and aggregate width. Even deeply
+  // nested mutable loans share all common prefixes within this request.
+  std::map<std::pair<Word, Word>, Word> indexes;
+  std::vector<std::pair<Word, Word>> paths{{0, 0}};
+  // Each borrowed reference carries the generation of its referent.
+  // Projection paths retain this node when the reference crosses a helper.
+  std::map<Word, Borrowed> borrowedPaths;
+  // An erased immutable borrow preserves its ordered path and exact
+  // type witness through argument, return and stored-reference lanes.
+  // The low word continues to count projections. No pointer is serialized.
+  struct Erased {
+    Word path, tag, nodes;
+  };
+  std::vector<Erased> erased;
+  static constexpr Word erasedTag = Word{1} << 63;
+  Word allocations = 0, units = 0;
+  const MirConstantLimits limits{};
+  Region *region(Word id) {
+    auto it = regions.find(id / stride);
+    return it == regions.end() ? nullptr : &it->second;
+  }
+  struct Cell {
+    Word depth, address, type, length;
+    bool immutable;
+    bool live = true, current = true;
+    Word count = 0, width = 0;
+  };
+  // Fixed arrays retain the full logical index, separately from their
+  // cell identity. Only a successful resolve forms a native address.
+  static constexpr Word arrayTag = Word{1} << 63;
+  struct Element {
+    Word cell, index;
+  };
+  std::vector<Element> elements;
+  std::map<std::pair<Word, Word>, Word> elementIds;
+  Word designate(Word cell, Word index, Word limit) {
+    const auto [it, added] = elementIds.try_emplace(std::pair{cell, index},
+                                                    arrayTag | elements.size());
+    if (added) {
+      require(elements.size() < limit &&
+              elements.size() < maxBytes / sizeof(Element));
+      elements.push_back({cell, index});
+    }
+    return it->second;
+  }
+  const Element *element(Word id) const {
+    return id & arrayTag ? &elements.at(id ^ arrayTag) : nullptr;
+  }
+  Word base(Word id) const {
+    const auto *e = element(id);
+    return e ? e->cell : id;
+  }
+  bool live(Word id) {
+    id = base(id);
+    if (id < stride) {
+      auto it = cells.find(id);
+      return it != cells.end() && it->second.live && it->second.current;
+    }
+    return region(id) != nullptr;
+  }
+  std::map<Word, Cell> cells;
+  std::map<std::pair<Word, Word>, Word> vacant;
+  struct RetiredArray {
+    Word count, width, type;
+  };
+  std::map<std::pair<Word, Word>, RetiredArray> retiredArrays;
+  std::map<std::pair<Word, Word>, Word> identities;
+  Word serial = 0;
+
+  ConstantEvaluationFailure characters(Word pointer, Word count,
+                                       std::string &output) {
+    using F = ConstantEvaluationFailure;
+    if (!count)
+      return F::None;
+    if (auto *e = element(pointer)) {
+      auto it = cells.find(e->cell);
+      if (it == cells.end() || it->second.type != SemanticType::Char ||
+          it->second.width != 1)
+        return F::NonConstantReference;
+      auto &cell = it->second;
+      if (e->index >= cell.count || count > cell.count - e->index)
+        return F::InvalidOperands;
+      if (!cell.live || !cell.current)
+        return F::NonConstantReference;
+      output.append(reinterpret_cast<const char *>(cell.address) + e->index,
+                    count);
+      return F::None;
+    }
+    if (auto it = cells.find(pointer); it != cells.end()) {
+      if (it->second.type != SemanticType::Char || !it->second.live ||
+          !it->second.current)
+        return F::NonConstantReference;
+      if (count != 1)
+        return F::InvalidOperands;
+      output.push_back(*reinterpret_cast<const char *>(it->second.address));
+      return F::None;
+    }
+    auto *r = region(pointer);
+    if (!r || r->element != SemanticType::Char)
+      return F::NonConstantReference;
+    auto start = offset(pointer);
+    for (Word i = 0; i < count; ++i) {
+      if (start + i >= r->slots.size())
+        return F::InvalidOperands;
+      auto &slot = r->slots[start + i];
+      if (!slot)
+        return F::NonConstantReference;
+      output.push_back(static_cast<char>(slot->scalar));
+    }
+    return F::None;
+  }
+  uint32_t invoke(Word *p) {
+    const auto depth = p[Depth], value = p[Second], type = p[Third];
+    const auto key = std::pair{depth, value};
+    p[Answer] = 0;
+    using S = macro_abi::Storage;
+    using F = ConstantEvaluationFailure;
+    const auto operation = static_cast<S>(p[First]);
+    const Word aux = p[TextSize];
+    auto fail = [&](F failure, Word detail = 0) {
+      p[Failure] = static_cast<Word>(failure);
+      p[Detail] = detail;
+      return Failed;
+    };
+    auto charge = [&](Word amount) {
+      if (amount > p[StepLimit] - p[Steps])
+        return false;
+      p[Steps] += amount;
+      return true;
+    };
+    auto rememberBorrow = [&](Word id, Word epoch, Word length) {
+      require(length / stride < paths.size() && paths.size() < stride / 2 &&
+              paths.size() <= p[StepLimit]);
+      const auto index = paths.size();
+      paths.push_back({length / stride, 0});
+      borrowedPaths.emplace(index, Borrowed{id, epoch});
+      return index * stride + offset(length);
+    };
+    auto rebuild = [&](Word path) {
+      for (auto node = path / stride; node;) {
+        auto [parent, width] = paths.at(node);
+        if (!charge(width))
+          return fail(F::ResourceLimit, RebuildBudget);
+        node = parent;
+      }
+      return Success;
+    };
+    switch (operation) {
+    case S::Erase: {
+      require(value / stride < paths.size() && type && aux &&
+              erased.size() < maxBytes / sizeof(Erased) &&
+              erased.size() < p[StepLimit]);
+      p[Answer] = erasedTag | (erased.size() * stride) | offset(value);
+      erased.push_back({value, type, aux});
+      return Success;
+    }
+    case S::Restore:
+    case S::ErasedNodes: {
+      require(value & erasedTag);
+      auto &item = erased.at((value ^ erasedTag) / stride);
+      require(offset(item.path) == offset(value));
+      if (operation == S::Restore && item.tag != type)
+        return fail(F::InvalidOperands);
+      p[Answer] = operation == S::Restore ? item.path : item.nodes;
+      return Success;
+    }
+    case S::Project: {
+      require(type && value / stride < paths.size() &&
+              offset(value) < UINT32_MAX);
+      auto key = std::pair{value / stride, type};
+      auto [it, added] = indexes.try_emplace(key, paths.size());
+      if (added) {
+        require(paths.size() < stride / 2 && paths.size() <= p[StepLimit]);
+        paths.push_back(key);
+      }
+      p[Answer] = it->second * stride + offset(value) + 1;
+      return Success;
+    }
+    case S::Rebuild:
+      return rebuild(value);
+    case S::AllocateOwner: {
+      if (!charge(1))
+        return fail(F::ResourceLimit, ValueBudget);
+      if (allocations >= limits.allocations || units >= limits.heapUnits ||
+          !type || type > maxBytes - nativeBytes)
+        return fail(F::ResourceLimit, HeapBudget);
+      auto size = (type + sizeof(Word) - 1) / sizeof(Word);
+      Owned entry{std::vector<Word>(size), 1, 0};
+      Word ptr = reinterpret_cast<uintptr_t>(entry.data.data());
+      require(owners.emplace(ptr, std::move(entry)).second);
+      nativeBytes += size * sizeof(Word);
+      ++allocations;
+      ++units;
+      p[Answer] = ptr;
+      return Success;
+    }
+    case S::CommitOwner: {
+      auto &entry = owners.at(value);
+      require(type && aux && aux <= type && !entry.nodes);
+      if (type > limits.heapUnits - (units - entry.units))
+        return fail(F::ResourceLimit, HeapBudget);
+      units = units - entry.units + type;
+      entry.units = type;
+      entry.nodes = aux;
+      return Success;
+    }
+    case S::CheckOwner:
+      if (!owners.contains(value) || !owners.at(value).units ||
+          !owners.at(value).nodes)
+        return fail(F::NonConstantReference);
+      return Success;
+    case S::FindOwner:
+    case S::UpdateOwner: {
+      auto it = owners.upper_bound(value);
+      if (it == owners.begin())
+        return Success;
+      --it;
+      auto &entry = it->second;
+      if (value - it->first >= entry.data.size() * sizeof(Word))
+        return Success;
+      require(entry.units && entry.nodes);
+      if (operation == S::FindOwner) {
+        p[Answer] = it->first;
+        return Success;
+      }
+      // Deltas are unsigned differences. Adding back the old subtree
+      // restores the new total, even when the replacement is smaller.
+      Word nodes = entry.nodes + aux, next = entry.units + type;
+      require(nodes && nodes <= next);
+      if (!charge(nodes)) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, ValueBudget);
+      }
+      if (next > limits.heapUnits - (units - entry.units))
+        return fail(F::ResourceLimit, HeapBudget);
+      units = units - entry.units + next;
+      entry.nodes = nodes;
+      entry.units = next;
+      return Success;
+    }
+    case S::DestroyOwner: {
+      auto &entry = owners.at(value);
+      require(entry.units);
+      units -= entry.units;
+      // Retain the bounded backing memory until this request ends so a
+      // later allocation can never share an identity with a retired owner.
+      entry.units = 0;
+      return Success;
+    }
+    case S::Allocate:
+      if (!charge(1))
+        return fail(F::ResourceLimit, ValueBudget);
+      if (allocations >= limits.allocations)
+        return fail(F::ResourceLimit, HeapBudget);
+      if (!value || !std::has_single_bit(type))
+        return fail(F::InvalidOperands);
+      regions.emplace(++allocations, Region{value, type});
+      p[Answer] = allocations * stride;
+      return Success;
+    case S::Release: {
+      if (value < stride || offset(value))
+        return fail(F::InvalidOperands);
+      auto *r = region(value);
+      if (!r)
+        return fail(F::NonConstantReference);
+      for (auto &slot : r->slots)
+        if (slot) {
+          if (r->element & liveCleanup)
+            return fail(F::InvalidOperands);
+          borrowed.erase(slot->address());
+          nativeBytes -= slot->record.size() * sizeof(Word);
+        }
+      units -= r->slots.size();
+      regions.erase(value / stride);
+      return Success;
+    }
+    case S::Type: {
+      const auto element = offset(type);
+      p[Answer] = value;
+      if (!value)
+        return Success;
+      if (!live(value))
+        return fail(F::NonConstantReference);
+      if (element == SemanticType::Void)
+        return Success;
+      if (base(value) < stride)
+        return cells.at(base(value)).type == element ? Success
+                                                     : fail(F::UnsupportedType);
+      auto &r = *region(value);
+      if (r.element)
+        return r.element == element ? Success : fail(F::UnsupportedType);
+      // Null conversions and already-typed views never query target layout.
+      if (auto observation = type / stride)
+        p[NativeLayout] = observation;
+      const auto size = aux % stride, alignment = aux / stride;
+      require(size && std::has_single_bit(alignment));
+      if (r.bytes % size || alignment > r.alignment)
+        return fail(F::UnsupportedType);
+      const auto count = r.bytes / size;
+      if (count > limits.heapUnits - units)
+        return fail(F::ResourceLimit, HeapBudget);
+      if (!charge(count))
+        return fail(F::ResourceLimit, RegionBudget);
+      r.element = element;
+      units += count;
+      r.slots.resize(count);
+      r.epochs.resize(count);
+      return Success;
+    }
+    case S::ArrayElement: {
+      const auto count = offset(aux), width = (aux / stride) & 0xffff;
+      const bool signedIndex = aux >> 48;
+      if (signedIndex && type > INT64_MAX)
+        return fail(F::InvalidOperands);
+      auto &cell = cells.at(value);
+      require(width &&
+              (!cell.width || (cell.width == width && cell.count == count)));
+      cell.count = count;
+      cell.width = width;
+      p[Answer] = designate(value, type, p[StepLimit]);
+      return Success;
+    }
+    case S::Difference: {
+      if (!value || !type)
+        return fail(F::InvalidOperands);
+      const auto *left = element(value), *right = element(type);
+      if (left || right) {
+        if (!left || !right || left->cell != right->cell || !live(value))
+          return fail(F::InvalidOperands);
+        p[Answer] = left->index - right->index;
+      } else if (value / stride != type / stride)
+        return fail(F::InvalidOperands);
+      else if (value >= stride)
+        p[Answer] = offset(value) - offset(type);
+      // Scalar frame locations both have logical offset zero.
+      return Success;
+    }
+    case S::Advance: {
+      require(aux < 4 || aux == 4 || aux == 6);
+      if (!value || (!(aux & 2) && type > INT64_MAX) || type == (Word(1) << 63))
+        return fail(aux & 4 ? F::NonConstantReference : F::InvalidOperands);
+      if (!live(value))
+        return fail(F::NonConstantReference);
+      auto delta = std::bit_cast<int64_t>(type);
+      if (aux & 1)
+        delta = -delta;
+      if (auto *e = element(value)) {
+        const auto count = cells.at(e->cell).count;
+        if (e->index > INT64_MAX || delta < -int64_t(e->index) ||
+            delta > int64_t(count) - int64_t(e->index))
+          return fail(F::InvalidOperands);
+        p[Answer] = designate(e->cell, e->index + delta, p[StepLimit]);
+        return Success;
+      }
+      auto *r = region(value);
+      auto index = r ? offset(value) : 0;
+      auto count = r ? r->slots.size() : 0;
+      if (index > count || delta < -int64_t(index) ||
+          delta > int64_t(count - index))
+        return fail(F::InvalidOperands);
+      p[Answer] = value + delta;
+      return Success;
+    }
+    case S::Relocate: {
+      if ((base(value) < stride || base(type) < stride) && aux != 1)
+        return fail(F::InvalidOperands);
+      if (aux > INT64_MAX)
+        return fail(F::InvalidOperands);
+      if (!charge(aux))
+        return fail(F::ResourceLimit, RangeBudget);
+      if (!aux)
+        return Success;
+      if (base(value) < stride || base(type) < stride) {
+        auto check = [&](Word id) {
+          if (base(id) < stride) {
+            if (!live(id))
+              return F::NonConstantReference;
+            auto *e = element(id);
+            return e && e->index >= cells.at(e->cell).count ? F::InvalidOperands
+                                                            : F::None;
+          }
+          auto *r = region(id);
+          if (!r || !r->element)
+            return F::NonConstantReference;
+          return offset(id) < r->slots.size() ? F::None : F::InvalidOperands;
+        };
+        for (auto id : {value, type})
+          if (auto error = check(id); error != F::None)
+            return fail(error);
+        // A live local cannot be a vacant destination.
+        if (base(value) < stride || region(value)->slots[offset(value)])
+          return fail(F::InvalidOperands, OccupiedSlot);
+        if (element(value) || element(type))
+          return fail(F::UnsupportedType, IndexedLifetime);
+        auto &cell = cells.at(base(type));
+        auto &dst = *region(value);
+        if (!cell.live || !cell.current || cell.immutable ||
+            cell.type != dst.element || (cell.type & recordTag))
+          return fail(F::NonConstantReference);
+        auto *e = element(type);
+        auto addr = cell.address + (e ? e->index * cell.width : 0);
+        auto &target = dst.slots[offset(value)].emplace();
+        auto domain = constantIntegerDomain(
+            SemanticType(static_cast<SemanticType::Kind>(cell.type)));
+        const size_t width = domain ? domain->width / 8 : 1;
+        require(width && width <= sizeof(Word));
+        std::memcpy(&target.scalar, reinterpret_cast<const void *>(addr),
+                    width);
+        cell.live = cell.current = false;
+        vacant[{cell.depth, cell.address}] = cell.type;
+        identities.erase({cell.depth, cell.address});
+        return Success;
+      }
+      auto *to = region(value), *from = region(type);
+      if (!to || !to->element)
+        return fail(F::NonConstantReference);
+      if (offset(value) >= to->slots.size())
+        return fail(F::InvalidOperands);
+      if (!from || !from->element)
+        return fail(F::NonConstantReference);
+      require(to->element == from->element);
+      for (Word i = 0; i < aux; ++i) {
+        if (offset(value) + i >= to->slots.size() ||
+            offset(type) + i >= from->slots.size())
+          return fail(F::InvalidOperands);
+        auto &src = from->slots[offset(type) + i],
+             &dst = to->slots[offset(value) + i];
+        if (!src || dst)
+          return fail(F::InvalidOperands, OccupiedSlot);
+        ++from->epochs[offset(type) + i];
+        ++to->epochs[offset(value) + i];
+        dst = std::move(src);
+        src.reset();
+      }
+      return Success;
+    }
+    case S::ConstructObject:
+    case S::ConstructDefault:
+    case S::BorrowObject:
+    case S::Construct:
+    case S::Destroy:
+    case S::Take:
+    case S::Read: {
+      const bool construct = operation == S::Construct ||
+                             operation == S::ConstructObject ||
+                             operation == S::ConstructDefault;
+      if (base(value) < stride) {
+        auto found = cells.find(base(value));
+        if (found == cells.end() || found->second.type != type)
+          return fail(F::NonConstantReference);
+        auto &cell = found->second;
+        const auto *selected = element(value);
+        if (selected && selected->index >= cell.count)
+          return fail(F::InvalidOperands);
+        if (selected && (operation == S::Take || operation == S::BorrowObject))
+          return fail(F::UnsupportedType, IndexedLifetime);
+        if (selected && construct && !cell.live)
+          return fail(F::NonConstantReference);
+        if (!cell.current) {
+          // Default construction evaluates its default value before the
+          // final write notices that an earlier local pointer is stale.
+          if (operation == S::ConstructDefault && !charge(1))
+            return fail(F::ResourceLimit, ValueBudget);
+          return fail(F::NonConstantReference);
+        }
+        if (construct) {
+          if (cell.live)
+            return fail(F::InvalidOperands, OccupiedSlot);
+          cell.live = true;
+          vacant.erase({cell.depth, cell.address});
+          p[Answer] =
+              cell.address + (selected ? selected->index * cell.width : 0);
+          if (operation == S::ConstructDefault) {
+            if (!charge(1))
+              return fail(F::ResourceLimit, ValueBudget);
+            std::memset(reinterpret_cast<void *>(p[Answer]), 0, 1);
+          } else {
+            const auto domain = constantIntegerDomain(
+                SemanticType(static_cast<SemanticType::Kind>(cell.type)));
+            const size_t width = domain ? domain->width / 8 : 1;
+            require(width && width <= sizeof(Word));
+            std::memcpy(reinterpret_cast<void *>(p[Answer]), &aux, width);
+          }
+          return Success;
+        }
+        if (!cell.live)
+          return fail(F::NonConstantReference);
+        if (operation == S::Read) {
+          if (!charge(offset(cell.length))) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          p[TextSize] = rememberBorrow(base(value), 0, cell.length);
+        } else if (cell.immutable)
+          return fail(F::NonConstantReference);
+        if (operation == S::Destroy) {
+          cell.live = cell.current = false;
+          vacant[{cell.depth, cell.address}] = cell.type;
+          if (selected)
+            retiredArrays[{cell.depth, cell.address}] = {cell.count, cell.width,
+                                                         cell.type};
+          identities.erase({cell.depth, cell.address});
+        } else
+          p[Answer] =
+              cell.address + (selected ? selected->index * cell.width : 0);
+        return Success;
+      }
+      auto *r = region(value);
+      if (!r || !r->element || r->element != type)
+        return fail(F::NonConstantReference);
+      if (offset(value) >= r->slots.size())
+        return fail(F::InvalidOperands);
+      auto &slot = r->slots[offset(value)];
+      if (construct) {
+        if (slot)
+          return fail(F::InvalidOperands, OccupiedSlot);
+        if (operation == S::ConstructDefault && !charge(1))
+          return fail(F::ResourceLimit, ValueBudget);
+        slot.emplace();
+        ++r->epochs[offset(value)];
+        if (operation == S::ConstructObject) {
+          require((type & recordTag) && aux <= maxBytes);
+          const auto words =
+              std::max<Word>(1, (aux + sizeof(Word) - 1) / sizeof(Word));
+          require(words <= (maxBytes - nativeBytes) / sizeof(Word));
+          nativeBytes += words * sizeof(Word);
+          slot->record.resize(words);
+          p[Answer] = slot->address();
+        } else
+          slot->scalar = aux;
+      } else {
+        if (!slot)
+          return fail(F::NonConstantReference,
+                      (operation == S::Destroy || operation == S::BorrowObject)
+                          ? Word(VacantSlot)
+                          : Word(0));
+        if (operation == S::Destroy) {
+          ++r->epochs[offset(value)];
+          nativeBytes -= slot->record.size() * sizeof(Word);
+          slot.reset();
+        } else {
+          p[Answer] = slot->address();
+          if (operation == S::Read) {
+            borrowed[p[Answer]] = {value, r->epochs[offset(value)]};
+            p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
+          }
+        }
+      }
+      return Success;
+    }
+    case S::Static:
+    case macro_abi::Storage::Local: {
+      const auto frame = operation == S::Static ? Word(0) : depth;
+      require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
+      if (auto existing = borrowed.find(value); existing != borrowed.end()) {
+        const auto id = existing->second.path;
+        auto *r = region(id);
+        if (r && r->element == type && offset(id) < r->slots.size() &&
+            r->slots[offset(id)] && r->slots[offset(id)]->address() == value &&
+            r->epochs[offset(id)] == existing->second.epoch) {
+          p[Answer] = id;
+          return Success;
+        }
+        borrowed.erase(existing);
+      }
+      const auto [it, added] =
+          identities.try_emplace(std::pair{frame, value}, serial + 1);
+      if (added) {
+        require(serial < p[StepLimit] && serial + 1 < stride);
+        cells.emplace(++serial,
+                      Cell{frame, value, type, aux, operation == S::Static});
+      }
+      if (added && vacant.contains({frame, value})) {
+        cells.at(it->second).live = false;
+        require(vacant.at({frame, value}) == type);
+      }
+      require(cells.at(it->second).type == type);
+      p[Answer] = it->second;
+      return Success;
+    }
+    case S::CheckPath: {
+      Word selected = value;
+      if (selected & erasedTag) {
+        const auto index = (selected ^ erasedTag) / stride;
+        require(index < erased.size());
+        const auto &item = erased[index];
+        require(offset(item.path) == offset(selected));
+        selected = item.path;
+      }
+      require(selected / stride < paths.size());
+      for (auto node = selected / stride; node; node = paths.at(node).first)
+        if (auto captured = borrowedPaths.find(node);
+            captured != borrowedPaths.end()) {
+          auto id = captured->second.path;
+          if (id < stride) {
+            auto it = cells.find(id);
+            if (it == cells.end() || !it->second.live || !it->second.current)
+              return fail(F::NonConstantReference);
+          } else {
+            auto *r = region(id);
+            if (!r || offset(id) >= r->slots.size() || !r->slots[offset(id)] ||
+                r->epochs[offset(id)] != captured->second.epoch)
+              return fail(F::NonConstantReference);
+          }
+        }
+      return Success;
+    }
+    case S::ResetValue:
+      vacant.erase({depth, value});
+      retiredArrays.erase({depth, value});
+      return Success;
+    case S::CheckValue: {
+      const auto address = std::pair{depth, value};
+      if (vacant.contains(address))
+        return fail(F::NonConstantReference);
+      if (auto it = identities.find(address); it != identities.end()) {
+        auto cell = cells.find(it->second);
+        if (cell == cells.end() || !cell->second.live ||
+            !cell->second.current || cell->second.type != type)
+          return fail(F::NonConstantReference);
+      }
+      auto next = retiredArrays.upper_bound(address);
+      if (next != retiredArrays.begin()) {
+        --next;
+        if (next->first.first == depth && value >= next->first.second &&
+            next->second.width && next->second.type == type) {
+          const auto distance = value - next->first.second;
+          if (distance % next->second.width == 0 &&
+              distance / next->second.width < next->second.count)
+            return fail(F::NonConstantReference);
+        }
+      }
+      return Success;
+    }
+    case macro_abi::Storage::Compare: {
+      // Comparing against null does not inspect a referent. Two non-null
+      // local pointers require live frames even for an equality check.
+      const auto right = p[Third];
+      if (value && right && (!live(value) || !live(right))) {
+        p[Failure] =
+            static_cast<Word>(ConstantEvaluationFailure::InvalidOperands);
+        return Failed;
+      }
+      return Success;
+    }
+    case S::ResolveWrite:
+    case macro_abi::Storage::Resolve: {
+      if (base(value) >= stride) {
+        auto *r = region(value);
+        if (!r || !r->element || r->element != type)
+          return fail(F::NonConstantReference);
+        if (offset(value) >= r->slots.size())
+          return fail(F::InvalidOperands);
+        auto &slot = r->slots[offset(value)];
+        if (!slot)
+          return fail(F::NonConstantReference);
+        p[Answer] = slot->address();
+        return Success;
+      }
+      auto it = cells.find(base(value));
+      if (it == cells.end() || it->second.depth > depth ||
+          (operation == S::ResolveWrite && it->second.immutable) ||
+          it->second.type != type || !it->second.current || !it->second.live) {
+        p[Failure] =
+            static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
+        return Failed;
+      }
+      const auto *selected = element(value);
+      if (selected && selected->index >= it->second.count)
+        return fail(F::InvalidOperands);
+      if (!charge(offset(it->second.length))) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, ValueBudget);
+      }
+      p[Answer] = it->second.address +
+                  (selected ? selected->index * it->second.width : 0);
+      return operation == S::ResolveWrite ? rebuild(it->second.length)
+                                          : Success;
+    }
+    case macro_abi::Storage::Retire: {
+      if (auto it = identities.find(key); it != identities.end()) {
+        cells.erase(it->second);
+        identities.erase(it);
+      }
+      vacant.erase(key);
+      retiredArrays.erase(key);
+      return Success;
+    }
+    case macro_abi::Storage::Leave:
+      for (auto it = identities.lower_bound({depth, 0});
+           it != identities.end();) {
+        cells.erase(it->second);
+        it = identities.erase(it);
+      }
+      for (auto it = vacant.lower_bound({depth, 0}); it != vacant.end();)
+        it = vacant.erase(it);
+      for (auto it = retiredArrays.lower_bound({depth, 0});
+           it != retiredArrays.end();)
+        it = retiredArrays.erase(it);
+      for (auto it = cells.begin(); it != cells.end();)
+        if (it->second.depth >= depth)
+          it = cells.erase(it);
+        else
+          ++it;
+      return Success;
+    }
+    throw std::runtime_error("invalid procedural storage service");
+  }
+};
+
+// Only the new prefix of the derivation travels with each query. Its final
+// edge is pending and must be a snapshot operation. The parent derives the
+// arguments from previously admitted leaves, never from arbitrary paths.
+struct Invocation {
+  Graph &graph;
+  Response &out;
+  const Exchange &exchange;
+  Word sent = 0;
+  std::string binding;
+  bool invalid = false;
+  RequestStorage locals{};
+  Word transferred = 0;
+  Edge query(Edge e) {
+    require(exchange && e.before > graph.steps &&
+            e.before <= graph.q.input.steps &&
+            graph.failure.failure == ConstantEvaluationFailure::None);
+    if (binding.empty())
+      binding = digest(graph.q.encode());
+    Writer w;
+    w.put(protocol);
+    w.text(binding);
+    w.text(out.receipt);
+    w.put(sent);
+    w.put(out.edges.size() - sent);
+    for (; sent < out.edges.size(); ++sent)
+      writeEdge(w, out.edges[sent]);
+    writeEdge(w, e);
+    ++sent;
+    auto bytes = exchange(w.bytes);
+    Reader r{bytes};
+    require(r.get() == protocol && r.text() == digest(w.bytes));
+    out.receipt = digest(bytes);
+    auto observations = r.get();
+    require(observations >= out.observations &&
+            observations <= MacroInputAccess::observationLimit);
+    out.observations = observations;
+    e.answer = r.get();
+    e.after = r.get();
+    require(e.after >= e.before && e.after <= graph.q.input.steps);
+    graph.steps = e.after;
+    auto failed = r.get();
+    const auto &site = graph.site(e.site);
+    if (failed) {
+      // Checking a path or alias charges its bytes before the lookup.
+      // Propagate a refused bulk charge without redoing the read. The
+      // parent retains the exact exhausted limit in its validated prefix.
+      require(!e.answer &&
+              (failed == static_cast<Word>(
+                             ConstantEvaluationFailure::InvalidOperands) ||
+               failed == static_cast<Word>(
+                             ConstantEvaluationFailure::ResourceLimit)));
+      graph.failure.failure = static_cast<ConstantEvaluationFailure>(failed);
+      graph.failure.detail = r.text();
+    } else if (site.kind == IntrinsicKind::MacroRead) {
+      auto found = r.get();
+      require(found <= 1);
+      procedural::MacroFileValue file;
+      file.path = graph.textAt(e.second);
+      if (found) {
+        file.read.status = MacroFileRead::Status::Found;
+        auto previous = r.get();
+        file.read.contents =
+            previous ? graph.get<File>(previous)->read.contents
+                     : std::make_shared<const std::string>(r.text());
+        require(file.read.contents &&
+                file.read.contents->size() <= MacroInputSnapshot::fileLimit);
+      }
+      require(graph.add(std::make_shared<const procedural::MacroFileValue>(
+                  std::move(file))) == e.answer);
+    } else if (site.kind == IntrinsicKind::MacroHasDependency) {
+      require(e.answer <= 1);
+    } else {
+      auto package = std::make_shared<MacroPackage>();
+      package->name = r.text();
+      require(graph.add(procedural::MacroPackageValue{std::move(package)}) ==
+              e.answer);
+    }
+    require(r.bytes.empty());
+    return e;
+  }
+  static thread_local Invocation *active;
+  static uint32_t dispatch(uint64_t *p, uint64_t size) noexcept {
+    auto *s = active;
+    if (!s || s->out.packet.data() != p || size != SyntaxWords)
+      return Invalid;
+    try {
+      auto &g = s->graph;
+      auto &edges = s->out.edges;
+      require(p[Version] == macro_abi::syntaxVersion &&
+              p[RequestIdentity] == g.q.id && p[Generation] == g.q.generation &&
+              p[Depth] < p[DepthLimit] && p[DepthLimit] == g.q.depth &&
+              p[Steps] <= p[StepLimit] && p[StepLimit] == g.q.input.steps);
+      if (!p[ServiceSite])
+        return s->locals.invoke(p);
+      require(edges.size() < maxEdges);
+      const auto &site = g.site(p[ServiceSite]);
+      auto sig = procedural::serviceSignature(site.kind);
+      for (unsigned i = 0; i < site.arity; ++i)
+        if (sig.parameters[i] == procedural::Slot::Text)
+          p[First + i] = g.lookup(p[First + i], p[TextSize]);
+      std::string bytes;
+      if (site.kind == IntrinsicKind::TextViewFromAddress) {
+        const auto pointer = p[First], count = p[Second];
+        p[First] = count;
+        p[Second] = 0;
+        if (count <= INT64_MAX && count <= p[StepLimit] - p[Steps]) {
+          auto failure = s->locals.characters(pointer, count, bytes);
+          p[Second] = static_cast<Word>(failure);
+          if (failure != ConstantEvaluationFailure::None)
+            bytes.clear();
+          require(bytes.size() <= maxBytes - s->transferred);
+          s->transferred += bytes.size();
+        }
+      }
+      auto e = external(g, p[ServiceSite])
+                   ? s->query({p[ServiceSite], p[First], p[Second], p[Third],
+                               p[Steps], 0, 0})
+                   : g.derive(p[ServiceSite], p[First], p[Second], p[Third],
+                              p[Steps], std::move(bytes));
+      edges.push_back(e);
+      p[Steps] = e.after;
+      p[Answer] = e.answer;
+      if (g.failure.failure != ConstantEvaluationFailure::None) {
+        p[Failure] = static_cast<Word>(g.failure.failure);
+        s->out.error = g.failure.detail;
+        return Failed;
+      }
+      if (sig.result == procedural::Slot::Text) {
+        const auto &answer = g.textAt(e.answer);
+        p[Answer] = reinterpret_cast<uintptr_t>(answer.data());
+        p[TextSize] = answer.size();
+      }
+      return Success;
+    } catch (...) {
+      s->invalid = true;
+      return Invalid;
+    }
+  }
+};
+thread_local Invocation *Invocation::active = nullptr;
+} // namespace
+Response execute(const Request &q, Entry entry, const Exchange &exchange) {
+  Graph graph(q);
+  Response out;
+  auto &p = out.packet;
+  require(q.depth <= maxSyntaxDepth());
+  p.resize(syntaxWords(q.depth));
+  p[Version] = macro_abi::syntaxVersion;
+  p[Input] = graph.input;
+  p[StepLimit] = q.input.steps;
+  p[DepthLimit] = q.depth;
+  p[RequestIdentity] = q.id;
+  p[Generation] = q.generation;
+  p[Callback] =
+      reinterpret_cast<uintptr_t>(static_cast<Service>(&Invocation::dispatch));
+  Invocation ctx{graph, out, exchange, 0, {}};
+  require(!Invocation::active && entry);
+  Invocation::active = &ctx;
+  out.status = entry(p.data(), p.size());
+  Invocation::active = nullptr;
+  require(!ctx.invalid && !p[Scratch]);
+  if (out.status == Success) {
+    require(ctx.locals.cells.empty() && ctx.locals.identities.empty());
+    if (!ctx.locals.regions.empty() ||
+        std::ranges::any_of(ctx.locals.owners, [](const auto &item) {
+          return item.second.units != 0;
+        })) {
+      // Like the reference evaluator, reject escaped allocations after
+      // a normal return. No more specific source failure may be displaced.
+      out.status = Failed;
+      p[Result] = 0;
+      p[Failure] =
+          static_cast<Word>(ConstantEvaluationFailure::UnsupportedExpression);
+    } else
+      (void)graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
+  }
+  out.storage = *graph.used;
+  return out;
+}
+MirProceduralEvaluation validate(const ProceduralLowering &plan,
+                                 MirProceduralRequest &r, const Request &q,
+                                 const Response &out) {
+  return InputBroker(plan, r, q).finish(out);
+}
+
+struct InputBroker::State {
+  const ProceduralLowering &plan;
+  MirProceduralRequest &caller;
+  Graph graph;
+  MacroInputAccess access;
+  std::set<MacroHostInput> pending;
+  std::vector<Edge> prefix;
+  std::map<const std::string *, Word> issued;
+  std::string binding, receipt;
+  State(const ProceduralLowering &plan, MirProceduralRequest &r,
+        const Request &q)
+      : plan(plan), caller(r),
+        graph(q, ProceduralTransport::trace(r.arena), r.cancelled) {
+    require(plan.unit().grammar() == q.grammar &&
+            plan.literals() == q.literals &&
+            std::ranges::equal(plan.services(), q.sites));
+    require(plan.isMacro() && plan.symbol() == q.symbol && q.id &&
+            q.generation && q.generation < (Word(1) << 40) &&
+            q.input.steps < UINT64_MAX);
+    if (r.inputs) {
+      access = *r.inputs;
+      access.pending = &pending;
+      graph.inputs = &access;
+    }
+  }
+  void check() {
+    if (caller.cancelled && caller.cancelled())
+      throw SyntaxError("Syntax request cancelled.");
+  }
+  void replay(const Edge &e) {
+    require(!external(graph, e.site) &&
+            graph.derive(e.site, e.first, e.second, e.third, e.before,
+                         e.bytes) == e);
+  }
+  std::string answer(std::string_view bytes) {
+    check();
+    if (binding.empty())
+      binding = digest(graph.q.encode());
+    Reader r{bytes};
+    require(bytes.size() <= maxBytes && r.get() == protocol &&
+            r.text() == binding && r.text() == receipt &&
+            r.get() == prefix.size());
+    const auto count = r.get();
+    require(count < maxEdges - prefix.size() &&
+            r.bytes.size() >= (count + 1) * 64);
+    for (Word i = 0; i < count; ++i) {
+      auto e = readEdge(r);
+      replay(e);
+      prefix.push_back(e);
+    }
+    auto e = readEdge(r);
+    require(r.bytes.empty() && e.bytes.empty() && external(graph, e.site) &&
+            !e.answer && !e.after);
+    check();
+    e = graph.derive(e.site, e.first, e.second, e.third, e.before);
+    check();
+    prefix.push_back(e);
+    Writer w;
+    w.put(protocol);
+    w.text(digest(bytes));
+    w.put(access.observations.size());
+    w.put(e.answer);
+    w.put(e.after);
+    w.put(static_cast<Word>(graph.failure.failure));
+    const auto kind = graph.site(e.site).kind;
+    if (graph.failure.failure != ConstantEvaluationFailure::None) {
+      w.text(graph.failure.detail);
+    } else if (kind == IntrinsicKind::MacroRead) {
+      const auto &read = graph.get<File>(e.answer)->read;
+      bool found = read.status == MacroFileRead::Status::Found;
+      w.put(found);
+      if (found) {
+        require(read.contents &&
+                read.contents->size() <= MacroInputSnapshot::fileLimit);
+        auto [it, first] = issued.emplace(read.contents.get(), e.answer);
+        w.put(first ? 0 : it->second);
+        if (first)
+          w.text(*read.contents);
+      }
+    } else if (kind != IntrinsicKind::MacroHasDependency) {
+      w.text(graph.get<procedural::MacroPackageValue>(e.answer).package->name);
+    }
+    receipt = digest(w.bytes);
+    return std::move(w.bytes);
+  }
+};
+InputBroker::InputBroker(const ProceduralLowering &plan,
+                         MirProceduralRequest &r, const Request &q)
+    : state(std::make_unique<State>(plan, r, q)) {}
+InputBroker::~InputBroker() = default;
+std::string InputBroker::answer(std::string_view bytes) {
+  require(bool(state));
+  // An interrupted or invalid exchange consumes the transaction.
+  auto s = std::move(state);
+  auto reply = s->answer(bytes);
+  state = std::move(s);
+  return reply;
+}
+MirProceduralEvaluation InputBroker::finish(const Response &out) {
+  require(bool(state));
+  auto s = std::move(state);
+  auto &plan = s->plan;
+  auto &r = s->caller;
+  auto &graph = s->graph;
+  const auto &q = graph.q;
+  const auto &p = out.packet;
+  require(q.depth <= maxSyntaxDepth() && p.size() == syntaxWords(q.depth) &&
+          (out.status == Success || out.status == Failed) &&
+          p[Version] == macro_abi::syntaxVersion && p[Invocations] == 1 &&
+          p[RequestIdentity] == q.id && p[Generation] == q.generation &&
+          p[StepLimit] == q.input.steps && p[DepthLimit] == q.depth &&
+          p[Steps] <= q.input.steps + 1 && p[Depth] <= q.depth &&
+          out.edges.size() <= maxEdges);
+  if (r.cancelled && r.cancelled())
+    throw SyntaxError("Syntax request cancelled.");
+  // Validate backwards references, syntax work and failure ordering in
+  // scratch storage. Only caller data can supply bindings and source maps.
+  require(graph.input == p[Input] && out.receipt == s->receipt &&
+          out.observations ==
+              (s->receipt.empty() ? 0 : s->access.observations.size()) &&
+          out.edges.size() >= s->prefix.size() &&
+          std::equal(s->prefix.begin(), s->prefix.end(), out.edges.begin()));
+  for (auto &e : std::span(out.edges).subspan(s->prefix.size()))
+    s->replay(e);
+  require(sameBudget(*graph.used, out.storage) && graph.steps <= p[Steps] &&
+          out.error == graph.failure.detail);
+  MirProceduralEvaluation result;
+  if (graph.failure.failure != ConstantEvaluationFailure::None) {
+    require(out.status == Failed && graph.steps == p[Steps] &&
+            p[Failure] == static_cast<Word>(graph.failure.failure) &&
+            !p[Result] && p[Depth] < q.depth && !p[Owner] && !p[Block] &&
+            !p[Instruction] && !p[Site] && !p[Detail]);
+    // Syntax exceptions are caught at the originating call by the
+    // interpreter. Recover that exact verified site, including the block,
+    // never a source coordinate supplied by the child.
+    result.execution = graph.failure;
+    auto &origin = result.execution;
+
+    auto &site = graph.site(out.edges.back().site);
+    origin.body = plan.address(site.owner);
+    origin.function =
+        origin.body.kind == MirBodyKind::Function ? origin.body.owner : 0;
+    origin.instruction = site.instruction;
+    origin.block = site.block;
+    validateProceduralCallers(plan, p, origin);
+    result.diagnostic = std::move(graph.diagnostic);
+  } else if (out.status == Success) {
+    require(!p[Failure] && !p[Depth] && !p[Owner] && !p[Block] &&
+            !p[Instruction] && !p[Site] && !p[Detail] &&
+            p[Steps] <= q.input.steps && graph.steps < p[Steps] && q.depth);
+    result.expression =
+        graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
+    result.execution.voidResult = true;
+  } else {
+    if (!p[Owner] && !p[Depth] && !p[Block] && !p[Instruction] && !p[Detail] &&
+        !p[Site] && !p[Result] &&
+        p[Failure] == static_cast<Word>(
+                          ConstantEvaluationFailure::UnsupportedExpression)) {
+      require(p[Steps] && p[Steps] <= p[StepLimit] && q.depth &&
+              std::ranges::any_of(plan.bodies(), [&](auto id) {
+                for (auto &block : findMirBody(plan.mir(), id)->blocks)
+                  for (auto &op : block.instructions)
+                    if (op.intrinsic == IntrinsicKind::ConstantAllocate ||
+                        op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
+                      return true;
+                return false;
+              }));
+      result.execution.failure =
+          ConstantEvaluationFailure::UnsupportedExpression;
+      result.execution.detail = "Every constant allocation must be destroyed "
+                                "before constant evaluation finishes.";
+    } else
+      result.execution = decodeProceduralFailure(plan, p);
+  }
+  if (auto index = p[NativeLayout]) {
+    const auto &facts = plan.unit().objectLayouts();
+    require(index <= facts.size() && facts[index - 1].native &&
+            facts[index - 1].object && facts[index - 1].object->valid &&
+            p[Steps]);
+    result.nativeObjectLayout = true;
+  }
+  result.execution.steps = p[Steps];
+  if (r.cancelled && r.cancelled())
+    throw SyntaxError("Syntax request cancelled.");
+  if (result.expression)
+    graph.rebind(*result.expression, r.arena);
+  ProceduralTransport::publish(r, q.input, out.storage);
+  if (r.inputs && !s->receipt.empty()) {
+    if (!s->pending.empty())
+      s->access.snapshot->commit(std::move(s->pending));
+    r.inputs->observations = std::move(s->access.observations);
+  }
+  return result;
+}
+} // namespace lang::driver::worker

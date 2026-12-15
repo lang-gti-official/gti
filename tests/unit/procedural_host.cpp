@@ -1,0 +1,347 @@
+// Prove native execution from a detached, verified procedural macro.
+#include "../../src/compiler/llvm/coverage.h"
+#include "../../src/compiler/procedural_lowering.h"
+#include "../../src/compiler/verified_macro_unit.h"
+#include "../../src/driver/procedural_library.h"
+#include "gti/backend.h"
+#include "gti/frontend.h"
+#include "unit_test.h"
+#include <fstream>
+#include <iostream>
+
+namespace {
+using namespace lang;
+std::shared_ptr<const VerifiedMacroUnit> fixture(TargetInfo target,
+                                                 bool negative = false) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto stdlib = root / "stdlib";
+  std::shared_ptr<const VerifiedMacroUnit> result;
+  unsigned extractions = 0;
+  FrontendOptions options;
+  options.target = target;
+  options.stopAfter = FrontendPhase::Semantics;
+  options.onMacroUnit = [&](auto unit) {
+    ++extractions;
+    result = std::move(unit);
+  };
+  std::string extra = negative ? R"(
+constexpr int data[2]={3,4};
+constexpr int lookup(int n) {return data[n];}
+constexpr int dependent(int n) {
+  if(n==0) return 0;
+  return lookup(n);
+}
+constexpr int recurse(int n) {
+  if(n==0) return 0;
+  return recurse(n-1);
+}
+constexpr bool flag(int n) {return n>0;}
+int runtime(int n) {return n;}
+constexpr int dormant(int n) {
+  if(n==0) return 0;
+  return runtime(n);
+}
+struct Guard {
+  int n;
+  constexpr Guard(int n) : n(n) {}
+  ~Guard() { if(this.n<0) {int zero=0; int fail=1/zero;} }
+};
+constexpr int guarded(int n) { Guard g{n}; return n; }
+)"
+                               : "";
+  std::string check = negative ? " || dependent(0)!=0 || recurse(0)!=0 || "
+                                 "flag(0) || dormant(0)!=0 || guarded(1)!=1"
+                               : "";
+  const auto frontend = Frontend(options).analyze(
+      root / "caller.gti",
+      R"(import "library.gti"; int main(){return pick!({1});})",
+      {stdlib / "prelude.gti"},
+      {{(root / "library.gti").string(),
+        R"(
+export module library;
+import std.syntax;
+)" + extra + R"(
+constexpr int twice(int x) {return x * 2;}
+constexpr int shift(int n) {
+  mut int v = twice(n);
+  for (mut int i = 0; i < 6; i++) {
+    if(i == n) break;
+    v = v + i;
+  }
+  return v - 4;
+}
+constexpr int identity(int x) {return x;}
+constexpr int ratio(int n) {
+  if (n < 0) return 0;
+  return 100 / (identity(n) - 2);
+}
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
+  auto start = 1u64;
+  if (shift(3) != 5 || ratio(6) != 25)" +
+            check +
+            R"() return std::syntax::fail(std::syntax::location(t,start,2u64), "bad result");
+  return std::syntax::parse(std::syntax::slice(t, start, 2u64));
+}
+)"}},
+      {stdlib});
+  if (!frontend.semanticValid) {
+    for (const auto &d : frontend.diagnostics)
+      std::cerr << d.message << '\n';
+    return {};
+  }
+  if (extractions != 1)
+    throw std::runtime_error("expected a single verified producer");
+  return result;
+}
+
+using Unit = std::shared_ptr<const VerifiedMacroUnit>;
+using Clock = std::chrono::steady_clock;
+using Failure = ConstantEvaluationFailure;
+using Library = driver::ProceduralLibrary;
+void require(bool ok, std::string message) {
+  if (!ok)
+    throw std::runtime_error(message);
+}
+HirFunctionInstanceId find(const Unit &unit, std::string_view name) {
+  for (const auto &fn : unit->program().functionInstances())
+    if (unit->functionName(fn.id) == name)
+      return fn.id;
+  throw std::runtime_error("missing helper " + std::string(name));
+}
+ConstantValue integer(int64_t x) {
+  return ConstantInteger{
+      x < 0, static_cast<uint64_t>(x < 0 ? -x : x), {32, true}};
+}
+
+void compare(const MirConstantEvaluation &native,
+             const MirConstantEvaluation &ref) {
+  require(
+      native.value == ref.value && native.failure == ref.failure &&
+          native.function == ref.function && native.body == ref.body &&
+          native.block == ref.block && native.instruction == ref.instruction &&
+          native.steps == ref.steps &&
+          native.exhaustedLimit == ref.exhaustedLimit &&
+          native.detail == ref.detail &&
+          native.calls.size() == ref.calls.size() &&
+          native.omittedCalls == ref.omittedCalls,
+      "native/interpreter mismatch at " + std::to_string(ref.function) + "/" +
+          std::to_string(ref.block) + "/" + std::to_string(ref.instruction) +
+          " step " + std::to_string(ref.steps) + " native " +
+          std::to_string(native.steps) + " detail " + native.detail + " vs " +
+          ref.detail);
+  for (size_t i = 0; i < ref.calls.size(); ++i) {
+    const auto &a = ref.calls[i], &b = native.calls[i];
+    require(a.body == b.body && a.block == b.block &&
+                a.instruction == b.instruction,
+            "incorrect caller trace");
+  }
+}
+void save(std::filesystem::path path, const std::string &bytes) {
+  std::ofstream file(path, std::ios::binary);
+  file << bytes;
+  require(file.good(), "could not write inspection output");
+}
+
+void exercise(const Unit &unit, const std::string &name, int argc,
+              char **argv) {
+  const auto root = find(unit, name);
+  const bool loop = name == "shift";
+  const auto start = Clock::now();
+  const ProceduralLowering plan(unit, root);
+  require(plan.bodies().size() == 2,
+          "expected exactly the root and its dependency");
+  std::string ir;
+  const auto object = ProceduralObject::emit(plan, &ir);
+  const auto emitted = Clock::now();
+  if (loop) {
+    const auto &body = unit->program().findFunctionInstance(root)->body;
+    unsigned boundaries = 0;
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        if (op.kind == MirInstructionKind::Lifecycle)
+          ++boundaries;
+    require(boundaries > 0 && body.dropObligations.empty(),
+            "missing scalar lifecycle schedule");
+  }
+  const auto has = [&](std::string_view s) {
+    return ir.find(s) != std::string::npos;
+  };
+  require(has(plan.symbol()) && has("call i1 @gti.helper.") &&
+              has("budget.exhausted") && has("check.failed") &&
+              has(loop ? "llvm.smul.with.overflow.i32" : "sdiv i32") &&
+              (!loop || has("llvm.sadd.with.overflow.i32")) && !has("main(") &&
+              !has("gti_rt_") && !has("gti.failure.bytes") &&
+              !has("evaluateMir") && !has(" = global ") &&
+              !has("gti.helper." +
+                   std::to_string(find(unit, loop ? "ratio" : "shift")) + "("),
+          "unexpected host module for " + name);
+  std::string error;
+  const auto hostIdentity =
+      queryLlvmBackendIdentity(unit->hostTarget(), {}, error);
+  require(hostIdentity &&
+              has("target triple = \"" + hostIdentity->triple + "\"") &&
+              has("target datalayout = \"" + hostIdentity->dataLayout + "\""),
+          "host target missing from object IR");
+  const auto wrong =
+      ProceduralLowering(unit, find(unit, loop ? "ratio" : "shift"));
+  for (bool mismatch : {false, true}) {
+    try {
+      Library invalid(object, mismatch ? wrong : plan,
+                      macro_abi::version + !mismatch);
+      require(false, "accepted mismatched entry");
+    } catch (const std::invalid_argument &) {
+    }
+  }
+  Library::Inspection inspection;
+  Library host(object, plan, macro_abi::version, &inspection);
+  require(!inspection.library.empty(), "no linked library");
+  // Parse caller values only after the library has been loaded.
+  std::vector<int> inputs{1,         3,          6, -7, INT32_MIN,
+                          INT32_MAX, 1073741823, 2, 8,  1};
+  for (int i = 2; i < argc; ++i)
+    inputs.push_back(std::stoi(argv[i]));
+  bool checked = false, recovered = false;
+  for (auto x : inputs) {
+    const auto arg = integer(x);
+    const auto run = [&](size_t steps, size_t depth) {
+      auto native = host.invoke(x, steps, depth);
+      auto ref = unit->evaluateHelper(root, {&arg, 1},
+                                      {.steps = steps, .callDepth = depth});
+      compare(native, ref);
+      return native;
+    };
+    auto result = run(4096, 64);
+    if (result) {
+      if (checked)
+        recovered = true;
+      if (x == 6)
+        require(result.value == integer(loop ? 23 : 25),
+                "incorrect scalar answer");
+    } else {
+      require(result.failure ==
+                  (loop ? Failure::IntegerOverflow : Failure::DivisionByZero),
+              "wrong arithmetic failure");
+      const auto *token =
+          unit->location(result.body, result.block, result.instruction);
+      require(token && token->line > 0, "unmapped failure");
+      if (loop && x == INT32_MAX)
+        require(result.function == find(unit, "twice") &&
+                    result.calls.size() == 1,
+                "lost nested failure");
+      checked = true;
+    }
+    for (size_t steps = 0; steps <= result.steps; ++steps)
+      (void)run(steps, 64);
+    for (size_t depth = 0; depth <= 2; ++depth)
+      (void)run(4096, depth);
+    if (argc > 1) {
+      std::cerr << name << " input=" << x << " steps=" << result.steps
+                << " failure=" << int(result.failure);
+      if (result.value) {
+        auto v = std::get<ConstantInteger>(*result.value);
+        std::cerr << " value=" << (v.negative ? "-" : "") << v.magnitude;
+      } else
+        std::cerr << " origin=" << result.function << "/" << result.block << "/"
+                  << result.instruction << " line="
+                  << unit->location(result.body, result.block,
+                                    result.instruction)
+                         ->line;
+      std::cerr << " parity=ok\n";
+    }
+  }
+  require(checked && recovered, "missing failure recovery");
+  if (argc <= 1)
+    return;
+  const std::filesystem::path dir(argv[1]);
+  save(dir / (name + ".o"), object.bytes());
+  save(dir / (name + ".ll"), ir);
+  save(dir / (name + (plan.host().os == "macos" ? ".dylib" : ".so")),
+       inspection.library);
+  for (auto &arg : inspection.command)
+    std::cerr << arg << " ";
+  std::cerr << "\n";
+  constexpr int count = 10000;
+  auto measure = [&](bool native) {
+    uint64_t sum = 0;
+    const auto begin = Clock::now();
+    for (int k = 0; k < count; ++k) {
+      const int x = 6 + (k % 127);
+      const auto arg = integer(x);
+      const auto r =
+          native ? host.invoke(x) : unit->evaluateHelper(root, {&arg, 1});
+      sum += std::get<ConstantInteger>(*r.value).magnitude;
+    }
+    return std::pair{Clock::now() - begin, sum};
+  };
+  auto [elapsed, a] = measure(true);
+  auto [reference, b] = measure(false);
+  require(a == b && a > 0, "repeated call checksum mismatch");
+  auto us = [](auto duration) {
+    return std::chrono::duration<double, std::micro>(duration).count();
+  };
+  std::cerr << name << " emit_us=" << us(emitted - start)
+            << " link_us=" << us(inspection.link)
+            << " load_us=" << us(inspection.load) << " calls=" << count
+            << " native_us=" << us(elapsed)
+            << " interpreter_us=" << us(reference) << " checksum=" << a << "\n";
+}
+
+GTI_UNIT_TEST(procedural_host) {
+  auto target = parseTargetTriple(TargetInfo::host().os == "macos"
+                                      ? "x86_64-unknown-linux-gnu"
+                                      : "arm64-apple-macos");
+  require(target.has_value(), "missing independent application target");
+  auto unit = fixture(*target);
+  require(unit && unit->program().target().os == target->os &&
+              unit->hostTarget().os != target->os,
+          "lost application target");
+  exercise(unit, "shift", argc, argv);
+  exercise(unit, "ratio", argc, argv);
+  return 0;
+}
+
+GTI_UNIT_TEST(procedural_host_admission) {
+  auto unit = fixture(TargetInfo::host(), true);
+  if (!unit)
+    return 1;
+  const auto refused = [](const Unit &input, HirFunctionInstanceId root) {
+    try {
+      (void)ProceduralLowering(input, root);
+    } catch (const BackendUnsupportedError &) {
+      return;
+    }
+    throw std::runtime_error("unexpected admission for " +
+                             std::to_string(root));
+  };
+  refused({}, 1);
+  refused(unit, 0);
+  refused(unit, unit->entry());
+  refused(unit, unit->program().functionInstances().size() + 1);
+  for (auto name : {"lookup", "dependent", "recurse", "flag", "dormant",
+                    "runtime", "guarded"})
+    refused(unit, find(unit, name));
+  const auto *guard =
+      unit->program().findFunctionInstance(find(unit, "guarded"));
+  require(!guard->body.dropObligations.empty(), "missing cleanup obligation");
+  (void)ProceduralLowering(unit, find(unit, "shift"));
+  // Apply the application admission predicate to actual syntax operations.
+  unsigned operations = 0;
+  const auto &macro = *unit->program().findFunctionInstance(unit->entry());
+  for (const auto &block : macro.body.blocks)
+    for (const auto &op : block.instructions)
+      if (op.intrinsic != IntrinsicKind::None) {
+        const auto &entry = llvm_detail::coverage(op.intrinsic);
+        if (!entry.name.starts_with("Syntax"))
+          continue;
+        ++operations;
+        require(LlvmCoverageUse{.entry = &entry,
+                                .required = true,
+                                .executable = true}
+                    .unsupported(),
+                "application admitted syntax");
+      }
+  require(operations > 0, "no procedural operations found");
+  return 0;
+}
+} // namespace

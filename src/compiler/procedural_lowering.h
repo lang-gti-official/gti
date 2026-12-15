@@ -1,0 +1,227 @@
+#pragma once
+#include "gti/compile_limits.h"
+#include "gti/mir.h"
+#include "gti/object_layout.h"
+#include <map>
+#include <memory>
+#include <set>
+
+namespace lang {
+class VerifiedMacroUnit;
+
+// Compiler-private scalar entry, independent of the selected application ABI.
+// All words are host uint64_t. No pointers or compiler-owned objects cross it.
+namespace macro_abi {
+inline constexpr std::uint64_t version = 1;
+inline constexpr std::uint64_t syntaxVersion = 12;
+// Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
+// use their verified instance number and the cleanup requirement.
+inline constexpr uint64_t recordTag = uint64_t{1} << 30;
+inline constexpr uint64_t liveCleanup = uint64_t{1} << 31;
+// Service site zero is private to the worker, never a syntax edge.
+enum class Storage : uint64_t {
+  Local = 1,
+  Resolve,
+  Retire,
+  Leave,
+  Compare,
+  Allocate,
+  Release,
+  Type,
+  Advance,
+  Construct,
+  Destroy,
+  Read,
+  Relocate,
+  Project,
+  Rebuild,
+  ResolveWrite,
+  Static,
+  ConstructObject,
+  BorrowObject,
+  AllocateOwner,
+  CommitOwner,
+  FindOwner,
+  UpdateOwner,
+  CheckOwner,
+  DestroyOwner,
+  ArrayElement,
+  Difference,
+  Erase,
+  Restore,
+  ErasedNodes,
+  Take,
+  ConstructDefault,
+  CheckValue,
+  ResetValue,
+  CheckPath
+};
+inline constexpr unsigned maxFrames = 64;
+enum Word : unsigned {
+  Version,
+  Input,
+  StepLimit,
+  DepthLimit,
+  Steps,
+  Depth,
+  Result,
+  Failure,
+  Owner,
+  Block,
+  Instruction,
+  Site,
+  Detail,
+  Trace,
+  Words = Trace + 3 * maxFrames
+};
+// A syntax entry extends the scalar packet. The function address is
+// supplied only by the worker, never serialized or controlled by GTI.
+enum SyntaxWord : unsigned {
+  RequestIdentity = Trace,
+  Generation,
+  Callback,
+  Invocations,
+  ServiceSite,
+  First,
+  Second,
+  Third,
+  Answer,
+  // Text addresses and lengths are private to the worker process. Only
+  // references to derived values are returned to the compiler.
+  TextSize,
+  // Entry-local storage for logical paths. Never serialized.
+  Scratch,
+  // One-based checked target layout index, zero if none was observed.
+  NativeLayout,
+  SyntaxWords
+};
+// Append exactly one triple per permitted caller. The fixed scalar
+// demonstration keeps its original packet layout and admission policy.
+inline size_t maxSyntaxDepth() {
+  return compileLimitInfo(&CompileLimits::constexprDepth).maximum;
+}
+inline size_t syntaxWords(size_t depth) { return SyntaxWords + 3 * depth; }
+using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
+enum Limit : std::uint64_t {
+  ArgumentBudget = 1,
+  DispatchBudget,
+  DepthBudget,
+  ReceiverBudget,
+  ValueBudget,
+  FieldBudget,
+  PathBudget,
+  AddressBudget,
+  HeapBudget,
+  RebuildBudget,
+  RegionBudget,
+  RangeBudget,
+  VacantSlot,
+  OccupiedSlot,
+  PayloadSelectBudget,
+  SwapLocateBudget,
+  SwapPathBudget,
+  CleanupDepthBudget,
+  IndexedLifetime
+};
+enum Status : std::uint32_t { Invalid, Success, Failed };
+using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
+} // namespace macro_abi
+
+class ProceduralLowering final {
+public:
+  // Admission owns its proof. As with VerifiedLoweredProgram, copies cannot
+  // leave an empty moved-from seal.
+  ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
+                     HirFunctionInstanceId);
+  static ProceduralLowering macro(std::shared_ptr<const VerifiedMacroUnit>);
+  struct ServiceSite {
+    MirInstructionId id;
+    IntrinsicKind kind;
+    unsigned arity;
+    HirFunctionInstanceId owner;
+    MirBlockId block;
+    MirInstructionId instruction;
+    bool operator==(const ServiceSite &) const = default;
+  };
+  std::span<const ServiceSite> services() const { return services_; }
+  const ServiceSite &serviceSite(HirFunctionInstanceId, MirInstructionId) const;
+  const auto &literals() const { return literals_; }
+  bool isMacro() const { return macro_; }
+  bool isHandle(const SemanticType &) const;
+  bool erasedObject(const SemanticType &) const;
+  size_t referentTag(const MirInstruction &) const;
+  const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
+  size_t fieldCount(SymbolId) const;
+  bool referenceField(SymbolId symbol) const {
+    return referenceFields_.contains(symbol);
+  }
+  bool canRebuild(size_t remaining) const {
+    return maxRebuildWidth > remaining;
+  }
+  uint64_t elementKey(const SemanticType &) const;
+  bool storageCall(const MirInstruction &) const;
+  static bool localAccess(const MirInstruction &);
+  bool refusesCall(const MirInstruction &) const;
+  bool refusesConstruction(MirBodyAddress) const;
+  bool hasOwners() const { return owners_; }
+  struct LayoutFact {
+    ObjectLayout object;
+    size_t observation;
+  };
+  LayoutFact layout(const SemanticType &) const;
+  // Private packet IDs share a namespace across callable body kinds.
+  uint32_t frame(MirBodyAddress) const;
+  MirBodyAddress address(uint64_t frame) const;
+  struct Work {
+    bool value = false, path = false;
+    size_t bulk = 0;
+  };
+  Work work(MirBodyAddress, MirBlockId, const MirInstruction *) const;
+  size_t scratchSize() const { return 2 + arguments_ + storage_.size(); }
+  size_t storageSlot(SymbolId symbol) const {
+    return 2 + arguments_ + storage_.at(symbol);
+  }
+
+  const VerifiedMacroUnit &unit() const { return *unit_; }
+  ProceduralLowering(const ProceduralLowering &) = default;
+  ProceduralLowering &operator=(const ProceduralLowering &) = delete;
+  const MirProgram &mir() const;
+  const TargetInfo &host() const;
+  HirFunctionInstanceId root() const { return root_; }
+  std::span<const MirBodyAddress> bodies() const { return bodies_; }
+  std::string symbol() const;
+
+private:
+  ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
+                     HirFunctionInstanceId, bool);
+  size_t arguments_ = 0;
+  std::map<SymbolId, size_t> storage_;
+  std::set<SymbolId> referenceFields_;
+  bool macro_;
+  bool owners_ = false;
+  std::vector<SemanticType> referents_;
+  std::vector<ServiceSite> services_;
+  std::vector<std::string> literals_;
+  std::shared_ptr<const VerifiedMacroUnit> unit_;
+  HirFunctionInstanceId root_;
+  size_t maxRebuildWidth = 0;
+  std::vector<MirBodyAddress> bodies_;
+};
+
+[[nodiscard]] ConstantEvaluationFailure
+proceduralFailure(const MirInstruction &, DefinedFailureCode);
+
+class ProceduralObject final {
+public:
+  static ProceduralObject emit(const ProceduralLowering &,
+                               std::string *ir = nullptr);
+  const ProceduralLowering &plan() const { return plan_; }
+  const std::string &bytes() const { return bytes_; }
+
+private:
+  ProceduralObject(const ProceduralLowering &plan, std::string bytes)
+      : plan_(plan), bytes_(std::move(bytes)) {}
+  ProceduralLowering plan_;
+  std::string bytes_;
+};
+} // namespace lang

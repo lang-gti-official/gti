@@ -1,0 +1,504 @@
+#include "procedural_library.h"
+#include "../compiler/procedural_services.h"
+#include "gti/driver/artifact.h"
+#include "gti/driver/process.h"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
+#if defined(__APPLE__) || defined(__linux__)
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
+
+namespace lang::driver {
+namespace {
+using namespace macro_abi;
+using Packet = std::array<uint64_t, Words>;
+[[noreturn]] void invalid() {
+  throw std::runtime_error("invalid procedural host response");
+}
+
+const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
+                             uint64_t block, uint64_t instruction) {
+  const auto *body = findMirBody(plan.mir(), plan.address(owner));
+  if (!body)
+    invalid();
+  const auto *bb = body->findBlock(block);
+  if (!bb || bb->id != block)
+    invalid();
+  if (!instruction)
+    return nullptr;
+  for (const auto &op : bb->instructions)
+    if (op.id == instruction)
+      return &op;
+  invalid();
+}
+
+// A drop consumes one level per active recipe, then another for the
+// selected source body. Implicit levels name the block with no instruction.
+bool cleanupAt(const MirDropType *item, size_t depth,
+               std::optional<HirDestructorInstanceId> expected = {},
+               bool source = false) {
+  if (!item || !item->requiresActiveCleanup || !depth)
+    return false;
+  if (item->type.kind == SemanticType::UniqueOwner && item->destructor)
+    return depth == 1
+               ? !source && !expected
+               : depth == 2 && (!expected || item->destructor == expected);
+  if (depth == 1)
+    return (!item->fixedArray || (!source && !expected)) &&
+           (!source || item->destructor) &&
+           (!expected || item->destructor == expected);
+  for (auto &child : item->aggregate)
+    if (cleanupAt(&child, depth - 1, expected, source))
+      return true;
+  return false;
+}
+
+MirConstantEvaluation decode(const ProceduralLowering &plan,
+                             std::span<const uint64_t> req, uint32_t status) {
+  MirConstantEvaluation result;
+  result.steps = req[Steps];
+  if (status == Success) {
+    const auto value = std::bit_cast<int64_t>(req[Result]);
+    if (req[Failure] || req[Depth] || req[Site] || req[Detail] || req[Owner] ||
+        req[Block] || req[Instruction] || result.steps > req[StepLimit] ||
+        value < INT32_MIN || value > INT32_MAX)
+      invalid();
+    result.value =
+        ConstantInteger{value < 0,
+                        static_cast<uint64_t>(value < 0 ? -value : value),
+                        {32, true}};
+    return result;
+  }
+  if (status != Failed || !req[Failure] ||
+      (plan.isMacro() ? req[Depth] > maxSyntaxDepth()
+                      : req[Depth] >= maxFrames) ||
+      req[Result])
+    invalid();
+  auto callee = req[Owner];
+  const bool receiver =
+      req[Failure] ==
+          static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit) &&
+      req[Detail] == ReceiverBudget;
+  const auto *origin =
+      receiver ? nullptr : locate(plan, callee, req[Block], req[Instruction]);
+  result.body = plan.address(callee);
+  result.function =
+      result.body.kind == MirBodyKind::Function ? result.body.owner : 0;
+  result.block = req[Block];
+  result.instruction = req[Instruction];
+  const bool storage = plan.isMacro() && origin && !req[Site] && result.steps &&
+                       result.steps <= req[StepLimit] &&
+                       req[Depth] < req[DepthLimit];
+  const bool cast = storage && origin->operation == MirOperation::Convert &&
+                    origin->info.type.kind == SemanticType::RawPointer;
+  const bool offset =
+      storage && (origin->operation == MirOperation::PointerAdd ||
+                  origin->operation == MirOperation::PointerSubtract);
+  const bool region = storage && plan.storageCall(*origin);
+  const bool release =
+      region && origin->intrinsic == IntrinsicKind::ConstantRelease;
+  const bool allocate =
+      (region && origin->intrinsic == IntrinsicKind::ConstantAllocate) ||
+      (storage && (origin->kind == MirInstructionKind::AllocateObject ||
+                   origin->intrinsic == IntrinsicKind::AllocateUniqueOwner));
+  const bool relocation =
+      region && (origin->intrinsic == IntrinsicKind::ObjectRelocate ||
+                 origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
+                 origin->intrinsic == IntrinsicKind::ObjectRelocateRange);
+  if (req[Failure] ==
+      static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
+    result.failure = ConstantEvaluationFailure::ResourceLimit;
+    if (req[Site])
+      invalid();
+    if (receiver) {
+      auto *fn = plan.mir().findFunctionInstance(callee);
+      if (!plan.isMacro() || !fn || fn->id != callee || !fn->owner ||
+          fn->staticMember || req[Block] || req[Instruction] ||
+          result.steps != req[StepLimit])
+        invalid();
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail =
+          "The constant receiver does not retain an exact live value.";
+    } else if ((req[Detail] == DispatchBudget &&
+                result.steps == req[StepLimit] + 1) ||
+               (req[Detail] == AddressBudget && origin && plan.isMacro() &&
+                origin->operation == MirOperation::AddressOf &&
+                result.steps == req[StepLimit] &&
+                req[Depth] < req[DepthLimit])) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail = "Constant MIR execution-step limit exceeded.";
+    } else if (storage && req[Detail] == PayloadSelectBudget &&
+               result.steps == req[StepLimit]) {
+      auto contains = [](auto &visit, const MirDropType &item) -> bool {
+        if (item.type.kind == SemanticType::Enum && item.requiresActiveCleanup)
+          return true;
+        return std::ranges::any_of(item.aggregate, [&](const auto &child) {
+          return visit(visit, child);
+        });
+      };
+      const auto *recipe = plan.cleanup(result.body, *origin);
+      if (!recipe || !contains(contains, *recipe))
+        invalid();
+      result.failure = ConstantEvaluationFailure::InvalidOperands;
+    } else if (storage && origin->intrinsic == IntrinsicKind::UniqueOwnerSwap &&
+               ((req[Detail] == SwapLocateBudget &&
+                 result.steps == req[StepLimit]) ||
+                (req[Detail] == SwapPathBudget &&
+                 req[StepLimit] - result.steps < result.steps))) {
+      result.failure = ConstantEvaluationFailure::InvalidOperands;
+    } else if (storage && req[Detail] == HeapBudget &&
+               (allocate || cast ||
+                (plan.hasOwners() &&
+                 origin->kind == MirInstructionKind::Assign))) {
+      // The logical heap limit is independent of the step and depth limits.
+    } else if (storage && req[Detail] == RegionBudget && cast &&
+               req[StepLimit] - result.steps < MirConstantLimits{}.heapUnits) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+    } else if (storage && req[Detail] == RebuildBudget &&
+               (origin->kind == MirInstructionKind::Assign ||
+                origin->intrinsic == IntrinsicKind::UniqueOwnerSwap) &&
+               plan.canRebuild(req[StepLimit] - result.steps)) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+    } else if (storage && req[Detail] == RangeBudget && relocation) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail = "Constant MIR execution-step limit exceeded.";
+    } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget ||
+               req[Detail] == PathBudget) {
+      auto work = plan.work(result.body, req[Block], origin);
+      if (result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
+          (req[Detail] == ValueBudget
+               ? (!work.value || result.steps != req[StepLimit])
+           : req[Detail] == PathBudget
+               ? (!work.path || result.steps == 0 ||
+                  req[StepLimit] - result.steps >= result.steps)
+               : work.bulk <= req[StepLimit] - result.steps))
+        invalid();
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+    } else if (req[Detail] == ArgumentBudget &&
+               result.steps == req[StepLimit] && !origin) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail =
+          "Constant argument does not have the exact parameter type.";
+    } else if (result.steps <= req[StepLimit] &&
+               ((req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
+                 !origin) ||
+                (req[Detail] == CleanupDepthBudget &&
+                 req[Depth] < req[DepthLimit] && origin &&
+                 cleanupAt(plan.cleanup(result.body, *origin),
+                           req[DepthLimit] - req[Depth])))) {
+      result.exhaustedLimit = &CompileLimits::constexprDepth;
+      result.detail = "The constexpr call depth exceeded the compiler limit.";
+    } else
+      invalid();
+  } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
+             plan.refusesConstruction(result.body)) {
+    if (!req[Depth] || req[Depth] > req[DepthLimit] || !result.steps ||
+        result.steps > req[StepLimit] || req[Site] || req[Detail] ||
+        req[Instruction] ||
+        req[Block] != findMirBody(plan.mir(), result.body)->entry)
+      invalid();
+    result.block = 0;
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+  } else if (req[Failure] ==
+             static_cast<unsigned>(
+                 ConstantEvaluationFailure::UnsupportedExpression)) {
+    const auto level = req[Detail];
+    if (!origin || req[Site] || !level || level > maxSyntaxDepth() ||
+        req[Depth] + level + 1 >= req[DepthLimit] ||
+        result.steps != req[StepLimit] || result.steps < level + 2 ||
+        !cleanupAt(plan.cleanup(result.body, *origin), level + 1, {}, true))
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.detail = procedural::unavailableDestructor;
+  } else if (storage &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
+             req[Detail] == IndexedLifetime &&
+             (origin->intrinsic == IntrinsicKind::ObjectTake ||
+              origin->intrinsic == IntrinsicKind::ObjectConstruct ||
+              origin->intrinsic == IntrinsicKind::ObjectConstructOwned ||
+              origin->intrinsic == IntrinsicKind::ObjectInitializeOwned ||
+              origin->intrinsic == IntrinsicKind::ObjectRelocate ||
+              origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
+              origin->intrinsic == IntrinsicKind::ObjectRelocateRange ||
+              origin->intrinsic == IntrinsicKind::ObjectDestroy)) {
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+    result.detail =
+        "Indexed object lifetime is outside the native procedural profile.";
+  } else if (storage &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
+             cast && !req[Detail]) {
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (storage &&
+             req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::NonConstantReference)) {
+    const bool borrowedArray =
+        origin->kind == MirInstructionKind::CallInput &&
+        origin->operands.size() == 1 && origin->operands.front().place &&
+        (origin->operands.front().kind == MirOperandKind::BorrowRead ||
+         origin->operands.front().kind == MirOperandKind::BorrowWrite) &&
+        origin->operands.front().type.kind == SemanticType::Reference &&
+        origin->operands.front().type.arguments.size() == 1 &&
+        origin->operands.front().type.arguments.front().kind ==
+            SemanticType::Array &&
+        origin->operands.front().type.arguments.front().arguments.size() == 1 &&
+        plan.elementKey(
+            origin->operands.front().type.arguments.front().arguments.front());
+    if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
+        !plan.localAccess(*origin) && !cast && !offset &&
+        origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
+        origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
+        (!region || allocate))
+      invalid();
+    result.failure = ConstantEvaluationFailure::NonConstantReference;
+    if (req[Detail] == VacantSlot && region &&
+        origin->intrinsic == IntrinsicKind::ObjectDestroy)
+      result.detail = "A destroyed object was not alive.";
+    else if (req[Detail])
+      invalid();
+    else
+      result.detail = procedural::outsideProfile;
+  } else if (storage &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::InvalidOperands)) {
+    const bool restore = origin->intrinsic == IntrinsicKind::RestoreReference;
+    const bool comparison =
+        (origin->operation == MirOperation::Equal ||
+         origin->operation == MirOperation::NotEqual) &&
+        origin->operands.size() == 2 &&
+        origin->operands[0].type.kind == SemanticType::RawPointer &&
+        origin->operands[1].type.kind == SemanticType::RawPointer;
+    if (!restore && !comparison && !offset && !region &&
+        !plan.localAccess(*origin) &&
+        origin->operation != MirOperation::PointerDifference &&
+        origin->operation != MirOperation::AddressOf)
+      invalid();
+    if (restore && !req[Detail])
+      result.detail = procedural::wrongRestoration;
+    else if (req[Detail] == OccupiedSlot && region &&
+             origin->intrinsic == IntrinsicKind::ObjectInitializeOwned)
+      result.detail = "An object was initialized over a live object.";
+    else if (req[Detail] == OccupiedSlot && relocation)
+      result.detail =
+          "Relocation requires a live source and vacant destination.";
+    else if (req[Detail] == OccupiedSlot && region &&
+             (origin->intrinsic == IntrinsicKind::ObjectConstruct ||
+              origin->intrinsic == IntrinsicKind::ObjectConstructOwned))
+      result.detail = "An object was constructed over a live object.";
+    else if (req[Detail])
+      invalid();
+    result.failure = ConstantEvaluationFailure::InvalidOperands;
+  } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::RuntimeOnlyCall)) {
+    if (!origin || !plan.refusesCall(*origin) || req[Site] || req[Detail] ||
+        !result.steps || result.steps > req[StepLimit] ||
+        req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::RuntimeOnlyCall;
+    result.runtimeCallee = *origin->functionTarget;
+  } else {
+    if (!origin || !req[Site] || result.steps > req[StepLimit] ||
+        req[Depth] >= req[DepthLimit])
+      invalid();
+    for (size_t i = 0; i < origin->definedFailure.localOrigins.size(); ++i)
+      if (origin->localFailureSites.at(i) == req[Site])
+        for (auto outcome : origin->definedFailure.localOrigins[i].outcomes)
+          if (req[Detail] == static_cast<unsigned>(outcome.detail) &&
+              req[Failure] == static_cast<unsigned>(
+                                  proceduralFailure(*origin, outcome.code)))
+            result.failure = proceduralFailure(*origin, outcome.code);
+    if (result.failure == ConstantEvaluationFailure::None)
+      invalid();
+    if (result.failure == ConstantEvaluationFailure::NonConstantReference)
+      result.detail = procedural::outsideProfile;
+    if (auto check = intrinsicBooleanFailureOutcome(origin->intrinsic);
+        check && result.failure == ConstantEvaluationFailure::Panicked)
+      result.detail = "Defined failure: " +
+                      std::string(definedFailureCodeName(check->code)) + " (" +
+                      std::string(definedFailureDetailName(check->detail)) +
+                      ").";
+    if (origin->intrinsic == IntrinsicKind::StorageBoundsCheck &&
+        result.failure == ConstantEvaluationFailure::Panicked)
+      result.detail = "Defined failure: index_out_of_bounds.";
+  }
+  if (release && result.failure != ConstantEvaluationFailure::ResourceLimit)
+    result.detail = "Constant storage was released while it still held live "
+                    "objects, or was not a live constant allocation.";
+  validateProceduralCallers(plan, req, result);
+  return result;
+}
+} // namespace
+void validateProceduralCallers(const ProceduralLowering &plan,
+                               std::span<const uint64_t> req,
+                               MirConstantEvaluation &result) {
+  const auto start = plan.isMacro() ? unsigned(SyntaxWords) : unsigned(Trace);
+  if (req.size() < start || req[Depth] > (req.size() - start) / 3 ||
+      (plan.isMacro() ? req[Depth] > maxSyntaxDepth()
+                      : req[Depth] >= maxFrames))
+    invalid();
+  auto callee = result.body;
+  for (auto i = req[Depth]; i > 0; --i) {
+    const auto *frame = req.data() + start + 3 * (i - 1);
+    const auto *call = locate(plan, frame[0], frame[1], frame[2]);
+    if (!call)
+      invalid();
+    if (callee.kind == MirBodyKind::Function) {
+      if (call->kind != MirInstructionKind::Call ||
+          call->functionTarget != callee.owner)
+        invalid();
+    } else if (callee.kind == MirBodyKind::Destructor) {
+      const auto *recipe = plan.cleanup(plan.address(frame[0]), *call);
+      size_t levels = 0;
+      while (i > 1) {
+        const auto *marker = frame - 3 * (levels + 1);
+        if (marker[2])
+          break;
+        if (marker[0] != frame[0] || marker[1] != frame[1])
+          invalid();
+        ++levels;
+        --i;
+      }
+      if (!cleanupAt(recipe, levels, callee.owner))
+        invalid();
+    } else if (callee.kind != MirBodyKind::Constructor ||
+               (call->kind != MirInstructionKind::Construct &&
+                !(call->intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+                  call->objectAllocation)) ||
+               call->constructorTarget != callee.owner)
+      invalid();
+    callee = plan.address(frame[0]);
+    procedural::throughCall(
+        plan.mir(), result,
+        {callee, static_cast<MirBlockId>(frame[1]), call->id});
+  }
+  if (callee != MirBodyAddress{MirBodyKind::Function, plan.root()})
+    invalid();
+}
+MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &plan,
+                                              std::span<const uint64_t> req) {
+  if (req.size() < (plan.isMacro() ? unsigned(SyntaxWords) : unsigned(Words)))
+    invalid();
+  return decode(plan, req, Failed);
+}
+
+ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
+                                     const ProceduralLowering &expected,
+                                     uint64_t abi, Inspection *inspection)
+    : plan(object.plan()) {
+  if (plan.isMacro() || abi != macro_abi::version ||
+      &expected.mir() != &plan.mir() || expected.symbol() != plan.symbol() ||
+      object.bytes().empty() || plan.host() != TargetInfo::host())
+    throw std::invalid_argument("incompatible procedural entry");
+#if defined(__APPLE__) || defined(__linux__)
+  using Clock = std::chrono::steady_clock;
+  linkProcedural(
+      object, inspection, [&](const auto &library, std::string_view) {
+        const auto loading = Clock::now();
+        const auto name = plan.symbol();
+        handle = ::dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle)
+          throw std::runtime_error(std::string("procedural load failed: ") +
+                                   ::dlerror());
+        entry = reinterpret_cast<Entry>(::dlsym(handle, name.c_str()));
+        if (!entry) {
+          ::dlclose(handle);
+          throw std::runtime_error("missing private procedural entry");
+        }
+        if (inspection)
+          inspection->load = Clock::now() - loading;
+      });
+#else
+  (void)inspection;
+  throw std::runtime_error("unsupported procedural host");
+#endif
+}
+void linkProcedural(const ProceduralObject &object,
+                    ProceduralLibrary::Inspection *inspection,
+                    const LinkedConsumer &consume) {
+  const auto &plan = object.plan();
+  if (plan.host() != TargetInfo::host() || object.bytes().empty())
+    throw std::invalid_argument("incompatible procedural object");
+#if defined(__APPLE__) || defined(__linux__)
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  auto path =
+      (std::filesystem::absolute(std::filesystem::temp_directory_path()) /
+       "gti-macro-XXXXXX")
+          .string();
+  if (!::mkdtemp(path.data()))
+    throw std::runtime_error("cannot create private procedural directory");
+  const std::filesystem::path directory(path);
+  TemporaryArtifact clean(directory, true);
+  const auto input = directory / "helper.o";
+  TemporaryArtifact cleanInput(input, true);
+  if (writeArtifact(input, object.bytes()) != ArtifactWriteStatus::Success)
+    throw std::runtime_error("cannot stage procedural object");
+  // The verified object has one external definition and zero imports.
+  // No application startup, runtime, user flags or extra link operands.
+#if defined(__APPLE__)
+  const auto library = directory / "helper.dylib";
+  std::vector<std::string> command{
+      "/usr/bin/clang", "-dynamiclib", "-nostdlib",
+      // Darwin requires the system umbrella even with no symbol imports.
+      "-lSystem", "-Wl,-install_name,@rpath/" + plan.symbol() + ".dylib",
+      "-Wl,-exported_symbol,_" + plan.symbol()};
+#else
+  const auto library = directory / "helper.so";
+  std::vector<std::string> command{"/usr/bin/ld", "-shared", "-z",
+                                   "defs",        "-z",      "noexecstack"};
+#endif
+  TemporaryArtifact cleanLibrary(library, true);
+  command.insert(command.end(), {input.string(), "-o", library.string()});
+  const auto linked =
+      invokeProcess(command, {.captureSuccessfulOutput = true,
+                              .description = "procedural host link",
+                              .timeout = std::chrono::seconds(30),
+                              .captureLimit = 65536});
+  if (!linked.succeeded())
+    throw std::runtime_error("procedural link failed: " +
+                             linked.driverDiagnostic.value_or(linked.output));
+  const auto finished = Clock::now();
+  std::ifstream file(library, std::ios::binary | std::ios::ate);
+  if (!file || file.tellg() <= 0 || file.tellg() > 32 * 1024 * 1024)
+    throw std::runtime_error("invalid procedural image size");
+  std::string bytes(static_cast<size_t>(file.tellg()), '\0');
+  if (!file.seekg(0).read(bytes.data(), bytes.size()))
+    throw std::runtime_error("cannot read procedural image");
+  if (inspection) {
+    inspection->link = finished - start;
+    inspection->command = command;
+    inspection->library = bytes;
+  }
+  consume(library, bytes);
+#else
+  (void)inspection;
+  (void)consume;
+  throw std::runtime_error("unsupported procedural host");
+#endif
+}
+ProceduralLibrary::~ProceduralLibrary() {
+#if defined(__APPLE__) || defined(__linux__)
+  ::dlclose(handle);
+#endif
+}
+MirConstantEvaluation ProceduralLibrary::invoke(int32_t input, size_t steps,
+                                                size_t depth) const {
+  Packet request{macro_abi::version, static_cast<uint64_t>(input), steps,
+                 depth};
+  const auto status = entry(request.data(), request.size());
+  if (request[Version] != macro_abi::version ||
+      request[Input] != static_cast<uint64_t>(input) ||
+      request[StepLimit] != steps || request[DepthLimit] != depth)
+    invalid();
+  return decode(plan, request, status);
+}
+} // namespace lang::driver

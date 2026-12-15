@@ -1,3 +1,4 @@
+#include "../driver/procedural_worker.h"
 #include "build_progress.h"
 #include "compiler_heap.h"
 #include "gti/background_release.h"
@@ -5114,6 +5115,8 @@ int runBindgen(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   lang::cli::startCompilerHeap();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
   // Permit presentation options before a subcommand, without scanning through

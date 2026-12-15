@@ -1,5 +1,6 @@
 #include "body.h"
 #include "../mir_verification_queries.h"
+#include "../procedural_services.h"
 #include "atomics.h"
 #include "callables.h"
 #include "closure_environment.h"
@@ -22,6 +23,7 @@
 #include "placement.h"
 #include "places.h"
 #include "polymorphic_storage.h"
+#include "procedural.h"
 #include "reachability.h"
 #include "runtime_abi.h"
 #include "scalar.h"
@@ -168,7 +170,8 @@ using AsyncBodyKey = std::pair<MirBodyKind, std::size_t>;
 
 class Bodies final {
 public:
-  Bodies(Session &session, const LlvmAdmissionPlan &admission)
+  template <class Admission>
+  Bodies(Session &session, const Admission &admission)
       : session(session), failures(session), dispatch(session, admission),
         lifetimes(session, failures, dispatch,
                   [&](MirBodyAddress address) { return function(address); }),
@@ -188,6 +191,44 @@ public:
     });
   }
   void lower(const LlvmAdmissionPlan &admission);
+  void lowerHelpers(std::span<const MirBodyAddress> bodies) {
+    // Only immutable constants reached through the verified unit. No
+    // startup path, module initialization or application symbol linkage.
+    llvm::IRBuilder<> constants(session.context());
+    Scalars scalars(
+        session, constants,
+        [](llvm::Value *, DefinedFailureOutcome) {
+          throw std::logic_error("procedural static datum requires a check");
+        },
+        globals);
+    const auto &mir = session.mir();
+    for (auto address : bodies)
+      for (auto &place : findMirBody(mir, address)->places) {
+        if (place.root != MirPlaceRootKind::Symbol ||
+            globals.contains(place.symbol))
+          continue;
+        auto *storage = findMirConstantStorage(mir, place.symbol);
+        auto *step =
+            mir.programInitializationPlan().findStepForSymbol(place.symbol);
+        if (!storage || !step || !step->dataConstant)
+          throw std::logic_error("missing verified procedural constant");
+        auto layout = session.layouts().get(storage->type);
+        auto *value = scalars.constant(*step->dataConstant, storage->type);
+        if (session.dataLayout().getTypeAllocSize(value->getType()) !=
+            layout.size)
+          throw std::logic_error("invalid procedural storage extent");
+        auto *global = new llvm::GlobalVariable(
+            session.module(), value->getType(), true,
+            llvm::GlobalValue::PrivateLinkage, value,
+            "gti.constant." + std::to_string(place.symbol));
+        global->setAlignment(llvm::Align(layout.alignment));
+        globals.emplace(place.symbol, global);
+      }
+    for (auto address : bodies)
+      (void)function(address);
+    for (auto address : bodies)
+      body(address);
+  }
 #if defined(GTI_LLVM_C04_MIR_EVALUATION)
   void lowerEvaluation(std::span<const MirBodyAddress> bodies,
                        bool fixedCallBoundaries);
@@ -274,7 +315,7 @@ public:
         polymorphicStorage(session, lifetimes, dispatch),
         channels(body.failureRecords.size() + 1),
         blocks(body.blocks.size() + 1), live(body.dropObligations.size() + 1),
-        placement(session.program().mir(), body),
+        placement(session.mir(), body),
         parameterBindings(sourceBindings.begin(), sourceBindings.end()),
         asyncFrame(asyncFrame), childLayouts(childLayouts) {
     if (asyncFrame && (!body.asyncResume ||
@@ -379,6 +420,7 @@ private:
   llvm::Value *returnDestination = nullptr, *failureDestination = nullptr;
   llvm::Value *callerSite = nullptr, *callerArtifact = nullptr;
   llvm::Value *nativeArgumentCount = nullptr, *nativeArguments = nullptr;
+  std::set<HirBindingId> addressTaken;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
   llvm::Value *cleanupToken = nullptr;
@@ -439,8 +481,8 @@ private:
   fieldPublication(const MirLoan &loan) const {
     if (address.kind != MirBodyKind::Constructor)
       return {};
-    auto plan = storedFieldPublication(session.program().mir(), input,
-                                       address.owner, loan);
+    auto plan =
+        storedFieldPublication(session.mir(), input, address.owner, loan);
     if (plan.matched() && !plan.exact)
       throw BackendUnsupportedError(
           "LLVM stored field publication lost its exact constructor facts");
@@ -468,9 +510,8 @@ private:
     if (!selected || selected->id != value)
       throw std::logic_error("LLVM destination lost its exact verified value");
     const auto &valueType = selected->info.type;
-    const bool hierarchy =
-        addressValue(session.program().mir(), valueType) &&
-        needsHierarchyTransfer(session.program().mir(), valueType);
+    const bool hierarchy = addressValue(session.mir(), valueType) &&
+                           needsHierarchyTransfer(session.mir(), valueType);
     if (stage && stage->result && *stage->result == value)
       if (const auto publication = recordPublication(*stage);
           publication.matched()) {
@@ -490,16 +531,16 @@ private:
       if (target->place) {
         if (hierarchy) {
           bool exactProducer =
-              stage && (freshConstructionDestination(session.program().mir(),
-                                                     address, input, placement,
-                                                     *stage) == target->place ||
-                        (stage->result == value &&
-                         freshObjectStorage(session.program().mir(), address,
-                                            input, placement, *stage) ==
-                             FreshObjectStorage::Argument));
+              stage &&
+              (freshConstructionDestination(session.mir(), address, input,
+                                            placement,
+                                            *stage) == target->place ||
+               (stage->result == value &&
+                freshObjectStorage(session.mir(), address, input, placement,
+                                   *stage) == FreshObjectStorage::Argument));
           if (stage && isFreshHierarchyTransferProducer(*stage)) {
-            const auto transfer = planFreshHierarchyTransfer(
-                session.program().mir(), input, *stage);
+            const auto transfer =
+                planFreshHierarchyTransfer(session.mir(), input, *stage);
             exactProducer = transfer.destination == target->place &&
                             transfer.publication &&
                             transfer.publication->destination == target->place;
@@ -511,10 +552,10 @@ private:
         return memory.address(target->place);
       }
       if (target->returned) {
-        if (hierarchy && (!stage || stage->result != value ||
-                          freshObjectStorage(session.program().mir(), address,
-                                             input, placement, *stage) !=
-                              FreshObjectStorage::Returned))
+        if (hierarchy &&
+            (!stage || stage->result != value ||
+             freshObjectStorage(session.mir(), address, input, placement,
+                                *stage) != FreshObjectStorage::Returned))
           throw BackendUnsupportedError(
               "LLVM hierarchy return storage requires its exact fresh "
               "producer");
@@ -528,13 +569,12 @@ private:
         // its slot of the aggregate's own storage: an array element or one
         // field of a payload alternative.
         if (!stage || stage->result != value ||
-            freshObjectStorage(session.program().mir(), address, input,
-                               placement,
+            freshObjectStorage(session.mir(), address, input, placement,
                                *stage) != FreshObjectStorage::Element)
           throw BackendUnsupportedError(
               "LLVM nested hierarchy destination is not admitted");
       }
-      if (hierarchy || needsHierarchyTransfer(session.program().mir(), type)) {
+      if (hierarchy || needsHierarchyTransfer(session.mir(), type)) {
         // The aggregate's own storage is its producer's destination.
         const MirInstruction *outer = nullptr;
         for (const auto &block : input.blocks)
@@ -555,8 +595,8 @@ private:
       return found->second;
     if (hierarchy &&
         (!stage || stage->result != value ||
-         freshObjectStorage(session.program().mir(), address, input, placement,
-                            *stage) != FreshObjectStorage::Temporary))
+         freshObjectStorage(session.mir(), address, input, placement, *stage) !=
+             FreshObjectStorage::Temporary))
       throw BackendUnsupportedError(
           "LLVM hierarchy construction requires its final local destination");
     auto [entry, inserted] = temporaries.try_emplace(value, nullptr);
@@ -570,7 +610,7 @@ private:
   [[nodiscard]] const MirPlace *
   materializedTemporary(const MirInstruction &instruction) const {
     if (!instruction.result || instruction.operands.size() != 1 ||
-        !addressValue(session.program().mir(), instruction.info.type))
+        !addressValue(session.mir(), instruction.info.type))
       return nullptr;
     const auto *slot = input.findPlace(instruction.operands.front().place);
     if (!slot || slot->root != MirPlaceRootKind::Temporary ||
@@ -590,7 +630,7 @@ private:
     if (instruction.kind != MirInstructionKind::CallInput ||
         instruction.destination || instruction.operands.size() != 1 ||
         instruction.info.category != ValueCategory::Value ||
-        !addressValue(session.program().mir(), instruction.info.type))
+        !addressValue(session.mir(), instruction.info.type))
       return false;
     const auto &source = instruction.operands.front();
     const auto *observed = source.kind == MirOperandKind::Value && source.value
@@ -626,7 +666,7 @@ private:
     const auto &type = instruction.info.type;
     auto *place = operand(instruction.operands[0]);
     auto *replacement = operand(instruction.operands[1]);
-    if (addressValue(session.program().mir(), type)) {
+    if (addressValue(session.mir(), type)) {
       auto *result = destination(*instruction.result);
       objectMemory.transfer(result, place, type);
       objectMemory.transfer(place, replacement, type);
@@ -693,7 +733,7 @@ private:
   recordPublication(const MirInstruction &instruction) const {
     if (address.kind != MirBodyKind::Constructor || !owner)
       return {};
-    const auto &program = session.program().mir();
+    const auto &program = session.mir();
     const auto plan = unstagedConstructorFieldPublication(
         program, input, address.owner, instruction);
     if (!plan.matched())
@@ -807,8 +847,8 @@ private:
 
     if ((operand.kind == MirOperandKind::Copy ||
          operand.kind == MirOperandKind::Move) &&
-        addressValue(session.program().mir(), operand.type) &&
-        needsHierarchyTransfer(session.program().mir(), operand.type))
+        addressValue(session.mir(), operand.type) &&
+        needsHierarchyTransfer(session.mir(), operand.type))
       throw BackendUnsupportedError(
           "LLVM hierarchy object copy/move transport is not admitted");
     if (operand.literal)
@@ -816,8 +856,28 @@ private:
     if (operand.kind == MirOperandKind::Address ||
         operand.kind == MirOperandKind::BorrowRead ||
         operand.kind == MirOperandKind::BorrowWrite ||
-        operand.kind == MirOperandKind::Loan)
-      return memory.selected(operand);
+        operand.kind == MirOperandKind::Loan) {
+      auto *selected = memory.selected(operand);
+      if (auto *plan = session.procedural();
+          plan && plan->isMacro() && stage && operand.place &&
+          (operand.kind == MirOperandKind::BorrowRead ||
+           operand.kind == MirOperandKind::BorrowWrite)) {
+        const auto &actual = operand.type.kind == SemanticType::Reference &&
+                                     operand.type.arguments.size() == 1
+                                 ? operand.type.arguments.front()
+                                 : operand.type;
+        const auto *place = input.findPlace(operand.place);
+        if (actual.kind == SemanticType::Array &&
+            actual.arguments.size() == 1 &&
+            plan->elementKey(actual.arguments.front()) && place &&
+            place->root == MirPlaceRootKind::Binding &&
+            addressTaken.contains(place->binding))
+          ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .storage(macro_abi::Storage::CheckValue, current->id, stage->id,
+                       selected, plan->elementKey(actual.arguments.front()));
+      }
+      return selected;
+    }
     if (operand.value) {
       auto *value = values.at(operand.value);
       if (!value)
@@ -828,11 +888,20 @@ private:
     if (operand.place && (operand.kind == MirOperandKind::Copy ||
                           operand.kind == MirOperandKind::Move)) {
       auto *source = memory.address(operand.place);
+      if (auto *plan = session.procedural();
+          plan && plan->isMacro() && stage && plan->elementKey(operand.type) &&
+          (addressTaken.contains(input.findPlace(operand.place)->binding) ||
+           input.findPlace(operand.place)->root == MirPlaceRootKind::Loan ||
+           input.findPlace(operand.place)->root == MirPlaceRootKind::Value ||
+           !input.findPlace(operand.place)->projections.empty()))
+        ProceduralFrame(ir, failureDestination, plan->frame(address))
+            .storage(macro_abi::Storage::CheckValue, current->id, stage->id,
+                     source, plan->elementKey(operand.type));
       auto *value = load(source, operand.type);
       if (operand.kind == MirOperandKind::Move)
         if (auto *debug = session.debugInfo())
           debug->endLocal(ir, *input.findPlace(operand.place));
-      if (addressValue(session.program().mir(), operand.type)) {
+      if (addressValue(session.mir(), operand.type)) {
         if (!target)
           target = memory.temporary(operand.type);
         store(value, target, operand.type);
@@ -917,7 +986,8 @@ private:
     // Retain the check whenever this frame can observe cleanup or contain a
     // worker emergency. The strict object gate still rejects such runtime
     // dependencies in the self-contained compiled-library profile.
-    if (!(session.program().compiledNativeProducer() && failureDestination &&
+    if (!session.procedural() &&
+        !(session.program().compiledNativeProducer() && failureDestination &&
           !cleanupToken && !failures.workerContainment()))
       failures.checkIncomingCleanup(ir, channels.at(term.failureRecord));
     abandonIfRequested();
@@ -998,7 +1068,15 @@ private:
     // Leave their likelihood to LLVM rather than overriding that inference.
     ir.CreateCondBr(condition, failed, normal);
     ir.SetInsertPoint(failed);
-    if (terminalAllocation) {
+    if (session.procedural()) {
+      ProceduralFrame(ir, failureDestination,
+                      session.procedural()->frame(address))
+          .failure(current->id, *stage, outcome);
+      if (terminalAllocation)
+        ir.CreateRet(ir.getFalse());
+      else
+        failedOperation();
+    } else if (terminalAllocation) {
       auto *channel = scratchChannel();
       failures.originate(ir, channel, *stage, outcome, callerSite,
                          callerArtifact);
@@ -1058,7 +1136,7 @@ private:
         auto *source = ir.CreateConstInBoundsGEP1_64(
             ir.getInt8Ty(), task,
             session.layouts().asyncFrame(type).resultOffset);
-        if (addressValue(session.program().mir(), type)) {
+        if (addressValue(session.mir(), type)) {
           if (!instruction.result)
             throw std::logic_error("LLVM task result lost its value");
           result = destination(*instruction.result);
@@ -1254,11 +1332,11 @@ private:
     if (signature.resultDestination) {
       llvm::IRBuilder<> entry(&function.getEntryBlock(),
                               function.getEntryBlock().begin());
-      resultSlot = instruction.result && addressValue(session.program().mir(),
-                                                      callable.result)
-                       ? destination(*instruction.result)
-                       : entry.CreateAlloca(
-                             session.layouts().get(callable.result).storage);
+      resultSlot =
+          instruction.result && addressValue(session.mir(), callable.result)
+              ? destination(*instruction.result)
+              : entry.CreateAlloca(
+                    session.layouts().get(callable.result).storage);
     }
     std::vector<llvm::Value *> arguments;
     arguments.reserve(signature.parameters.size());
@@ -1268,14 +1346,16 @@ private:
         arguments.push_back(resultSlot);
         break;
       case AbiChannel::FailureDestination:
-        arguments.push_back(channels.at(current->terminator.failureRecord));
+        arguments.push_back(
+            session.procedural()
+                ? failureDestination
+                : channels.at(current->terminator.failureRecord));
         break;
       case AbiChannel::Argument: {
         const auto index = parameter.sourceIndex + 1;
         auto *value = operand(instruction.operands.at(index));
         if (parameter.indirect &&
-            !addressValue(session.program().mir(),
-                          instruction.operands.at(index).type)) {
+            !addressValue(session.mir(), instruction.operands.at(index).type)) {
           llvm::IRBuilder<> entry(&function.getEntryBlock(),
                                   function.getEntryBlock().begin());
           auto *slot = entry.CreateAlloca(value->getType());
@@ -1347,8 +1427,7 @@ private:
   // Copies one closure environment into fresh storage capture by capture.
   void copyClosure(llvm::Value *destination, llvm::Value *source,
                    const SemanticType &type) {
-    const auto environment =
-        closureEnvironmentLayout(session.program().mir(), type);
+    const auto environment = closureEnvironmentLayout(session.mir(), type);
     if (!environment || destination == source)
       throw std::logic_error("LLVM closure copy lost its environment layout");
     auto *storage = session.layouts().get(type).storage;
@@ -1360,7 +1439,7 @@ private:
       auto *to = ir.CreateStructGEP(storage, destination,
                                     static_cast<unsigned>(index));
       if (!isBorrowingCapture(environment->captureModes[index]) &&
-          needsHierarchyTransfer(session.program().mir(), capture)) {
+          needsHierarchyTransfer(session.mir(), capture)) {
         copyHierarchy(to, from, capture);
         continue;
       }
@@ -1401,8 +1480,7 @@ private:
       // installs the copy's own dispatch state, never a byte transport.
       if (source.kind == MirOperandKind::Copy && source.place &&
           target.captureModes[index] == LambdaCaptureMode::Copy &&
-          needsHierarchyTransfer(session.program().mir(),
-                                 target.captureTypes[index])) {
+          needsHierarchyTransfer(session.mir(), target.captureTypes[index])) {
         copyHierarchy(slot, memory.address(source.place),
                       target.captureTypes[index]);
         continue;
@@ -1411,10 +1489,155 @@ private:
     }
     return environment;
   }
+  [[nodiscard]] llvm::Value *takeObject(const MirInstruction &instruction,
+                                        llvm::Value *source) {
+    const auto &type = instruction.info.type;
+    if (addressValue(session.mir(), type)) {
+      auto *result = destination(*instruction.result);
+      objectMemory.transfer(result, source, type);
+      return result;
+    }
+    auto *result = objectMemory.held(type);
+    objectMemory.transfer(result, source, type);
+    return load(result, type);
+  }
   [[nodiscard]] llvm::Value *call(const MirInstruction &instruction,
                                   llvm::Value *constructed = nullptr) {
+    if (const auto *plan = session.procedural();
+        plan && plan->isMacro() && plan->storageCall(instruction)) {
+      using enum IntrinsicKind;
+      using S = macro_abi::Storage;
+      ProceduralFrame frame(ir, failureDestination, plan->frame(address));
+      auto word = [&](unsigned index) {
+        auto *v = operand(instruction.operands.at(index));
+        return v->getType()->isPointerTy()
+                   ? ir.CreatePtrToInt(v, ir.getInt64Ty())
+                   : ir.CreateZExtOrTrunc(v, ir.getInt64Ty());
+      };
+      auto invoke = [&](S code, llvm::Value *second,
+                        llvm::Value *aux = nullptr) {
+        llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(code)),
+                               word(0), second};
+        return frame.service(0, args, aux, nullptr, current->id,
+                             instruction.id);
+      };
+      if (instruction.intrinsic == ConstantAllocate)
+        return ir.CreateIntToPtr(invoke(S::Allocate, word(1)), ir.getPtrTy());
+      if (instruction.intrinsic == ConstantRelease)
+        invoke(S::Release, ir.getInt64(0));
+      else if (instruction.intrinsic == ObjectRelocate)
+        invoke(S::Relocate, word(1), ir.getInt64(1));
+      else if (instruction.intrinsic == ObjectRelocateOwned)
+        invoke(S::Relocate, word(2), ir.getInt64(1));
+      else if (instruction.intrinsic == ObjectRelocateRange)
+        invoke(S::Relocate, word(1), word(2));
+      else {
+        const auto &element = instruction.operands[0].type.arguments.at(0);
+        auto *type = ir.getInt64(plan->elementKey(element));
+        if (instruction.intrinsic == ObjectBorrowOwned ||
+            instruction.intrinsic == ObjectBorrowOwnedMut ||
+            instruction.intrinsic == RawBorrow ||
+            instruction.intrinsic == RawBorrowMut)
+          return frame.storage(S::Read, current->id, instruction.id,
+                               operand(instruction.operands[0]),
+                               plan->elementKey(element));
+        if (instruction.intrinsic == ObjectTake) {
+          auto *source =
+              ir.CreateIntToPtr(invoke(S::Take, type), ir.getPtrTy());
+          auto *result = takeObject(instruction, source);
+          invoke(S::Destroy, type);
+          return result;
+        }
+        if (instruction.intrinsic == ObjectConstructOwned ||
+            instruction.intrinsic == ObjectInitializeOwned ||
+            instruction.intrinsic == ObjectConstruct) {
+          size_t source = instruction.intrinsic == ObjectConstruct ? 1 : 2;
+          if (source == instruction.operands.size()) {
+            invoke(S::ConstructDefault, type);
+            return nullptr;
+          }
+          if (element.kind == SemanticType::Class) {
+            auto layout = session.layouts().get(element);
+            if (layout.alignment > alignof(uint64_t))
+              throw BackendUnsupportedError(
+                  "unsupported procedural record alignment");
+            auto *slot = ir.CreateIntToPtr(
+                invoke(S::ConstructObject, type, ir.getInt64(layout.size)),
+                ir.getPtrTy());
+            store(operand(instruction.operands.at(source)), slot, element);
+          } else
+            invoke(S::Construct, type, word(source));
+        } else if (instruction.intrinsic == ObjectDestroy) {
+          if (auto *item = plan->cleanup(address, instruction);
+              item && item->requiresActiveCleanup) {
+            auto *slot =
+                ir.CreateIntToPtr(invoke(S::BorrowObject, type), ir.getPtrTy());
+            destroyProcedural(instruction, *item, slot, ir.getInt64(0));
+          }
+          invoke(S::Destroy, type);
+        } else
+          throw std::logic_error("missing procedural storage implementation");
+      }
+      return nullptr;
+    }
+    if (const auto *plan = session.procedural();
+        plan && plan->refusesCall(instruction)) {
+      // Do not declare or reference an application symbol in the host
+      // library. Only the failing edge is live. Keep a detached insertion
+      // point so the remaining verified SSA uses retain their types.
+      ProceduralFrame(ir, failureDestination, plan->frame(address))
+          .refuseCall(current->id, instruction.id);
+      ir.SetInsertPoint(llvm::BasicBlock::Create(
+          session.context(), "runtime.unreachable", &function));
+      if (!instruction.result)
+        return nullptr;
+      auto &type = instruction.info.type;
+      return llvm::PoisonValue::get(addressValue(session.mir(), type)
+                                        ? ir.getPtrTy()
+                                        : session.layouts().get(type).value);
+    }
     if (const auto location = hostedSourceLiteral(instruction))
       return scalars.literal(*location, instruction.info.type);
+    if (const auto *plan = session.procedural();
+        plan && (syntaxIntrinsic(instruction.intrinsic) ||
+                 intrinsicTerminalFailureOutcome(instruction.intrinsic))) {
+      auto &site = plan->serviceSite(plan->frame(address), instruction.id);
+      std::vector<llvm::Value *> args;
+      llvm::Value *length = nullptr;
+      for (const auto &value : instruction.operands) {
+        auto *arg = operand(value);
+        if (plan->isHandle(value.type))
+          arg = ir.CreateLoad(ir.getInt64Ty(), arg);
+        if (value.type == SemanticType::StringView) {
+          if (length)
+            throw std::logic_error("multiple syntax text inputs");
+          length = ir.CreateExtractValue(arg, 1);
+          arg =
+              ir.CreatePtrToInt(ir.CreateExtractValue(arg, 0), ir.getInt64Ty());
+        }
+        args.push_back(arg);
+      }
+      auto *answer =
+          ProceduralFrame(ir, failureDestination,
+                          session.procedural()->frame(address))
+              .service(site.id, args, length,
+                       instruction.info.type == SemanticType::StringView
+                           ? session.abi().textView()
+                           : nullptr);
+      if (intrinsicTerminalFailureOutcome(instruction.intrinsic)) {
+        // The service always fails. Neither a successful terminal reply
+        // nor a fall-through continuation may be published.
+        failedOperation();
+        return nullptr;
+      }
+      if (instruction.info.type == SemanticType::Bool)
+        return ir.CreateTrunc(answer, ir.getInt1Ty());
+      if (!plan->isHandle(instruction.info.type))
+        return answer;
+      auto *slot = destination(*instruction.result);
+      ir.CreateStore(answer, slot);
+      return slot;
+    }
     if (instruction.intrinsic == IntrinsicKind::Panic ||
         instruction.intrinsic == IntrinsicKind::FailEmptyOwner ||
         instruction.intrinsic == IntrinsicKind::FailInactiveValue ||
@@ -1446,7 +1669,7 @@ private:
     std::size_t argumentOffset = 0;
     if ((instruction.intrinsic == IntrinsicKind::ObjectConstruct ||
          instruction.intrinsic == IntrinsicKind::ObjectConstructOwned)) {
-      if (!nativeObjectConstructionShape(session.program().mir(), instruction))
+      if (!nativeObjectConstructionShape(session.mir(), instruction))
         throw BackendUnsupportedError("LLVM object construction requires its "
                                       "exact selected/generated plan");
       constructed = operand(instruction.operands[0]);
@@ -1455,7 +1678,7 @@ private:
       if (!instruction.constructorTarget) {
         const auto &type = instruction.parameterTypes[0].arguments[0];
         if (instruction.operands.size() == argumentOffset + 1 &&
-            needsHierarchyTransfer(session.program().mir(), type)) {
+            needsHierarchyTransfer(session.mir(), type)) {
           // A moved owned argument relocates with its exact cleanup state; a
           // copy writes logical fields and installs its own dispatch state.
           auto *value = operand(instruction.operands[argumentOffset]);
@@ -1470,7 +1693,7 @@ private:
           auto *value = operand(instruction.operands[argumentOffset]);
           store(value, constructed, type);
           if (instruction.constructorKind == ConstructorKind::Move &&
-              addressValue(session.program().mir(), type))
+              addressValue(session.mir(), type))
             lifetimes.moved(ir, value, type);
         } else {
           ir.CreateStore(
@@ -1483,7 +1706,7 @@ private:
       // Keep the original MIR instruction, stage and ownership events. Only
       // source-argument indexing skips the already evaluated raw destination.
     } else if (instruction.intrinsic == IntrinsicKind::AllocateUniqueOwner) {
-      if (!nativeUniqueConstructionShape(session.program().mir(), instruction))
+      if (!nativeUniqueConstructionShape(session.mir(), instruction))
         throw BackendUnsupportedError("LLVM unique construction requires its "
                                       "exact selected/generated plan");
       const auto &type = instruction.info.type.arguments[0];
@@ -1498,11 +1721,11 @@ private:
         constructed =
             load(memory.address(allocation->place), instruction.info.type);
       } else {
-        constructed = objectMemory.allocateObject(instruction);
+        constructed = allocateOwned(instruction);
       }
       if (!instruction.constructorTarget) {
         if (type.kind == SemanticType::Class &&
-            needsHierarchyTransfer(session.program().mir(), type) &&
+            needsHierarchyTransfer(session.mir(), type) &&
             (session.layouts().instance(type).polymorphic ||
              !instruction.operands.empty())) {
           if (instruction.constructorKind == ConstructorKind::Copy)
@@ -1527,7 +1750,7 @@ private:
           auto *value = operand(instruction.operands[0]);
           store(value, constructed, type);
           if (instruction.constructorKind == ConstructorKind::Move &&
-              addressValue(session.program().mir(), type))
+              addressValue(session.mir(), type))
             lifetimes.moved(ir, value, type);
         }
         lifetimes.active(ir, constructed, type, true);
@@ -1620,14 +1843,13 @@ private:
       if (instruction.intrinsic == IntrinsicKind::RestoringExchange)
         return restoringExchange(instruction);
       if (instruction.intrinsic == IntrinsicKind::ObjectRelocateOwned) {
-        if (!mir_detail::objectRelocateOwned(session.program().mir(),
-                                             instruction))
+        if (!mir_detail::objectRelocateOwned(session.mir(), instruction))
           throw std::logic_error(
               "LLVM owned relocation lost its storage witnesses");
         const auto &type = instruction.parameterTypes[0].arguments[0];
         auto *target = operand(instruction.operands[0]);
         auto *source = operand(instruction.operands[2]);
-        if (needsHierarchyTransfer(session.program().mir(), type)) {
+        if (needsHierarchyTransfer(session.mir(), type)) {
           ir.CreateCall(lifetimes.generatedRelocation(type), {target, source});
         } else {
           store(load(source, type), target, type);
@@ -1637,8 +1859,7 @@ private:
         return nullptr;
       }
       if (instruction.intrinsic == IntrinsicKind::ObjectInitializeOwned) {
-        if (!mir_detail::objectInitializeOwned(session.program().mir(),
-                                               instruction))
+        if (!mir_detail::objectInitializeOwned(session.mir(), instruction))
           throw std::logic_error(
               "LLVM owned initialization lost its storage witness");
         const auto &type = instruction.parameterTypes[2];
@@ -1646,30 +1867,21 @@ private:
         auto *value = operand(instruction.operands[2]);
         // The owner operand is evaluated/staged normally, but carries only
         // checked lifetime authority; it is not an extra runtime allocation.
-        if (needsHierarchyTransfer(session.program().mir(), type)) {
+        if (needsHierarchyTransfer(session.mir(), type)) {
           ir.CreateCall(lifetimes.generatedRelocation(type), {target, value});
         } else {
           store(value, target, type);
-          if (addressValue(session.program().mir(), type))
+          if (addressValue(session.mir(), type))
             lifetimes.moved(ir, value, type);
           lifetimes.active(ir, target, type, true);
         }
         return nullptr;
       }
       if (instruction.intrinsic == IntrinsicKind::ObjectTake) {
-        if (!mir_detail::objectTake(session.program().mir(), instruction))
+        if (!mir_detail::objectTake(session.mir(), instruction))
           throw std::logic_error(
               "LLVM object take lost its verified ownership transfer");
-        const auto &type = instruction.info.type;
-        auto *source = operand(instruction.operands.front());
-        if (addressValue(session.program().mir(), type)) {
-          auto *result = destination(*instruction.result);
-          objectMemory.transfer(result, source, type);
-          return result;
-        }
-        auto *result = objectMemory.held(type);
-        objectMemory.transfer(result, source, type);
-        return load(result, type);
+        return takeObject(instruction, operand(instruction.operands.front()));
       }
       if (Memory::handles(instruction.intrinsic)) {
         std::vector<llvm::Value *> inputs;
@@ -1720,6 +1932,16 @@ private:
       case IntrinsicKind::RawBorrowMut:
         return operand(instruction.operands.at(0));
       case IntrinsicKind::TextViewFromAddress: {
+        if (auto *plan = session.procedural()) {
+          auto &site = plan->serviceSite(plan->frame(address), instruction.id);
+          llvm::Value *args[] = {
+              ir.CreatePtrToInt(operand(instruction.operands[0]),
+                                ir.getInt64Ty()),
+              operand(instruction.operands[1])};
+          return ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .service(site.id, args, nullptr, session.abi().textView(),
+                       current->id, instruction.id);
+        }
         llvm::Value *view =
             llvm::Constant::getNullValue(session.abi().textView());
         view =
@@ -1734,6 +1956,19 @@ private:
         // the source precondition keeps every other offset in its extent.
         auto *place = operand(instruction.operands.at(0));
         llvm::Value *view = load(place, SemanticType::StringView);
+        if (auto *plan = session.procedural()) {
+          // The checked service validates the slice and charges its bytes
+          // before forming any pointer. The same derivation lets the parent
+          // resolve later syntax arguments without trusting worker addresses.
+          auto &site = plan->serviceSite(plan->frame(address), instruction.id);
+          std::array<llvm::Value *, 3> args{
+              ir.CreatePtrToInt(ir.CreateExtractValue(view, 0),
+                                ir.getInt64Ty()),
+              operand(instruction.operands.at(1)),
+              operand(instruction.operands.at(2))};
+          ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .service(site.id, args, ir.CreateExtractValue(view, 1), nullptr);
+        }
         auto *address =
             ir.CreateInBoundsGEP(ir.getInt8Ty(), ir.CreateExtractValue(view, 0),
                                  operand(instruction.operands.at(1)));
@@ -1791,18 +2026,16 @@ private:
     }
     const MirFunctionInstance *target =
         instruction.functionTarget
-            ? session.program().mir().findFunctionInstance(
-                  *instruction.functionTarget)
+            ? session.mir().findFunctionInstance(*instruction.functionTarget)
             : nullptr;
     const MirLambdaInstance *lambdaTarget =
         instruction.lambdaTarget
-            ? session.program().mir().findLambda(*instruction.lambdaTarget)
+            ? session.mir().findLambda(*instruction.lambdaTarget)
             : nullptr;
     const auto constructor = instruction.constructorTarget;
     if (instruction.nativeCalleeType) {
-      if (!nativeCIndirectCallContract(session.program().mir(),
-                                       session.program().target(), input,
-                                       instruction))
+      if (!nativeCIndirectCallContract(
+              session.mir(), session.program().target(), input, instruction))
         throw BackendUnsupportedError(
             "LLVM indirect C call requires its exact staged native signature");
       auto *callee = operand(*instruction.receiver);
@@ -1811,7 +2044,7 @@ private:
         arguments.push_back(operand(argument));
       auto *resultDestination =
           instruction.result &&
-                  addressValue(session.program().mir(), instruction.info.type)
+                  addressValue(session.mir(), instruction.info.type)
               ? destination(*instruction.result)
               : nullptr;
       return emitNativeCIndirectCall(session, ir, input, instruction, callee,
@@ -1822,8 +2055,7 @@ private:
           "LLVM scalar call requires an exact direct target");
     if (target && (target->cThreadOperation == CThreadRuntimeOperation::Begin ||
                    target->cThreadOperation == CThreadRuntimeOperation::End)) {
-      if (!nativeCThreadLifecycleCall(session.program().mir(), input,
-                                      instruction))
+      if (!nativeCThreadLifecycleCall(session.mir(), input, instruction))
         throw BackendUnsupportedError(
             "LLVM C-thread lifecycle lost its sealed startup operation");
       ir.CreateCall(declareRuntimeService(
@@ -1840,7 +2072,7 @@ private:
       return objectMemory.processCall(*target, inputs);
     }
     if (target && target->linkage == LanguageLinkage::C) {
-      const auto &program = session.program().mir();
+      const auto &program = session.mir();
       const auto &targetInfo = session.program().target();
       if (!nativeCDirectCallContract(program, targetInfo, input, instruction))
         throw BackendUnsupportedError(
@@ -1894,8 +2126,7 @@ private:
       llvm::IRBuilder<> entry(&function.getEntryBlock(),
                               function.getEntryBlock().begin());
       resultSlot =
-          instruction.result &&
-                  addressValue(session.program().mir(), resultType)
+          instruction.result && addressValue(session.mir(), resultType)
               ? destination(*instruction.result)
               : entry.CreateAlloca(session.layouts().get(resultType).storage);
     }
@@ -1906,7 +2137,12 @@ private:
         arguments.push_back(resultSlot);
         break;
       case AbiChannel::FailureDestination:
-        arguments.push_back(channels.at(current->terminator.failureRecord));
+        // Every native macro helper can exhaust the request budget, even
+        // when its MIR has no language-level failure continuation.
+        arguments.push_back(
+            session.procedural()
+                ? failureDestination
+                : channels.at(current->terminator.failureRecord));
         break;
       case AbiChannel::CallerSite:
         arguments.push_back(instruction.forwardsCallerLocation
@@ -1922,8 +2158,7 @@ private:
         const auto &source =
             instruction.operands.at(parameter.sourceIndex + argumentOffset);
         auto *value = operand(source);
-        if (parameter.indirect &&
-            !addressValue(session.program().mir(), source.type)) {
+        if (parameter.indirect && !addressValue(session.mir(), source.type)) {
           llvm::IRBuilder<> entry(&function.getEntryBlock(),
                                   function.getEntryBlock().begin());
           auto *slot = entry.CreateAlloca(value->getType());
@@ -1944,6 +2179,10 @@ private:
         break;
       }
     }
+    if (session.procedural())
+      ProceduralFrame(ir, failureDestination,
+                      session.procedural()->frame(address))
+          .push(current->id, instruction.id, session.procedural()->isMacro());
     llvm::FunctionType *calleeType = signature.type;
     // A call MIR places inline builds the callee's frame in this frame's
     // child-frame storage, through the callee's inline ramp.
@@ -1972,8 +2211,19 @@ private:
           llvm::BasicBlock::Create(session.context(), "call.failed", &function);
       Failures::branchOnSuccess(ir, result, normal, failed);
       ir.SetInsertPoint(failed);
-      failedOperation();
+      // Infallibility of the source call does not discharge a budget
+      // failure. Such a call has no MIR failure continuation.
+      if (session.procedural() &&
+          (current->terminator.kind != MirTerminatorKind::Invoke ||
+           current->terminator.invokeInstruction != instruction.id))
+        ir.CreateRet(ir.getFalse());
+      else
+        failedOperation();
       ir.SetInsertPoint(normal);
+      if (session.procedural())
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .pop();
     }
     return constructed                     ? constructed
            : resultSlot                    ? load(resultSlot, resultType)
@@ -1992,6 +2242,108 @@ private:
       if (event.target)
         ir.CreateStore(ir.getTrue(), live.at(event.target));
     }
+  }
+  llvm::Value *allocateOwned(const MirInstruction &instruction) {
+    auto *plan = session.procedural();
+    if (!plan)
+      return objectMemory.allocateObject(instruction);
+    auto layout = session.layouts().get(instruction.info.type.arguments.at(0));
+    if (layout.alignment > alignof(uint64_t))
+      throw BackendUnsupportedError("unsupported procedural owner alignment");
+    return ProceduralFrame(ir, failureDestination, plan->frame(address))
+        .storage(macro_abi::Storage::AllocateOwner, current->id, instruction.id,
+                 nullptr, std::max<uint64_t>(1, layout.size));
+  }
+  void destroyProcedural(const MirInstruction &instruction,
+                         const MirDropType &recipe, llvm::Value *storage,
+                         llvm::Value *sourcePath) {
+    auto *plan = session.procedural();
+    if (plan->cleanup(this->address, instruction) != &recipe)
+      throw std::logic_error("unsealed procedural cleanup");
+    ProceduralFrame frame(ir, failureDestination, plan->frame(this->address));
+    const auto destroy = [&](auto &visit, const MirDropType &item,
+                             llvm::Value *storage, size_t level,
+                             llvm::Value *path) -> void {
+      if (!item.requiresActiveCleanup)
+        return;
+      frame.beginCleanup(current->id, instruction.id, level);
+      if (item.fixedArray || item.type.kind == SemanticType::Enum) {
+        const auto *payload = plan->mir().findPayloadEnum(item.type);
+        if (payload)
+          frame.debit(current->id, instruction.id,
+                      ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
+                      macro_abi::PayloadSelectBudget);
+        lifetimes.aggregateCleanup(
+            ir, item, storage,
+            [&](const MirDropType &child, llvm::Value *field) {
+              const size_t count =
+                  payload ? payload->variants.at(*child.payloadVariant)
+                                .payloadTypes.size()
+                          : item.type.arrayLength;
+              auto *selected =
+                  frame.project(current->id, instruction.id, path, count);
+              visit(visit, child, field, level + 1, selected);
+            });
+        return;
+      }
+      if (item.type.kind == SemanticType::UniqueOwner) {
+        frame.debit(current->id, instruction.id,
+                    ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
+                    macro_abi::ValueBudget);
+        auto *value = load(storage, item.type);
+        auto *run = llvm::BasicBlock::Create(session.context(), "owner.release",
+                                             &function);
+        auto *done = llvm::BasicBlock::Create(session.context(), "owner.done",
+                                              &function);
+        ir.CreateCondBr(ir.CreateIsNull(value), done, run);
+        ir.SetInsertPoint(run);
+        if (!item.aggregate.empty())
+          visit(visit, item.aggregate.at(0), value, level + 1, ir.getInt64(0));
+        else if (item.destructor) {
+          const MirDropType leaf{.type = item.type.arguments.at(0),
+                                 .classInstance = item.uniquePointeeClass,
+                                 .destructor = item.destructor,
+                                 .requiresActiveCleanup = true};
+          visit(visit, leaf, value, level + 1, ir.getInt64(0));
+        }
+        frame.storage(macro_abi::Storage::DestroyOwner, current->id,
+                      instruction.id, value);
+        ir.CreateStore(llvm::ConstantPointerNull::get(ir.getPtrTy()), storage);
+        ir.CreateBr(done);
+        ir.SetInsertPoint(done);
+        return;
+      }
+      if (item.destructor)
+        lifetimes.sourceDestructor(
+            ir, item, item.type, storage, failureDestination,
+            [&](llvm::Function *callee, std::vector<llvm::Value *> &args,
+                bool) {
+              frame.pushDestructor(current->id, instruction.id, level, path);
+              return ir.CreateCall(callee, args);
+            },
+            [&](llvm::Value *status) {
+              auto *failed = llvm::BasicBlock::Create(session.context(),
+                                                      "drop.failed", &function);
+              auto *success = llvm::BasicBlock::Create(
+                  session.context(), "drop.success", &function);
+              Failures::branchOnSuccess(ir, status, success, failed);
+              ir.SetInsertPoint(failed);
+              ir.CreateRet(ir.getFalse());
+              ir.SetInsertPoint(success);
+              for (size_t i = 0; i < level + 2; ++i)
+                frame.pop();
+            });
+      if (!item.aggregate.empty()) {
+        auto *child = frame.project(current->id, instruction.id, path,
+                                    plan->mir()
+                                        .findClassInstance(*item.classInstance)
+                                        ->declaredFields.size());
+        for (auto &field : item.aggregate)
+          visit(visit, field, lifetimes.childAddress(ir, item, field, storage),
+                level + 1, child);
+      }
+    };
+    destroy(destroy, recipe, storage, 0, sourcePath);
   }
   void drop(const MirInstruction &instruction) {
     const MirDropObligation *obligation = nullptr;
@@ -2017,7 +2369,7 @@ private:
       throw BackendUnsupportedError(
           "LLVM cleanup requires its exact sealed obligation/recipe");
     if (!recipe->requiresActiveCleanup &&
-        !addressValue(session.program().mir(), recipe->type)) {
+        (session.procedural() || !addressValue(session.mir(), recipe->type))) {
       // A passive SSA value has a checked lifetime but no runtime cleanup.
       // In particular, failure before its producer cannot materialize that
       // value merely to call an empty cleanup helper: the SSA definition
@@ -2035,6 +2387,20 @@ private:
       ir.CreateStore(ir.getFalse(), live.at(obligation->id));
       ir.CreateCondBr(active, run, done);
       ir.SetInsertPoint(run);
+    }
+    if (auto *plan = session.procedural()) {
+      auto *selected =
+          memory.address(instruction.destination ? *instruction.destination
+                                                 : obligation->place);
+      auto *sourcePath = instruction.replacementCleanup
+                             ? ProceduralFrame(ir, failureDestination,
+                                               plan->frame(this->address))
+                                   .replacementPath()
+                             : ir.getInt64(0);
+      destroyProcedural(instruction, *recipe, selected, sourcePath);
+      ir.CreateBr(done);
+      ir.SetInsertPoint(done);
+      return;
     }
     const auto &term = current->terminator;
     const bool checked = term.kind == MirTerminatorKind::Invoke &&
@@ -2066,7 +2432,7 @@ private:
         *recipe,
         instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
             !(instruction.destination &&
-              completeObjectPlace(session.program().mir(),
+              completeObjectPlace(session.mir(),
                                   *input.findPlace(*instruction.destination))));
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
     auto *status = evaluationCall(
@@ -2087,7 +2453,7 @@ private:
     }
     ir.SetInsertPoint(done);
   }
-  void instruction(const MirInstruction &instruction) {
+  void instruction(const MirInstruction &instruction, ProceduralWork *work) {
     stage = &instruction;
     if (instruction.tombstone)
       return;
@@ -2096,11 +2462,10 @@ private:
         published.matched() ? publicationAddress(*published.initializer)
                             : nullptr;
     llvm::Value *result = nullptr;
-    const auto *hosted =
-        input.kind == MirBodyKind::HostedStartup
-            ? hostedArgumentOperation(session.program().mir(), input, *current,
-                                      instruction)
-            : nullptr;
+    const auto *hosted = input.kind == MirBodyKind::HostedStartup
+                             ? hostedArgumentOperation(session.mir(), input,
+                                                       *current, instruction)
+                             : nullptr;
     switch (instruction.kind) {
     case MirInstructionKind::Compute: {
       if (instruction.programConstantSubstitution &&
@@ -2117,7 +2482,7 @@ private:
               "LLVM constant publication lost its verified inventory");
         auto *constant =
             scalars.constant(found->constant, instruction.info.type);
-        if (addressValue(session.program().mir(), instruction.info.type)) {
+        if (addressValue(session.mir(), instruction.info.type)) {
           result = destination(*instruction.result);
           ir.CreateStore(constant, result);
         } else {
@@ -2126,9 +2491,8 @@ private:
         break;
       }
       if (instruction.operation == MirOperation::NativeCallback) {
-        if (!nativeCCallbackStageContract(session.program().mir(),
-                                          session.program().target(), input,
-                                          instruction))
+        if (!nativeCCallbackStageContract(
+                session.mir(), session.program().target(), input, instruction))
           throw std::logic_error(
               "LLVM callback lost its exact conversion stage");
         result = nativeCCallbackAddress(session, ir,
@@ -2162,7 +2526,7 @@ private:
       }
       if (instruction.operation == MirOperation::PayloadConstruct ||
           (instruction.operation == MirOperation::EnumConstant &&
-           session.program().mir().findPayloadEnum(instruction.info.type))) {
+           session.mir().findPayloadEnum(instruction.info.type))) {
         const auto &type = instruction.info.type;
         const auto &layout = session.layouts().payload(type);
         const auto variant = instruction.enumVariant.value();
@@ -2187,8 +2551,7 @@ private:
       }
       if (instruction.operation == MirOperation::PayloadExtract &&
           isFreshHierarchyTransferProducer(instruction) &&
-          needsHierarchyTransfer(session.program().mir(),
-                                 instruction.info.type)) {
+          needsHierarchyTransfer(session.mir(), instruction.info.type)) {
         // A hierarchy field moved out of its alternative is relocated into
         // the fresh local its planned publication names.
         result = freshTransfer(instruction);
@@ -2198,8 +2561,7 @@ private:
         const auto type = mirInstructionEnumType(instruction);
         const auto &layout = session.layouts().payload(type);
         const auto &source = instruction.operands.at(0);
-        const auto &fieldType = session.program()
-                                    .mir()
+        const auto &fieldType = session.mir()
                                     .findPayloadEnum(type)
                                     ->variants.at(*instruction.enumVariant)
                                     .payloadTypes.at(*instruction.payloadIndex);
@@ -2212,7 +2574,7 @@ private:
                      ? field
                      : load(field, fieldType);
         if (kind == PayloadExtractionKind::MoveValue &&
-            addressValue(session.program().mir(), instruction.info.type)) {
+            addressValue(session.mir(), instruction.info.type)) {
           auto *target = destination(*instruction.result);
           store(result, target, instruction.info.type);
           result = target;
@@ -2240,8 +2602,91 @@ private:
           result = ir.CreateNot(result);
         break;
       }
+      if (auto *plan = session.procedural();
+          plan && instruction.operation == MirOperation::Convert &&
+          instruction.info.type.kind == SemanticType::RawPointer) {
+        auto &element = instruction.info.type.arguments.at(0);
+        ProceduralFrame frame(ir, failureDestination, plan->frame(address));
+        auto *pointer = operand(instruction.operands.at(0));
+        uint64_t layout = 0, designation = element.kind;
+        if (element != SemanticType::Void) {
+          auto fact = plan->layout(element);
+          layout = fact.object.size | (uint64_t(fact.object.alignment) << 32);
+          if (fact.observation > UINT32_MAX || fact.object.size > UINT32_MAX ||
+              fact.object.alignment > UINT32_MAX)
+            throw BackendUnsupportedError(
+                "procedural scalar layout exceeds packet");
+          designation =
+              plan->elementKey(element) | (uint64_t(fact.observation) << 32);
+        }
+        llvm::Value *args[] = {
+            ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Type)),
+            ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
+            ir.getInt64(designation)};
+        result = ir.CreateIntToPtr(frame.service(0, args, ir.getInt64(layout),
+                                                 nullptr, current->id,
+                                                 instruction.id),
+                                   ir.getPtrTy());
+        break;
+      }
       if (instruction.operation == MirOperation::AddressOf) {
+        const auto *source = input.findPlace(instruction.operands.at(0).place);
+        if (auto *plan = session.procedural();
+            plan && !procedural::indexGuard(input, instruction) && source &&
+            source->projections.size() == 1 &&
+            source->projections.front().kind == MirProjectionKind::Index) {
+          // Do not form an unchecked native GEP. An address can name a
+          // logical endpoint, while only a live element may be accessed.
+          const auto &index = source->projections.front();
+          const auto *basePlace = procedural::addressedArray(input, *source);
+          if (!basePlace)
+            throw std::logic_error("unverified array address");
+          const auto &array = *basePlace;
+          auto *offset = index.index ? values.at(index.index)
+                                     : ir.getInt64(*index.constantIndex);
+          const bool isSigned =
+              index.index &&
+              constantIntegerDomain(input.findValue(index.index)->info.type)
+                  ->signedValue;
+          auto frame =
+              ProceduralFrame(ir, failureDestination, plan->frame(address));
+          auto *base =
+              frame.storage(source->root == MirPlaceRootKind::Symbol
+                                ? macro_abi::Storage::Static
+                                : macro_abi::Storage::Local,
+                            current->id, instruction.id,
+                            memory.address(array.id), source->type.kind);
+          const auto width = session.layouts().get(source->type).size;
+          if (array.type.arrayLength > UINT32_MAX || width > UINT16_MAX ||
+              !width)
+            throw BackendUnsupportedError(
+                "unsupported procedural fixed array extent");
+          llvm::Value *args[] = {
+              ir.getInt64(
+                  static_cast<uint64_t>(macro_abi::Storage::ArrayElement)),
+              ir.CreatePtrToInt(base, ir.getInt64Ty()),
+              ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
+          auto shape = uint64_t(array.type.arrayLength) |
+                       uint64_t(width) << 32 | uint64_t(isSigned) << 48;
+          auto *token = frame.service(0, args, ir.getInt64(shape), nullptr,
+                                      current->id, instruction.id);
+          frame.debit(current->id, instruction.id, 1, macro_abi::AddressBudget);
+          result = ir.CreateIntToPtr(token, ir.getPtrTy());
+          break;
+        }
         result = memory.selected(instruction.operands.at(0));
+        if (session.procedural() && procedural::indexGuard(input, instruction))
+          break;
+        if (auto *plan = session.procedural())
+          result =
+              ProceduralFrame(ir, failureDestination, plan->frame(address))
+                  .storage(
+                      input.findPlace(instruction.operands.at(0).place)->root ==
+                              MirPlaceRootKind::Symbol
+                          ? macro_abi::Storage::Static
+                          : macro_abi::Storage::Local,
+                      current->id, instruction.id, result,
+                      instruction.info.type.arguments.at(0).kind);
         break;
       }
       if (instruction.operation == MirOperation::PointerAdd ||
@@ -2256,10 +2701,36 @@ private:
         if (reversed)
           std::swap(left, right);
         if (instruction.operation == MirOperation::PointerDifference) {
-          result = memory.difference(left, right, type.arguments.at(0));
+          if (auto *plan = session.procedural()) {
+            llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                                       macro_abi::Storage::Difference)),
+                                   ir.CreatePtrToInt(left, ir.getInt64Ty()),
+                                   ir.CreatePtrToInt(right, ir.getInt64Ty())};
+            result =
+                ProceduralFrame(ir, failureDestination, plan->frame(address))
+                    .service(0, args, nullptr, nullptr, current->id,
+                             instruction.id);
+          } else
+            result = memory.difference(left, right, type.arguments.at(0));
         } else {
           const auto domain = constantIntegerDomain(
               instruction.operands[reversed ? 0 : 1].type);
+          if (auto *plan = session.procedural()) {
+            const bool negative =
+                instruction.operation == MirOperation::PointerSubtract;
+            auto *offset =
+                ir.CreateIntCast(right, ir.getInt64Ty(), domain->signedValue);
+            llvm::Value *args[] = {
+                ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
+                ir.CreatePtrToInt(left, ir.getInt64Ty()), offset};
+            auto *next =
+                ProceduralFrame(ir, failureDestination, plan->frame(address))
+                    .service(0, args,
+                             ir.getInt64(negative + 2 * domain->signedValue),
+                             nullptr, current->id, instruction.id);
+            result = ir.CreateIntToPtr(next, ir.getPtrTy());
+            break;
+          }
           result = memory.advance(
               left, type.arguments.at(0), right, domain && domain->signedValue,
               instruction.operation == MirOperation::PointerSubtract);
@@ -2269,13 +2740,23 @@ private:
       if ((instruction.operation == MirOperation::Equal ||
            instruction.operation == MirOperation::NotEqual) &&
           // An object's SSA value is its address, which is not its identity.
-          !addressValue(session.program().mir(),
-                        instruction.operands.at(0).type) &&
+          !addressValue(session.mir(), instruction.operands.at(0).type) &&
           session.layouts()
               .get(instruction.operands.at(0).type)
               .value->isPointerTy()) {
         auto *left = operand(instruction.operands[0]);
         auto *right = operand(instruction.operands[1]);
+        if (auto *plan = session.procedural();
+            plan &&
+            instruction.operands[0].type.kind == SemanticType::RawPointer &&
+            instruction.operands[1].type.kind == SemanticType::RawPointer) {
+          llvm::Value *args[] = {
+              ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Compare)),
+              ir.CreatePtrToInt(left, ir.getInt64Ty()),
+              ir.CreatePtrToInt(right, ir.getInt64Ty())};
+          ProceduralFrame(ir, failureDestination, plan->frame(address))
+              .service(0, args, nullptr, nullptr, current->id, instruction.id);
+        }
         result = instruction.operation == MirOperation::Equal
                      ? ir.CreateICmpEQ(left, right)
                      : ir.CreateICmpNE(left, right);
@@ -2286,7 +2767,7 @@ private:
         if (type.kind != SemanticType::Array)
           throw BackendUnsupportedError(
               "LLVM aggregate requires a fixed array");
-        if (addressValue(session.program().mir(), type)) {
+        if (addressValue(session.mir(), type)) {
           result = destination(*instruction.result);
           for (std::size_t index = 0; index < instruction.operands.size();
                ++index) {
@@ -2309,8 +2790,7 @@ private:
                                         ? input.findValue(source.value)
                                         : nullptr;
                 value && value->info.category == ValueCategory::Place &&
-                needsHierarchyTransfer(session.program().mir(),
-                                       type.arguments.at(0))) {
+                needsHierarchyTransfer(session.mir(), type.arguments.at(0))) {
               copyHierarchy(slot, operand(source), type.arguments.at(0));
               continue;
             }
@@ -2369,8 +2849,7 @@ private:
       // Only a planned producer transfers; another place-category Load of
       // hierarchy storage observes its address for a reference consumer.
       if (isFreshHierarchyTransferProducer(instruction) &&
-          needsHierarchyTransfer(session.program().mir(),
-                                 instruction.info.type) &&
+          needsHierarchyTransfer(session.mir(), instruction.info.type) &&
           (instruction.info.category != ValueCategory::Place ||
            placement.fresh(*instruction.result))) {
         result = freshTransfer(instruction);
@@ -2378,7 +2857,7 @@ private:
       }
       if (instruction.kind == MirInstructionKind::Load &&
           instruction.info.category == ValueCategory::Place &&
-          addressValue(session.program().mir(), instruction.info.type)) {
+          addressValue(session.mir(), instruction.info.type)) {
         // A place observation preserves identity; only value materialization
         // may copy/transfer its representation into another storage slot.
         result = memory.selected(instruction.operands.at(0));
@@ -2406,8 +2885,7 @@ private:
           instruction.destination && instruction.operands.size() == 1 &&
           instruction.operands.front().kind == MirOperandKind::Copy &&
           instruction.operands.front().place &&
-          needsHierarchyTransfer(session.program().mir(),
-                                 instruction.info.type)) {
+          needsHierarchyTransfer(session.mir(), instruction.info.type)) {
         auto *destination = memory.address(*instruction.destination);
         copyHierarchy(destination,
                       memory.address(instruction.operands.front().place),
@@ -2421,7 +2899,7 @@ private:
         llvm::Value *moveDestination =
             instruction.kind == MirInstructionKind::Move &&
                     instruction.destination && !publishedAddress &&
-                    addressValue(session.program().mir(), instruction.info.type)
+                    addressValue(session.mir(), instruction.info.type)
                 ? memory.address(*instruction.destination)
                 : nullptr;
         result = operand(instruction.operands.at(0),
@@ -2448,7 +2926,7 @@ private:
         auto *destination = memory.address(place.id);
         if (result != destination)
           store(result, destination, place.type);
-        if (addressValue(session.program().mir(), place.type))
+        if (addressValue(session.mir(), place.type))
           result = destination;
       }
       if (instruction.kind == MirInstructionKind::CallInput &&
@@ -2459,18 +2937,26 @@ private:
         // a later argument can fail before ownership reaches the callee.
         if (result != destination)
           store(result, destination, place.type);
-        if (addressValue(session.program().mir(), place.type))
+        if (addressValue(session.mir(), place.type))
           result = destination;
       }
       break;
     case MirInstructionKind::Initialize:
     case MirInstructionKind::Assign: {
       const auto &place = *input.findPlace(*instruction.destination);
+      if (!addressTaken.empty() &&
+          instruction.kind == MirInstructionKind::Initialize &&
+          place.root == MirPlaceRootKind::Binding &&
+          place.projections.empty() && addressTaken.contains(place.binding))
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .storage(macro_abi::Storage::Retire, current->id, instruction.id,
+                     memory.address(place.id));
       if (instruction.kind == MirInstructionKind::Assign &&
           instruction.operation == MirOperation::Assign &&
           instruction.operands.size() == 1 &&
-          addressValue(session.program().mir(), place.type) &&
-          needsHierarchyTransfer(session.program().mir(), place.type)) {
+          addressValue(session.mir(), place.type) &&
+          needsHierarchyTransfer(session.mir(), place.type)) {
         // The paired cleanup, if any, ended the previous object. A replacing
         // value relocates with its cleanup state; an observed checked view is
         // copied by logical fields. Either installs the destination's state.
@@ -2506,7 +2992,7 @@ private:
           place.type.kind == SemanticType::Lambda &&
           instruction.operands.size() == 1 &&
           instruction.operands.front().kind == MirOperandKind::Value &&
-          needsHierarchyTransfer(session.program().mir(), place.type))
+          needsHierarchyTransfer(session.mir(), place.type))
         if (const auto *copied =
                 closureCopyLoad(instruction.operands.front())) {
           copyClosure(memory.address(place.id),
@@ -2543,11 +3029,25 @@ private:
       if (place.type.kind != SemanticType::Reference)
         result = scalars.convert(result, instruction.operands[0].type,
                                  place.type, false);
-      store(result, memory.address(place.id), place.type);
+      auto *target = memory.address(place.id);
+      if (work) {
+        work->beforeStore();
+        if (instruction.kind == MirInstructionKind::Assign)
+          work->ownerWrite(target, result, place.type);
+      }
+      store(result, target, place.type);
+      if (auto *plan = session.procedural();
+          plan && plan->isMacro() &&
+          instruction.kind == MirInstructionKind::Assign &&
+          place.root == MirPlaceRootKind::Binding &&
+          place.projections.empty() && addressTaken.contains(place.binding))
+        ProceduralFrame(ir, failureDestination, plan->frame(address))
+            .storage(macro_abi::Storage::ResetValue, current->id,
+                     instruction.id, target, plan->elementKey(place.type));
       break;
     }
     case MirInstructionKind::AllocateObject:
-      store(objectMemory.allocateObject(instruction),
+      store(allocateOwned(instruction),
             memory.address(*instruction.destination), instruction.info.type);
       break;
     case MirInstructionKind::InitializeBase: {
@@ -2572,15 +3072,14 @@ private:
     }
     case MirInstructionKind::Construct: {
       if (isFreshHierarchyTransferProducer(instruction) &&
-          needsHierarchyTransfer(session.program().mir(),
-                                 instruction.info.type)) {
+          needsHierarchyTransfer(session.mir(), instruction.info.type)) {
         result = freshTransfer(instruction);
         break;
       }
       auto *target = destination(*instruction.result);
       if (instruction.info.type.kind == SemanticType::Class &&
           uninitializedStorageRepresentation(
-              session.program().mir(),
+              session.mir(),
               session.layouts().instance(instruction.info.type))) {
         const auto &object = session.layouts().instance(instruction.info.type);
         if (instruction.constructorTarget || !instruction.operands.empty() ||
@@ -2595,8 +3094,8 @@ private:
       lifetimes.active(ir, target, instruction.info.type, false);
       if (instruction.constructorTarget) {
         result = call(instruction, target);
-      } else if (mir_detail::passiveUnionFieldConstruction(
-                     session.program().mir(), instruction)) {
+      } else if (mir_detail::passiveUnionFieldConstruction(session.mir(),
+                                                           instruction)) {
         const auto &object = session.layouts().instance(instruction.info.type);
         const auto index = session.layouts().fieldIndex(
             object.type, object.declaredFields.front().symbol);
@@ -2609,8 +3108,7 @@ private:
       } else if (instruction.constructorKind == ConstructorKind::Ordinary &&
                  instruction.operands.empty() &&
                  instruction.info.type.kind == SemanticType::Class) {
-        if (needsHierarchyTransfer(session.program().mir(),
-                                   instruction.info.type)) {
+        if (needsHierarchyTransfer(session.mir(), instruction.info.type)) {
           lifetimes.generatedEmpty(ir, target, input, instruction);
         } else {
           const auto &object =
@@ -2693,8 +3191,8 @@ private:
           declareRuntimeService(session, RuntimeService::BeginThreadLocals));
       break;
     case MirInstructionKind::EnsureThreadLocal: {
-      const auto *storage = session.program().mir().findThreadLocalStorage(
-          instruction.threadLocalStorage);
+      const auto *storage =
+          session.mir().findThreadLocalStorage(instruction.threadLocalStorage);
       if (storage && storage->dataInitializer)
         break;
       const auto &term = current->terminator;
@@ -2819,7 +3317,7 @@ private:
     if (instruction.result && result)
       values.at(*instruction.result) = result;
     if (instruction.result && result &&
-        !addressValue(session.program().mir(), instruction.info.type)) {
+        !addressValue(session.mir(), instruction.info.type)) {
       // Scalar and counted-text values normally remain SSA values. A
       // branch-local temporary borrowed by a call needs storage that also
       // remains nameable by its conditional full-expression cleanup.
@@ -2947,7 +3445,7 @@ private:
           continue;
         if (lane.type.kind == SemanticType::Reference)
           memory.publish(loan.id, load(storage, lane.type));
-        else if (addressValue(session.program().mir(), lane.type))
+        else if (addressValue(session.mir(), lane.type))
           memory.publish(loan.id, storage);
         else
           throw BackendUnsupportedError(
@@ -2973,8 +3471,8 @@ private:
       throw BackendUnsupportedError(
           "LLVM async frame requires the scheduler's completion hook");
     ir.CreateStore(ir.getInt8(1), asyncHeader(AsyncFrameLayout::doneIndex));
-    const auto &target = *session.program().mir().findFunctionInstance(
-        *asyncFrame->completionTarget);
+    const auto &target =
+        *session.mir().findFunctionInstance(*asyncFrame->completionTarget);
     if (target.parameterTypes.size() != 1 || target.tracksCaller ||
         target.returnType != SemanticType::Void ||
         (target.owner && !target.staticMember))
@@ -3266,7 +3764,7 @@ private:
       const auto &type = term.value->type.kind == SemanticType::Reference
                              ? term.value->type.arguments.at(0)
                              : term.value->type;
-      if (session.program().mir().findPayloadEnum(type)) {
+      if (session.mir().findPayloadEnum(type)) {
         const auto &layout = session.layouts().payload(type);
         value = ir.CreateLoad(ir.getInt32Ty(),
                               payloadTagAddress(ir, layout, value));
@@ -3301,6 +3799,14 @@ private:
       break;
     }
     case MirTerminatorKind::Return: {
+      // A nested helper may have registered immutable storage at depth
+      // zero even when the root itself never takes an address.
+      if (auto *plan = session.procedural();
+          !addressTaken.empty() ||
+          (plan && plan->isMacro() && plan->frame(address) == plan->root()))
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .storage(macro_abi::Storage::Leave, block.id, 0);
       if (input.kind == MirBodyKind::Constructor && owner)
         lifetimes.active(ir, thisAddress, owner->type, true);
       auto *value = term.value ? operand(*term.value) : nullptr;
@@ -3323,7 +3829,7 @@ private:
               scalars.convert(value, term.value->type, input.returnType, false);
       }
       if (input.kind == MirBodyKind::HostedStartup) {
-        const auto &plan = session.program().mir().hostedStartupPlan();
+        const auto &plan = session.mir().hostedStartupPlan();
         const auto *operation =
             plan ? plan->findOperation(term.hostedStartupOperation) : nullptr;
         if (!operation || operation->block != block.id)
@@ -3528,7 +4034,8 @@ private:
         return true;
       }
     };
-    if (std::any_of(input.blocks.begin(), input.blocks.end(),
+    if ((!session.procedural() || !session.procedural()->isMacro()) &&
+        std::any_of(input.blocks.begin(), input.blocks.end(),
                     observesCleanup)) {
       // A defined-failure chain cannot rejoin normal execution. One token
       // spans that invocation's cleanup, with no TLS work on successful paths.
@@ -3643,7 +4150,7 @@ private:
         owner->compilerCapability ==
             CompilerCapabilityTypeKind::AtomicStorage) {
       const auto *constructor =
-          session.program().mir().findConstructorInstance(address.owner);
+          session.mir().findConstructorInstance(address.owner);
       if (address.kind != MirBodyKind::Constructor || !constructor ||
           &constructor->body != &input || !thisAddress || !atomicArgument ||
           parameters.size() != 1 || !parameters[0].materialized ||
@@ -3659,11 +4166,10 @@ private:
     if (input.kind == MirBodyKind::Constructor && owner &&
         owner->compilerCapability == CompilerCapabilityTypeKind::MutexStorage) {
       const auto *constructor =
-          session.program().mir().findConstructorInstance(address.owner);
+          session.mir().findConstructorInstance(address.owner);
       const auto payload =
-          constructor
-              ? nativeMutexConstructor(session.program().mir(), *constructor)
-              : std::nullopt;
+          constructor ? nativeMutexConstructor(session.mir(), *constructor)
+                      : std::nullopt;
       if (!payload || !thisAddress || parameters.size() != 1 ||
           parameters[0].binding != constructor->parameterBindings[0] ||
           parameters[0].type != *payload || !parameters[0].materialized)
@@ -3675,7 +4181,7 @@ private:
       auto *destination = ir.CreateStructGEP(layout.object.storage, thisAddress,
                                              layout.payloadIndex);
       if (lifetimes.transferMutexes(ir, destination, source, *payload)) {
-      } else if (needsHierarchyTransfer(session.program().mir(), *payload)) {
+      } else if (needsHierarchyTransfer(session.mir(), *payload)) {
         // A hierarchy payload is relocated by its generated relocation,
         // which rebuilds its dispatch state inside the shell; object bytes
         // never move.
@@ -3691,7 +4197,7 @@ private:
                                         layout.payloadActiveIndex));
     }
     if (input.kind == MirBodyKind::HostedStartup &&
-        session.program().mir().hostedStartupPlan()->kind ==
+        session.mir().hostedStartupPlan()->kind ==
             ProgramEntryKind::OwnedArguments &&
         (!nativeArgumentCount || !nativeArguments))
       throw std::logic_error(
@@ -3827,6 +4333,39 @@ private:
     }
     if (auto *debug = session.debugInfo())
       debug->point(ir, {input.entry, 0, false, true}, values);
+    std::optional<ProceduralWork> work;
+    if (session.procedural()) {
+      if (cleanupToken || !failureDestination)
+        throw std::logic_error("invalid procedural failure channel");
+      for (const auto &block : input.blocks)
+        for (const auto &op : block.instructions)
+          if (op.operation == MirOperation::AddressOf)
+            addressTaken.insert(
+                input.findPlace(op.operands.at(0).place)->binding);
+      memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
+                              llvm::Value *offset, bool isSigned) {
+        if (!stage || !session.procedural()->localAccess(*stage))
+          throw BackendUnsupportedError("unadmitted procedural pointer use");
+        ProceduralFrame frame(ir, failureDestination,
+                              session.procedural()->frame(address));
+        if (offset) {
+          llvm::Value *args[] = {
+              ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
+              ir.CreatePtrToInt(pointer, ir.getInt64Ty()), offset};
+          pointer = ir.CreateIntToPtr(
+              frame.service(0, args, ir.getInt64(4 + 2 * isSigned), nullptr,
+                            current->id, stage->id),
+              ir.getPtrTy());
+        }
+        return frame.storage(stage->destination
+                                 ? macro_abi::Storage::ResolveWrite
+                                 : macro_abi::Storage::Resolve,
+                             current->id, stage->id, pointer, type.kind);
+      };
+      work.emplace(session, ir, failureDestination, address, input, memory,
+                   thisAddress, values);
+      work->enter(abi, parameters, receiverType ? &*receiverType : nullptr);
+    }
     if (asyncFrame) {
       ir.CreateBr(blocks.at(asyncFrame->frame.initialBlock));
       // State 0's initialization allocated its storage where it ran; every
@@ -3859,6 +4398,13 @@ private:
     for (auto id : order) {
       current = input.findBlock(id);
       ir.SetInsertPoint(blocks.at(id));
+      // Constant execution stops at the first checked failure. The
+      // request already holds its origin. Application unwinding, including
+      // any secondary failure during cleanup, does not run in this profile.
+      if (work && session.procedural()->isMacro() && current->activeFailure) {
+        ir.CreateRet(ir.getFalse());
+        continue;
+      }
       if (auto *debug = session.debugInfo(); debug && id != input.entry)
         debug->point(ir, {id, 0, false, true}, values);
       for (const auto &row : current->instructions) {
@@ -3872,13 +4418,36 @@ private:
               if (const auto *place = input.findPlace(operand.place))
                 debug->endLocal(ir, *place);
         }
-        instruction(row);
+        if (work && !current->activeFailure)
+          work->before(id, row);
+        instruction(row, work && !current->activeFailure ? &*work : nullptr);
+        if (work && session.procedural()->isMacro() &&
+            !current->activeFailure &&
+            (ir.GetInsertBlock()->empty() ||
+             !ir.GetInsertBlock()->back().isTerminator())) {
+          auto *field = constructor &&
+                                row.kind == MirInstructionKind::Initialize &&
+                                row.constructorInitializer && row.destination &&
+                                input.findPlace(*row.destination)->root ==
+                                    MirPlaceRootKind::This
+                            ? memory.address(*row.destination)
+                            : nullptr;
+          work->after(id, row, row.result ? values.at(*row.result) : nullptr,
+                      field);
+        }
         if (auto *debug = session.debugInfo())
           debug->point(ir, {id, row.id, true}, values);
       }
       if (auto *debug = session.debugInfo()) {
         debug->point(ir, {id, 0, false}, values);
         debug->location(ir, address, id, 0);
+      }
+      // The evaluator stops at the originating checked instruction.
+      // Its propagation-only continuation never consumes another step.
+      if (session.procedural() && !current->activeFailure &&
+          (ir.GetInsertBlock()->empty() ||
+           !ir.GetInsertBlock()->back().isTerminator())) {
+        work->finish(*current);
       }
       terminator(*current);
     }
@@ -3892,7 +4461,7 @@ private:
 };
 
 const MirClassInstance *Bodies::owner(MirBodyAddress address) {
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   if (address.kind == MirBodyKind::FieldInitializers)
     return program.findClassInstance(address.owner);
   if (address.kind == MirBodyKind::Constructor)
@@ -3909,7 +4478,7 @@ const MirClassInstance *Bodies::owner(MirBodyAddress address) {
   return nullptr;
 }
 FunctionAbi Bodies::signature(MirBodyAddress address) {
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   if (address.kind == MirBodyKind::HostedStartup)
     return hostedEntryAbi(session);
   if (address.kind == MirBodyKind::Function) {
@@ -3962,7 +4531,9 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
              address.kind == MirBodyKind::StaticFieldInitializers ||
              address.kind == MirBodyKind::ThreadLocalInitializer) {
     const auto plan = signature(address);
-    if (const auto name = session.program().packageSymbol(address);
+    if (const auto name = session.procedural()
+                              ? std::string{}
+                              : session.program().packageSymbol(address);
         !name.empty()) {
       output =
           llvm::Function::Create(plan.type, llvm::GlobalValue::ExternalLinkage,
@@ -3979,15 +4550,13 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
   } else
     throw BackendUnsupportedError("LLVM body kind is not implemented");
   if (address.kind == MirBodyKind::Constructor)
-    applyCodegenAttributes(*output, session.program()
-                                        .mir()
+    applyCodegenAttributes(*output, session.mir()
                                         .findConstructorInstance(address.owner)
                                         ->codegenAttributes);
   else if (address.kind == MirBodyKind::Destructor)
-    applyCodegenAttributes(*output, session.program()
-                                        .mir()
-                                        .findDestructorInstance(address.owner)
-                                        ->codegenAttributes);
+    applyCodegenAttributes(
+        *output,
+        session.mir().findDestructorInstance(address.owner)->codegenAttributes);
   functions.emplace(key, output);
   session.recordBody(address, *output);
   if (auto *debug = session.debugInfo();
@@ -4003,11 +4572,11 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
   return output;
 }
 void Bodies::body(MirBodyAddress address) {
-  const auto &input = *findMirBody(session.program().mir(), address);
+  const auto &input = *findMirBody(session.mir(), address);
   const auto plan = signature(address);
   if (address.kind == MirBodyKind::Function) {
     const auto &declaration =
-        *session.program().mir().findFunctionInstance(address.owner);
+        *session.mir().findFunctionInstance(address.owner);
     if (declaration.definitionKind != MirDefinitionKind::Source)
       return;
     if (declaration.async) {
@@ -4016,14 +4585,13 @@ void Bodies::body(MirBodyAddress address) {
     }
   }
   if (address.kind == MirBodyKind::Lambda &&
-      session.program().mir().findLambda(address.owner)->async) {
+      session.mir().findLambda(address.owner)->async) {
     asyncBody(address);
     return;
   }
-  const auto parameters =
-      parameterPlan(session.program().mir(), address, input);
+  const auto parameters = parameterPlan(session.mir(), address, input);
   const auto *lambda = address.kind == MirBodyKind::Lambda
-                           ? session.program().mir().findLambda(address.owner)
+                           ? session.mir().findLambda(address.owner)
                            : nullptr;
   const auto *classOwner = owner(address);
   std::optional<SemanticType> receiverType;
@@ -4041,13 +4609,12 @@ void Bodies::body(MirBodyAddress address) {
       [&](MirBodyAddress target) { return function(target); },
       [&](MirBodyAddress target) { return signature(target); }, classOwner,
       address.kind == MirBodyKind::Constructor
-          ? session.program().mir().findConstructorInstance(address.owner)
+          ? session.mir().findConstructorInstance(address.owner)
           : nullptr,
       lambda, std::move(receiverType));
   if (address.kind == MirBodyKind::Function &&
       coldTerminalFailureBody(
-          *session.program().mir().findFunctionInstance(address.owner), plan,
-          *output)) {
+          *session.mir().findFunctionInstance(address.owner), plan, *output)) {
     output->addFnAttr(llvm::Attribute::Cold);
     output->addFnAttr(llvm::Attribute::NoInline);
   }
@@ -4063,7 +4630,7 @@ void Bodies::asyncBody(MirBodyAddress address) {
   const AsyncBodyKey key(address.kind, address.owner);
   if (asyncLayouts.contains(key))
     return;
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   const auto *instance = address.kind == MirBodyKind::Function
                              ? program.findFunctionInstance(address.owner)
                              : nullptr;
@@ -4204,7 +4771,7 @@ void Bodies::emitAsyncRamp(llvm::Function &ramp, const FunctionAbi &plan,
   ir.CreateStore(null, header(AsyncFrameLayout::siblingIndex));
   ir.CreateStore(ir.getInt64(0), header(AsyncFrameLayout::groupIndex));
   llvm::Value *resultDestination = nullptr;
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   for (std::size_t index = 0; index < plan.parameters.size(); ++index) {
     const auto &parameter = plan.parameters[index];
     auto *argument = ramp.getArg(static_cast<unsigned>(index));
@@ -4277,7 +4844,7 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
             "LLVM static datum cannot perform runtime checking");
       },
       globals);
-  const auto &mir = session.program().mir();
+  const auto &mir = session.mir();
   const auto *module = findMirBody(mir, {MirBodyKind::Module, 0});
   const auto &steps = mir.programInitializationPlan().steps;
   // Declare all storage roots first so initializers can refer to each other,
@@ -4343,11 +4910,9 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
   lifetimes.prepareProgramStorage(globals);
   if (auto *base = session.options().baseDefinitions)
     for (auto address : admission.requiredBodies())
-      for (const auto &block :
-           findMirBody(session.program().mir(), address)->blocks)
+      for (const auto &block : findMirBody(session.mir(), address)->blocks)
         for (const auto &stage : block.instructions)
-          if (const auto owned =
-                  dynamicOwnerAllocation(session.program().mir(), stage))
+          if (const auto owned = dynamicOwnerAllocation(session.mir(), stage))
             base->owned.insert(*owned);
   std::vector<MirBodyAddress> emitted;
   for (auto address : admission.requiredBodies())
@@ -4358,8 +4923,7 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     static_cast<void>(function(address));
   std::vector<MirNativeCallbackAdapterId> callbacks;
   for (auto address : emitted)
-    for (const auto &block :
-         findMirBody(session.program().mir(), address)->blocks)
+    for (const auto &block : findMirBody(session.mir(), address)->blocks)
       for (const auto &stage : block.instructions)
         if (!stage.tombstone) {
           // A private body's address can escape the object. Keep these bodies
@@ -4383,9 +4947,9 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
             if (slot.kind == MirAsyncSlotKind::ChildFrame)
               inlineCallees.emplace(slot.callee.kind, slot.callee.owner);
       };
-  for (const auto &instance : session.program().mir().functionInstances())
+  for (const auto &instance : session.mir().functionInstances())
     noteInlineCallees(instance.async);
-  for (const auto &lambda : session.program().mir().lambdaInstances())
+  for (const auto &lambda : session.mir().lambdaInstances())
     noteInlineCallees(lambda.async);
   for (auto address : emitted)
     body(address);
@@ -4394,8 +4958,7 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
   for (const auto &binding : session.program().compiledScalarBindings()) {
     if (binding.imported)
       continue;
-    const auto &target =
-        *session.program().mir().findFunctionInstance(binding.function);
+    const auto &target = *session.mir().findFunctionInstance(binding.function);
     const auto outer =
         session.abi().gti(target.returnType, target.parameterTypes, true);
     const auto inner =
@@ -4448,7 +5011,7 @@ void Bodies::emitAsyncReport() {
     return;
   auto &context = session.context();
   auto *pointer = session.layouts().pointer();
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   auto *i32 = llvm::Type::getInt32Ty(context);
   auto *i64 = llvm::Type::getInt64Ty(context);
   const auto constant = [&](llvm::Constant *value, const char *name) {
@@ -4580,6 +5143,11 @@ void Bodies::lowerEvaluation(std::span<const MirBodyAddress> bodies,
 
 void lowerScalarProgram(Session &session, const LlvmAdmissionPlan &admission) {
   Bodies(session, admission).lower(admission);
+}
+
+void lowerProceduralProgram(Session &session) {
+  const auto &plan = *session.procedural();
+  Bodies(session, plan).lowerHelpers(plan.bodies());
 }
 
 #if defined(GTI_LLVM_C04_MIR_EVALUATION)

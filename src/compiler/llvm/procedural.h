@@ -1,0 +1,87 @@
+#pragma once
+#include "session.h"
+#include <llvm/IR/IRBuilder.h>
+
+namespace lang::native_llvm {
+// Only request accounting and transport. Scalar evaluation, calls and
+// checked branches remain in the ordinary body emitter.
+class ProceduralFrame final {
+public:
+  ProceduralFrame(llvm::IRBuilder<> &ir, llvm::Value *request,
+                  HirFunctionInstanceId owner)
+      : ir(ir), request(request), owner(owner) {}
+  llvm::Value *service(MirInstructionId, std::span<llvm::Value *>,
+                       llvm::Value *textSize, llvm::Type *textResult,
+                       MirBlockId block = 0, MirInstructionId op = 0);
+  llvm::Value *storage(macro_abi::Storage, MirBlockId, MirInstructionId,
+                       llvm::Value *value = nullptr, uint64_t type = 0);
+  void enter(MirBlockId);
+  void observeLayout(size_t);
+  void refuseCall(
+      MirBlockId, MirInstructionId,
+      ConstantEvaluationFailure = ConstantEvaluationFailure::RuntimeOnlyCall);
+  void debit(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
+  void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
+  void charge(MirBlockId, MirInstructionId);
+  void push(MirBlockId, MirInstructionId, bool macro);
+  void beginCleanup(MirBlockId, MirInstructionId, size_t);
+  void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
+  llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t);
+  llvm::Value *replacementPath();
+  void pop();
+  void failure(MirBlockId, const MirInstruction &, DefinedFailureOutcome);
+
+private:
+  llvm::IRBuilder<> &ir;
+  llvm::Value *request;
+  HirFunctionInstanceId owner;
+  llvm::BasicBlock *exhausted = nullptr;
+  llvm::BasicBlock *dispatchEnd = nullptr;
+  llvm::CallInst *dispatchCall = nullptr;
+  void account(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
+  void stopIf(llvm::Value *, MirBlockId, MirInstructionId, macro_abi::Limit);
+  void locate(MirBlockId, MirInstructionId, ConstantEvaluationFailure);
+};
+
+struct FunctionAbi;
+struct ParameterLane;
+// Side information only: a path counts selections, never an address or
+// an evaluated GTI value. Calls transport counts in entry-local scratch.
+class Places;
+class ProceduralWork final {
+public:
+  ProceduralWork(Session &, llvm::IRBuilder<> &, llvm::Value *, MirBodyAddress,
+                 const MirBody &, Places &, llvm::Value *,
+                 const std::vector<llvm::Value *> &);
+  void enter(const FunctionAbi &, std::span<const ParameterLane>,
+             const SemanticType *);
+  void before(MirBlockId, const MirInstruction &);
+  void beforeStore();
+  void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
+  void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
+  void finish(const MirBlock &);
+
+private:
+  Session &session;
+  llvm::IRBuilder<> &ir;
+  const ProceduralLowering &plan;
+  MirBodyAddress address;
+  const MirBody &body;
+  Places &memory;
+  const std::vector<llvm::Value *> &operands;
+  ProceduralFrame budget;
+  llvm::Value *pendingWrite = nullptr;
+  llvm::Value *self, *scratch = nullptr, *receiver = nullptr;
+  std::map<MirValueId, llvm::Value *> values;
+  std::map<MirLoanId, llvm::Value *> loans;
+  std::map<HirBindingId, llvm::Value *> bindings;
+  MirBlockId block = 0;
+  MirInstructionId op = 0;
+  llvm::Value *slot(size_t);
+  llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
+  llvm::Value *path(const MirOperand &, bool, bool retain = false,
+                    bool swapping = false, llvm::Value **selected = nullptr);
+  llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
+  void read(const MirOperand &);
+};
+} // namespace lang::native_llvm

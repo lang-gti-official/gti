@@ -409,9 +409,7 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
 namespace {
 template <class A>
 void invocationFields(A &archive, MacroInvocation &invocation) {
-  archive.fields(invocation.key, invocation.locals.symbols,
-                 invocation.placeSnapshot, invocation.root, invocation.steps,
-                 invocation.nativeLayout);
+  archive.fields(invocation.key, invocation.root);
 }
 } // namespace
 

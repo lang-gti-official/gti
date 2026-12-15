@@ -3,6 +3,7 @@
 #include "parameter_packs.h"
 #include "scalar.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -19,8 +20,14 @@ public:
          std::vector<llvm::Value *> &values, Scalars::Guard guard,
          const MirLambdaInstance *lambda = nullptr,
          std::span<const ConcretePackParameter> packs = {});
+  // Only the procedural profile resolves guest designators before
+  // issuing an ordinary native load or store.
+  std::function<llvm::Value *(llvm::Value *, const SemanticType &,
+                              llvm::Value *, bool)>
+      resolveRaw;
   void allocate(const std::map<SymbolId, llvm::GlobalVariable *> &globals);
   [[nodiscard]] llvm::Value *address(MirPlaceId id);
+  [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections);
   [[nodiscard]] llvm::Value *loan(MirLoanId id);
   void publish(MirLoanId id, llvm::Value *address);
   void parameter(const ParameterLane &lane, llvm::Value *argument,

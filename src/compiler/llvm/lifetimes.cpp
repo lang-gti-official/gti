@@ -70,7 +70,7 @@ const MirClassInstance &dynamicOwnerView(Session &session,
 std::optional<MirDropType>
 Lifetimes::completeCleanupRecipe(Session &session,
                                  HirClassInstanceId activeClass) {
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   const auto *object = program.findClassInstance(activeClass);
   if (!object || !object->polymorphic || object->abstract ||
       object->kind == ClassKind::Interface)
@@ -127,7 +127,7 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
     // the shared cleanup planner proves and emits its owner, closure or
     // payload schedule, and preflights hierarchy pointees at owned edges.
     if (&selected != &recipe &&
-        !needsHierarchyTransfer(session.program().mir(), selected.type))
+        !needsHierarchyTransfer(session.mir(), selected.type))
       return;
     // A payload field step names one exact field of one alternative, and a
     // capture step one owned capture of its closure; its own recipe is that
@@ -142,13 +142,11 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
             selected.payloadField.has_value())
       throw BackendUnsupportedError(
           "LLVM cleanup requires its later ownership/dispatch milestone");
-    const auto *payload =
-        selected.type.kind == SemanticType::Enum
-            ? session.program().mir().findPayloadEnum(selected.type)
-            : nullptr;
+    const auto *payload = selected.type.kind == SemanticType::Enum
+                              ? session.mir().findPayloadEnum(selected.type)
+                              : nullptr;
     const auto *lambda =
-        closure ? closureCleanupInstance(session.program().mir(), selected)
-                : nullptr;
+        closure ? closureCleanupInstance(session.mir(), selected) : nullptr;
     if (closure &&
         (!lambda || lambda->captureTypes.size() != lambda->captureModes.size()))
       throw std::logic_error(
@@ -165,8 +163,7 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
         throw BackendUnsupportedError("LLVM polymorphic replacement requires a "
                                       "verified cleanup dispatch context");
       if (owner.polymorphic && selected.requiresActiveCleanup)
-        dispatch.preflightPhase(
-            destructionPhase(session.program().mir(), selected));
+        dispatch.preflightPhase(destructionPhase(session.mir(), selected));
       path.push_back(owner.id);
     } else if (selected.requiresActiveCleanup &&
                selected.type.kind != SemanticType::Array && !payload &&
@@ -178,7 +175,7 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
     // a source destructor/active byte belonging to the array storage itself.
     if (selected.destructor && !selected.fixedArray) {
       const auto *target =
-          session.program().mir().findDestructorInstance(*selected.destructor);
+          session.mir().findDestructorInstance(*selected.destructor);
       if (!target || target->owner != selected.classInstance ||
           !session.layouts().hasActiveState(selected.type))
         throw std::logic_error(
@@ -204,7 +201,7 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
     // its single child is that complete payload object.
     const auto mutexPayload =
         selected.type.kind == SemanticType::Class
-            ? nativeMutexElement(session.program().mir(), selected.type,
+            ? nativeMutexElement(session.mir(), selected.type,
                                  CompilerCapabilityTypeKind::MutexStorage)
             : std::nullopt;
     for (const auto &child : selected.aggregate) {
@@ -255,6 +252,64 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
   visit(visit, recipe, false);
 }
 
+void Lifetimes::aggregateCleanup(llvm::IRBuilder<> &ir,
+                                 const MirDropType &recipe,
+                                 llvm::Value *address,
+                                 const ChildCleanup &child) {
+  auto *function = ir.GetInsertBlock()->getParent();
+  if (recipe.type.kind == SemanticType::Enum &&
+      session.mir().findPayloadEnum(recipe.type)) {
+    const auto &layout = session.layouts().payload(recipe.type);
+    auto *tagAddress = payloadTagAddress(ir, layout, address);
+    auto *tag = ir.CreateLoad(ir.getInt32Ty(), tagAddress);
+    ir.CreateStore(ir.getInt32(PayloadLayout::inactive), tagAddress);
+    auto *done =
+        llvm::BasicBlock::Create(session.context(), "payload.done", function);
+    auto *dispatch = ir.CreateSwitch(tag, done);
+    for (std::size_t variant = 0; variant < layout.variants.size(); ++variant) {
+      auto *run =
+          llvm::BasicBlock::Create(session.context(), "payload", function);
+      dispatch->addCase(ir.getInt32(variant), run);
+      ir.SetInsertPoint(run);
+      for (const auto &selected : recipe.aggregate)
+        if (selected.payloadVariant == variant) {
+          if (!selected.payloadField)
+            throw std::logic_error("LLVM payload cleanup lost its exact field");
+          child(selected, payloadFieldAddress(ir, layout, address, variant,
+                                              *selected.payloadField));
+        }
+      ir.CreateBr(done);
+    }
+    ir.SetInsertPoint(done);
+  } else if (recipe.fixedArray) {
+    if (recipe.type.kind != SemanticType::Array ||
+        recipe.aggregate.size() > 1 ||
+        (recipe.aggregate.empty() && recipe.requiresActiveCleanup))
+      throw std::logic_error(
+          "LLVM array cleanup lost its sealed element recipe");
+    const auto count = recipe.type.arrayLength;
+    if (count && !recipe.aggregate.empty()) {
+      auto *entry = ir.GetInsertBlock();
+      auto *loop =
+          llvm::BasicBlock::Create(session.context(), "elements", function);
+      auto *done =
+          llvm::BasicBlock::Create(session.context(), "done", function);
+      ir.CreateBr(loop);
+      ir.SetInsertPoint(loop);
+      auto *remaining = ir.CreatePHI(ir.getInt64Ty(), 2);
+      remaining->addIncoming(ir.getInt64(count), entry);
+      auto *index = ir.CreateSub(remaining, ir.getInt64(1));
+      child(recipe.aggregate.front(),
+            ir.CreateGEP(session.layouts().get(recipe.type).storage, address,
+                         {ir.getInt64(0), index}));
+      remaining->addIncoming(index, ir.GetInsertBlock());
+      ir.CreateCondBr(ir.CreateICmpNE(index, ir.getInt64(0)), loop, done);
+      ir.SetInsertPoint(done);
+    }
+  } else
+    throw std::logic_error("missing aggregate cleanup schedule");
+}
+
 llvm::Function *Lifetimes::cleanupObservation(const MirDropType &recipe) {
   for (const auto &[previous, function] : observations)
     if (previous == recipe)
@@ -287,7 +342,7 @@ llvm::Function *Lifetimes::cleanupObservation(const MirDropType &recipe) {
     const auto &owner = session.layouts().instance(selected.type);
     return owner.id == *selected.classInstance &&
            owner.compilerCapability == CompilerCapabilityTypeKind::None &&
-           !sharedOwnerRepresentation(session.program().mir(), owner);
+           !sharedOwnerRepresentation(session.mir(), owner);
   };
   if (!recipe.fixedArray && !ordinaryClass(recipe)) {
     if (recipe.type.kind == SemanticType::UniqueOwner) {
@@ -365,12 +420,11 @@ void Lifetimes::prepareProgramStorage(
   if (programRetirement || programCleanup || !programStorage.empty() ||
       !sourceProgramStorage.empty())
     throw std::logic_error("LLVM program retirement prepared twice");
-  for (const auto &step :
-       session.program().mir().programInitializationPlan().steps) {
+  for (const auto &step : session.mir().programInitializationPlan().steps) {
     if (step.sourceCleanup) {
       if (step.nativeRetirement ||
-          mirUniqueCleanupType(session.program().mir(),
-                               step.sourceCleanup->type) != step.sourceCleanup)
+          mirUniqueCleanupType(session.mir(), step.sourceCleanup->type) !=
+              step.sourceCleanup)
         throw std::logic_error(
             "LLVM program cleanup lost its exact source recipe");
       auto *live = new llvm::GlobalVariable(
@@ -384,8 +438,7 @@ void Lifetimes::prepareProgramStorage(
     }
     if (!step.nativeRetirement)
       continue;
-    if (!mirDropIsNativeRetirement(session.program().mir(),
-                                   *step.nativeRetirement))
+    if (!mirDropIsNativeRetirement(session.mir(), *step.nativeRetirement))
       throw std::logic_error(
           "LLVM program retirement lost its exact native recipe");
     auto *live = new llvm::GlobalVariable(
@@ -526,7 +579,7 @@ bool Lifetimes::containsMutex(const SemanticType &type) const {
   if (type.kind == SemanticType::Array)
     return containsMutex(type.arguments.at(0));
   if (type.kind == SemanticType::Enum) {
-    const auto *enumeration = session.program().mir().findPayloadEnum(type);
+    const auto *enumeration = session.mir().findPayloadEnum(type);
     if (enumeration)
       for (const auto &variant : enumeration->variants)
         for (const auto &payload : variant.payloadTypes)
@@ -535,8 +588,7 @@ bool Lifetimes::containsMutex(const SemanticType &type) const {
     return false;
   }
   if (type.kind == SemanticType::Lambda) {
-    const auto environment =
-        closureEnvironmentLayout(session.program().mir(), type);
+    const auto environment = closureEnvironmentLayout(session.mir(), type);
     if (!environment)
       return false;
     for (std::size_t index = 0; index < environment->captureTypes.size();
@@ -601,7 +653,7 @@ llvm::Function *Lifetimes::mutexTransfer(const SemanticType &type) {
                       llvm::MaybeAlign(child.alignment), child.size);
     }
   };
-  if (nativeMutexElement(session.program().mir(), type,
+  if (nativeMutexElement(session.mir(), type,
                          CompilerCapabilityTypeKind::MutexStorage)) {
     const auto mutex = session.layouts().mutexStorage(type);
     auto *state =
@@ -689,8 +741,7 @@ llvm::Function *Lifetimes::mutexTransfer(const SemanticType &type) {
                         ir.CreateStructGEP(layout.storage, source, *index)),
           ir.CreateStructGEP(layout.storage, destination, *index));
   } else if (type.kind == SemanticType::Lambda) {
-    const auto environment =
-        closureEnvironmentLayout(session.program().mir(), type);
+    const auto environment = closureEnvironmentLayout(session.mir(), type);
     for (std::size_t index = 0; index < environment->captureTypes.size();
          ++index) {
       auto *to = ir.CreateStructGEP(layout.storage, destination, index);
@@ -702,7 +753,7 @@ llvm::Function *Lifetimes::mutexTransfer(const SemanticType &type) {
     }
   } else if (type.kind == SemanticType::Enum) {
     const auto &payload = session.layouts().payload(type);
-    const auto *enumeration = session.program().mir().findPayloadEnum(type);
+    const auto *enumeration = session.mir().findPayloadEnum(type);
     auto *tag =
         ir.CreateLoad(ir.getInt32Ty(), payloadTagAddress(ir, payload, source));
     ir.CreateStore(tag, payloadTagAddress(ir, payload, destination));
@@ -733,6 +784,72 @@ llvm::Function *Lifetimes::mutexTransfer(const SemanticType &type) {
   return function;
 }
 
+void Lifetimes::sourceDestructor(
+    llvm::IRBuilder<> &ir, const MirDropType &recipe,
+    const SemanticType &objectType, llvm::Value *address, llvm::Value *scratch,
+    const DestructorCall &call,
+    const std::function<void(llvm::Value *)> &observe) {
+  auto *function = ir.GetInsertBlock()->getParent();
+  const auto *target = session.mir().findDestructorInstance(*recipe.destructor);
+  if (!target || objectType.kind != SemanticType::Class)
+    throw std::logic_error("LLVM cleanup lost its selected destructor");
+  const auto index = session.layouts().activeIndex(objectType);
+  const auto inactive = session.layouts().inactivePointerIndex(objectType);
+  if (!index && !inactive)
+    throw std::logic_error(
+        "LLVM source destructor has no active-state representation");
+  auto *state = ir.CreateStructGEP(session.layouts().get(objectType).storage,
+                                   address, inactive ? *inactive : *index);
+  auto *run = llvm::BasicBlock::Create(session.context(), "body", function);
+  auto *done =
+      llvm::BasicBlock::Create(session.context(), "body.done", function);
+  auto *isActive = inactive
+                       ? ir.CreateIsNotNull(
+                             ir.CreateLoad(session.layouts().pointer(), state))
+                       : ir.CreateICmpNE(ir.CreateLoad(ir.getInt8Ty(), state),
+                                         ir.getInt8(0));
+  ir.CreateCondBr(isActive, run, done);
+  ir.SetInsertPoint(run);
+  if (!inactive)
+    ir.CreateStore(ir.getInt8(0), state);
+  const auto abi = session.abi().gti(SemanticType::Void, {},
+                                     target->mayRaiseDefinedFailure, true);
+  std::vector<llvm::Value *> arguments;
+  if (abi.failureDestination)
+    arguments.push_back(scratch);
+  arguments.push_back(address);
+  auto *callee = findBody({MirBodyKind::Destructor, target->id});
+  auto *status = call(callee, arguments, inactive.has_value());
+  abi.applyTo(*status);
+  // Preserve the original receiver and its field observations throughout
+  // the source body. Cleanup owns exclusive access and writable backing
+  // storage until it finishes. Retire before any failure propagation or
+  // enclosing cleanup can revisit this subobject.
+  if (inactive)
+    active(ir, address, objectType, false);
+  if (abi.statusResult)
+    observe(status);
+  ir.CreateBr(done);
+  ir.SetInsertPoint(done);
+}
+
+llvm::Value *Lifetimes::childAddress(llvm::IRBuilder<> &ir,
+                                     const MirDropType &recipe,
+                                     const MirDropType &selected,
+                                     llvm::Value *address) {
+  unsigned index;
+  if (selected.uniqueOwnerField)
+    index =
+        session.layouts().fieldIndex(recipe.type, selected.uniqueOwnerField);
+  else if (selected.uniqueOwnerBase)
+    index = session.layouts().baseIndex(recipe.type, *selected.uniqueOwnerBase);
+  else
+    throw BackendUnsupportedError(
+        "LLVM cleanup subobject requires its later capability milestone");
+  return ir.CreateStructGEP(session.layouts().get(recipe.type).storage, address,
+                            index);
+}
+
 void Lifetimes::active(llvm::IRBuilder<> &ir, llvm::Value *address,
                        const SemanticType &type, bool value) {
   if (type.kind != SemanticType::Class)
@@ -761,9 +878,9 @@ Lifetimes::preflightGeneratedEmpty(Session &session, Dispatch &dispatch,
   if (!dispatch.boundTo(session))
     throw std::invalid_argument(
         "LLVM generated-empty preflight uses a foreign dispatch session");
-  const auto addresses = enumerateMirBodyAddresses(session.program().mir());
+  const auto addresses = enumerateMirBodyAddresses(session.mir());
   if (std::none_of(addresses.begin(), addresses.end(), [&](const auto address) {
-        return findMirBody(session.program().mir(), address) == &body;
+        return findMirBody(session.mir(), address) == &body;
       }))
     throw std::invalid_argument(
         "LLVM generated-empty preflight uses a foreign sealed body");
@@ -856,8 +973,7 @@ Lifetimes::preflightGeneratedEmpty(Session &session, Dispatch &dispatch,
   while (!interfaces.empty()) {
     const auto row = interfaces.back();
     interfaces.pop_back();
-    const auto *selected =
-        session.program().mir().findClassInstance(row.instance);
+    const auto *selected = session.mir().findClassInstance(row.instance);
     if (!row.interface || !selected || selected->type != row.type ||
         selected->kind != ClassKind::Interface ||
         selected->defaultConstructor != SpecialMemberStatus::Generated ||
@@ -884,8 +1000,7 @@ Lifetimes::preflightGeneratedEmpty(Session &session, Dispatch &dispatch,
   static_cast<void>(session.layouts().get(object.type));
   if (base) {
     if (!constructor || &body != &constructor->body ||
-        session.program().mir().findConstructorInstance(constructor->id) !=
-            constructor ||
+        session.mir().findConstructorInstance(constructor->id) != constructor ||
         constructor->definitionKind != MirDefinitionKind::Source ||
         instruction.constructorInitializer == 0 ||
         instruction.constructorInitializer > constructor->initializers.size() ||
@@ -895,8 +1010,7 @@ Lifetimes::preflightGeneratedEmpty(Session &session, Dispatch &dispatch,
     const auto &selected =
         constructor->initializers[instruction.constructorInitializer - 1];
     const auto *destination = body.findPlace(*instruction.destination);
-    const auto *parent =
-        session.program().mir().findClassInstance(constructor->owner);
+    const auto *parent = session.mir().findClassInstance(constructor->owner);
     if (selected.kind != ConstructorInitializerTargetKind::Base ||
         selected.base != object.id || selected.targetType != object.type ||
         !selected.generatedDefault || selected.constructorTarget ||
@@ -951,8 +1065,7 @@ Lifetimes::preflightFreshTransfer(Session &session, Dispatch &dispatch,
   if (!dispatch.boundTo(session))
     throw std::invalid_argument(
         "LLVM fresh transfer uses a foreign dispatch session");
-  auto transfer =
-      planFreshHierarchyTransfer(session.program().mir(), body, instruction);
+  auto transfer = planFreshHierarchyTransfer(session.mir(), body, instruction);
   if (!transfer.owner) {
     // A payload enum or closure relocates through its generated relocation,
     // which rebuilds each hierarchy field's or capture's state in the
@@ -975,8 +1088,7 @@ Lifetimes::preflightFreshTransfer(Session &session, Dispatch &dispatch,
       }
     return transfer;
   }
-  const auto &owner =
-      *session.program().mir().findClassInstance(transfer.owner);
+  const auto &owner = *session.mir().findClassInstance(transfer.owner);
   // This performs all dispatch/ABI checks without publishing a table/helper or
   // touching either object's runtime state. A transfer never inherits source
   // dispatch metadata, including when its source is a derived base view.
@@ -992,8 +1104,7 @@ Lifetimes::preflightFreshTransfer(Session &session, Dispatch &dispatch,
       throw std::logic_error(
           "LLVM transfer active state disagrees with its sealed class");
     for (const auto &base : object.bases) {
-      const auto *child =
-          session.program().mir().findClassInstance(base.instance);
+      const auto *child = session.mir().findClassInstance(base.instance);
       if (!child || child->type != base.type)
         throw std::logic_error("LLVM transfer lost its exact base identity");
       static_cast<void>(
@@ -1036,8 +1147,7 @@ void Lifetimes::freshTransfer(llvm::IRBuilder<> &ir, llvm::Value *destination,
     ir.CreateCall(generatedRelocation(transfer.type), {destination, source});
     return;
   }
-  const auto &owner =
-      *session.program().mir().findClassInstance(transfer.owner);
+  const auto &owner = *session.mir().findClassInstance(transfer.owner);
   if (transfer.kind == ConstructorKind::Move) {
     // The exact fresh-local MIR publication grants this relocation. Reuse the
     // typed emitter that rebuilds nested headers and transfers active flags;
@@ -1054,7 +1164,7 @@ void Lifetimes::generatedCopy(llvm::IRBuilder<> &ir, llvm::Value *destination,
       !source->getType()->isPointerTy() || destination == source)
     throw std::invalid_argument(
         "LLVM generated copy requires distinct object addresses");
-  preflightGeneratedHierarchyCopy(session.program().mir(), type);
+  preflightGeneratedHierarchyCopy(session.mir(), type);
   const auto &owner = session.layouts().instance(type);
   if (owner.polymorphic)
     dispatch.preflightState(owner.id);
@@ -1067,7 +1177,7 @@ void Lifetimes::generatedCopy(llvm::IRBuilder<> &ir, llvm::Value *destination,
     for (const auto &base : object.bases) {
       const auto index =
           session.layouts().baseIndex(object.type, base.instance);
-      self(self, *session.program().mir().findClassInstance(base.instance),
+      self(self, *session.mir().findClassInstance(base.instance),
            ir.CreateStructGEP(storage, from, index),
            ir.CreateStructGEP(storage, to, index), true);
     }
@@ -1077,7 +1187,7 @@ void Lifetimes::generatedCopy(llvm::IRBuilder<> &ir, llvm::Value *destination,
       auto *sourceField = ir.CreateStructGEP(storage, from, index);
       auto *destinationField = ir.CreateStructGEP(storage, to, index);
       if (field.type.kind == SemanticType::Class &&
-          !generatedCopyIsBitwise(session.program().mir(), field.type))
+          !generatedCopyIsBitwise(session.mir(), field.type))
         self(self, session.layouts().instance(field.type), sourceField,
              destinationField, false);
       else
@@ -1097,7 +1207,7 @@ void preflightRelocation(Session &session, Dispatch &dispatch,
   if (!dispatch.boundTo(session))
     throw std::invalid_argument(
         "LLVM generated relocation uses a foreign dispatch session");
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   std::vector<SemanticType> path;
   const auto visit = [&](const auto &self, const SemanticType &selected,
                          bool base) -> void {
@@ -1296,7 +1406,7 @@ llvm::Function *Lifetimes::generatedRelocation(const SemanticType &type) {
             .relocate(ir, selected, destination, source);
         return;
       }
-      if (sharedOwnerRepresentation(session.program().mir(), owner)) {
+      if (sharedOwnerRepresentation(session.mir(), owner)) {
         ir.CreateStore(ir.CreateLoad(layout.storage, source), destination);
         ir.CreateStore(llvm::Constant::getNullValue(layout.storage), source);
         return;
@@ -1369,8 +1479,7 @@ llvm::Function *Lifetimes::generatedRelocation(const SemanticType &type) {
         ir.CreateStore(
             llvm::ConstantPointerNull::get(session.layouts().pointer()),
             ir.CreateStructGEP(layout.storage, source, *inactive));
-    } else if (const auto *payload =
-                   session.program().mir().findPayloadEnum(selected)) {
+    } else if (const auto *payload = session.mir().findPayloadEnum(selected)) {
       const auto physical = session.layouts().payload(selected);
       auto *tag = ir.CreateLoad(ir.getInt32Ty(),
                                 payloadTagAddress(ir, physical, source));
@@ -1430,7 +1539,7 @@ llvm::Function *Lifetimes::generatedRelocation(const SemanticType &type) {
       ir.SetInsertPoint(done);
     } else if (selected.kind == SemanticType::Lambda) {
       const auto environment =
-          *closureEnvironmentLayout(session.program().mir(), selected);
+          *closureEnvironmentLayout(session.mir(), selected);
       for (std::size_t index = 0; index < environment.captureTypes.size();
            ++index) {
         auto *to = ir.CreateStructGEP(layout.storage, destination, index);
@@ -1501,14 +1610,14 @@ llvm::Function *Lifetimes::moveHelper(const SemanticType &type) {
     }
     if (owner.compilerCapability == CompilerCapabilityTypeKind::ThreadHandle) {
       // The join obligation (and any joined result) moved with the bytes.
-      if (!nativeThreadHandle(session.program().mir(), type))
+      if (!nativeThreadHandle(session.mir(), type))
         throw BackendUnsupportedError(
             "LLVM thread handle move requires its exact capability");
       ir.CreateStore(llvm::Constant::getNullValue(storage), address);
       ir.CreateRetVoid();
       return function;
     }
-    if (sharedOwnerRepresentation(session.program().mir(), owner)) {
+    if (sharedOwnerRepresentation(session.mir(), owner)) {
       ir.CreateStore(llvm::Constant::getNullValue(storage), address);
       ir.CreateRetVoid();
       return function;
@@ -1527,8 +1636,7 @@ llvm::Function *Lifetimes::moveHelper(const SemanticType &type) {
                              session.layouts().fieldIndex(type, field.symbol)),
           field.type);
   } else if (type.kind == SemanticType::Lambda) {
-    const auto environment =
-        closureEnvironmentLayout(session.program().mir(), type);
+    const auto environment = closureEnvironmentLayout(session.mir(), type);
     if (!environment ||
         environment->captureTypes.size() != environment->captureModes.size() ||
         environment->captureTypes.size() !=
@@ -1559,10 +1667,9 @@ bool Lifetimes::needsMoveState(const SemanticType &type) const {
   if (type.kind == SemanticType::Array)
     return needsMoveState(type.arguments.at(0));
   if (type.kind == SemanticType::Enum)
-    return session.program().mir().findPayloadEnum(type) != nullptr;
+    return session.mir().findPayloadEnum(type) != nullptr;
   if (type.kind == SemanticType::Lambda) {
-    const auto environment =
-        closureEnvironmentLayout(session.program().mir(), type);
+    const auto environment = closureEnvironmentLayout(session.mir(), type);
     if (!environment ||
         environment->captureTypes.size() != environment->captureModes.size() ||
         environment->captureTypes.size() !=
@@ -1593,7 +1700,7 @@ bool Lifetimes::needsMoveState(const SemanticType &type) const {
       owner.compilerCapability == CompilerCapabilityTypeKind::MutexStorage ||
       owner.compilerCapability == CompilerCapabilityTypeKind::ThreadHandle)
     return true;
-  if (sharedOwnerRepresentation(session.program().mir(), owner))
+  if (sharedOwnerRepresentation(session.mir(), owner))
     return true;
   if (owner.requiresActiveDropState)
     return true;
@@ -1608,8 +1715,7 @@ bool Lifetimes::needsMoveState(const SemanticType &type) const {
 
 void Lifetimes::moved(llvm::IRBuilder<> &ir, llvm::Value *address,
                       const SemanticType &type) {
-  if (type.kind == SemanticType::Enum &&
-      session.program().mir().findPayloadEnum(type)) {
+  if (type.kind == SemanticType::Enum && session.mir().findPayloadEnum(type)) {
     ir.CreateStore(
         ir.getInt32(PayloadLayout::inactive),
         payloadTagAddress(ir, session.layouts().payload(type), address));
@@ -1631,7 +1737,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
     std::size_t ownerDepth = 0;
   };
 
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   const auto activeCleanup =
       [&](const auto &self, const SemanticType &type) -> std::optional<bool> {
     switch (type.kind) {
@@ -1898,7 +2004,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
     const bool unique = recipe.type.kind == SemanticType::UniqueOwner;
     const bool shared =
         recipe.type.kind == SemanticType::Class &&
-        sharedOwnerRepresentation(session.program().mir(),
+        sharedOwnerRepresentation(session.mir(),
                                   session.layouts().instance(recipe.type));
     llvm::Value *sharedBlock = nullptr;
     llvm::Value *sharedPointee = nullptr;
@@ -1966,7 +2072,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
                       install, ready);
       ir.SetInsertPoint(install);
       dispatch.installPhase(ir, address,
-                            destructionPhase(session.program().mir(), recipe));
+                            destructionPhase(session.mir(), recipe));
       ir.CreateBr(ready);
       ir.SetInsertPoint(ready);
     }
@@ -2186,60 +2292,12 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
       Mutexes(session, ir).destroyShell(address, recipe.type);
       ir.CreateBr(done);
       ir.SetInsertPoint(done);
-    } else if (recipe.type.kind == SemanticType::Enum &&
-               session.program().mir().findPayloadEnum(recipe.type)) {
-      const auto &layout = session.layouts().payload(recipe.type);
-      auto *tagAddress = payloadTagAddress(ir, layout, address);
-      auto *tag = ir.CreateLoad(ir.getInt32Ty(), tagAddress);
-      ir.CreateStore(ir.getInt32(PayloadLayout::inactive), tagAddress);
-      auto *done =
-          llvm::BasicBlock::Create(session.context(), "payload.done", function);
-      auto *dispatch = ir.CreateSwitch(tag, done);
-      for (std::size_t variant = 0; variant < layout.variants.size();
-           ++variant) {
-        auto *run =
-            llvm::BasicBlock::Create(session.context(), "payload", function);
-        dispatch->addCase(ir.getInt32(variant), run);
-        ir.SetInsertPoint(run);
-        for (const auto &selected : recipe.aggregate)
-          if (selected.payloadVariant == variant) {
-            if (!selected.payloadField)
-              throw std::logic_error(
-                  "LLVM payload cleanup lost its exact field");
-            child(selected, payloadFieldAddress(ir, layout, address, variant,
-                                                *selected.payloadField));
-          }
-        ir.CreateBr(done);
-      }
-      ir.SetInsertPoint(done);
-    } else if (recipe.fixedArray) {
-      if (recipe.type.kind != SemanticType::Array ||
-          recipe.aggregate.size() > 1 ||
-          (recipe.aggregate.empty() && recipe.requiresActiveCleanup))
-        throw std::logic_error(
-            "LLVM array cleanup lost its sealed element recipe");
-      const auto count = recipe.type.arrayLength;
-      if (count && !recipe.aggregate.empty()) {
-        auto *entry = ir.GetInsertBlock();
-        auto *loop =
-            llvm::BasicBlock::Create(session.context(), "elements", function);
-        auto *done =
-            llvm::BasicBlock::Create(session.context(), "done", function);
-        ir.CreateBr(loop);
-        ir.SetInsertPoint(loop);
-        auto *remaining = ir.CreatePHI(ir.getInt64Ty(), 2);
-        remaining->addIncoming(ir.getInt64(count), entry);
-        auto *index = ir.CreateSub(remaining, ir.getInt64(1));
-        child(recipe.aggregate.front(),
-              ir.CreateGEP(session.layouts().get(recipe.type).storage, address,
-                           {ir.getInt64(0), index}));
-        remaining->addIncoming(index, ir.GetInsertBlock());
-        ir.CreateCondBr(ir.CreateICmpNE(index, ir.getInt64(0)), loop, done);
-        ir.SetInsertPoint(done);
-      }
+    } else if (recipe.fixedArray ||
+               (recipe.type.kind == SemanticType::Enum &&
+                session.mir().findPayloadEnum(recipe.type))) {
+      aggregateCleanup(ir, recipe, address, child);
     } else if (recipe.lambdaInstance) {
-      const auto *owner =
-          closureCleanupInstance(session.program().mir(), recipe);
+      const auto *owner = closureCleanupInstance(session.mir(), recipe);
       if (owner == nullptr ||
           owner->captureTypes.size() != owner->captureModes.size() ||
           owner->captureTypes.size() !=
@@ -2275,57 +2333,20 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
         throw std::logic_error(
             "LLVM closure cleanup has no concrete lambda identity");
       if (recipe.destructor) {
-        const auto *target =
-            session.program().mir().findDestructorInstance(*recipe.destructor);
-        if (!target || objectType.kind != SemanticType::Class)
-          throw std::logic_error("LLVM cleanup lost its selected destructor");
-        const auto index = session.layouts().activeIndex(objectType);
-        const auto inactive =
-            session.layouts().inactivePointerIndex(objectType);
-        if (!index && !inactive)
-          throw std::logic_error(
-              "LLVM source destructor has no active-state representation");
-        auto *state =
-            ir.CreateStructGEP(session.layouts().get(objectType).storage,
-                               address, inactive ? *inactive : *index);
-        auto *run =
-            llvm::BasicBlock::Create(session.context(), "body", function);
-        auto *done =
-            llvm::BasicBlock::Create(session.context(), "body.done", function);
-        auto *isActive =
-            inactive ? ir.CreateIsNotNull(
-                           ir.CreateLoad(session.layouts().pointer(), state))
-                     : ir.CreateICmpNE(ir.CreateLoad(ir.getInt8Ty(), state),
-                                       ir.getInt8(0));
-        ir.CreateCondBr(isActive, run, done);
-        ir.SetInsertPoint(run);
-        if (!inactive)
-          ir.CreateStore(ir.getInt8(0), state);
-        const auto abi = session.abi().gti(
-            SemanticType::Void, {}, target->mayRaiseDefinedFailure, true);
-        std::vector<llvm::Value *> arguments;
-        if (abi.failureDestination)
-          arguments.push_back(scratch);
-        arguments.push_back(address);
-        auto *callee = findBody({MirBodyKind::Destructor, target->id});
+        sourceDestructor(
+            ir, recipe, objectType, address, scratch,
+            [&](llvm::Function *callee, std::vector<llvm::Value *> &arguments,
+                bool inactive) {
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
-        auto *status =
-            evaluationCall(callee, arguments, inactive ? address : nullptr,
-                           inactive ? &objectType : nullptr);
+              return evaluationCall(callee, arguments,
+                                    inactive ? address : nullptr,
+                                    inactive ? &objectType : nullptr);
 #else
-        auto *status = ir.CreateCall(callee, arguments);
+              (void)inactive;
+              return ir.CreateCall(callee, arguments);
 #endif
-        abi.applyTo(*status);
-        // Preserve the original receiver and its field observations throughout
-        // the source body. Cleanup owns exclusive access and writable backing
-        // storage until it finishes. Retire before any failure propagation or
-        // enclosing cleanup can revisit this subobject.
-        if (inactive)
-          active(ir, address, objectType, false);
-        if (abi.statusResult)
-          observe(status);
-        ir.CreateBr(done);
-        ir.SetInsertPoint(done);
+            },
+            observe);
       }
       for (const auto &selected : recipe.aggregate) {
         if (unique) {
@@ -2337,19 +2358,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
           child(selected, address);
           continue;
         }
-        unsigned index;
-        if (selected.uniqueOwnerField)
-          index = session.layouts().fieldIndex(recipe.type,
-                                               selected.uniqueOwnerField);
-        else if (selected.uniqueOwnerBase)
-          index = session.layouts().baseIndex(recipe.type,
-                                              *selected.uniqueOwnerBase);
-        else
-          throw BackendUnsupportedError(
-              "LLVM cleanup subobject requires its later capability milestone");
-        child(selected,
-              ir.CreateStructGEP(session.layouts().get(recipe.type).storage,
-                                 address, index));
+        child(selected, childAddress(ir, recipe, selected, address));
       }
     }
     if (unique) {

@@ -1,0 +1,2 @@
+// Keep indexed raw borrows and reject unsupported indexed lifetime changes.
+$ python3 run.py "$GTI"

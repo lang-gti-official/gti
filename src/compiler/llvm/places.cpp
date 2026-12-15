@@ -70,7 +70,7 @@ llvm::GlobalVariable *Places::enumeratorStorage(const MirPlace &place) {
           ? session.program().findEnumDeclaration(place.type)
           : nullptr;
   if (!declaration || declaration->payload ||
-      !session.program().mir().findIntegralEnum(place.type))
+      !session.mir().findIntegralEnum(place.type))
     return nullptr;
   const auto enumerator = std::find_if(
       declaration->enumerators.begin(), declaration->enumerators.end(),
@@ -164,7 +164,7 @@ void Places::allocate(
     }
 }
 llvm::Value *Places::load(llvm::Value *address, const SemanticType &type) {
-  if (addressValue(session.program().mir(), type))
+  if (addressValue(session.mir(), type))
     return address;
   // A value-form type is loaded from storage, so the operand must be an
   // address. Emitting a load from an already-loaded aggregate produces a
@@ -180,14 +180,22 @@ llvm::Value *Places::load(llvm::Value *address, const SemanticType &type) {
 }
 void Places::store(llvm::Value *value, llvm::Value *address,
                    const SemanticType &type) {
-  if (addressValue(session.program().mir(), type)) {
-    if (needsHierarchyTransfer(session.program().mir(), type))
+  if (addressValue(session.mir(), type)) {
+    if (needsHierarchyTransfer(session.mir(), type))
       throw BackendUnsupportedError(
           "LLVM hierarchy storage requires its exact fresh destination, not "
           "object-byte transport");
     if (value == address)
       return;
     const auto layout = session.layouts().get(type);
+    if (session.procedural()) {
+      // The private host library cannot acquire a libc dependency when
+      // LLVM selects a copy for a fixed-size aggregate.
+      ir.CreateMemCpyInline(address, llvm::MaybeAlign(layout.alignment), value,
+                            llvm::MaybeAlign(layout.alignment),
+                            ir.getInt64(layout.size));
+      return;
+    }
     ir.CreateMemCpy(address, llvm::MaybeAlign(layout.alignment), value,
                     llvm::MaybeAlign(layout.alignment), layout.size);
     return;
@@ -256,7 +264,7 @@ void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
     if (!lane.materialized)
       return;
     Root root{nullptr, lane.type};
-    if (addressValue(session.program().mir(), lane.type) && indirect) {
+    if (addressValue(session.mir(), lane.type) && indirect) {
       root.address = argument;
     } else {
       root.address = slot(session.layouts().get(lane.type).storage);
@@ -285,7 +293,7 @@ void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
       throw std::logic_error(
           "LLVM ABI lane disagrees with its parameter place");
     auto &target = roots.at(key(place));
-    if (addressValue(session.program().mir(), place.type) && indirect)
+    if (addressValue(session.mir(), place.type) && indirect)
       target.address = argument;
     else
       store(indirect ? load(argument, place.type) : argument, target.address,
@@ -343,7 +351,7 @@ Places::Root Places::root(const MirPlace &place) {
   throw BackendUnsupportedError("LLVM place root has no admitted storage");
 }
 llvm::Value *Places::arrayValue(llvm::Value *value, const SemanticType &type) {
-  if (addressValue(session.program().mir(), type))
+  if (addressValue(session.mir(), type))
     return value;
   auto *address = slot(value->getType());
   ir.CreateStore(value, address);
@@ -389,13 +397,18 @@ llvm::Value *Places::index(llvm::Value *address, const SemanticType &type,
       "LLVM checked indexing requires an array or text view");
 }
 llvm::Value *Places::address(MirPlaceId id) {
+  return addressPrefix(id, body.findPlace(id)->projections.size());
+}
+llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
   const auto &place = *body.findPlace(id);
   const auto element = packElement(place);
+  if (count > place.projections.size() || (element && !count))
+    throw std::logic_error("missing LLVM place prefix");
   const Root selected =
       element ? packElements.at({place.binding, *element}) : root(place);
   auto [address, type] = selected;
-  const auto projections = element ? std::span(place.projections).subspan(1)
-                                   : std::span(place.projections);
+  const auto projections =
+      std::span(place.projections).first(count).subspan(element ? 1 : 0);
   for (const auto &projection : projections) {
     switch (projection.kind) {
     case MirProjectionKind::PackElement:
@@ -441,6 +454,12 @@ llvm::Value *Places::address(MirPlaceId id) {
     case MirProjectionKind::Dereference:
     case MirProjectionKind::RawDereference:
       address = load(address, type);
+      if (projection.kind == MirProjectionKind::RawDereference &&
+          session.procedural()) {
+        if (!resolveRaw)
+          throw std::logic_error("missing checked procedural pointer");
+        address = resolveRaw(address, type.arguments.at(0), nullptr, false);
+      }
       {
         auto element = type.arguments.at(0);
         type = std::move(element);
@@ -461,9 +480,15 @@ llvm::Value *Places::address(MirPlaceId id) {
       offset = ir.CreateIntCast(offset, ir.getInt64Ty(),
                                 domain && domain->signedValue);
       if (projection.kind == MirProjectionKind::RawIndex) {
-        address =
-            ir.CreateGEP(session.layouts().get(type.arguments.at(0)).storage,
-                         load(address, type), offset);
+        if (session.procedural()) {
+          if (!resolveRaw)
+            throw std::logic_error("missing checked procedural index");
+          address = resolveRaw(load(address, type), type.arguments.at(0),
+                               offset, domain && domain->signedValue);
+        } else
+          address =
+              ir.CreateGEP(session.layouts().get(type.arguments.at(0)).storage,
+                           load(address, type), offset);
       } else {
         address = index(address, type, offset, true);
       }

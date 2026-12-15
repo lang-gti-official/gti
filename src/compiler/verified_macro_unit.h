@@ -1,0 +1,105 @@
+#pragma once
+
+#include "gti/mir_procedural.h"
+
+#include <memory>
+#include <set>
+
+namespace lang {
+struct StagedMirInput;
+
+// Compiler-private, pre-optimization input. Only the staging verifier can
+// provide the owning proof consumed by extract. No AST, semantic queries,
+// arena, expansion, per-call budget or mutable staging cache survives here.
+class VerifiedMacroUnit final {
+public:
+  using SyntaxTypes = decltype(MirProceduralRequest::types);
+  struct Layout {
+    SemanticType type;
+    std::optional<ObjectLayout> object;
+    bool native = false;
+  };
+  // IDs resolve references inside this MIR only. Paths and package provenance
+  // are the portable observations used by the producer digest.
+  struct Dependency {
+    SourceUnitId id;
+    std::string path;
+    std::optional<std::string> package;
+    std::optional<std::string> relativePath;
+    bool compilerTrusted;
+    std::vector<std::string> imports;
+  };
+  enum class Restriction {
+    UnavailableFunction,
+    UnavailableConstructor,
+    UnavailableDestructor,
+    IndirectCall,
+    UnavailableLayout,
+    UnsupportedIntrinsic,
+    RuntimeOperation
+  };
+
+  using QueryLayout = std::function<Layout(const SemanticType &)>;
+  [[nodiscard]] static std::unique_ptr<const VerifiedMacroUnit>
+  extract(const StagedMirInput &, HirFunctionInstanceId, const SyntaxTypes &,
+          const QueryLayout &, std::string &programReference, bool &restored);
+
+  [[nodiscard]] const MirProgram &program() const { return mir; }
+  [[nodiscard]] HirFunctionInstanceId entry() const { return root; }
+  [[nodiscard]] SyntaxCategory grammar() const { return input; }
+  [[nodiscard]] const SyntaxTypes &syntaxTypes() const { return types; }
+  [[nodiscard]] const auto &objectLayouts() const { return layouts; }
+  [[nodiscard]] const auto &intrinsics() const { return services; }
+  [[nodiscard]] const auto &nativeRestrictions() const { return restrictions; }
+  [[nodiscard]] const auto &producerIdentity() const { return identity; }
+  [[nodiscard]] const auto &dependencies() const { return sources; }
+  [[nodiscard]] const TargetInfo &hostTarget() const { return host; }
+  [[nodiscard]] const Token *location(MirBodyAddress, MirBlockId,
+                                      MirInstructionId) const;
+  [[nodiscard]] std::string_view functionName(HirFunctionInstanceId) const;
+  [[nodiscard]] std::size_t retainedBytes() const;
+  [[nodiscard]] MirConstantEvaluation
+      evaluateHelper(HirFunctionInstanceId, std::span<const ConstantValue>,
+                     MirConstantLimits = {}) const;
+  [[nodiscard]] MirProceduralEvaluation
+  evaluate(MirProceduralRequest &invocation, std::size_t steps,
+           std::size_t callDepth, bool &nativeLayout) const;
+  static constexpr std::string_view profile = "gti-procedural-mir-v1";
+  VerifiedMacroUnit(const VerifiedMacroUnit &) = delete;
+  VerifiedMacroUnit &operator=(const VerifiedMacroUnit &) = delete;
+
+private:
+  friend struct mir_detail::StagedProgramIdentity;
+  void sealIdentity(const HirProgram &, const SourceGraph &,
+                    const SemanticModel &);
+  explicit VerifiedMacroUnit(MirProgram &&program, HirFunctionInstanceId entry,
+                             const SyntaxTypes &syntax)
+      : mir(std::move(program)), root(entry), types(syntax) {}
+  // One source origin per producer value. HIR value numbers are unique
+  // within this lowering. Instructions and unwind frames name those values.
+  struct Origin {
+    HirValueId value;
+    Token token;
+  };
+  MirProgram mir;
+  HirFunctionInstanceId root;
+  SyntaxTypes types;
+  SyntaxCategory input = SyntaxCategory::Tokens;
+  TargetInfo host = TargetInfo::host();
+  std::vector<Layout> layouts;
+  std::vector<Origin> origins;
+  std::vector<std::string> names;
+  std::set<IntrinsicKind> services;
+  std::set<Restriction> restrictions;
+  std::string identity;
+  std::vector<Dependency> sources;
+};
+// A host can install a forced executor once at startup, before starting
+// analysis threads. The driver owns process management. The frontend owns
+// verification, cancellation and caller publication.
+using ProceduralExecutor = MirProceduralEvaluation (*)(
+    std::shared_ptr<const VerifiedMacroUnit>, MirProceduralRequest &, size_t,
+    size_t, std::uint64_t);
+void installProceduralExecutor(ProceduralExecutor);
+ProceduralExecutor proceduralExecutor();
+} // namespace lang
