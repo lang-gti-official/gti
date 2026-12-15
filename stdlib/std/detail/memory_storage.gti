@@ -235,7 +235,8 @@ export concept movable_sparse_element<T> = sparse_element<T> && std::movable<T>;
 
 // Source-defined initialized-prefix policy. The enclosing owner supplies one
 // lease; these slots own object lifetimes, never the allocation itself.
-export class prefix_drain<std::layout_queryable T> {
+export [[unsafe_drop_unobserved]]
+class prefix_drain<std::layout_queryable T> {
   T* objects = nullptr;
   uint64_t* live = nullptr;
 public:
@@ -256,7 +257,8 @@ public:
 
 // Erasure retires the removed slot before its destructor executes. If that
 // destructor fails, drain the detached suffix before the enclosing prefix.
-export class prefix_suffix_drain<std::layout_queryable T> {
+export [[unsafe_drop_unobserved]]
+class prefix_suffix_drain<std::layout_queryable T> {
   T* objects = nullptr;
   uint64_t first;
   mut uint64_t next;
@@ -354,7 +356,9 @@ public:
   }
 };
 
-export class prefix_slots<std::layout_queryable T, byte_lease Lease> {
+// Destruction only destroys the live prefix; it reads no element.
+export [[unsafe_drop_unobserved]]
+class prefix_slots<std::layout_queryable T, byte_lease Lease> {
 public:
   mut raw_buffer<T, Lease> buffer;
 private:
@@ -532,7 +536,8 @@ public:
 
 // Ordinary GTI cleanup policy. A local guard resumes the remaining reverse
 // traversal if the first destructor fails; it never retries a retired slot.
-export class sparse_drain<std::layout_queryable T> {
+export [[unsafe_drop_unobserved]]
+class sparse_drain<std::layout_queryable T> {
   T* objects = nullptr;
   uint8_t* live = nullptr;
   mut uint64_t next;
@@ -556,7 +561,8 @@ public:
 // Owns element lifetimes only. Enclosing leases keep both disjoint regions
 // alive until after this object is destroyed, and alone release their bytes.
 // This is source policy, not a compiler-recognized capability or public type.
-export [[unsafe_transfer(T), unsafe_share(T)]]
+// Destruction only destroys the live slots; it reads no element.
+export [[unsafe_transfer(T), unsafe_share(T), unsafe_drop_unobserved]]
 class sparse_slots<gti_internal::sparse_element T> {
   mut T* objects = nullptr;
   mut uint8_t* live = nullptr;

@@ -540,6 +540,7 @@ std::layout shared_allocation_layout<std::storage_element T>() {
   auto alignment = control.alignment > payload.alignment ? control.alignment : payload.alignment;
   return std::layout(shared_payload_offset<T>() + payload.bytes, alignment);
 }
+[[unsafe_drop_unobserved]]
 class shared_payload_guard<std::storage_element T> {
   mut T* object = nullptr;
 public:
@@ -632,7 +633,7 @@ unsafe void release_shared<Payload>(shared_control* block) {
 /// Cross-thread use requires both sharing and transfer permission from T,
 /// including permission for last-owner cleanup. Strong cycles are not broken.
 export [[unsafe_owned, unsafe_transfer(std::transferable<T> && std::shareable<T>),
-  unsafe_share(std::transferable<T> && std::shareable<T>)]]
+  unsafe_share(std::transferable<T> && std::shareable<T>), unsafe_drop_unobserved]]
 class shared_ptr<T> {
   mut std::detail::shared_control* block = nullptr;
   mut const T* view = nullptr;
@@ -749,7 +750,7 @@ export shared_ptr<Base> upcast_shared<Base, Derived>(mut shared_ptr<Derived> own
 /// A move-only observer. lock() acquires a strong credit only while the
 /// payload is live; expiry is irreversible. Observations are snapshots.
 export [[unsafe_owned, unsafe_transfer(std::transferable<T> && std::shareable<T>),
-  unsafe_share(std::transferable<T> && std::shareable<T>)]]
+  unsafe_share(std::transferable<T> && std::shareable<T>), unsafe_drop_unobserved]]
 class weak_ptr<T> {
   mut std::detail::shared_control* block = nullptr;
   mut const T* view = nullptr;

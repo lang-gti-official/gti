@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 #include <stdexcept>
 
@@ -4449,58 +4450,83 @@ auto SemanticVisitor::Impl::reportCapturedTextReturn(const Expr &value)
 }
 
 auto SemanticVisitor::Impl::borrowCapacity(
-    const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
+    const SemanticType &type, std::vector<SemanticType> &capacityVisiting,
     std::vector<std::pair<SemanticType, bool>> &capacityResults) const -> bool {
-  const auto cached =
-      std::find_if(capacityResults.begin(), capacityResults.end(),
-                   [&](const auto &entry) { return entry.first == current; });
-  if (cached != capacityResults.end())
-    return cached->second;
-  // Substituting a recursive generic field can grow its type at every
-  // step without ever repeating an exact type. Reuse the same structural
-  // termination rule as cleanup and capability queries.
-  if (nonDecreasingNominalRecurrence(current, capacityVisiting))
-    return true;
-  if (containsBorrowedState(current) ||
-      current.kind == SemanticType::StringView ||
-      current.kind == SemanticType::CString)
-    return true;
-  capacityVisiting.push_back(current);
-  bool carries = false;
-  if (current.kind == SemanticType::Array && current.arguments.size() == 1) {
-    carries = borrowCapacity(current.arguments.front(), capacityVisiting,
-                             capacityResults);
-  } else if (current.kind == SemanticType::Lambda && current.hasLambdaShape()) {
-    for (const auto &capture : current.lambdaCaptureTypes())
-      carries =
-          carries || borrowCapacity(capture, capacityVisiting, capacityResults);
-  } else if (current.kind == SemanticType::Enum) {
-    if (const auto enumeration = enumTypeFor(current);
-        enumeration && enumeration->payload)
-      for (const auto &variant : enumeration->enumerators)
-        for (const auto &field : variant.payloadTypes)
-          carries = carries ||
-                    borrowCapacity(field, capacityVisiting, capacityResults);
-  } else if (const auto *owner = classInfo(current)) {
-    const auto substitution = classSubstitution(current);
-    for (const auto &base : owner->bases)
-      carries =
-          carries || (!base.interface &&
-                      borrowCapacity(substituteType(base.type, substitution),
-                                     capacityVisiting, capacityResults));
-    for (const auto &field : owner->fields) {
-      if (!field.declaration)
-        continue;
-      const auto member = owner->members.find(field.declaration->name().lexeme);
-      carries = carries || member == owner->members.end() ||
-                borrowCapacity(
-                    substituteType(member->second.symbol.type, substitution),
-                    capacityVisiting, capacityResults);
+  // A type that reaches itself again, as a list node does through a pointer,
+  // carries a borrow only if another path from it does: the repeat adds
+  // nothing. A result that leaned on a repeat of a type still being examined
+  // is provisional until that type finishes, so only final results are kept.
+  constexpr auto noRepeat = std::numeric_limits<std::size_t>::max();
+  std::size_t repeatedFrom = noRepeat;
+  const auto visit = [&](const auto &self,
+                         const SemanticType &current) -> bool {
+    const auto cached =
+        std::find_if(capacityResults.begin(), capacityResults.end(),
+                     [&](const auto &entry) { return entry.first == current; });
+    if (cached != capacityResults.end())
+      return cached->second;
+    if (const auto repeated = std::find(capacityVisiting.begin(),
+                                        capacityVisiting.end(), current);
+        repeated != capacityVisiting.end()) {
+      repeatedFrom = std::min(
+          repeatedFrom,
+          static_cast<std::size_t>(repeated - capacityVisiting.begin()));
+      return false;
     }
-  }
-  capacityVisiting.pop_back();
-  capacityResults.emplace_back(current, carries);
-  return carries;
+    // Substituting a recursive generic field can grow its type at every
+    // step without ever repeating an exact type. Reuse the same structural
+    // termination rule as cleanup and capability queries.
+    if (nonDecreasingNominalRecurrence(current, capacityVisiting))
+      return true;
+    if (containsBorrowedState(current) ||
+        current.kind == SemanticType::StringView ||
+        current.kind == SemanticType::CString)
+      return true;
+    capacityVisiting.push_back(current);
+    bool carries = false;
+    // An array, or storage reached through an owning or raw pointer, holds
+    // values of its element type, as MIR's text contracts read it.
+    if ((current.kind == SemanticType::Array ||
+         current.kind == SemanticType::RawPointer ||
+         current.kind == SemanticType::UniqueOwner ||
+         current.kind == SemanticType::SharedPointer) &&
+        current.arguments.size() == 1) {
+      carries = self(self, current.arguments.front());
+    } else if (current.kind == SemanticType::Lambda &&
+               current.hasLambdaShape()) {
+      for (const auto &capture : current.lambdaCaptureTypes())
+        carries = carries || self(self, capture);
+    } else if (current.kind == SemanticType::Enum) {
+      if (const auto enumeration = enumTypeFor(current);
+          enumeration && enumeration->payload)
+        for (const auto &variant : enumeration->enumerators)
+          for (const auto &field : variant.payloadTypes)
+            carries = carries || self(self, field);
+    } else if (const auto *owner = classInfo(current)) {
+      const auto substitution = classSubstitution(current);
+      for (const auto &base : owner->bases)
+        carries =
+            carries || (!base.interface &&
+                        self(self, substituteType(base.type, substitution)));
+      for (const auto &field : owner->fields) {
+        if (!field.declaration)
+          continue;
+        const auto member =
+            owner->members.find(field.declaration->name().lexeme);
+        carries = carries || member == owner->members.end() ||
+                  self(self, substituteType(member->second.symbol.type,
+                                            substitution));
+      }
+    }
+    capacityVisiting.pop_back();
+    const std::size_t depth = capacityVisiting.size();
+    if (carries || repeatedFrom >= depth)
+      capacityResults.emplace_back(current, carries);
+    if (repeatedFrom == depth)
+      repeatedFrom = noRepeat;
+    return carries;
+  };
+  return visit(visit, type);
 }
 
 auto SemanticVisitor::Impl::mayCarryBorrow(const SemanticType &type) const
@@ -4520,6 +4546,11 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
   std::vector<std::pair<SemanticType, bool>> capacityResults;
   std::vector<SemanticType> visiting;
   std::vector<std::pair<SemanticType, bool>> lifecycleResults;
+  // A repeat of a type being examined adds nothing: its cleanup is bound
+  // only if another path from it is. Results that leaned on a repeat of a
+  // type still open are provisional and not kept.
+  constexpr auto noRepeat = std::numeric_limits<std::size_t>::max();
+  std::size_t repeatedFrom = noRepeat;
   const auto visit = [&](const auto &self,
                          const SemanticType &current) -> bool {
     const auto cached =
@@ -4527,6 +4558,13 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
                      [&](const auto &entry) { return entry.first == current; });
     if (cached != lifecycleResults.end())
       return cached->second;
+    if (const auto repeated =
+            std::find(visiting.begin(), visiting.end(), current);
+        repeated != visiting.end()) {
+      repeatedFrom = std::min(
+          repeatedFrom, static_cast<std::size_t>(repeated - visiting.begin()));
+      return false;
+    }
     const auto calculate = [&]() -> bool {
       if (!borrowCapacity(current, capacityVisiting, capacityResults) ||
           !requiresActiveCleanupFor(current))
@@ -4561,15 +4599,24 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
         visiting.pop_back();
         return bound;
       }
+      // An owning pointer's cleanup destroys its pointee and reads nothing
+      // else, as generated destruction of a field does.
+      if ((current.kind == SemanticType::UniqueOwner ||
+           current.kind == SemanticType::SharedPointer) &&
+          current.arguments.size() == 1)
+        return self(self, current.arguments.front());
       const auto *owner = classInfo(current);
       // Unknown/recursive cleanup is conservative. Compiler-bound resources and
       // source destructors may use or release a declared dependency. Generated
-      // destruction of an unrelated owned field does neither.
+      // destruction of an unrelated owned field does neither, and neither does
+      // a destructor declared [[unsafe_drop_unobserved]]. A value kept in
+      // such storage is observed by its own cleanup, which drop checking
+      // reaches through the element type.
       if (owner == nullptr ||
           nonDecreasingNominalRecurrence(current, visiting) ||
           owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           isDefaultLibraryMutexGuardCarrier(*owner) ||
-          hasSourceDestructorBody(*owner))
+          (hasSourceDestructorBody(*owner) && !owner->unobservedDrop))
         return true;
       visiting.push_back(current);
       const auto substitution = classSubstitution(current);
@@ -4593,7 +4640,11 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       return bound;
     };
     const bool bound = calculate();
-    lifecycleResults.emplace_back(current, bound);
+    const std::size_t depth = visiting.size();
+    if (bound || repeatedFrom >= depth)
+      lifecycleResults.emplace_back(current, bound);
+    if (repeatedFrom == depth)
+      repeatedFrom = noRepeat;
     return bound;
   };
   return visit(visit, type);

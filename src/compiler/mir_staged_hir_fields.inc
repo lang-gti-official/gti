@@ -29,7 +29,7 @@ MIR_RECEIPT_FIELDS(
     HirClassInstance, id, sourceUnit, declaration, source, typeArguments,
     valueArguments, instantiationSite, type, traits, compilerCapability,
     syntaxKind, lifecycleBoundBorrowCarrier, mutexGuardBorrowCarrier,
-    transferPolicy, sharePolicy, transferCondition, shareCondition, kind, bases,
+    unobservedDrop, transferPolicy, sharePolicy, transferCondition, shareCondition, kind, bases,
     virtualDispatch, abstract, polymorphic, cAbiRecord, cOpaqueHandle,
     cAbiLayout, unionLayout, defaultConstructor,
     generatedDefaultRequiresSchedule, copyConstructor, moveConstructor,

@@ -1,0 +1,24 @@
+// An owner declared before the list's holder outlives its destructor.
+//@ run-pass
+//@ stdout: after
+//@ stdout: kept
+import std.string;
+import std.vector;
+class Reader {
+public:
+  mut std::vector<std::string_view> list;
+  Reader() : list(std::vector<std::string_view>()) {}
+  ~Reader() { if (this.list.size() > 0u64) { std::println(this.list[0u64]); } }
+  void add(std::string_view text) mut { this.list.push_back(text); }
+};
+
+int main() {
+  std::string owner{"kept"};
+  mut Reader direct{};
+  direct.list.push_back(owner.view());
+  direct.list.clear();
+  mut Reader r{};
+  r.add(owner.view());
+  std::println("after");
+  return 0;
+}

@@ -1293,6 +1293,9 @@ struct ClassTypeInfo {
   bool lifecycleBoundBorrowCarrier = false;
   // Separate trusted lock authority from general dependency retention.
   bool mutexGuardBorrowCarrier = false;
+  // `[[unsafe_drop_unobserved]]`: its source destructor reads no borrowed
+  // value the object holds; it only destroys what it owns.
+  bool unobservedDrop = false;
   ClassKind kind = ClassKind::Class;
   std::vector<ClassBaseTypeInfo> bases;
   std::vector<ClassVirtualDispatch> virtualDispatch;

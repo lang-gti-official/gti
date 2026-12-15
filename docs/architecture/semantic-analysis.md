@@ -22,6 +22,11 @@ records it as `disjointElements` when the selected mutable cursor's class
 carries it, or when the range is a fixed array. HIR preserves the fact and MIR
 loan verification is its only consumer.
 
+`[[unsafe_drop_unobserved]]` is class-declaration metadata too. Semantics
+reads it when deciding whether a class is a cleanup-bound borrow carrier; HIR
+and MIR carry it as `unobservedDrop`, and the MIR program verifier recomputes
+the same decision from it.
+
 ## Typed statement macro expansion
 
 Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`

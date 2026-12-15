@@ -1,0 +1,5 @@
+// An unobserved drop is asserted at most once.
+[[unsafe_drop_unobserved, unsafe_drop_unobserved]] struct Twice {  //~ ERROR GTI-S2059
+  ~Twice() {}
+};
+int main() { return 0; }
