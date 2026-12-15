@@ -16922,11 +16922,18 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
             "A constexpr enumerator lost its exact scoped-enum identity.");
       }
       const EnumTypeInfo *owner = semanticModel.findEnumType(enumerator->owner);
-      if (owner == nullptr || owner->payload) {
+      if (owner != nullptr && owner->payload) {
+        // A payload enum's case without fields, as for a constructed case:
+        // stage the whole request on verified MIR.
+        context.expressionNeedsMir = true;
         return constexprFailure(
             expressionToken(source), ConstantEvaluationFailure::UnsupportedType,
-            "Payload enumerators are outside the bounded constexpr "
-            "subset.");
+            "Payload enumerators need verified constexpr execution.");
+      }
+      if (owner == nullptr) {
+        return constexprFailure(
+            expressionToken(source), ConstantEvaluationFailure::UnsupportedType,
+            "A constexpr enumerator lost its enum declaration.");
       }
       const std::optional<CheckedIntegerDomain> domain =
           constantIntegerDomain(owner->underlyingType);
@@ -17281,6 +17288,20 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
     }
     const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
     if (resolved == nullptr) {
+      if (const EnumTypeInfo *owner =
+              sourceType.kind == SemanticType::Enum
+                  ? semanticModel.findEnumType(sourceType.enumId)
+                  : nullptr;
+          owner != nullptr && owner->payload) {
+        // Payload enums execute in constant contexts only on verified MIR.
+        // Stage the whole request there, so a binding or static_assert that
+        // constructs one directly gets the value a constexpr function
+        // returning it would.
+        context.expressionNeedsMir = true;
+        return constexprFailure(
+            call->paren(), ConstantEvaluationFailure::UnsupportedExpression,
+            "Constructing a payload enum needs verified constexpr execution.");
+      }
       return constexprFailure(call->paren(),
                               ConstantEvaluationFailure::UnsupportedExpression);
     }
