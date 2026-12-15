@@ -1,0 +1,22 @@
+// A mutable call through a reference ends that reference's borrow at its last
+// use when the object can hold views, even if what it stores is static.
+//@ run-pass
+//@ stdout: 1
+import std.io;
+import std.string_view;
+import std.vector;
+
+class Log {
+public:
+  mut std::vector<std::string_view> entries{};
+  Log() = default;
+  void put(std::string_view value) mut { this.entries.push_back(value); }
+};
+
+int main() {
+  mut Log log{};
+  mut Log& alias = log;
+  alias.put("static");
+  std::println(log.entries.size());
+  return 0;
+}
