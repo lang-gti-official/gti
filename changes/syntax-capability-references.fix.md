@@ -1,0 +1,1 @@
+Syntax capabilities such as `std::syntax::tokens` can be passed and returned by reference in procedural macros and constexpr helpers, so `std::optional<std::syntax::tokens>` and similar generic code work with `*`, `->` and `value()`. Pointers and arrays of capabilities are still rejected.

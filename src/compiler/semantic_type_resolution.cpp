@@ -4957,16 +4957,19 @@ auto SemanticVisitor::Impl::validateType(const TypeRef &type,
                             syntaxType.classId &&
                             classInfo(syntaxType.classId).compilerType >=
                                 CompilerTypeKind::SyntaxTokens;
+    // A reference to a capability is a compile-time place like a reference
+    // to a record that holds one, so generic code such as std::optional's
+    // accessors can lend it. Pointers and arrays of capabilities have no
+    // compile-time representation.
     if ((capability || semanticModel.containsProceduralSyntax(syntaxType)) &&
         (!allowProceduralSyntaxType ||
-         (capability && (type.reference || !type.pointers.empty() ||
-                         !type.arrayExtents.empty())))) {
+         (capability &&
+          (!type.pointers.empty() || !type.arrayExtents.empty())))) {
       report(
           type.name.last(),
           capability
               ? "Syntax capabilities are compile-time-only; use them in "
-                "procedural "
-                "macros or constexpr helpers, without pointers, references or "
+                "procedural macros or constexpr helpers, without pointers or "
                 "arrays."
               : "Records containing syntax are compile-time-only; use them in "
                 "procedural macros or constexpr helpers.",

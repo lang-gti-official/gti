@@ -1,0 +1,9 @@
+// Syntax capabilities have no addressable storage: pointers and arrays of
+// them are rejected, while references are allowed.
+import std.syntax;
+
+constexpr std::syntax::span by_pointer(std::syntax::tokens* input) {  //~ ERROR GTI-S2124 without pointers or arrays
+  return std::syntax::location(unsafe { *input }, uint64_t(0), uint64_t(1));
+}
+
+int main() { return 0; }
