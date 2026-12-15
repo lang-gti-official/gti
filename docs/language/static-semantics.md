@@ -2809,6 +2809,10 @@ their active fields using the normal ownership rules. Transient exclusive owner
 payloads are permitted only within the evaluation request; persistent constants
 remain passive and cannot retain references. The evaluator uses verified MIR,
 including active-variant cleanup, rather than a second enum execution model.
+A constexpr binding initializer or `static_assert` condition that constructs a
+payload enum directly, or names one of its cases without fields, therefore
+runs as one verified MIR request, with the same result as a `constexpr`
+function returning that value.
 
 ### 3.11.1 Immediate Functions And Constructors
 
