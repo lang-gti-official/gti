@@ -248,6 +248,10 @@ root = "stdlib/std/json.gti"
 kind = "gti-library"
 root = "stdlib/std/list.gti"
 
+[targets.macro]
+kind = "gti-library"
+root = "stdlib/std/macro.gti"
+
 [targets.map]
 kind = "gti-library"
 root = "stdlib/std/map.gti"
