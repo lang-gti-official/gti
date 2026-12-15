@@ -3235,6 +3235,22 @@ by `GTI-S2125` in this profile; they require, respectively, qualified static
 call geometry and checked operator-call geometry. Constructor invocation
 through a metaobject remains a separate goal.
 
+`std::meta::callable_signature<F>` yields the function signature of a
+selected GTI function item, native function pointer, or lambda with checked
+parameter types. An existing signature projects to itself. A lambda contributes
+its result, parameters and receiver capability (`mut` for mutable access,
+`&&` for consuming access). Captures are excluded. Function items and native
+callbacks have no receiver qualifier. The projection preserves parameter
+order, reference access and the logical result, including `void`. For example,
+a handler taking an owned `Record` and returning nothing yields `void(Record)`.
+
+The result follows ordinary signature rules. It can be decomposed by a
+generic pattern such as `Tag<R(T)>` and has no object storage. The query
+does not choose an overload, infer a generic lambda's initial argument types,
+or grant call permission, access to captures or a reference lifetime. An
+unsupported concrete operand, including a class with an `operator()`, is
+rejected with `GTI-S2023`. Open queries wait for generic substitution.
+
 `std::meta::callable_return_type<F>` is a computed type projecting the exact
 declared result of a function signature, a selected GTI function item, a native
 function pointer, or a lambda type. It preserves `void` and reference results.

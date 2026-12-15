@@ -3985,8 +3985,8 @@ auto SemanticVisitor::Impl::containsExactType(
   }
   if (type.kind == SemanticType::Class && type.classId != 0 &&
       type.classId <= classes.size() &&
-      classInfo(type.classId).compilerType ==
-          CompilerTypeKind::MetaCallableReturnType) {
+      callableProjection(classInfo(type.classId).compilerType) !=
+          ComputedTypeProjectionKind::None) {
     // A query's operand is not stored in its result. Concrete substitution
     // rewrites the projection before escape/use checks; an open projection
     // must not falsely claim to return the callable environment itself.
@@ -3999,7 +3999,7 @@ auto SemanticVisitor::Impl::containsExactType(
                      });
 }
 
-auto SemanticVisitor::Impl::callableReturnSubjectUnsupported(
+auto SemanticVisitor::Impl::callableSubjectUnsupported(
     const SemanticType &subject) -> bool {
   return subject != SemanticType::Unknown &&
          !containsOpenTypeParameter(subject) && !subject.hasLambdaShape() &&
@@ -4007,26 +4007,26 @@ auto SemanticVisitor::Impl::callableReturnSubjectUnsupported(
          subject.kind != SemanticType::FunctionSignature;
 }
 
-auto SemanticVisitor::Impl::containsUnsupportedCallableReturn(
+auto SemanticVisitor::Impl::containsUnsupportedCallableProjection(
     const SemanticType &type) const -> bool {
   if (type.kind == SemanticType::Class && type.classId != 0 &&
       type.classId <= classes.size() &&
-      classInfo(type.classId).compilerType ==
-          CompilerTypeKind::MetaCallableReturnType &&
+      callableProjection(classInfo(type.classId).compilerType) !=
+          ComputedTypeProjectionKind::None &&
       type.arguments.size() == 1 &&
-      callableReturnSubjectUnsupported(type.arguments.front())) {
+      callableSubjectUnsupported(type.arguments.front())) {
     return true;
   }
   return std::any_of(type.arguments.begin(), type.arguments.end(),
                      [&](const SemanticType &argument) {
-                       return containsUnsupportedCallableReturn(argument);
+                       return containsUnsupportedCallableProjection(argument);
                      });
 }
 
 auto SemanticVisitor::Impl::signatureReflectsUnsupportedCallable(
     const CallableCandidate &function) const -> bool {
   const auto unsupported = [&](const SemanticType &type) {
-    return containsUnsupportedCallableReturn(type);
+    return containsUnsupportedCallableProjection(type);
   };
   return unsupported(function.returnType) ||
          std::any_of(function.parameterTypes.begin(),
@@ -4039,7 +4039,7 @@ auto SemanticVisitor::Impl::signatureReflectsUnsupportedCallable(
                      });
 }
 
-auto SemanticVisitor::Impl::reportUnsupportedCallableReturn(
+auto SemanticVisitor::Impl::reportUnsupportedCallableProjection(
     const CallableCandidate &declared, const CallableCandidate &instantiated,
     const Token &site) -> bool {
   if (signatureReflectsUnsupportedCallable(declared) ||
@@ -4050,13 +4050,13 @@ auto SemanticVisitor::Impl::reportUnsupportedCallableReturn(
   // rejected here rather than by every use of that type inside the callee.
   Diagnostic diagnostic = makeDiagnostic(
       "GTI-S2023", DiagnosticPhase::Semantics, site,
-      "Callable return-type reflection requires a function signature, a "
+      "Callable reflection requires a function signature, a "
       "selected function item, a native function pointer, or a lambda type; "
       "it does not select an overloaded operator().");
   if (instantiated.declaration != nullptr)
-    diagnostic.related.push_back(
-        {tokenSpan(instantiated.declaration->name()),
-         "The selected function's signature reflects its callable's result."});
+    diagnostic.related.push_back({tokenSpan(instantiated.declaration->name()),
+                                  "The selected function's signature reflects "
+                                  "an unsupported callable."});
   diagnostics.emplace_back(std::move(diagnostic));
   return true;
 }

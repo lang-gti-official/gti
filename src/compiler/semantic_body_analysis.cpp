@@ -9667,6 +9667,7 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
       case CompilerTypeKind::MetaParameterType:
       case CompilerTypeKind::MetaConstructorParameterType:
       case CompilerTypeKind::MetaReturnType:
+      case CompilerTypeKind::MetaCallableSignature:
       case CompilerTypeKind::MetaCallableReturnType:
       case CompilerTypeKind::MetaListFirst:
       case CompilerTypeKind::MetaListRest:
@@ -10007,8 +10008,8 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
                                        explicitValueArguments, argumentTypes,
                                        expr.arguments(), expr.paren(), true) &&
             valid;
-    if (valid &&
-        reportUnsupportedCallableReturn(candidate, resolved, expr.paren())) {
+    if (valid && reportUnsupportedCallableProjection(candidate, resolved,
+                                                     expr.paren())) {
       currentType = SemanticType::Unknown;
       return;
     }

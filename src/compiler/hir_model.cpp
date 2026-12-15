@@ -196,7 +196,7 @@ namespace {
 
 // Substitution leaves a computed type projection such as
 // std::meta::callable_return_type<F> applied to its now-concrete subject,
-// which semantic instantiation reduces to the subject's declared result.
+// which semantic instantiation reduces to its result or full signature.
 // Apply that same reduction before comparing a substituted selection with a
 // concrete instance type.
 // Semantic analysis selects a generic class family member, such as a partial
@@ -232,9 +232,19 @@ SemanticType reduceComputedTypeProjections(SemanticType type,
       !type.valueArguments.empty())
     return type;
   const auto *info = semantics.findClassType(type.classId);
-  if (info == nullptr || info->computedTypeProjection !=
-                             ComputedTypeProjectionKind::CallableReturn)
+  if (info == nullptr ||
+      info->computedTypeProjection == ComputedTypeProjectionKind::None)
     return type;
+  if (info->computedTypeProjection ==
+      ComputedTypeProjectionKind::CallableSignature) {
+    const auto &subject = type.arguments.front();
+    if (auto signature = projectCallableSignature(
+            subject, subject.hasLambdaShape()
+                         ? semantics.findLambda(subject.lambdaId)
+                         : nullptr))
+      return *signature;
+    return type;
+  }
   // The result names a subobject of type; copy it before returning.
   if (const auto *result = type.arguments.front().callableReturnType())
     return SemanticType(*result);

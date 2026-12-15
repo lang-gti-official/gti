@@ -1657,7 +1657,7 @@ these cases to a body-local `GTI-S2022` or `GTI-S2046`: concrete reanalysis
 must confirm the relation, not discover that its public contract was
 insufficient.
 When a generic call's instantiated signature applies
-`std::meta::callable_return_type` to a concrete type with no reflectable
+`std::meta::callable_return_type` or `std::meta::callable_signature` to a concrete type with no reflectable
 signature, such as a class with `operator()`, the call names no result type:
 `GTI-S2023` reports it at the call's closing parenthesis and relates the
 selected declaration. A projection written with such a type is reported where

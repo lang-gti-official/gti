@@ -1,0 +1,1 @@
+Use `std::meta::callable_signature<F>` to obtain the exact function signature of a selected function, typed lambda, native callback or signature at compile time. Generic adapters can decompose the result and parameters without calling or storing the original function.

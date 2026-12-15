@@ -5414,11 +5414,12 @@ auto SemanticVisitor::Impl::validateType(const TypeRef &type,
   if (type.arguments.size() < classInfo(*classId).genericParameters.size())
     resolveClassGenericDefaults(*classId);
   const ClassInfo &declaration = classInfo(*classId);
-  if (declaration.compilerType == CompilerTypeKind::MetaCallableReturnType &&
+  if (callableProjection(declaration.compilerType) !=
+          ComputedTypeProjectionKind::None &&
       type.arguments.size() == 1) {
-    if (callableReturnSubjectUnsupported(typeOf(type.arguments.front()))) {
+    if (callableSubjectUnsupported(typeOf(type.arguments.front()))) {
       report(type.name.last(),
-             "Callable return-type reflection requires a function signature, "
+             "Callable reflection requires a function signature, "
              "a selected function item, a native function pointer, or a lambda "
              "type; it does not select an overloaded operator().",
              "GTI-S2023");

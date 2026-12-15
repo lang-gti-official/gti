@@ -1,0 +1,5 @@
+// The projection has the same storage restrictions as a written signature.
+import std.meta;
+using Sig = std::meta::callable_signature<void(int)>;
+void invalid(Sig value) {}  //~ ERROR GTI-S2093
+int main() { return 0; }

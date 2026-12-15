@@ -34,7 +34,11 @@ enum class RawPointerAuditMode { Off, Warn, Strict };
 
 // Semantic type projections retained in declaration metadata when their
 // arguments are still open. They describe types, never runtime operations.
-enum class ComputedTypeProjectionKind { None, CallableReturn };
+enum class ComputedTypeProjectionKind {
+  None,
+  CallableReturn,
+  CallableSignature
+};
 
 // When one semantic check analyses compiler-trusted (prelude and
 // standard-library) function bodies. `Complete` analyses every body in
