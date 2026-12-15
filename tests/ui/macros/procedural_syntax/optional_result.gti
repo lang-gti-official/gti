@@ -1,0 +1,28 @@
+// A procedural macro can pass syntax handles through std::optional.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return pick!({1}) == 7 ? 0 : 1; }
+// --- library.gti
+export module optional_macro_library;
+import std.optional;
+import std.syntax;
+
+struct located {
+  std::syntax::span at;
+  constexpr located(std::syntax::span at) : at(at) {}
+};
+
+constexpr std::optional<located> first(std::syntax::tokens input, bool present) {
+  if (!present)
+    return std::nullopt;
+  return located(std::syntax::location(input, uint64_t(0), uint64_t(1)));
+}
+
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {
+  auto found = first(input, true);
+  if (!found || first(input, false))
+    return std::syntax::fail(std::syntax::location(input, uint64_t(0), uint64_t(1)),
+                             "unexpected optional state");
+  return std::syntax::parse(std::syntax::literal("7", found->at));
+}
