@@ -17,6 +17,18 @@
 #include <vector>
 
 namespace lang::native_llvm {
+namespace {
+// These operations relocate an owned object directly into the supplied
+// result destination. Placement and the hierarchy publication proof must
+// agree on the producer, including extraction from initialized raw storage.
+bool relocatesIntoResult(IntrinsicKind intrinsic) {
+  return intrinsic == IntrinsicKind::ObjectTake ||
+         intrinsic == IntrinsicKind::ThreadResultTake ||
+         intrinsic == IntrinsicKind::AsyncTaskTake ||
+         intrinsic == IntrinsicKind::RestoringExchange;
+}
+} // namespace
+
 bool isFreshObjectProducer(const MirProgram &program,
                            const MirInstruction &producer) {
   // A closure returned by value is published by its callee in the result
@@ -31,14 +43,8 @@ bool isFreshObjectProducer(const MirProgram &program,
   // itself is still fresh.
   if (producer.kind == MirInstructionKind::Construct)
     return producer.constructorKind == ConstructorKind::Ordinary;
-  // A taken thread result is relocated out of its runtime box, a taken task
-  // result out of its frame, and the previous object of a restoring exchange
-  // out of the place the exchange vacates, into the destination the operation
-  // is given, like a by-value call result.
   if (producer.kind == MirInstructionKind::Call &&
-      (producer.intrinsic == IntrinsicKind::ThreadResultTake ||
-       producer.intrinsic == IntrinsicKind::AsyncTaskTake ||
-       producer.intrinsic == IntrinsicKind::RestoringExchange))
+      relocatesIntoResult(producer.intrinsic))
     return !producer.loan && !producer.receiver && !producer.functionTarget &&
            !producer.constructorTarget && !producer.lambdaTarget &&
            !producer.bodyTarget && !producer.threadTaskAdapter;
@@ -2789,9 +2795,7 @@ bool Placement::fresh(MirValueId value) const {
          (stage.kind == MirInstructionKind::Call &&
           (!stage.loan || stage.info.category == ValueCategory::Value) &&
           (stage.intrinsic == IntrinsicKind::None ||
-           stage.intrinsic == IntrinsicKind::ThreadResultTake ||
-           stage.intrinsic == IntrinsicKind::AsyncTaskTake ||
-           stage.intrinsic == IntrinsicKind::RestoringExchange)) ||
+           relocatesIntoResult(stage.intrinsic))) ||
          (stage.kind == MirInstructionKind::Compute &&
           (stage.operation == MirOperation::Aggregate ||
            stage.operation == MirOperation::PayloadConstruct ||

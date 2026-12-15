@@ -1,0 +1,25 @@
+// A complete dispatch object extracted from vector storage retains its override.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+interface Readable {
+  int read();
+};
+
+struct Entry : public Readable {
+  int value;
+  Entry(int value) : value(value) {}
+  int read() override { return this.value; }
+};
+
+int read(Readable& entry) { return entry.read(); }
+
+int main() {
+  mut std::vector<Entry> entries{};
+  entries.emplace_back(12);
+  entries.emplace_back(30);
+  mut int sum = 0;
+  for (auto entry : std::move(entries).into_range()) sum += read(entry);
+  return sum == 42 ? 0 : 1;
+}
