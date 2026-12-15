@@ -3503,12 +3503,42 @@ private:
 
   // Destructors managing out-of-line storage can destroy their element
   // type even when the representation contains only a pointer.
+  // A carrier's cleanup reads what it holds when its own cleanup is bound,
+  // or when it destroys a value whose cleanup does: one of its type
+  // arguments, or a field or base it owns.
   bool observingCarrier(const SemanticType &type) const {
-    return lifecycleBoundCarrier(type) ||
-           std::any_of(type.arguments.begin(), type.arguments.end(),
-                       [&](const auto &argument) {
-                         return observingCarrier(argument);
-                       });
+    std::vector<SemanticType> visiting;
+    return observingCarrier(type, visiting);
+  }
+  bool observingCarrier(const SemanticType &type,
+                        std::vector<SemanticType> &visiting) const {
+    if (lifecycleBoundCarrier(type))
+      return true;
+    if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
+      return false;
+    visiting.push_back(type);
+    bool observes = std::any_of(type.arguments.begin(), type.arguments.end(),
+                                [&](const auto &argument) {
+                                  return observingCarrier(argument, visiting);
+                                });
+    if (!observes)
+      for (const auto &owner : program.classInstances()) {
+        if (owner.type != type)
+          continue;
+        // Generated cleanup destroys owned fields and bases, not what a
+        // reference or raw pointer field reaches.
+        for (const auto &field : owner.fields)
+          observes =
+              observes || (field.info.type.kind != SemanticType::Reference &&
+                           field.info.type.kind != SemanticType::RawPointer &&
+                           observingCarrier(field.info.type, visiting));
+        for (const auto &base : owner.bases)
+          observes = observes ||
+                     (!base.interface && observingCarrier(base.type, visiting));
+        break;
+      }
+    visiting.pop_back();
+    return observes;
   }
 
   // A stored group can be shared by several carriers. Its last observing
