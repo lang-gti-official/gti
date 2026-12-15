@@ -1550,6 +1550,39 @@ SemanticModel::findLambda(const Lambda &declaration) const {
   return inherited;
 }
 
+std::optional<SemanticType>
+projectCallableSignature(const SemanticType &subject,
+                         const LambdaInfo *lambda) {
+  if (subject.kind == SemanticType::FunctionSignature)
+    return subject;
+  const auto *result = subject.callableReturnType();
+  if (!result)
+    return std::nullopt;
+  ReceiverMutability receiver = ReceiverMutability::ReadOnly;
+  std::span<const SemanticType> parameters;
+  if (subject.hasLambdaShape()) {
+    if (!lambda || lambda->id != subject.lambdaId)
+      return std::nullopt;
+    switch (lambda->capability) {
+    case CallableInvocationCapability::Read:
+      break;
+    case CallableInvocationCapability::Mutable:
+      receiver = ReceiverMutability::Mutable;
+      break;
+    case CallableInvocationCapability::Once:
+      receiver = ReceiverMutability::Consuming;
+      break;
+    }
+    parameters = subject.lambdaParameterTypes();
+  } else if (subject.hasFunctionItemShape()) {
+    parameters = subject.functionItemParameterTypes();
+  } else {
+    parameters = subject.nativeFunctionParameterTypes();
+  }
+  return SemanticType::functionSignature(
+      *result, {parameters.begin(), parameters.end()}, receiver);
+}
+
 [[nodiscard]] std::vector<LambdaCaptureLink>
 SemanticModel::lambdaCaptureLinks() const {
   std::vector<LambdaCaptureLink> links = base == nullptr

@@ -1549,6 +1549,15 @@ results still require a checked transport contract. HIR, MIR and LLVM use
 the existing callable paths, with ordinary value return and cleanup, no
 implicit type erasure or new allocation.
 
+The trusted `meta_callable_signature` projection uses the checked callable
+type for the result and ordered parameters. For a closure only the invocation
+capability comes from its lambda record. Captures and enclosing generic
+arguments never become parameters. Semantic substitution and HIR comparison
+of substituted declarations share this projection. The result uses existing
+function-signature metadata, with no runtime instruction, allocation or
+additional package body fact. Callable access, foreign-call safety and
+borrow origins remain properties of the selected call.
+
 `meta_callable_return_type` projects the exact logical result already recorded
 on a function item, native function pointer, function signature or lambda.
 Open generic projections retain declaration-bound `ComputedTypeProjectionKind`

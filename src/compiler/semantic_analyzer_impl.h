@@ -1885,6 +1885,7 @@ private:
     MetaParameterType,
     MetaReturnType,
     MetaCallableReturnType,
+    MetaCallableSignature,
     MetaConstructorList,
     MetaConstructorParameterList,
     MetaConstructorParameterType,
@@ -1898,6 +1899,15 @@ private:
     SyntaxDecodedString,
     SyntaxSource,
   };
+
+  static constexpr ComputedTypeProjectionKind
+  callableProjection(CompilerTypeKind kind) {
+    if (kind == CompilerTypeKind::MetaCallableReturnType)
+      return ComputedTypeProjectionKind::CallableReturn;
+    if (kind == CompilerTypeKind::MetaCallableSignature)
+      return ComputedTypeProjectionKind::CallableSignature;
+    return ComputedTypeProjectionKind::None;
+  }
 
   struct ClassInfo {
     enum class DefaultsState { Unresolved, Resolving, Resolved, Invalid };
@@ -4296,28 +4306,28 @@ private:
   [[nodiscard]] bool containsExactType(const SemanticType &type,
                                        const SemanticType &candidate) const;
 
-  // Whether `std::meta::callable_return_type` cannot reflect `subject`: a
+  // Whether `subject` is an unsupported reflection operand: a
   // concrete type with no callable signature, such as a class whose
   // operator() it does not select. Its written use reports GTI-S2023.
   [[nodiscard]] static bool
-  callableReturnSubjectUnsupported(const SemanticType &subject);
+  callableSubjectUnsupported(const SemanticType &subject);
 
-  // Whether `type` contains a callable-result projection over such a subject.
+  // Whether `type` contains a callable projection over such a subject.
   [[nodiscard]] bool
-  containsUnsupportedCallableReturn(const SemanticType &type) const;
+  containsUnsupportedCallableProjection(const SemanticType &type) const;
 
   // Whether a candidate's signature contains such a projection.
   [[nodiscard]] bool
   signatureReflectsUnsupportedCallable(const CallableCandidate &function) const;
 
   // Reports GTI-S2023 at `site` when instantiating `declared` as
-  // `instantiated` made its signature reflect such a callable's result, so
+  // `instantiated` made its signature reflect an unsupported callable, so
   // the call names no result type. A written projection is reported where
   // it is written instead.
   [[nodiscard]] bool
-  reportUnsupportedCallableReturn(const CallableCandidate &declared,
-                                  const CallableCandidate &instantiated,
-                                  const Token &site);
+  reportUnsupportedCallableProjection(const CallableCandidate &declared,
+                                      const CallableCandidate &instantiated,
+                                      const Token &site);
 
   [[nodiscard]] bool containsDisallowedCallableCaptureState(
       const SemanticType &type, std::vector<SemanticType> &visiting,
