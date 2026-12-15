@@ -1,0 +1,148 @@
+#include "procedural.h"
+#include "abi.h"
+#include "body.h"
+#include "failure.h"
+
+namespace lang::native_llvm {
+using namespace macro_abi;
+namespace {
+struct Request {
+  llvm::IRBuilder<> &ir;
+  llvm::Value *base;
+  llvm::Value *at(unsigned word) {
+    return ir.CreateConstGEP1_64(ir.getInt64Ty(), base, word);
+  }
+  llvm::Value *read(unsigned word) {
+    return ir.CreateLoad(ir.getInt64Ty(), at(word));
+  }
+  void write(unsigned word, llvm::Value *value) {
+    ir.CreateStore(value, at(word));
+  }
+  void set(unsigned word, uint64_t value) { write(word, ir.getInt64(value)); }
+};
+} // namespace
+void ProceduralFrame::locate(MirBlockId block, MirInstructionId op,
+                             ConstantEvaluationFailure failure) {
+  Request req{ir, request};
+  req.set(Owner, owner);
+  req.set(Block, block);
+  req.set(Instruction, op);
+  req.set(Failure, static_cast<unsigned>(failure));
+}
+void ProceduralFrame::failure(MirBlockId block, const MirInstruction &op,
+                              DefinedFailureOutcome outcome) {
+  locate(block, op.id, proceduralFailure(outcome.code));
+  Request req{ir, request};
+  req.set(Site, Failures::originSite(op, outcome));
+  req.set(Detail, static_cast<unsigned>(outcome.detail));
+}
+void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
+                             MirInstructionId op, Word limit) {
+  auto *function = ir.GetInsertBlock()->getParent();
+  auto *failed =
+      llvm::BasicBlock::Create(ir.getContext(), "budget.exhausted", function);
+  auto *next = llvm::BasicBlock::Create(ir.getContext(), "budget.ok", function);
+  ir.CreateCondBr(condition, failed, next);
+  ir.SetInsertPoint(failed);
+  locate(block, op, ConstantEvaluationFailure::ResourceLimit);
+  Request{ir, request}.set(Detail, limit);
+  ir.CreateRet(ir.getFalse());
+  ir.SetInsertPoint(next);
+}
+void ProceduralFrame::enter(MirBlockId entry, size_t parameters) {
+  Request req{ir, request};
+  stopIf(ir.CreateICmpUGE(req.read(Depth), req.read(DepthLimit)), entry, 0,
+         DepthLimit);
+  // Evaluation::exactValue charges one unit per scalar argument before
+  // binding it. Unlike instruction dispatch, a refused charge consumes zero.
+  for (size_t i = 0; i < parameters; ++i) {
+    auto *steps = req.read(Steps);
+    stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), entry, 0,
+           ArgumentLimit);
+    req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
+  }
+}
+void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
+  Request req{ir, request};
+  auto *steps = req.read(Steps);
+  req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
+  stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), block, op, StepLimit);
+}
+// Admission bounds the longest acyclic path to maxFrames. Successful
+// returns pop. On failure the retained path describes only live callers.
+void ProceduralFrame::push(MirBlockId block, MirInstructionId op) {
+  Request req{ir, request};
+  auto *depth = req.read(Depth);
+  Request caller{ir, ir.CreateGEP(ir.getInt64Ty(), req.at(Trace),
+                                  ir.CreateMul(depth, ir.getInt64(3)))};
+  caller.set(0, owner);
+  caller.set(1, block);
+  caller.set(2, op);
+  req.write(Depth, ir.CreateAdd(depth, ir.getInt64(1)));
+}
+void ProceduralFrame::pop() {
+  Request req{ir, request};
+  req.write(Depth, ir.CreateSub(req.read(Depth), ir.getInt64(1)));
+}
+
+void emitEntry(Session &session) {
+  const auto &plan = *session.procedural();
+  auto *helper = session.abi().declareFunction(plan.root());
+  llvm::IRBuilder<> ir(session.context());
+  auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
+                                       {ir.getPtrTy(), ir.getInt64Ty()}, false);
+  auto *entry = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage,
+                                       plan.symbol(), session.module());
+  auto block = [&](const char *name) {
+    return llvm::BasicBlock::Create(ir.getContext(), name, entry);
+  };
+  ir.SetInsertPoint(block("entry"));
+  auto *header = block("header");
+  auto *invalid = block("invalid");
+  auto *invoke = block("invoke");
+  auto *success = block("success");
+  auto *failed = block("failed");
+  Request req{ir, entry->getArg(0)};
+  ir.CreateCondBr(
+      ir.CreateAnd(ir.CreateIsNotNull(req.base),
+                   ir.CreateICmpEQ(entry->getArg(1), ir.getInt64(Words))),
+      header, invalid);
+  ir.SetInsertPoint(header);
+  ir.CreateCondBr(ir.CreateICmpEQ(req.read(Version), ir.getInt64(version)),
+                  invoke, invalid);
+  ir.SetInsertPoint(invalid);
+  ir.CreateRet(ir.getInt32(Invalid));
+  ir.SetInsertPoint(invoke);
+  for (unsigned word = Steps; word < Trace; ++word)
+    req.set(word, 0);
+  auto *result = ir.CreateAlloca(ir.getInt32Ty());
+  auto *arg = ir.CreateTrunc(req.read(Input), ir.getInt32Ty());
+  auto *call = ir.CreateCall(helper, {result, req.base, arg});
+  const auto &fn = *plan.mir().findFunctionInstance(plan.root());
+  session.abi().gti(fn.returnType, fn.parameterTypes, true).applyTo(*call);
+  ir.CreateCondBr(call, success, failed);
+  ir.SetInsertPoint(success);
+  req.write(Result, ir.CreateSExt(ir.CreateLoad(ir.getInt32Ty(), result),
+                                  ir.getInt64Ty()));
+  ir.CreateRet(ir.getInt32(Success));
+  ir.SetInsertPoint(failed);
+  ir.CreateRet(ir.getInt32(Failed));
+}
+} // namespace lang::native_llvm
+
+namespace lang {
+ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
+                                        std::string *ir) {
+  native_llvm::Session session(plan);
+  native_llvm::lowerProceduralProgram(session);
+  native_llvm::emitEntry(session);
+  if (!session.module().global_empty() || !session.module().alias_empty())
+    throw BackendUnsupportedError("unexpected procedural module storage");
+  auto artifact = session.emitObject(ir);
+  if (artifact.objects.size() != 1)
+    throw std::logic_error("expected one procedural host object");
+  auto &bytes = artifact.objects.front();
+  verifyCompiledScalarObject(bytes, plan.host(), {plan.symbol()}, {});
+  return ProceduralObject(plan, std::move(bytes));
+}
+} // namespace lang

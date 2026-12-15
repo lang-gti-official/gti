@@ -4628,6 +4628,54 @@ and [parallel assignment matrix](../plans/implementation-sequence.md#agent-assig
 govern remaining work. Those accepted implementation constraints do not expand
 the currently admitted execution profiles described below.
 
+### Procedural host libraries
+
+[RFC 0020 Phase 2](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md)
+provides an internal scalar execution path. `ProceduralLowering` retains one
+[verified unit](semantic-analysis.md#verified-procedural-host-units), checks
+that an explicit helper root is reachable from the macro and closes its
+static calls across all blocks before LLVM initialization. The entry accepts
+and returns `int`. Dependencies may use signed 32-bit integers and booleans.
+The profile rejects indirect, recursive, incomplete or runtime dependencies,
+nonlocal storage, capabilities, loans and active drops. Static call paths have
+at most 64 frames. An unrelated declaration cannot become a host export.
+
+Each LLVM session owns either the application seal or that procedural plan.
+Both expose immutable MIR to the same body, place, scalar, call and lifecycle
+lowering. The host path declares exactly the selected functions, keeps
+their definitions internal, and skips application storage and startup.
+It uses the host PIC target machine, verifies IR before and after the shared
+module pipeline, and emits one object. Application target facts remain in
+the producer. Application admission still requires procedural operations
+to be absent.
+
+For this profile every call returns a success bit and takes a result address
+and a request address. A source-infallible call can still exhaust its budget.
+`ProceduralFrame` emits checks at entry, each exact argument, each instruction
+and each normal terminator. A refused argument charge leaves the count
+unchanged. A refused dispatch counts the attempted step. The production
+checked branches write the authorized site and outcome into the request and
+use MIR propagation edges without charging unwinding. The caller trace is
+retained on failure. Scalar lifecycle markers use the normal schedule.
+No destructor execution is admitted in this phase.
+
+`ProceduralLibrary` accepts only a compiler-emitted object. The object
+symbol check allows one versioned producer-and-root entry and no undefined
+symbols. The driver links it in a private temporary directory with a fixed
+host command. Darwin requires the system umbrella even with no imports.
+The loader checks the expected identity and version, resolves that one entry
+locally and removes the files after loading. Each invocation has fresh
+fixed-width storage. The caller validates status, result range, budget,
+failure site and call chain against the same unit. The entry checks the
+packet size and version. No application flags or manifest inputs participate.
+
+`gti_unit_tests --no-fork --test procedural_host -- <directory> [integers...]`
+retains IR, objects and libraries for inspection, compares results, locations
+and budgets against the interpreter and reports separate timings. The
+controlled in-process harness runs only these admitted helpers. Complete
+syntax execution, cancellation in a worker and artifact reuse remain future
+work. Macro expansion still uses the interpreter.
+
 ### LLVM Target, Layout And Execution ABI
 
 The native scalar-atomic core represents the identity-bound private atomic

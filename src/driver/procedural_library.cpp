@@ -1,0 +1,195 @@
+#include "procedural_library.h"
+#include "gti/driver/artifact.h"
+#include "gti/driver/process.h"
+#include <array>
+#include <bit>
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
+#if defined(__APPLE__) || defined(__linux__)
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
+
+namespace lang::driver {
+namespace {
+using namespace macro_abi;
+using Packet = std::array<uint64_t, Words>;
+[[noreturn]] void invalid() {
+  throw std::runtime_error("invalid procedural host response");
+}
+
+const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
+                             uint64_t block, uint64_t instruction) {
+  const auto *fn = plan.mir().findFunctionInstance(owner);
+  if (!fn || fn->id != owner)
+    invalid();
+  const auto *bb = fn->body.findBlock(block);
+  if (!bb || bb->id != block)
+    invalid();
+  if (!instruction)
+    return nullptr;
+  for (const auto &op : bb->instructions)
+    if (op.id == instruction)
+      return &op;
+  invalid();
+}
+
+MirConstantEvaluation decode(const ProceduralLowering &plan, const Packet &req,
+                             uint32_t status) {
+  MirConstantEvaluation result;
+  result.steps = req[Steps];
+  if (status == Success) {
+    const auto value = std::bit_cast<int64_t>(req[Result]);
+    if (req[Failure] || req[Depth] || req[Site] ||
+        result.steps > req[StepLimit] || value < INT32_MIN || value > INT32_MAX)
+      invalid();
+    result.value =
+        ConstantInteger{value < 0,
+                        static_cast<uint64_t>(value < 0 ? -value : value),
+                        {32, true}};
+    return result;
+  }
+  if (status != Failed || !req[Failure] || req[Depth] >= maxFrames ||
+      req[Result])
+    invalid();
+  auto callee = req[Owner];
+  const auto *origin = locate(plan, callee, req[Block], req[Instruction]);
+  result.function = callee;
+  result.body = {MirBodyKind::Function, result.function};
+  result.block = req[Block];
+  result.instruction = req[Instruction];
+  if (req[Failure] ==
+      static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
+    result.failure = ConstantEvaluationFailure::ResourceLimit;
+    if (req[Site])
+      invalid();
+    if (req[Detail] == StepLimit && result.steps == req[StepLimit] + 1) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail = "Constant MIR execution-step limit exceeded.";
+    } else if (req[Detail] == ArgumentLimit && result.steps == req[StepLimit] &&
+               !origin) {
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+      result.detail =
+          "Constant argument does not have the exact parameter type.";
+    } else if (req[Detail] == DepthLimit && req[Depth] == req[DepthLimit] &&
+               !origin && result.steps <= req[StepLimit]) {
+      result.exhaustedLimit = &CompileLimits::constexprDepth;
+      result.detail = "The constexpr call depth exceeded the compiler limit.";
+    } else
+      invalid();
+  } else {
+    if (!origin || !req[Site] || result.steps > req[StepLimit])
+      invalid();
+    for (size_t i = 0; i < origin->definedFailure.localOrigins.size(); ++i)
+      if (origin->localFailureSites.at(i) == req[Site])
+        for (auto outcome : origin->definedFailure.localOrigins[i].outcomes)
+          if (req[Detail] == static_cast<unsigned>(outcome.detail) &&
+              req[Failure] ==
+                  static_cast<unsigned>(proceduralFailure(outcome.code)))
+            result.failure = proceduralFailure(outcome.code);
+    if (result.failure == ConstantEvaluationFailure::None)
+      invalid();
+  }
+  for (auto i = req[Depth]; i > 0; --i) {
+    const auto *frame = req.data() + Trace + 3 * (i - 1);
+    const auto *call = locate(plan, frame[0], frame[1], frame[2]);
+    if (!call || call->functionTarget != callee)
+      invalid();
+    callee = frame[0];
+    result.recordCaller(
+        {{MirBodyKind::Function, static_cast<HirFunctionInstanceId>(callee)},
+         static_cast<MirBlockId>(frame[1]),
+         call->id});
+  }
+  if (callee != plan.root())
+    invalid();
+  return result;
+}
+} // namespace
+
+ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
+                                     const ProceduralLowering &expected,
+                                     uint64_t abi, Inspection *inspection)
+    : plan(object.plan()) {
+  if (abi != macro_abi::version || expected.symbol() != plan.symbol() ||
+      object.bytes().empty() || plan.host() != TargetInfo::host())
+    throw std::invalid_argument("incompatible procedural entry");
+#if defined(__APPLE__) || defined(__linux__)
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  auto path =
+      (std::filesystem::absolute(std::filesystem::temp_directory_path()) /
+       "gti-macro-XXXXXX")
+          .string();
+  if (!::mkdtemp(path.data()))
+    throw std::runtime_error("cannot create private procedural directory");
+  const std::filesystem::path directory(path);
+  TemporaryArtifact clean(directory, true);
+  const auto input = directory / "helper.o";
+  TemporaryArtifact cleanInput(input, true);
+  if (writeArtifact(input, object.bytes()) != ArtifactWriteStatus::Success)
+    throw std::runtime_error("cannot stage procedural object");
+  // The verified object has one external definition and zero imports.
+  // No application startup, runtime, user flags or extra link operands.
+#if defined(__APPLE__)
+  const auto library = directory / "helper.dylib";
+  std::vector<std::string> command{
+      "/usr/bin/clang", "-dynamiclib", "-nostdlib",
+      // Darwin requires the system umbrella even with no symbol imports.
+      "-lSystem", "-Wl,-exported_symbol,_" + plan.symbol()};
+#else
+  const auto library = directory / "helper.so";
+  std::vector<std::string> command{"/usr/bin/ld", "-shared", "-z",
+                                   "defs",        "-z",      "noexecstack"};
+#endif
+  TemporaryArtifact cleanLibrary(library, true);
+  command.insert(command.end(), {input.string(), "-o", library.string()});
+  const auto linked =
+      invokeProcess(command, {.captureSuccessfulOutput = true,
+                              .description = "procedural host link"});
+  if (!linked.succeeded())
+    throw std::runtime_error("procedural link failed: " +
+                             linked.driverDiagnostic.value_or(linked.output));
+  const auto finished = Clock::now();
+  if (inspection) {
+    inspection->link = finished - start;
+    inspection->command = command;
+    std::ifstream file(library, std::ios::binary);
+    inspection->library.assign(std::istreambuf_iterator<char>(file), {});
+  }
+  const auto loading = Clock::now();
+  const auto name = plan.symbol();
+  handle = ::dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle)
+    throw std::runtime_error(std::string("procedural load failed: ") +
+                             ::dlerror());
+  entry = reinterpret_cast<Entry>(::dlsym(handle, name.c_str()));
+  if (!entry) {
+    ::dlclose(handle);
+    throw std::runtime_error("missing private procedural entry");
+  }
+  if (inspection)
+    inspection->load = Clock::now() - loading;
+#else
+  (void)inspection;
+  throw std::runtime_error("unsupported procedural host");
+#endif
+}
+ProceduralLibrary::~ProceduralLibrary() {
+#if defined(__APPLE__) || defined(__linux__)
+  ::dlclose(handle);
+#endif
+}
+MirConstantEvaluation ProceduralLibrary::invoke(int32_t input, size_t steps,
+                                                size_t depth) const {
+  Packet request{macro_abi::version, static_cast<uint64_t>(input), steps,
+                 depth};
+  const auto status = entry(request.data(), request.size());
+  if (request[Version] != macro_abi::version ||
+      request[Input] != static_cast<uint64_t>(input) ||
+      request[StepLimit] != steps || request[DepthLimit] != depth)
+    invalid();
+  return decode(plan, request, status);
+}
+} // namespace lang::driver

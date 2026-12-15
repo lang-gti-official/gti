@@ -99,10 +99,10 @@ public:
   }
 
   Evaluation(const VerifiedMacroUnit &unit, MirConstantLimits limits,
-             MirProceduralRequest &request)
+             MirProceduralRequest *request = nullptr)
       : Evaluation(unit.program(), limits) {
     verified = true;
-    procedural = &request;
+    procedural = request;
   }
 
   MirProceduralEvaluation runProcedural(HirFunctionInstanceId root) {
@@ -690,14 +690,7 @@ private:
         return result;
       }
     }
-    constexpr std::size_t limit = 8;
-    if (result.calls.empty())
-      result.calls.reserve(limit);
-    if (result.calls.size() == limit) {
-      result.calls.erase(result.calls.begin() + limit / 2);
-      ++result.omittedCalls;
-    }
-    result.calls.push_back({caller.address, caller.block, caller.instruction});
+    result.recordCaller({caller.address, caller.block, caller.instruction});
     return result;
   }
 
@@ -4575,6 +4568,14 @@ StagedMirProgram::evaluate(MirBodyAddress root,
   return Evaluation(*this, limits).run(root, arguments, receiver);
 }
 
+MirConstantEvaluation
+VerifiedMacroUnit::evaluateHelper(HirFunctionInstanceId id,
+                                  std::span<const ConstantValue> arguments,
+                                  MirConstantLimits limits) const {
+  return Evaluation(*this, limits)
+      .run({MirBodyKind::Function, id}, arguments, {});
+}
+
 MirProceduralEvaluation
 VerifiedMacroUnit::evaluate(MirProceduralRequest &request, std::size_t steps,
                             std::size_t callDepth, bool &nativeLayout) const {
@@ -4592,7 +4593,7 @@ VerifiedMacroUnit::evaluate(MirProceduralRequest &request, std::size_t steps,
       }
     throw std::logic_error("Missing verified macro layout dependency");
   };
-  auto result = Evaluation(*this, limits, request).runProcedural(root);
+  auto result = Evaluation(*this, limits, &request).runProcedural(root);
   if (std::getenv("GTI_TRACE_MACRO_UNITS"))
     std::fprintf(stderr, "macro-run %s steps=%zu\n", identity.c_str(),
                  result.execution.steps);

@@ -162,8 +162,7 @@ Scalars::Scalars(Session &session, llvm::IRBuilder<> &ir, Guard guard,
 
 llvm::Constant *Scalars::constantAddress(const ConstantStorageAddress &address,
                                          const SemanticType &type) {
-  const auto resolved =
-      resolveMirConstantAddress(session.program().mir(), address, type);
+  const auto resolved = resolveMirConstantAddress(session.mir(), address, type);
   const auto global = globals.find(address.symbol);
   if (!resolved || global == globals.end())
     throw std::logic_error("LLVM constant address lost its verified storage");
@@ -229,7 +228,7 @@ llvm::Constant *Scalars::constant(const ConstantValue &value,
     return integerConstant(llvm::cast<llvm::IntegerType>(storage),
                            integer->negative, integer->magnitude);
   if (const auto *enumerator = std::get_if<ConstantEnum>(&value)) {
-    if (const auto *payload = session.program().mir().findPayloadEnum(type)) {
+    if (const auto *payload = session.mir().findPayloadEnum(type)) {
       const auto variant = enumerator->value.magnitude;
       if (enumerator->value.negative || variant >= payload->variants.size() ||
           !payload->variants[variant].payloadTypes.empty())
@@ -328,7 +327,7 @@ llvm::Constant *Scalars::constant(const ConstantValue &value,
       aggregate->value->kind == ConstantAggregateKind::PayloadEnum &&
       type.kind == SemanticType::Enum) {
     const auto &node = *aggregate->value;
-    const auto *payload = session.program().mir().findPayloadEnum(type);
+    const auto *payload = session.mir().findPayloadEnum(type);
     if (!payload || !node.exactType || *node.exactType != type ||
         node.identity != payload->declaration ||
         node.variant >= payload->variants.size() ||
@@ -356,7 +355,7 @@ llvm::Constant *Scalars::constant(const ConstantValue &value,
 
 SemanticType Scalars::domain(const SemanticType &type) const {
   if (type.kind == SemanticType::Enum) {
-    for (const auto &enumeration : session.program().mir().integralEnums())
+    for (const auto &enumeration : session.mir().integralEnums())
       if (enumeration.type == type)
         return enumeration.underlyingType;
     throw BackendUnsupportedError(

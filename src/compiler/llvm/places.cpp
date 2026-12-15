@@ -70,7 +70,7 @@ llvm::GlobalVariable *Places::enumeratorStorage(const MirPlace &place) {
           ? session.program().findEnumDeclaration(place.type)
           : nullptr;
   if (!declaration || declaration->payload ||
-      !session.program().mir().findIntegralEnum(place.type))
+      !session.mir().findIntegralEnum(place.type))
     return nullptr;
   const auto enumerator = std::find_if(
       declaration->enumerators.begin(), declaration->enumerators.end(),
@@ -164,7 +164,7 @@ void Places::allocate(
     }
 }
 llvm::Value *Places::load(llvm::Value *address, const SemanticType &type) {
-  if (addressValue(session.program().mir(), type))
+  if (addressValue(session.mir(), type))
     return address;
   // A value-form type is loaded from storage, so the operand must be an
   // address. Emitting a load from an already-loaded aggregate produces a
@@ -180,8 +180,8 @@ llvm::Value *Places::load(llvm::Value *address, const SemanticType &type) {
 }
 void Places::store(llvm::Value *value, llvm::Value *address,
                    const SemanticType &type) {
-  if (addressValue(session.program().mir(), type)) {
-    if (needsHierarchyTransfer(session.program().mir(), type))
+  if (addressValue(session.mir(), type)) {
+    if (needsHierarchyTransfer(session.mir(), type))
       throw BackendUnsupportedError(
           "LLVM hierarchy storage requires its exact fresh destination, not "
           "object-byte transport");
@@ -256,7 +256,7 @@ void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
     if (!lane.materialized)
       return;
     Root root{nullptr, lane.type};
-    if (addressValue(session.program().mir(), lane.type) && indirect) {
+    if (addressValue(session.mir(), lane.type) && indirect) {
       root.address = argument;
     } else {
       root.address = slot(session.layouts().get(lane.type).storage);
@@ -285,7 +285,7 @@ void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
       throw std::logic_error(
           "LLVM ABI lane disagrees with its parameter place");
     auto &target = roots.at(key(place));
-    if (addressValue(session.program().mir(), place.type) && indirect)
+    if (addressValue(session.mir(), place.type) && indirect)
       target.address = argument;
     else
       store(indirect ? load(argument, place.type) : argument, target.address,
@@ -343,7 +343,7 @@ Places::Root Places::root(const MirPlace &place) {
   throw BackendUnsupportedError("LLVM place root has no admitted storage");
 }
 llvm::Value *Places::arrayValue(llvm::Value *value, const SemanticType &type) {
-  if (addressValue(session.program().mir(), type))
+  if (addressValue(session.mir(), type))
     return value;
   auto *address = slot(value->getType());
   ir.CreateStore(value, address);

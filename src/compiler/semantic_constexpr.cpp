@@ -874,7 +874,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // Ordinary constexpr retains its source HIR. Procedural execution owns
   // just the independent unit after preparation.
   std::unique_ptr<const StagedMirProgram> staged;
-  std::unique_ptr<const VerifiedMacroUnit> macro;
+  std::shared_ptr<const VerifiedMacroUnit> macro;
   const MirProgram &program() const {
     return macro ? macro->program() : staged->program();
   }
@@ -1895,6 +1895,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "program storage.");
       return std::nullopt;
     }
+    if (lowered->macro && onMacroUnit)
+      onMacroUnit(lowered->macro);
     lowered->root = root;
     lowered->requiresMir =
         context.procedural || stagedClosureRequiresMir(lowered->program());

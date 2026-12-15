@@ -6664,19 +6664,20 @@ LlvmAdmissionPlan::LlvmAdmissionPlan(VerifiedLoweredProgram program,
                                      LlvmBackendOptions options)
     : input(std::move(program)), policy(options) {}
 
+bool LlvmCoverageUse::unsupported() const {
+  if (!required)
+    return false;
+  return (entry->state == LlvmCoverageState::Pending &&
+          (!implementedShape ||
+           implementedShape->state != LlvmCoverageState::Implemented)) ||
+         (executable &&
+          entry->nonExecuting == LlvmNonExecutingRule::MustBeAbsent);
+}
+
 const LlvmCoverageUse *LlvmAdmissionPlan::firstUnsupported() const {
   const LlvmCoverageUse *fallback = nullptr;
   for (const auto &use : uses) {
-    if (!use.required)
-      continue;
-    const auto &entry = *use.entry;
-    const bool unsupported =
-        (entry.state == LlvmCoverageState::Pending &&
-         (!use.implementedShape ||
-          use.implementedShape->state != LlvmCoverageState::Implemented)) ||
-        (use.executable &&
-         entry.nonExecuting == LlvmNonExecutingRule::MustBeAbsent);
-    if (!unsupported)
+    if (!use.unsupported())
       continue;
     if (fallback == nullptr)
       fallback = &use;

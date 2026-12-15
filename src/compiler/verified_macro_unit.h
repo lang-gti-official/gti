@@ -58,6 +58,9 @@ public:
                                       MirInstructionId) const;
   [[nodiscard]] std::string_view functionName(HirFunctionInstanceId) const;
   [[nodiscard]] std::size_t retainedBytes() const;
+  [[nodiscard]] MirConstantEvaluation
+      evaluateHelper(HirFunctionInstanceId, std::span<const ConstantValue>,
+                     MirConstantLimits = {}) const;
   [[nodiscard]] MirProceduralEvaluation
   evaluate(MirProceduralRequest &invocation, std::size_t steps,
            std::size_t callDepth, bool &nativeLayout) const;

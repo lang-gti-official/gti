@@ -44,7 +44,7 @@ Abi::virtualRoot(HirFunctionInstanceId rootId,
       throw std::invalid_argument("LLVM virtual ABI target set changed");
     return found->second;
   }
-  const auto &program = session.program().mir();
+  const auto &program = session.mir();
   const auto *root = program.findFunctionInstance(rootId);
   if (!root || !root->owner || !root->virtualMethod || root->overrideMethod ||
       root->staticMember || root->linkage != LanguageLinkage::Gti)
@@ -134,8 +134,7 @@ Abi::virtualAdjustment(const VirtualRootAbi &root,
                           root.implementations.end(), implementation))
     throw std::invalid_argument(
         "LLVM virtual adjustment has a mismatched plan");
-  const auto *target =
-      session.program().mir().findFunctionInstance(implementation);
+  const auto *target = session.mir().findFunctionInstance(implementation);
   return {.entry = authoritative.call,
           .implementation =
               gti(target->returnType, target->parameterTypes,
@@ -224,6 +223,9 @@ FunctionAbi Abi::gti(const SemanticType &result,
   // edges.
   mayFail = false;
 #endif
+  // Every procedural call can exhaust its request budget. Its private
+  // failure destination is the request itself, even for an infallible callee.
+  mayFail |= session.procedural() != nullptr;
   const auto concreteParameters = flattenConcreteParameters(parameters);
   const auto output = layouts.get(result);
   FunctionAbi plan;
@@ -270,13 +272,33 @@ FunctionAbi Abi::nativeC(const SemanticType &result,
 }
 
 llvm::Function *Abi::declareFunction(HirFunctionInstanceId id) {
-  const auto *function = session.program().mir().findFunctionInstance(id);
+  const auto *function = session.mir().findFunctionInstance(id);
   if (!function)
     throw std::logic_error(
         "LLVM declaration requires an exact lowered function identity");
   if (function->definitionKind == MirDefinitionKind::RuntimeBinding)
     throw BackendUnsupportedError(
         "LLVM runtime binding requires an explicit native service adapter");
+  if (const auto *profile = session.procedural()) {
+    const auto bodies = profile->bodies();
+    if (std::find(bodies.begin(), bodies.end(),
+                  MirBodyAddress{MirBodyKind::Function, id}) == bodies.end())
+      throw std::logic_error("LLVM helper outside procedural admission");
+    const auto signature =
+        gti(function->returnType, function->parameterTypes, true, false);
+    const auto name = "gti.helper." + std::to_string(id);
+    if (auto *existing = session.module().getFunction(name)) {
+      if (existing->getFunctionType() != signature.type)
+        throw std::logic_error("conflicting procedural helper signature");
+      return existing;
+    }
+    auto *output = llvm::Function::Create(signature.type,
+                                          llvm::GlobalValue::InternalLinkage,
+                                          name, session.module());
+    signature.applyTo(*output);
+    session.requireDefinition(*output);
+    return output;
+  }
   const auto *declaration =
       session.program().findFunctionDeclaration(function->declaration);
   if (!declaration)

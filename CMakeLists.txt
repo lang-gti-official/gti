@@ -636,6 +636,7 @@ add_library(
   "src/compiler/constant_evaluator.cpp"
   "src/compiler/mir_constant_evaluator.cpp"
   "src/compiler/verified_macro_unit.cpp"
+  "src/compiler/procedural_lowering.cpp"
   "src/compiler/build_inputs.cpp"
   "src/compiler/diagnostic.cpp"
   "src/compiler/documentation.cpp"
@@ -817,6 +818,7 @@ add_library(
   "src/compiler/llvm/callables.cpp"
   "src/compiler/llvm/parameter_packs.cpp"
   "src/compiler/llvm/body.cpp"
+  "src/compiler/llvm/procedural.cpp"
   "src/compiler/llvm/compiled_mir.cpp"
   "src/compiler/llvm/places.cpp"
   "src/compiler/llvm/placement.cpp"
@@ -986,6 +988,7 @@ add_library(
   "src/driver/compiled_module_archive.cpp"
   "src/driver/compiled_scalar_library.cpp"
   "src/driver/embedding_library.cpp"
+  "src/driver/procedural_library.cpp"
   "src/driver/bindgen_import.cpp"
   "src/driver/build_script.cpp"
   "src/driver/build.cpp"
@@ -1024,7 +1027,7 @@ target_compile_features("gti_driver" PUBLIC cxx_std_20)
 target_link_libraries(
   "gti_driver"
   PUBLIC gti_project_services
-  PRIVATE gti_llvm_backend gti_bindgen gti_runtime
+  PRIVATE gti_llvm_backend gti_bindgen gti_runtime ${CMAKE_DL_LIBS}
 )
 if(GTI_ENABLE_CPP_BACKEND)
   target_link_libraries("gti_driver" PRIVATE gti_cpp_backend)

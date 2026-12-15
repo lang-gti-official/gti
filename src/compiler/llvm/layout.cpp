@@ -24,7 +24,9 @@ llvm::StructType *textViewType(llvm::LLVMContext &context) {
 
 Layouts::Layouts(Session &session) : session(session) {
   textView_ = textViewType(session.context());
-  for (const auto &instance : session.program().mir().classInstances()) {
+  if (session.procedural())
+    return;
+  for (const auto &instance : session.mir().classInstances()) {
     records.emplace(
         instance.id,
         Record{&instance,
@@ -35,7 +37,7 @@ Layouts::Layouts(Session &session) : session(session) {
                            {MirBodyKind::FieldInitializers, instance.id}))});
     classes[instance.declaration].push_back(instance.id);
   }
-  for (const auto &instance : session.program().mir().lambdaInstances())
+  for (const auto &instance : session.mir().lambdaInstances())
     lambdas.emplace(instance.id,
                     LambdaRecord{&instance, llvm::StructType::create(
                                                 session.context(),
@@ -90,7 +92,7 @@ AsyncFrameLayout Layouts::asyncFrame(const SemanticType &result,
 }
 
 AtomicStorageLayout Layouts::atomicStorage(const SemanticType &type) {
-  const auto element = nativeAtomicElement(session.program().mir(), type);
+  const auto element = nativeAtomicElement(session.mir(), type);
   if (!element)
     throw BackendUnsupportedError(
         "LLVM atomic storage requires an exact trusted scalar capability");
@@ -120,7 +122,7 @@ const SharedOwnerLayout &Layouts::sharedOwner() {
 
 MutexStorageLayout Layouts::mutexStorage(const SemanticType &type) {
   const auto element = nativeMutexElement(
-      session.program().mir(), type, CompilerCapabilityTypeKind::MutexStorage);
+      session.mir(), type, CompilerCapabilityTypeKind::MutexStorage);
   if (!element)
     throw BackendUnsupportedError(
         "LLVM mutex storage requires an exact trusted capability");
@@ -129,7 +131,7 @@ MutexStorageLayout Layouts::mutexStorage(const SemanticType &type) {
 
 PolymorphicStorageLayout Layouts::polymorphicStorage(const SemanticType &type) {
   const auto &owner = instance(type);
-  if (!polymorphicStorageRepresentation(session.program().mir(), owner))
+  if (!polymorphicStorageRepresentation(session.mir(), owner))
     throw BackendUnsupportedError(
         "LLVM inline polymorphic storage requires its exact sealed capability");
   auto &entry = records.at(owner.id);
@@ -253,9 +255,9 @@ TypeLayout Layouts::get(const SemanticType &type) {
                                 element.size))
       throw BackendUnsupportedError(
           "LLVM array extent exceeds the target object-size limit");
-    auto result = describe(
-        llvm::ArrayType::get(element.storage, type.arrayLength), true,
-        addressValue(session.program().mir(), type) ? pointer() : nullptr);
+    auto result =
+        describe(llvm::ArrayType::get(element.storage, type.arrayLength), true,
+                 addressValue(session.mir(), type) ? pointer() : nullptr);
     result.stride = element.size;
     return result;
   }
@@ -276,7 +278,7 @@ TypeLayout Layouts::get(const SemanticType &type) {
 }
 
 const PayloadLayout &Layouts::payload(const SemanticType &type) {
-  const auto *selected = session.program().mir().findPayloadEnum(type);
+  const auto *selected = session.mir().findPayloadEnum(type);
   if (!selected || selected->variants.empty() ||
       selected->variants.size() >= PayloadLayout::inactive)
     throw BackendUnsupportedError(
@@ -351,8 +353,8 @@ TypeLayout Layouts::record(const SemanticType &type) {
   if (instance.compilerCapability == CompilerCapabilityTypeKind::MutexStorage ||
       instance.compilerCapability ==
           CompilerCapabilityTypeKind::MutexLockToken) {
-    const auto element = nativeMutexElement(session.program().mir(), type,
-                                            instance.compilerCapability);
+    const auto element =
+        nativeMutexElement(session.mir(), type, instance.compilerCapability);
     if (!element)
       throw BackendUnsupportedError(
           "LLVM mutex capability lost its exact private shape");
@@ -381,7 +383,7 @@ TypeLayout Layouts::record(const SemanticType &type) {
     }
   }
   if (instance.compilerCapability == CompilerCapabilityTypeKind::ThreadHandle) {
-    const auto shape = nativeThreadHandle(session.program().mir(), type);
+    const auto shape = nativeThreadHandle(session.mir(), type);
     if (!shape)
       throw BackendUnsupportedError(
           "LLVM thread handle requires its exact trusted capability");
@@ -394,7 +396,7 @@ TypeLayout Layouts::record(const SemanticType &type) {
   }
   if (instance.compilerCapability ==
       CompilerCapabilityTypeKind::AtomicStorage) {
-    const auto element = nativeAtomicElement(session.program().mir(), type);
+    const auto element = nativeAtomicElement(session.mir(), type);
     if (!element)
       throw BackendUnsupportedError("LLVM atomic storage lost its scalar plan");
     entry.layout = describe(get(*element).storage, true, pointer());
@@ -425,14 +427,14 @@ TypeLayout Layouts::record(const SemanticType &type) {
       throw;
     }
   }
-  if (sharedOwnerRepresentation(session.program().mir(), instance)) {
+  if (sharedOwnerRepresentation(session.mir(), instance)) {
     entry.layout = sharedOwner().handle;
     return *entry.layout;
   }
-  if (polymorphicStorageRepresentation(session.program().mir(), instance))
+  if (polymorphicStorageRepresentation(session.mir(), instance))
     return polymorphicStorage(type).type;
   const bool vacant =
-      uninitializedStorageRepresentation(session.program().mir(), instance);
+      uninitializedStorageRepresentation(session.mir(), instance);
   if (instance.cOpaqueHandle ||
       (instance.compilerCapability != CompilerCapabilityTypeKind::None &&
        !vacant))
@@ -534,8 +536,7 @@ TypeLayout Layouts::record(const SemanticType &type) {
 }
 
 TypeLayout Layouts::closure(const SemanticType &type) {
-  const auto environment =
-      closureEnvironmentLayout(session.program().mir(), type);
+  const auto environment = closureEnvironmentLayout(session.mir(), type);
   if (!environment)
     throw BackendUnsupportedError(
         "LLVM closure layout requires one compatible concrete environment");
@@ -573,8 +574,7 @@ TypeLayout Layouts::closure(const SemanticType &type) {
 
 unsigned Layouts::captureIndex(const SemanticType &type,
                                std::size_t capture) const {
-  const auto environment =
-      closureEnvironmentLayout(session.program().mir(), type);
+  const auto environment = closureEnvironmentLayout(session.mir(), type);
   if (!environment)
     throw BackendUnsupportedError(
         "LLVM closure projection requires one compatible environment");

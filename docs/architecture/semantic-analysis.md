@@ -188,7 +188,11 @@ evidence for comparison, never authority to execute or restore code. Set
 per-invocation identities and step counts. Known runtime-only edges,
 indirect calls, unavailable bodies or layouts and unaudited services block
 future native admission. An empty restriction set is not a native proof.
-The interpreter remains the only engine. The old raw-program procedural
+The interpreter remains the only engine for macro expansion. A synchronous
+observer may retain the verified producer on extraction for the
+[controlled scalar host profile](backend.md#procedural-host-libraries).
+Observing the producer neither runs native code nor changes expansion reuse.
+The old raw-program procedural
 evaluation entry point has been removed. Ordinary constant evaluation still
 has its own verified MIR entry points.
 
