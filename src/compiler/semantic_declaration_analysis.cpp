@@ -3678,6 +3678,7 @@ auto SemanticVisitor::Impl::compilerTypeKind(std::string_view binding)
       {"meta_parameter_list", CompilerTypeKind::MetaParameterList},
       {"meta_parameter_type", CompilerTypeKind::MetaParameterType},
       {"meta_return_type", CompilerTypeKind::MetaReturnType},
+      {"meta_callable_signature", CompilerTypeKind::MetaCallableSignature},
       {"meta_callable_return_type", CompilerTypeKind::MetaCallableReturnType},
       {"meta_constructor_list", CompilerTypeKind::MetaConstructorList},
       {"meta_constructor_parameter_list",
@@ -4112,6 +4113,16 @@ auto SemanticVisitor::Impl::rewriteCompilerType(SemanticType type) const
     return SemanticType::classType(
         list,
         std::vector<SemanticType>(elements->begin() + 1, elements->end()));
+  }
+  case CompilerTypeKind::MetaCallableSignature: {
+    if (type.arguments.size() != 1 || !type.valueArguments.empty())
+      return type;
+    const auto &subject = type.arguments.front();
+    if (auto signature = projectCallableSignature(
+            subject,
+            subject.hasLambdaShape() ? lambdaCallRecord(subject) : nullptr))
+      return *signature;
+    return type;
   }
   case CompilerTypeKind::MetaCallableReturnType: {
     if (type.arguments.size() != 1 || !type.valueArguments.empty()) {
@@ -11341,10 +11352,7 @@ auto SemanticVisitor::Impl::recordClassTypeIdentities() -> void {
             .kind = owner.kind,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,
-            .computedTypeProjection =
-                owner.compilerType == CompilerTypeKind::MetaCallableReturnType
-                    ? ComputedTypeProjectionKind::CallableReturn
-                    : ComputedTypeProjectionKind::None,
+            .computedTypeProjection = callableProjection(owner.compilerType),
             .compilerCapability = owner.compilerCapability,
             .syntaxKind = owner.compilerType >= CompilerTypeKind::SyntaxTokens
                               ? static_cast<CompileTimeSyntaxKind>(
@@ -11497,10 +11505,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .unsafeDisjoint = owner.unsafeDisjoint,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,
-            .computedTypeProjection =
-                owner.compilerType == CompilerTypeKind::MetaCallableReturnType
-                    ? ComputedTypeProjectionKind::CallableReturn
-                    : ComputedTypeProjectionKind::None,
+            .computedTypeProjection = callableProjection(owner.compilerType),
             .compilerCapability = owner.compilerCapability,
             .syntaxKind = owner.compilerType >= CompilerTypeKind::SyntaxTokens
                               ? static_cast<CompileTimeSyntaxKind>(

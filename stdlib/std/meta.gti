@@ -150,6 +150,11 @@ export @compiler_type("meta_parameter_type") struct parameter_type<T, uint64_t I
 /// The exact return type of method `I` of `T`.
 export @compiler_type("meta_return_type") struct return_type<T, uint64_t I> {};
 
+/// Exact function signature of a selected function item, native function
+/// pointer, typed lambda or signature. Preserves references and receiver
+/// access. The signature has no storage and grants no permission to call.
+export @compiler_type("meta_callable_signature") struct callable_signature<F> {};
+
 /// Exact result type of a function signature, selected GTI function item,
 /// native function pointer or lambda. This is metadata only: it neither calls
 /// the function nor grants unsafe access or a borrowed-result lifetime.

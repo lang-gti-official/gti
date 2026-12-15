@@ -1152,6 +1152,11 @@ struct LambdaInfo {
   bool capturedTextResult = false;
 };
 
+// Project the checked instance type. Only the invocation capability comes
+// from the lexical lambda record, never its captures or open parameter types.
+[[nodiscard]] std::optional<SemanticType>
+projectCallableSignature(const SemanticType &subject, const LambdaInfo *lambda);
+
 struct LambdaCaptureLink {
   SymbolId source = 0;
   SymbolId binding = 0;
