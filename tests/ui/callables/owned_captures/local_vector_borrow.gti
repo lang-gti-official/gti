@@ -1,0 +1,17 @@
+// Owning the vector cannot erase a borrowed view into a local string.
+import std.functional;
+import std.string;
+import std.vector;
+
+std::move_only_function<bool()> store<F>(F callback) {
+  return std::move_only_function<bool()>(std::move(callback));
+}
+
+std::move_only_function<bool()> escape() {
+  std::string local{"text"};
+  mut std::vector<std::string_view> views{};
+  views.push_back(local.view());
+  return store([list = std::move(views)]() { return list[0].empty(); });  //~ ERROR GTI-S2046
+}
+
+int main() { return escape()() ? 1 : 0; }

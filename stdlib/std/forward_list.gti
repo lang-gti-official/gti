@@ -128,7 +128,8 @@ namespace std {
     };
   }
 
-  export class forward_list<T> {
+  export [[unsafe_drop_unobserved]]
+  class forward_list<T> {
     mut std::unique_ptr<detail::forward_list_node<T>> head =
         std::unique_ptr<detail::forward_list_node<T>>();
 

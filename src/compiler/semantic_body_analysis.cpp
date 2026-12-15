@@ -1439,7 +1439,12 @@ auto SemanticVisitor::Impl::visitConstexprForStmt(const ConstexprForStmt &stmt)
     }
     const std::size_t diagnosticsBefore = diagnostics.size();
     constexprForFrames.push_back(
-        {.initializer = initializerCopy, .element = element});
+        {.expansion = expansion,
+         .origin = {{LambdaSite::Iteration, sourceUnitFor(anchor),
+                     anchor.position, index + 1},
+                    anchor.expansion},
+         .initializer = initializerCopy,
+         .element = element});
     analyze(block);
     constexprForFrames.pop_back();
     // Name the element in every diagnostic the copy produced, and drop the
@@ -12467,6 +12472,35 @@ auto SemanticVisitor::Impl::specializeLambda(
   return std::nullopt;
 }
 
+auto SemanticVisitor::Impl::lambdaSites(const Token &bracket,
+                                        std::uint32_t expansion) const
+    -> std::vector<LambdaSite> {
+  std::vector<LambdaSite> sites{
+      {LambdaSite::Bracket, sourceUnitFor(bracket), bracket.position}};
+  // Expansion numbers are request-local. Follow their lexical parents now,
+  // before the expansion scopes and AST are released.
+  while (expansion) {
+    Token domain;
+    domain.expansion = expansion;
+    const ExpansionSite *origin = nullptr;
+    if (const auto *context = macroContext(domain)) {
+      if (context->origin)
+        origin = &*context->origin;
+    } else {
+      for (const auto &frame : constexprForFrames)
+        if (frame.expansion == expansion) {
+          origin = &frame.origin;
+          break;
+        }
+    }
+    if (!origin || origin->parent >= expansion)
+      return {};
+    sites.push_back(origin->site);
+    expansion = origin->parent;
+  }
+  return sites;
+}
+
 auto SemanticVisitor::Impl::checkLambda(
     const Lambda &expr, const LambdaInfo *environment,
     std::shared_ptr<const ExpressionStmt> specialization,
@@ -13290,6 +13324,7 @@ auto SemanticVisitor::Impl::checkLambda(
       expr,
       LambdaInfo{
           .id = id,
+          .sites = lambdaSites(expr.bracket(), sourceExpansion),
           .specialization = std::move(specialization),
           .inferredParameters = std::move(inferredParameters),
           .environmentType =
@@ -16926,11 +16961,18 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
             "A constexpr enumerator lost its exact scoped-enum identity.");
       }
       const EnumTypeInfo *owner = semanticModel.findEnumType(enumerator->owner);
-      if (owner == nullptr || owner->payload) {
+      if (owner != nullptr && owner->payload) {
+        // A payload enum's case without fields, as for a constructed case:
+        // stage the whole request on verified MIR.
+        context.expressionNeedsMir = true;
         return constexprFailure(
             expressionToken(source), ConstantEvaluationFailure::UnsupportedType,
-            "Payload enumerators are outside the bounded constexpr "
-            "subset.");
+            "Payload enumerators need verified constexpr execution.");
+      }
+      if (owner == nullptr) {
+        return constexprFailure(
+            expressionToken(source), ConstantEvaluationFailure::UnsupportedType,
+            "A constexpr enumerator lost its enum declaration.");
       }
       const std::optional<CheckedIntegerDomain> domain =
           constantIntegerDomain(owner->underlyingType);
@@ -17285,6 +17327,20 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
     }
     const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
     if (resolved == nullptr) {
+      if (const EnumTypeInfo *owner =
+              sourceType.kind == SemanticType::Enum
+                  ? semanticModel.findEnumType(sourceType.enumId)
+                  : nullptr;
+          owner != nullptr && owner->payload) {
+        // Payload enums execute in constant contexts only on verified MIR.
+        // Stage the whole request there, so a binding or static_assert that
+        // constructs one directly gets the value a constexpr function
+        // returning it would.
+        context.expressionNeedsMir = true;
+        return constexprFailure(
+            call->paren(), ConstantEvaluationFailure::UnsupportedExpression,
+            "Constructing a payload enum needs verified constexpr execution.");
+      }
       return constexprFailure(call->paren(),
                               ConstantEvaluationFailure::UnsupportedExpression);
     }

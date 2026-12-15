@@ -1669,9 +1669,13 @@ operation. A record containing `int& value` and an owning error string may
 relay `value` after consuming the record; destroying the string does not end
 the external integer's lifetime. A source destructor, a declaration-bound
 resource capability, or a nested cleanup-bound borrowed field/base still
-retains its dependencies until destruction. Unknown or recursive release
-shapes are conservative. Semantics records this structural distinction and MIR
-independently verifies it; it is not a special case for result or view names.
+retains its dependencies until destruction. A value can also hold a dependency
+in storage it reaches through an array, an owning pointer or a raw pointer, as
+a vector of views does. Unknown release shapes, and generic shapes that grow
+each time they recur, are conservative; a type that only reaches itself again,
+as a list node does, adds nothing. Semantics records this structural
+distinction and MIR independently verifies it; it is not a special case for
+result or view names.
 
 The compiler-trusted mutex guard retains its separate direct exclusive-access
 capability. Wrapping it in another carrier remains outside the supported
@@ -1765,6 +1769,35 @@ later one. It is an unsafe obligation of the cursor's author, like Rust's
 `unsafe` mutable slice iterator: a false assertion can make safe callers
 unsound. It grants nothing outside range loops, takes no arguments, may occur
 only once, and applies to classes and structs, not interfaces (`GTI-S2059`).
+
+### Destructors that do not read their contents
+
+A source destructor may read anything the object holds, so a dependency stored
+in the object must stay valid until that destructor finishes. A class whose
+values hold a view of a string declared after them is rejected (`GTI-S2017`):
+the string ends first.
+
+`[[unsafe_drop_unobserved]]` on a class or struct asserts that its destructor
+reads no borrowed value the object holds. It may destroy what it owns and
+change bookkeeping, such as a count of live elements. The class is then treated
+as if its cleanup were generated: it keeps a dependency until cleanup only
+when a field or base it destroys does. A value kept in its storage that has a
+destructor of its own is still checked through that destructor. Containers in
+the standard library declare it, so a vector of views can be destroyed after
+the text it viewed:
+
+```gti
+[[unsafe_drop_unobserved]] struct Slots<std::vector_element T> {
+  mut std::vector<T> items;
+  Slots() : items(std::vector<T>()) {}
+  ~Slots() {}
+};
+```
+
+It is an unsafe obligation of the class's author, like Rust's `#[may_dangle]`:
+a destructor that does read a borrowed value it holds can then read freed text.
+It takes no arguments, may occur only once, and applies to classes and structs,
+not interfaces (`GTI-S2059`).
 
 ## Raw Pointers And Ownership
 
@@ -2624,9 +2657,13 @@ Normal transfer and sharing requirements continue to apply.
 
 Aliases of the same type match. Private declarations in distinct modules,
 different generic type or value arguments and different access modes remain
-distinct. A requested type containing a closure or function item with no
-portable identity is rejected statically. The identity is internal to a
-build and cannot be supplied by the caller.
+distinct. A concrete lambda type can be an argument of the requested
+type. Its identity includes the lexical lambda, expansion path, enclosing
+type and value arguments, signature and capture types. Changing the
+captured values alone preserves the type. Separate lambda expressions
+remain distinct even with identical bodies. A function item, an unresolved
+signature or a missing source identity still causes static rejection.
+The identity is internal to a build and cannot be supplied by the caller.
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference

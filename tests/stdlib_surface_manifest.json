@@ -5225,6 +5225,11 @@
       ],
       "evidence": [
         "tests/ui/memory/source_prefix_owner",
+        "tests/ui/callables/owned_captures/local_vector.gti",
+        "tests/ui/callables/owned_captures/local_vector_borrow.gti",
+        "tests/ui/callables/owned_captures/local_vector_loan.gti",
+        "tests/ui/callables/owned_captures/local_vector_raw.gti",
+        "tests/ui/callables/owned_captures/local_vector_thread.gti",
         "tests/source_sparse_storage_tests.cpp",
         "tests/fixtures/process_storage_policy.gti",
         "tests/ui/stdlib/process/storage_query_policy.gti",
@@ -5238,6 +5243,7 @@
         "compile-time construction, growth and destruction through constant evaluation, with runtime parity",
         "checked borrowed payloads retain their external dependencies across owner-backed storage operations",
         "shared element references remain tied to the retained owner after cursor movement or destruction",
+        "local callbacks can own a vector of thread-confined observers while element loans, raw pointers and thread transfer remain checked",
         "eligible process-region resizing preserves initialized prefix; unsupported allocation layouts retain owner-aware relocation"
       ]
     },

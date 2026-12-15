@@ -1,0 +1,9 @@
+manifest-version = 1
+[package]
+name = "budget"
+version = "0.1.0"
+[limits]
+generic-instances = 1
+[targets.budget]
+kind = "executable"
+root = "main.gti"

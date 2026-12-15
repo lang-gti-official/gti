@@ -1,0 +1,37 @@
+// Repeated calls to one macro-generated lambda match, distinct expansions with identical bodies do not.
+//@ run-pass
+// --- main.gti
+import "factory.gti";
+import std.memory;
+import std.meta;
+interface Base {};
+struct Tag<F> : public Base { int value; Tag(int value) : value(value) {} };
+bool record<F>(F fn, mut std::shared_ptr<Base>& slot) {
+  if (slot == nullptr)
+    slot = std::upcast_shared<Base, Tag<F>>(std::make_shared<Tag<F>>(3));
+  return slot.downcast<Tag<F>>() != nullptr;
+}
+bool same(mut std::shared_ptr<Base>& slot) {
+  return record(render!({() { return 3; }}), slot);
+}
+int main() {
+  mut std::shared_ptr<Base> slot{};
+  if (!same(slot) || !same(slot)) return 1;
+  if (record(render!({() { return 3; }}), slot)) return 2;
+  mut std::shared_ptr<Base> copies{};
+  mut int matches = 0;
+  constexpr for (auto element : std::meta::list<int, bool>()) {
+    if (record(render!({() { return 3; }}), copies)) matches++;
+  }
+  if (matches != 1) return 3;
+  return 0;
+}
+// --- factory.gti
+export module factory;
+import std.syntax;
+export #macro(proc) std::syntax::expr render(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto capture = std::syntax::join(std::syntax::punctuation("[", at), std::syntax::punctuation("]", at));
+  auto body = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  return std::syntax::parse(std::syntax::join(capture, body));
+}

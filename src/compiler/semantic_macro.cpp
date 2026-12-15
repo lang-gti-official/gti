@@ -300,23 +300,30 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   caller.lexicalLambdaDepth = lambdaDepth;
   caller.localScopeEnd =
       std::min(caller.localScopeEnd.value_or(scopes.size()), scopes.size());
+  const auto &site = expressionToken(call);
+  caller.origin = ExpansionSite{
+      {LambdaSite::MacroArgument, sourceUnitFor(site), site.position},
+      site.expansion};
   const auto callerContext = ++nextExpansion;
   macroLookup.emplace(callerContext, std::move(caller));
   const auto definitionContext = ++nextExpansion;
   macroLookup.emplace(
       definitionContext,
-      MacroLookupContext{.namespaceScope = function->namespaceScope,
-                         .sourceUnit = function->sourceUnit,
-                         .definition = true,
-                         .definitionOffset = definition.name().position,
-                         .localScopeBegin = scopes.size(),
-                         .lexicalLambdaDepth = lambdaDepth,
-                         .declarationOrder =
-                             declarationOrders.contains(&definition)
-                                 ? declarationOrders.at(&definition)
-                                 : currentDeclarationOrder,
-                         .evaluationOrder = currentDeclarationOrder,
-                         .invocation = expressionToken(call)});
+      MacroLookupContext{
+          .namespaceScope = function->namespaceScope,
+          .sourceUnit = function->sourceUnit,
+          .definition = true,
+          .definitionOffset = definition.name().position,
+          .localScopeBegin = scopes.size(),
+          .lexicalLambdaDepth = lambdaDepth,
+          .declarationOrder = declarationOrders.contains(&definition)
+                                  ? declarationOrders.at(&definition)
+                                  : currentDeclarationOrder,
+          .evaluationOrder = currentDeclarationOrder,
+          .invocation = expressionToken(call),
+          .origin = ExpansionSite{
+              {LambdaSite::MacroBody, sourceUnitFor(site), site.position},
+              site.expansion}});
   try {
     std::vector<std::uint32_t> freshContexts;
     const auto makeArena = [&] {
@@ -704,12 +711,18 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         const auto result = executeStagedConstexpr(&definition, {}, {}, {},
                                                    call.paren(), context);
         if (!result || !context.proceduralResult) {
-          if (context.proceduralDiagnostic)
+          if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
-          else
-            reject(result ? result->detail
-                          : "The procedural closure could not be staged as "
-                            "verified MIR.");
+          } else if (result) {
+            auto text = proceduralFailureText(definition.name().lexeme,
+                                              result->failure, result->detail);
+            reject(std::move(text.message));
+            if (!text.hint.empty())
+              diagnostics.back().hints.push_back(std::move(text.hint));
+          } else {
+            reject("The procedural closure could not be staged as verified "
+                   "MIR.");
+          }
           if (result && !diagnostics.empty()) {
             if (!result->limitHint.empty())
               diagnostics.back().hints.push_back(result->limitHint);
@@ -1605,21 +1618,25 @@ auto SemanticVisitor::Impl::analyzeMacroCall(const Call &writtenCall,
               .end = span.end,
               .line = span.line};
   }
+  const auto &site = expressionToken(*call);
   const std::uint32_t bodyExpansion = ++nextExpansion;
   macroLookup.emplace(
       bodyExpansion,
-      MacroLookupContext{.namespaceScope = function->namespaceScope,
-                         .sourceUnit = function->sourceUnit,
-                         .definition = true,
-                         .definitionOffset = definition.name().position,
-                         .localScopeBegin = scopes.size(),
-                         .lexicalLambdaDepth = lambdaDepth,
-                         .declarationOrder =
-                             declarationOrders.contains(&definition)
-                                 ? declarationOrders.at(&definition)
-                                 : currentDeclarationOrder,
-                         .caller = origin,
-                         .invocation = invocation});
+      MacroLookupContext{
+          .namespaceScope = function->namespaceScope,
+          .sourceUnit = function->sourceUnit,
+          .definition = true,
+          .definitionOffset = definition.name().position,
+          .localScopeBegin = scopes.size(),
+          .lexicalLambdaDepth = lambdaDepth,
+          .declarationOrder = declarationOrders.contains(&definition)
+                                  ? declarationOrders.at(&definition)
+                                  : currentDeclarationOrder,
+          .caller = origin,
+          .invocation = invocation,
+          .origin = ExpansionSite{
+              {LambdaSite::MacroBody, sourceUnitFor(site), site.position},
+              site.expansion}});
   auto &bodyContext = macroLookup.at(bodyExpansion);
   std::size_t typeIndex = 0;
   std::size_t valueIndex = 0;

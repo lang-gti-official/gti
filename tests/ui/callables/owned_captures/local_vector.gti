@@ -1,0 +1,25 @@
+// A local callback owns its vector while the observed cell can independently expire.
+//@ run-pass
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.utility;
+import std.vector;
+
+using Observers = std::vector<std::weak_ptr<std::ref_cell<int>>>;
+
+std::move_only_function<bool()> store<F>(F callback) {
+  return std::move_only_function<bool()>(std::move(callback));
+}
+
+int main() {
+  mut auto cell = std::make_shared<std::ref_cell<int>>(42);
+  mut Observers observers{};
+  observers.push_back(cell.downgrade());
+  auto expired = store([list = std::move(observers)]() {
+    return list[0].expired();
+  });
+  if (expired()) { return 1; }
+  cell.reset();
+  return expired() ? 0 : 2;
+}

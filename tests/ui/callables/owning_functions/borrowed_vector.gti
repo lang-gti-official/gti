@@ -1,0 +1,30 @@
+// Exchanging through a range reference empties the actual callback slot and drops each capture once.
+//@ run-pass
+import std.functional;
+import std.utility;
+import std.vector;
+
+mut int dropped = 0;
+struct Token {
+  int id;
+  Token(int id) : id(id) {}
+  ~Token() { dropped = dropped * 10 + this.id; }
+};
+
+using Job = std::move_only_function<int()>;
+
+int main() {
+  {
+    mut std::vector<Job> jobs{};
+    jobs.push_back(Job([token = Token(1)]() -> int { return token.id; }));
+    jobs.push_back(Job([token = Token(2)]() -> int { return token.id; }));
+    mut int seen = 0;
+    for (mut auto& slot : jobs) {
+      auto job = std::exchange(slot, Job());
+      seen = seen * 10 + job();
+    }
+    if (seen != 12 || dropped != 12) return 1;
+    if (!jobs[0].empty() || !jobs[1].empty()) return 2;
+  }
+  return dropped == 12 ? 0 : 3;
+}
