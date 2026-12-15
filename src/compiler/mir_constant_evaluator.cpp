@@ -3104,10 +3104,7 @@ private:
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         // Staging keeps only the signature of a callee that cannot run during
         // compilation. Reaching its call, not merely containing it, fails.
-        if (callee->definitionKind != MirDefinitionKind::Source ||
-            (!callee->constexprFunction &&
-             !(procedural && callee->proceduralFunction)) ||
-            callee->linkage != LanguageLinkage::Gti) {
+        if (procedural::runtimeOnly(*callee, procedural != nullptr)) {
           auto failed = fail(frame, ConstantEvaluationFailure::RuntimeOnlyCall);
           failed.runtimeCallee = callee->id;
           return failed;

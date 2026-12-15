@@ -3,6 +3,13 @@
 #include <algorithm>
 
 namespace lang::procedural {
+// A staged signature may be reachable but not callable at compile time.
+// Its arguments still execute before the call reports RuntimeOnlyCall.
+inline bool runtimeOnly(const MirFunctionInstance &fn, bool macro) {
+  return fn.definitionKind != MirDefinitionKind::Source ||
+         (!fn.constexprFunction && !(macro && fn.proceduralFunction)) ||
+         fn.linkage != LanguageLinkage::Gti;
+}
 struct RawSource {
   SyntaxTokens capture;
 };

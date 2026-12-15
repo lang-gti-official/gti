@@ -1,0 +1,2 @@
+import "runtime.gti";
+int main(){return run!({42});}

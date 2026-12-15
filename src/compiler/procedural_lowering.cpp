@@ -153,11 +153,15 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
                         op.kind == MirInstructionKind::Lifecycle &&
                         op.fullExpressionEnd && !op.result && !op.destination &&
                         op.operands.empty() && !op.receiver;
+  const bool refusal =
+      plan.refusesCall(op) &&
+      (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
+       op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
-      (!boundary && !narrow &&
+      (!boundary && !narrow && !refusal &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        op.intrinsic != IntrinsicKind::None) ||
@@ -439,6 +443,14 @@ ProceduralLowering::layout(const SemanticType &type) const {
   }
   reject("requires verified target layout");
 }
+bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
+  if (!isMacro() || !op.functionTarget || op.kind != MirInstructionKind::Call ||
+      op.intrinsic != IntrinsicKind::None ||
+      op.dispatch != CallDispatch::Static)
+    return false;
+  auto *fn = mir().findFunctionInstance(*op.functionTarget);
+  return fn && procedural::runtimeOnly(*fn, true);
+}
 bool ProceduralLowering::isHandle(const SemanticType &t) const {
   const auto &types = unit_->syntaxTypes();
   return macro_ && t.kind == SemanticType::Class &&
@@ -489,7 +501,7 @@ ProceduralLowering::ProceduralLowering(
     auto first = pending.size();
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
-        if (op.functionTarget)
+        if (op.functionTarget && !refusesCall(op))
           enqueue({MirBodyKind::Function, *op.functionTarget});
         if (op.constructorTarget)
           enqueue({MirBodyKind::Constructor, *op.constructorTarget});

@@ -93,6 +93,7 @@ public:
   const auto &literals() const { return literals_; }
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
+  bool refusesCall(const MirInstruction &) const;
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;

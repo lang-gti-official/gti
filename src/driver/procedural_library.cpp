@@ -110,6 +110,14 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.detail = "The constexpr call depth exceeded the compiler limit.";
     } else
       invalid();
+  } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::RuntimeOnlyCall)) {
+    if (!origin || !plan.refusesCall(*origin) || req[Site] || req[Detail] ||
+        !result.steps || result.steps > req[StepLimit] ||
+        req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::RuntimeOnlyCall;
+    result.runtimeCallee = *origin->functionTarget;
   } else {
     if (!origin || !req[Site] || result.steps > req[StepLimit] ||
         req[Depth] >= req[DepthLimit])

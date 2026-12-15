@@ -1457,6 +1457,22 @@ private:
   }
   [[nodiscard]] llvm::Value *call(const MirInstruction &instruction,
                                   llvm::Value *constructed = nullptr) {
+    if (const auto *plan = session.procedural();
+        plan && plan->refusesCall(instruction)) {
+      // Do not declare or reference an application symbol in the host
+      // library. Only the failing edge is live. Keep a detached insertion
+      // point so the remaining verified SSA uses retain their types.
+      ProceduralFrame(ir, failureDestination, plan->frame(address))
+          .refuseCall(current->id, instruction.id);
+      ir.SetInsertPoint(llvm::BasicBlock::Create(
+          session.context(), "runtime.unreachable", &function));
+      if (!instruction.result)
+        return nullptr;
+      auto &type = instruction.info.type;
+      return llvm::PoisonValue::get(addressValue(session.mir(), type)
+                                        ? ir.getPtrTy()
+                                        : session.layouts().get(type).value);
+    }
     if (const auto location = hostedSourceLiteral(instruction))
       return scalars.literal(*location, instruction.info.type);
     if (const auto *plan = session.procedural();

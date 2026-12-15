@@ -72,6 +72,10 @@ void ProceduralFrame::debit(MirBlockId block, MirInstructionId op,
             ir.CreateSelect(insufficient, refused, ir.CreateAdd(steps, work)));
   stopIf(insufficient, block, op, limit);
 }
+void ProceduralFrame::refuseCall(MirBlockId block, MirInstructionId op) {
+  locate(block, op, ConstantEvaluationFailure::RuntimeOnlyCall);
+  ir.CreateRet(ir.getFalse());
+}
 void ProceduralFrame::observeLayout(size_t index) {
   if (index)
     Request{ir, request}.set(NativeLayout, index);
@@ -319,6 +323,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                      row.operands.front().place))
       values[*row.result] = path(row.operands.front(), true);
   }
+  if (plan.refusesCall(row))
+    return;
   if (row.receiver && !row.functionTarget)
     read(*row.receiver);
   if (row.functionTarget || row.constructorTarget) {

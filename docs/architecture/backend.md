@@ -4762,6 +4762,10 @@ depth. Callee entry checks the remaining depth before allowing further
 calls. A failed invocation returns the live prefix and the parent validates
 every edge before reducing it to the diagnostic call chain. The fixed
 scalar-only interface keeps its original acyclic graph bound.
+A static call to a signature that cannot execute at compile time retains
+its evaluated arguments and a checked refusal at the call site. The
+runtime-only callee has no host definition or import. The parent verifies
+the failed edge and resolves its declaration from the original unit.
 The entry increments the invocation counter. Scalar failures retain their checked site and call chain.
 Syntax failures stop at the first error and never unwind across LLVM.
 A terminal operation stops at its own dispatch. The parent validates the

@@ -205,7 +205,23 @@ GTI_UNIT_TEST(procedural_worker) {
   refuses([&] { validate(plan, next.request, failure.request, corrupt); });
   auto ok = inspect(unit, next.request, 130, 2, proof);
   require(ok.expression && ok.execution.steps == 130);
-  // A second, independently extracted producer issues snapshot queries.
+  // The rejected signature is present in the verified source but does
+  // not acquire a host body, symbol or call.
+  unit.reset();
+  auto conditional = Frontend(options).analyze(
+      root / "tests/project/procedural_depth/conditional.gti", std::nullopt,
+      {stdlib / "prelude.gti"}, {}, {stdlib});
+  require(conditional.semanticValid && unit);
+  auto conditionalPlan = ProceduralLowering::macro(unit);
+  require(conditionalPlan.bodies().size() == 2 &&
+          unit->program().functionInstances().size() == 3);
+  Caller untaken;
+  Inspection conditionalProof;
+  auto selected = inspect(unit, untaken.request, 100, 8, conditionalProof);
+  require(selected.expression && selected.expression->syntax->text == "v" &&
+          conditionalProof.ir.find("forbidden") == std::string::npos &&
+          conditionalProof.ir.find("@gti.helper.3(") == std::string::npos);
+  // A separate producer issues snapshot queries.
   auto source = root / "tests/project/procedural_inputs/main.gti";
   unit.reset();
   auto analyzed = Frontend(options).analyze(

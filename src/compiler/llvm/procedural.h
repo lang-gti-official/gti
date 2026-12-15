@@ -14,6 +14,7 @@ public:
                        llvm::Value *textSize, llvm::Type *textResult);
   void enter(MirBlockId);
   void observeLayout(size_t);
+  void refuseCall(MirBlockId, MirInstructionId);
   void debit(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
