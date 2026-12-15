@@ -50,7 +50,9 @@ enum Limit : std::uint64_t {
   ArgumentBudget = 1,
   DispatchBudget,
   DepthBudget,
-  ReceiverBudget
+  ReceiverBudget,
+  ValueBudget,
+  FieldBudget
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -77,6 +79,15 @@ public:
   const auto &literals() const { return literals_; }
   bool isMacro() const { return macro_; }
   bool isHandle(const SemanticType &) const;
+  // Private packet IDs share a namespace across callable body kinds.
+  uint32_t frame(MirBodyAddress) const;
+  MirBodyAddress address(uint64_t frame) const;
+  struct Work {
+    size_t units = 0, bulk = 0;
+  };
+  size_t valueWork(const SemanticType &) const;
+  Work work(MirBodyAddress, const MirInstruction *) const;
+
   const VerifiedMacroUnit &unit() const { return *unit_; }
   ProceduralLowering(const ProceduralLowering &) = default;
   ProceduralLowering &operator=(const ProceduralLowering &) = delete;

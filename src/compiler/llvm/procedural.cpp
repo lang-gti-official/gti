@@ -49,26 +49,29 @@ void ProceduralFrame::stopIf(llvm::Value *condition, MirBlockId block,
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(next);
 }
-void ProceduralFrame::enter(MirBlockId entry, size_t parameters,
-                            bool receiver) {
+void ProceduralFrame::debit(MirBlockId block, MirInstructionId op, size_t work,
+                            Limit limit) {
+  if (!work)
+    return;
   Request req{ir, request};
-  // invoke validates the live receiver before entering executeBody and
-  // testing depth. No instruction or block has started at this point.
-  if (receiver) {
-    auto *steps = req.read(Steps);
-    stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), 0, 0, ReceiverBudget);
-    req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
-  }
+  auto *steps = req.read(Steps);
+  auto *ceiling = req.read(StepLimit);
+  auto *insufficient =
+      ir.CreateICmpULT(ir.CreateSub(ceiling, steps), ir.getInt64(work));
+  // Consecutive exactValue/project checks spend one step at a time. A
+  // refused bulk field copy consumes none of its requested work.
+  auto *refused = limit == FieldBudget ? steps : ceiling;
+  req.write(Steps, ir.CreateSelect(insufficient, refused,
+                                   ir.CreateAdd(steps, ir.getInt64(work))));
+  stopIf(insufficient, block, op, limit);
+}
+void ProceduralFrame::enter(MirBlockId entry, size_t parameters,
+                            size_t receiver) {
+  Request req{ir, request};
+  debit(0, 0, receiver, ReceiverBudget);
   stopIf(ir.CreateICmpUGE(req.read(Depth), req.read(DepthLimit)), entry, 0,
          DepthBudget);
-  // Evaluation::exactValue charges one unit per scalar argument before
-  // binding it. Unlike instruction dispatch, a refused charge consumes zero.
-  for (size_t i = 0; i < parameters; ++i) {
-    auto *steps = req.read(Steps);
-    stopIf(ir.CreateICmpUGE(steps, req.read(StepLimit)), entry, 0,
-           ArgumentBudget);
-    req.write(Steps, ir.CreateAdd(steps, ir.getInt64(1)));
-  }
+  debit(entry, 0, parameters, ArgumentBudget);
 }
 void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
   Request req{ir, request};

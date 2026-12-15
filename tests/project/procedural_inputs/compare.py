@@ -51,3 +51,27 @@ for engine in ("interpreter", "aot"):
             assert run.returncode == 65, log
             assert "The constant receiver does not retain an exact live value." in log, log
             assert f"steps={limit - 20} failure=4 function=3 block=0 instruction=0" in log, log
+
+
+# Refusing the bulk append of the second field preserves the remaining
+# step. One more step completes the write and reaches the next dispatch.
+for engine in ("interpreter", "aot"):
+    env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+               GTI_MACRO_DISABLE_REPLAY="1")
+    for limit, steps, site in ((108, 69, 5), (109, 72, 6), (250, 139, None)):
+        output = Path(f"records-{limit}-{engine}").resolve()
+        run = subprocess.run([sys.argv[1], "nested.gti", "--constexpr-steps", str(limit),
+                              "-o", output], env=env, capture_output=True, text=True,
+                             timeout=30)
+        log = run.stderr
+        assert f"macro-execution engine={engine} steps={steps} " in log, log
+        if engine == "aot":
+            assert "macro-native " in log and "macro-run " not in log, log
+        if site is None:
+            assert run.returncode == 0, log
+            assert subprocess.run([output], timeout=5).returncode == 42
+        else:
+            assert run.returncode == 65 and not output.exists(), log
+            assert f"failure=4 function=0 block=1 instruction={site}" in log, log
+            if limit == 108:
+                assert "records.gti:13:64: note: Evaluation stopped here." in log, log

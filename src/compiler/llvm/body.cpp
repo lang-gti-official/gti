@@ -1006,7 +1006,8 @@ private:
     ir.CreateCondBr(condition, failed, normal);
     ir.SetInsertPoint(failed);
     if (session.procedural()) {
-      ProceduralFrame(ir, failureDestination, address.owner)
+      ProceduralFrame(ir, failureDestination,
+                      session.procedural()->frame(address))
           .failure(current->id, *stage, outcome);
       failedOperation();
     } else if (terminalAllocation) {
@@ -1429,7 +1430,7 @@ private:
     if (const auto *plan = session.procedural();
         plan && (syntaxIntrinsic(instruction.intrinsic) ||
                  intrinsicTerminalFailureOutcome(instruction.intrinsic))) {
-      auto &site = plan->serviceSite(address.owner, instruction.id);
+      auto &site = plan->serviceSite(plan->frame(address), instruction.id);
       std::vector<llvm::Value *> args;
       llvm::Value *length = nullptr;
       for (const auto &value : instruction.operands) {
@@ -1446,7 +1447,8 @@ private:
         args.push_back(arg);
       }
       auto *answer =
-          ProceduralFrame(ir, failureDestination, address.owner)
+          ProceduralFrame(ir, failureDestination,
+                          session.procedural()->frame(address))
               .service(site.id, args, length,
                        instruction.info.type == SemanticType::StringView
                            ? session.abi().textView()
@@ -1993,7 +1995,8 @@ private:
       }
     }
     if (session.procedural())
-      ProceduralFrame(ir, failureDestination, address.owner)
+      ProceduralFrame(ir, failureDestination,
+                      session.procedural()->frame(address))
           .push(current->id, instruction.id);
     llvm::FunctionType *calleeType = signature.type;
     // A call MIR places inline builds the callee's frame in this frame's
@@ -2033,7 +2036,9 @@ private:
         failedOperation();
       ir.SetInsertPoint(normal);
       if (session.procedural())
-        ProceduralFrame(ir, failureDestination, address.owner).pop();
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .pop();
     }
     return constructed                     ? constructed
            : resultSlot                    ? load(resultSlot, resultType)
@@ -3879,10 +3884,15 @@ private:
     if (session.procedural()) {
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
-      ProceduralFrame(ir, failureDestination, address.owner)
-          .enter(input.entry, parameters.size(),
-                 address.kind == MirBodyKind::Function &&
-                     receiverType.has_value());
+      auto &plan = *session.procedural();
+      size_t units = 0;
+      for (auto &lane : parameters)
+        units += plan.valueWork(lane.type);
+      ProceduralFrame(ir, failureDestination, plan.frame(address))
+          .enter(input.entry, units,
+                 address.kind == MirBodyKind::Function && receiverType
+                     ? plan.valueWork(*receiverType)
+                     : 0);
     }
     if (asyncFrame) {
       ir.CreateBr(blocks.at(asyncFrame->frame.initialBlock));
@@ -3929,9 +3939,14 @@ private:
               if (const auto *place = input.findPlace(operand.place))
                 debug->endLocal(ir, *place);
         }
-        if (session.procedural() && !current->activeFailure)
-          ProceduralFrame(ir, failureDestination, address.owner)
-              .charge(id, row.id);
+        if (auto *plan = session.procedural();
+            plan && !current->activeFailure) {
+          ProceduralFrame budget(ir, failureDestination, plan->frame(address));
+          budget.charge(id, row.id);
+          auto cost = plan->work(address, &row);
+          budget.debit(id, row.id, cost.units, macro_abi::ValueBudget);
+          budget.debit(id, row.id, cost.bulk, macro_abi::FieldBudget);
+        }
         instruction(row);
         if (auto *debug = session.debugInfo())
           debug->point(ir, {id, row.id, true}, values);
@@ -3944,8 +3959,14 @@ private:
       // Its propagation-only continuation never consumes another step.
       if (session.procedural() && !current->activeFailure &&
           (ir.GetInsertBlock()->empty() ||
-           !ir.GetInsertBlock()->back().isTerminator()))
-        ProceduralFrame(ir, failureDestination, address.owner).charge(id, 0);
+           !ir.GetInsertBlock()->back().isTerminator())) {
+        auto &plan = *session.procedural();
+        ProceduralFrame budget(ir, failureDestination, plan.frame(address));
+        budget.charge(id, 0);
+        if (current->terminator.kind == MirTerminatorKind::Return)
+          budget.debit(id, 0, plan.work(address, nullptr).units,
+                       macro_abi::ValueBudget);
+      }
       terminator(*current);
     }
     for (const auto &block : input.blocks)
@@ -4028,7 +4049,9 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
              address.kind == MirBodyKind::StaticFieldInitializers ||
              address.kind == MirBodyKind::ThreadLocalInitializer) {
     const auto plan = signature(address);
-    if (const auto name = session.program().packageSymbol(address);
+    if (const auto name = session.procedural()
+                              ? std::string{}
+                              : session.program().packageSymbol(address);
         !name.empty()) {
       output =
           llvm::Function::Create(plan.type, llvm::GlobalValue::ExternalLinkage,

@@ -4692,8 +4692,13 @@ worker-local service result. The wire representation uses a typed reference
 to a producer literal or a preceding result. No native text address leaves
 the worker. Scratch binding identities avoid all input contexts. After
 validation the parent allocates fresh identities from the caller's registry,
-rebinds the tokens and reparses the sealed expression. Active cleanup,
-general records and checked raw storage still require additional worker
+rebinds the tokens and reparses the sealed expression. Passive records
+use the ordinary record layout, constructor, reference, field and drop
+paths. The private frame ID maps to a verified callable body, so a constructor
+and function with the same instance number remain distinguishable during
+failure propagation. The emitter charges validation of each selected value
+and field path. A refused bulk field append leaves its entire cost unspent.
+Payload enums, active cleanup and checked raw storage still require additional
 support, including the optional records in the public file API.
 
 Transport version 3 gives the parent sole authority over package roots,

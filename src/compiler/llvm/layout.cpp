@@ -24,18 +24,6 @@ llvm::StructType *textViewType(llvm::LLVMContext &context) {
 
 Layouts::Layouts(Session &session) : session(session) {
   textView_ = textViewType(session.context());
-  if (auto *plan = session.procedural()) {
-    // Reference selection and passive lifetime queries still need the
-    // verified record identity. Handles have no application layout.
-    for (const auto &instance : session.mir().classInstances()) {
-      if (!plan->isHandle(instance.type))
-        continue;
-      records.emplace(instance.id, Record{&instance, llvm::StructType::create(
-                                                         session.context())});
-      classes[instance.declaration].push_back(instance.id);
-    }
-    return;
-  }
   for (const auto &instance : session.mir().classInstances()) {
     records.emplace(
         instance.id,

@@ -562,6 +562,8 @@ const LoweredProgram &Session::program() const {
   return std::get<VerifiedLoweredProgram>(input_).program();
 }
 std::string Session::instanceSuffix(MirBodyAddress address) const {
+  if (procedural())
+    return std::to_string(address.owner);
   const auto &ids = program().instanceIdentities();
   auto suffix = [&](const std::vector<std::string> &keys) {
     if (address.owner && address.owner <= keys.size() &&

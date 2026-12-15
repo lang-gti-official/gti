@@ -10,7 +10,31 @@ namespace {
 [[noreturn]] void reject(const char *what) {
   throw BackendUnsupportedError(std::string("procedural host: ") + what);
 }
-bool scalar(const SemanticType &type, const ProceduralLowering &plan) {
+const MirClassInstance *record(const MirProgram &mir,
+                               const SemanticType &type) {
+  if (type.kind != SemanticType::Class)
+    return nullptr;
+  for (const auto &item : mir.classInstances())
+    if (item.type == type)
+      return &item;
+  return nullptr;
+}
+bool supported(const SemanticType &type, const ProceduralLowering &plan) {
+  if (plan.isMacro()) {
+    if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
+      return supported(type.arguments.front(), plan);
+    if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
+      auto *item = record(plan.mir(), type);
+      return item && item->bases.empty() && !item->polymorphic &&
+             !item->requiresActiveCleanup && !item->unionLayout &&
+             !item->cOpaqueHandle && !item->destructor &&
+             item->compilerCapability == CompilerCapabilityTypeKind::None &&
+             std::ranges::all_of(item->declaredFields, [&](const auto &field) {
+               return field.type.kind != SemanticType::Reference &&
+                      supported(field.type, plan);
+             });
+    }
+  }
   if (plan.isMacro() &&
       (constantIntegerDomain(type) || type == SemanticType::Char ||
        type == SemanticType::StringView || plan.isHandle(type)))
@@ -84,21 +108,25 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
     auto *owner = method && method->owner
                       ? plan.mir().findClassInstance(*method->owner)
                       : nullptr;
-    if (!owner || method->staticMember || !plan.isHandle(owner->type) ||
-        op.receiver->type != owner->type)
+    if (!owner || method->staticMember || !plan.isMacro() ||
+        !supported(owner->type, plan) || op.receiver->type != owner->type)
       reject("unsupported method receiver");
   }
+  if (op.kind == MirInstructionKind::Construct && !op.constructorTarget)
+    reject("missing constructor target");
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) || op.rawMemoryAccess ||
       op.unsafeOperation != UnsafeOperationKind::None ||
       (!syntax && !size && op.intrinsic != IntrinsicKind::None) ||
-      op.bodyTarget || op.constructorTarget || op.lambdaTarget ||
-      op.functionPointerFunctionTarget || op.functionPointerLambdaTarget ||
-      op.nativeCalleeType || op.callableInvocation ||
-      op.nativeCallbackAdapter || op.threadTaskAdapter ||
-      op.threadLocalStorage ||
+      op.bodyTarget ||
+      (op.constructorTarget &&
+       (!plan.isMacro() || op.kind != MirInstructionKind::Construct)) ||
+      op.lambdaTarget || op.functionPointerFunctionTarget ||
+      op.functionPointerLambdaTarget || op.nativeCalleeType ||
+      op.callableInvocation || op.nativeCallbackAdapter ||
+      op.threadTaskAdapter || op.threadLocalStorage ||
       op.synchronization.kind != SynchronizationOperationKind::None ||
       op.dispatch != CallDispatch::Static ||
       (op.kind == MirInstructionKind::Call) !=
@@ -106,8 +134,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
       (syntax && op.functionTarget))
     reject("unsupported operation or non-static dependency");
   for (const auto &operand : op.operands)
-    if (!scalar(operand.type, plan))
-      reject("non-scalar operand");
+    if (!supported(operand.type, plan))
+      reject("unsupported operand type");
   switch (op.kind) {
   case MirInstructionKind::Drop:
     if (!plan.isMacro() || op.replacementCleanup)
@@ -119,6 +147,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
          !std::holds_alternative<std::string>(*op.literal)))
       reject("unsupported text producer");
     break;
+  case MirInstructionKind::Construct:
   case MirInstructionKind::EndBorrow:
     if (!plan.isMacro())
       reject("unsupported loan");
@@ -177,33 +206,61 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan) {
   }
 }
 
-void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
-           bool root, std::vector<Site> &services) {
-  auto local = [&](const SemanticType &t) { return scalar(t, plan); };
-  const auto &body = fn.body;
-  if (fn.definitionKind != MirDefinitionKind::Source ||
-      (!root && !fn.constexprFunction) || fn.proceduralFunction != root ||
-      fn.virtualMethod || fn.entryKind != ProgramEntryKind::None ||
-      fn.cThreadOperation != CThreadRuntimeOperation::None ||
-      fn.processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
-      (fn.owner &&
-       (!plan.isMacro() || !plan.mir().findClassInstance(*fn.owner) ||
-        !plan.isHandle(plan.mir().findClassInstance(*fn.owner)->type))) ||
-      fn.async || fn.requiresUnsafe || (fn.tracksCaller && !plan.isMacro()) ||
-      fn.linkage != LanguageLinkage::Gti || !body.entry ||
-      !body.findBlock(body.entry) ||
-      (!local(fn.returnType) &&
-       !(plan.isMacro() && fn.returnType == SemanticType::Void)) ||
-      !std::all_of(fn.parameterTypes.begin(), fn.parameterTypes.end(), local))
-    reject("requires a complete, free scalar constexpr definition");
+void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
+           std::vector<Site> &services) {
+  auto local = [&](const SemanticType &t) { return supported(t, plan); };
+  auto *selected = findMirBody(plan.mir(), address);
+  if (!selected || !selected->entry || !selected->findBlock(selected->entry))
+    reject("missing callable body");
+  const auto &body = *selected;
+  if (address.kind == MirBodyKind::Constructor) {
+    auto *ctor = plan.mir().findConstructorInstance(address.owner);
+    auto *owner = ctor ? plan.mir().findClassInstance(ctor->owner) : nullptr;
+    if (!plan.isMacro() || !owner || !local(owner->type) ||
+        plan.isHandle(owner->type) ||
+        (!ctor->constexprConstructor && !ctor->generatedDefault) ||
+        ctor->definitionKind != MirDefinitionKind::Source ||
+        ctor->requiresUnsafe ||
+        !std::ranges::all_of(ctor->parameterTypes, local) ||
+        ctor->initializers.size() != owner->declaredFields.size())
+      reject("unsupported constructor");
+    for (auto &field : owner->declaredFields) {
+      auto matches = std::ranges::count_if(ctor->initializers, [&](auto &init) {
+        return init.kind == ConstructorInitializerTargetKind::Field &&
+               init.field == field.symbol && !init.generatedDefault &&
+               !init.storesReference && !init.constructorTarget;
+      });
+      if (matches != 1)
+        reject("missing field initializer");
+    }
+  } else {
+    if (address.kind != MirBodyKind::Function)
+      reject("unsupported body");
+    const auto &fn = *plan.mir().findFunctionInstance(address.owner);
+    if (fn.definitionKind != MirDefinitionKind::Source ||
+        (!root && !fn.constexprFunction) || fn.proceduralFunction != root ||
+        fn.virtualMethod || fn.entryKind != ProgramEntryKind::None ||
+        fn.cThreadOperation != CThreadRuntimeOperation::None ||
+        fn.processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
+        (fn.owner &&
+         (!plan.isMacro() || !plan.mir().findClassInstance(*fn.owner) ||
+          !local(plan.mir().findClassInstance(*fn.owner)->type))) ||
+        fn.async || fn.requiresUnsafe || (fn.tracksCaller && !plan.isMacro()) ||
+        fn.linkage != LanguageLinkage::Gti || !body.entry ||
+        !body.findBlock(body.entry) ||
+        (!local(fn.returnType) &&
+         !(plan.isMacro() && fn.returnType == SemanticType::Void)) ||
+        !std::all_of(fn.parameterTypes.begin(), fn.parameterTypes.end(), local))
+      reject("requires an admitted constexpr definition");
+  }
   for (const auto &drop : body.dropObligations)
     if (!plan.isMacro() ||
         (drop.kind != MirDropObligationKind::Binding &&
          drop.kind != MirDropObligationKind::PreparedParameter &&
          drop.kind != MirDropObligationKind::Value &&
+         drop.kind != MirDropObligationKind::ConstructionRollback &&
          drop.kind != MirDropObligationKind::ReturnResult) ||
-        !plan.isHandle(drop.dropType.type) ||
-        drop.dropType.requiresActiveCleanup)
+        !local(drop.dropType.type) || drop.dropType.requiresActiveCleanup)
       reject("unsupported cleanup obligation");
   // EndBorrow also retires verifier-only dependencies on borrowed text.
   // The admitted scalar and handle cells have request-long backing.
@@ -212,14 +269,22 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
   for (const auto &place : body.places)
     if ((place.root != MirPlaceRootKind::Binding &&
          !(plan.isMacro() && (place.root == MirPlaceRootKind::This ||
+                              place.root == MirPlaceRootKind::Loan ||
                               place.root == MirPlaceRootKind::Temporary ||
                               place.root == MirPlaceRootKind::Value))) ||
-        !place.projections.empty() || !local(place.type) ||
-        place.foreignStorage)
-      reject("requires local scalar storage");
+        (!place.projections.empty() &&
+         (!plan.isMacro() ||
+          !std::ranges::all_of(place.projections,
+                               [](auto &p) {
+                                 return p.kind == MirProjectionKind::Field ||
+                                        p.kind ==
+                                            MirProjectionKind::Dereference;
+                               }))) ||
+        !local(place.type) || place.foreignStorage)
+      reject("requires admitted local storage");
   for (const auto &value : body.values)
     if (!local(value.info.type))
-      reject("non-scalar value");
+      reject("unsupported value type");
   for (const auto &block : body.blocks) {
     if (!block.parameters.empty() ||
         block.terminator.provenance.kind != MirTerminatorProvenanceKind::None)
@@ -252,9 +317,10 @@ void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
       admit(op, plan);
       if (syntaxIntrinsic(op.intrinsic) ||
           intrinsicTerminalFailureOutcome(op.intrinsic))
-        services.push_back(service(
-            fn.id, block.id, static_cast<MirInstructionId>(services.size() + 1),
-            op, plan.unit()));
+        services.push_back(
+            service(plan.frame(address), block.id,
+                    static_cast<MirInstructionId>(services.size() + 1), op,
+                    plan.unit()));
     }
   }
 }
@@ -313,11 +379,12 @@ ProceduralLowering::ProceduralLowering(
     reject("private entry requires int(int)");
   // Bound static frame chains even if the caller supplies an excessive
   // depth budget. Reuse completed subgraphs, including their longest path.
-  std::vector<unsigned> heights(mir().functionInstances().size() + 1);
-  const auto visit = [&](auto &&self, HirFunctionInstanceId id,
+  std::vector<unsigned> heights(mir().functionInstances().size() +
+                                mir().constructorInstances().size() + 1);
+  const auto visit = [&](auto &&self, MirBodyAddress address,
                          unsigned depth) -> unsigned {
-    const auto *fn = mir().findFunctionInstance(id);
-    if (!fn || depth >= macro_abi::maxFrames)
+    const auto id = frame(address);
+    if (depth >= macro_abi::maxFrames)
       reject("incomplete or too deep call graph");
     auto &height = heights.at(id);
     if (height > macro_abi::maxFrames)
@@ -325,28 +392,109 @@ ProceduralLowering::ProceduralLowering(
     if (height)
       return height;
     height = macro_abi::maxFrames + 1;
-    admit(*fn, *this, macro && root == id, services_);
-    bodies_.push_back({MirBodyKind::Function, id});
+    admit(address, *this, macro && root == id, services_);
+    bodies_.push_back(address);
     unsigned longest = 1;
-    for (const auto &block : fn->body.blocks)
-      for (const auto &op : block.instructions)
+    for (const auto &block : findMirBody(mir(), address)->blocks)
+      for (const auto &op : block.instructions) {
         if (op.functionTarget)
           longest =
-              std::max(longest, 1 + self(self, *op.functionTarget, depth + 1));
+              std::max(longest, 1 + self(self,
+                                         MirBodyAddress{MirBodyKind::Function,
+                                                        *op.functionTarget},
+                                         depth + 1));
+        if (op.constructorTarget)
+          longest = std::max(longest,
+                             1 + self(self,
+                                      MirBodyAddress{MirBodyKind::Constructor,
+                                                     *op.constructorTarget},
+                                      depth + 1));
+      }
     if (longest > macro_abi::maxFrames)
       reject("too deep call graph");
     return height = longest;
   };
-  visit(visit, root, 0);
+  visit(visit, {MirBodyKind::Function, root}, 0);
   std::set<std::string> seen;
   for (auto address : bodies_)
-    for (const auto &block :
-         mir().findFunctionInstance(address.owner)->body.blocks)
+    for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions)
         if (op.literal)
           if (auto *text = std::get_if<std::string>(&*op.literal);
               text && seen.insert(*text).second)
             literals_.push_back(*text);
+}
+// An exact-value check descends through every live field. Syntax handles
+// are opaque leaves even when their declaration is a class. This computes
+// the charge, never the operand or result.
+size_t ProceduralLowering::valueWork(const SemanticType &t) const {
+  if (t.kind == SemanticType::Reference)
+    return valueWork(t.arguments.at(0));
+  size_t work = 1;
+  if (!isHandle(t))
+    if (auto *item = record(mir(), t))
+      for (auto &field : item->declaredFields) {
+        auto units = valueWork(field.type);
+        if (units > SIZE_MAX - work)
+          reject("unrepresentable record work");
+        work += units;
+      }
+  return work;
+}
+ProceduralLowering::Work
+ProceduralLowering::work(MirBodyAddress id, const MirInstruction *op) const {
+  const auto &body = *findMirBody(mir(), id);
+  Work result;
+  if (!op) {
+    if (id.kind == MirBodyKind::Constructor) {
+      auto &ctor = *mir().findConstructorInstance(id.owner);
+      result.units = valueWork(mir().findClassInstance(ctor.owner)->type);
+    }
+    return result;
+  }
+  for (const auto &operand : op->operands) {
+    if (!operand.place || operand.kind == MirOperandKind::Value ||
+        operand.kind == MirOperandKind::Loan)
+      continue;
+    auto &place = *body.findPlace(operand.place);
+    // locate charges all selections. project descends the resulting path;
+    // a reference's initial dereference selects the existing root.
+    result.units += place.projections.size();
+    result.units += std::ranges::count(
+        place.projections, MirProjectionKind::Field, &MirPlaceProjection::kind);
+  }
+  if (id.kind == MirBodyKind::Constructor &&
+      op->kind == MirInstructionKind::Initialize &&
+      op->constructorInitializer && op->destination) {
+    auto &target = *body.findPlace(*op->destination);
+    if (target.root == MirPlaceRootKind::This) {
+      result.units += valueWork(target.type);
+      // writePlace appends to the current aggregate in a single bulk debit.
+      result.bulk = op->constructorInitializer;
+    }
+  }
+  return result;
+}
+uint32_t ProceduralLowering::frame(MirBodyAddress body) const {
+  const auto n = mir().functionInstances().size();
+  if (!body.owner || n > UINT32_MAX ||
+      mir().constructorInstances().size() > UINT32_MAX - n)
+    reject("invalid frame");
+  if (body.kind == MirBodyKind::Function && body.owner <= n)
+    return body.owner;
+  if (isMacro() && body.kind == MirBodyKind::Constructor &&
+      body.owner <= mir().constructorInstances().size())
+    return n + body.owner;
+  reject("unavailable frame");
+}
+MirBodyAddress ProceduralLowering::address(uint64_t id) const {
+  const auto n = mir().functionInstances().size();
+  auto body = id <= n
+                  ? MirBodyAddress{MirBodyKind::Function, size_t(id)}
+                  : MirBodyAddress{MirBodyKind::Constructor, size_t(id - n)};
+  if (frame(body) != id || std::ranges::find(bodies_, body) == bodies_.end())
+    reject("frame outside procedural profile");
+  return body;
 }
 const ProceduralLowering::ServiceSite &
 ProceduralLowering::serviceSite(HirFunctionInstanceId owner,

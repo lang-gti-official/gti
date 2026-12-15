@@ -22,10 +22,10 @@ using Packet = std::array<uint64_t, Words>;
 
 const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
                              uint64_t block, uint64_t instruction) {
-  const auto *fn = plan.mir().findFunctionInstance(owner);
-  if (!fn || fn->id != owner)
+  const auto *body = findMirBody(plan.mir(), plan.address(owner));
+  if (!body)
     invalid();
-  const auto *bb = fn->body.findBlock(block);
+  const auto *bb = body->findBlock(block);
   if (!bb || bb->id != block)
     invalid();
   if (!instruction)
@@ -62,8 +62,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       req[Detail] == ReceiverBudget;
   const auto *origin =
       receiver ? nullptr : locate(plan, callee, req[Block], req[Instruction]);
-  result.function = callee;
-  result.body = {MirBodyKind::Function, result.function};
+  result.body = plan.address(callee);
+  result.function =
+      result.body.kind == MirBodyKind::Function ? result.body.owner : 0;
   result.block = req[Block];
   result.instruction = req[Instruction];
   if (req[Failure] ==
@@ -84,6 +85,14 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                result.steps == req[StepLimit] + 1) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
+    } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget) {
+      auto work = plan.work(result.body, origin);
+      if (result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
+          (req[Detail] == ValueBudget
+               ? (!work.units || result.steps != req[StepLimit])
+               : work.bulk <= req[StepLimit] - result.steps))
+        invalid();
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (req[Detail] == ArgumentBudget &&
                result.steps == req[StepLimit] && !origin) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
@@ -118,21 +127,26 @@ void validateProceduralCallers(const ProceduralLowering &plan,
                                MirConstantEvaluation &result) {
   if (req.size() < Words || req[Depth] >= maxFrames)
     invalid();
-  uint64_t callee = result.function;
+  auto callee = result.body;
   for (auto i = req[Depth]; i > 0; --i) {
     const auto *frame = req.data() + Trace + 3 * (i - 1);
     const auto *call = locate(plan, frame[0], frame[1], frame[2]);
-    if (!call || call->kind != MirInstructionKind::Call ||
-        call->functionTarget != callee)
+    if (!call)
       invalid();
-    callee = frame[0];
+    if (callee.kind == MirBodyKind::Function) {
+      if (call->kind != MirInstructionKind::Call ||
+          call->functionTarget != callee.owner)
+        invalid();
+    } else if (callee.kind != MirBodyKind::Constructor ||
+               call->kind != MirInstructionKind::Construct ||
+               call->constructorTarget != callee.owner)
+      invalid();
+    callee = plan.address(frame[0]);
     procedural::throughCall(
         plan.mir(), result,
-        {{MirBodyKind::Function, static_cast<HirFunctionInstanceId>(callee)},
-         static_cast<MirBlockId>(frame[1]),
-         call->id});
+        {callee, static_cast<MirBlockId>(frame[1]), call->id});
   }
-  if (callee != plan.root())
+  if (callee != MirBodyAddress{MirBodyKind::Function, plan.root()})
     invalid();
 }
 MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &plan,

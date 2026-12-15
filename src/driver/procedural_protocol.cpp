@@ -712,8 +712,9 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
     auto &origin = result.execution;
 
     auto &site = graph.site(out.edges.back().site);
-    origin.function = site.owner;
-    origin.body = {MirBodyKind::Function, site.owner};
+    origin.body = plan.address(site.owner);
+    origin.function =
+        origin.body.kind == MirBodyKind::Function ? origin.body.owner : 0;
     origin.instruction = site.instruction;
     origin.block = site.block;
     validateProceduralCallers(plan, p, origin);
