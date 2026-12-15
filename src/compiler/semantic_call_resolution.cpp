@@ -3321,12 +3321,20 @@ auto SemanticVisitor::Impl::applyFunctionTypeArguments(
                                substitution, paren, true) &&
           valid;
 
+  // An argument of unknown type has already reported its own error, and
+  // inference skips it. A parameter it would have determined is not a
+  // second error.
+  const bool unknownArgument = std::any_of(
+      argumentTypes.begin(), argumentTypes.begin() + count,
+      [](const SemanticType &type) { return type == SemanticType::Unknown; });
   for (const GenericParameterInfo &parameter :
        function.record().genericParameters) {
     const bool resolved = parameter.value
                               ? substitution.values.contains(parameter.id)
                               : substitution.types.contains(parameter.id);
-    if (!resolved) {
+    if (!resolved && unknownArgument) {
+      valid = false;
+    } else if (!resolved) {
       report(paren,
              "Cannot infer generic " +
                  std::string(parameter.value ? "value" : "type") +
