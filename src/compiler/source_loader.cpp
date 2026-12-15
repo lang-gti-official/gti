@@ -570,6 +570,14 @@ SourceGraph SourceLoader::load(
     }
   }
   loadEmbeddedFiles();
+  // embed_bytes and std.macro share one compilation-wide byte budget.
+  std::size_t embeddedBytes = 0;
+  for (const SourceUnit &unit : graph.units)
+    for (const auto &file : unit.embeddedFiles)
+      if (file.bytes)
+        embeddedBytes += file.bytes->size();
+  graph.macroInputSnapshot =
+      std::make_shared<MacroInputSnapshot>(graph.owners, embeddedBytes);
   return std::move(graph);
 }
 

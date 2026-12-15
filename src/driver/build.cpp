@@ -1489,7 +1489,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::string &policyBypassDetail, bool compilationOnly,
               std::string *unitProducer,
               std::vector<NativeObjectInput> *nativeKeys = nullptr,
-              detail::EditableInputs *editable = nullptr) {
+              detail::EditableInputs *editable = nullptr,
+              std::string_view macroInputs = {}) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
@@ -2047,6 +2048,10 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     if (!finishProbes())
       return std::nullopt;
   }
+  // RFC 0018: the current state of each file this target's procedural macros
+  // read last time. Projects whose macros read nothing keep their keys.
+  if (!macroInputs.empty())
+    identity.add("macro.inputs", macroInputs);
   if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
         inputs, policy.sourceRoot, errorMessage);
@@ -5076,6 +5081,42 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::vector<NativeObjectInput> nativeKeys;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
+  // RFC 0018: procedural macros may read files the source graph does not
+  // name. The target remembers which ones its last build read; their current
+  // state joins every cache key computed before compilation, and a build that
+  // reads a different set publishes nothing under the keys it was given.
+  bool macroInputsHeld = true;
+  std::optional<std::filesystem::path> macroInputRecord;
+  std::vector<MacroHostInput> keyedMacroInputs;
+  bool keyedMacroInputsReadable = true;
+  std::string macroInputIdentity;
+  if (request.cache() && request.managedOutput()) {
+    IdentityBuilder name;
+    name.add("output", request.output().string());
+    const auto file = request.cache()->root / "macro-inputs-v1" / name.finish();
+    if (!managedPathDiagnostic(*request.managedOutput(), file, true)) {
+      macroInputRecord = file;
+      std::error_code missing;
+      std::string ignored;
+      const auto text = std::filesystem::exists(file, missing)
+                            ? readTextFile(file, ignored)
+                            : std::nullopt;
+      const auto recorded = text ? parseMacroHostInputs(*text) : std::nullopt;
+      const BuildInputs::Unnoted unnoted;
+      for (const auto &input :
+           recorded.value_or(std::vector<MacroHostInput>{})) {
+        if (auto current = currentMacroHostInput(input.root, input.path)) {
+          keyedMacroInputs.push_back(std::move(*current));
+        } else {
+          keyedMacroInputsReadable = false;
+          macroInputIdentity += "unreadable " + input.root.generic_string() +
+                                "\n" + input.path + "\n";
+        }
+      }
+      if (!keyedMacroInputs.empty())
+        macroInputIdentity += renderMacroHostInputs(keyedMacroInputs);
+    }
+  }
   if (request.cache()) {
     const ProgressScope cacheProgress(progress, ProgressPhase::Cache,
                                       "checking build cache");
@@ -5105,7 +5146,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         std::string error, policyDetail;
         if (const auto key = buildCacheKey(
                 fingerprints, request, compilationInputs, *request.cache(),
-                linkIdentityPlan, error, policyDetail, true, &unitProducer)) {
+                linkIdentityPlan, error, policyDetail, true, &unitProducer,
+                nullptr, nullptr, macroInputIdentity)) {
           objectEntry = request.cache()->root / "compile-object-v2" / *key;
           if (const auto diagnostic = managedPathDiagnostic(
                   *request.managedOutput(), *objectEntry, false)) {
@@ -5161,7 +5203,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                   !request.nativeInputs().instrumentation
               ? &nativeKeys
               : nullptr,
-          reusesChecks ? &editableInputs : nullptr);
+          reusesChecks ? &editableInputs : nullptr, macroInputIdentity);
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =
@@ -5566,6 +5608,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       compilationInputs.unitQueries = &unitQueries;
     }
+    const auto macroSnapshot =
+        compilationInputs.sourceGraph.sharedMacroInputs();
     try {
       if (standardImports.empty() && moduleImports.empty())
         result.compilation = compileToSelectedBackend(
@@ -5586,11 +5630,24 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           "gti: compiled library: " + std::string(error.what());
       return result;
     }
+    if (macroInputRecord && macroSnapshot && result.compilation.succeeded()) {
+      const auto observed = macroSnapshot->hostInputs();
+      if (!keyedMacroInputsReadable || observed != keyedMacroInputs) {
+        // The keys above did not cover what this build read. Remember the
+        // new set for the next build and publish nothing under them.
+        macroInputsHeld = false;
+        std::string error;
+        if (!publishTextAtomically(*macroInputRecord,
+                                   renderMacroHostInputs(observed), error))
+          result.cache.warning =
+              "gti: could not record procedural macro file inputs: " + error;
+      }
+    }
     if (records)
       result.cache.edit = records->outcome();
     hasEditObject = records && result.compilation.succeeded() &&
                     result.compilation.artifact->objects.size() > codegen.units;
-    if (unitStore && result.compilation.succeeded() &&
+    if (unitStore && macroInputsHeld && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
         !unitQueries.current.empty()) {
       unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
@@ -6138,7 +6195,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   // Only a diagnostic-free ordinary program can be replayed from bare object
   // bytes. Preserve warning output and test catalogs by recompiling others.
-  if (objectEntry && !reusedObject && result.compilation.diagnostics.empty() &&
+  if (objectEntry && !reusedObject && macroInputsHeld &&
+      result.compilation.diagnostics.empty() &&
       result.compilation.testCases.empty()) {
     const auto object =
         compilationObjectsPayload(result.compilation.artifact->objects);
@@ -6153,7 +6211,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                              pathError.value_or(error);
   }
 
-  if (cacheEntry && !result.cache.key.empty()) {
+  if (cacheEntry && !result.cache.key.empty() && macroInputsHeld) {
     std::string cacheStoreError;
     if (storeCacheEntry(request, *cacheEntry, result.cache.key,
                         *result.compilation.artifact,

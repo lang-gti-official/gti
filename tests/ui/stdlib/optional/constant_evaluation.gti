@@ -1,0 +1,27 @@
+// std::optional can be built, tested and read during constant evaluation.
+import std.optional;
+
+struct point {
+  int32_t x;
+  constexpr point(int32_t x) : x(x) {}
+};
+
+constexpr std::optional<point> find(bool present) {
+  if (!present)
+    return std::nullopt;
+  return point(7);
+}
+
+constexpr int32_t read() {
+  auto found = find(true);
+  auto missing = find(false);
+  mut std::optional<int32_t> filled = std::nullopt;
+  filled.emplace(3);
+  return found && !missing.has_value() && filled.value_or(0) == 3
+             ? found->x + (*filled)
+             : -1;
+}
+
+static_assert(read() == 10);
+
+int main() { return 0; }

@@ -1,0 +1,51 @@
+// A theme-aware macro reads color names from the caller's theme.css, as a
+// UI library's class macro would: a defined name expands to its variable.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+import std.string_view;
+int main() {
+  std::string_view muted = color!({"muted-foreground"});
+  return muted == "--color-muted-foreground" ? 0 : 1;
+}
+// --- library.gti
+export module theme_library;
+import std.macro;
+import std.string;
+import std.syntax;
+
+// Whether theme.css declares `--color-<name>:`.
+constexpr bool declares(std::string_view css, std::string_view name) {
+  mut std::string wanted = std::string("--color-");
+  wanted += name;
+  wanted += ":";
+  mut uint64_t at = 0u64;
+  while (at + wanted.size() <= css.size()) {
+    if (css.substr(at, wanted.size()) == wanted) return true;
+    at++;
+  }
+  return false;
+}
+
+export #macro(proc) std::syntax::expr color(std::syntax::tokens input) {
+  auto inner = std::syntax::slice(input, uint64_t(1), uint64_t(2));
+  auto literal = std::syntax::read_string_literal(inner, uint64_t(0));
+  auto name = std::syntax::string_value(literal);
+  auto at = std::syntax::location(inner, uint64_t(0), uint64_t(1));
+  auto theme = std::macro::caller().read("theme.css");
+  if (!theme)
+    return std::syntax::fail(at, "This package has no theme.css.");
+  if (!declares(theme->contents(), name))
+    return std::syntax::fail_related(at, "The theme defines no such color.",
+        theme->span(uint64_t(0), uint64_t(6)));
+  mut std::string variable = std::string("--color-");
+  variable += name;
+  return std::syntax::parse(std::syntax::string_literal(variable.view(), at));
+}
+// --- theme.css
+@theme {
+  --color-background: oklch(1 0 0);
+  --color-muted: oklch(0.97 0 0);
+  --color-muted-foreground: oklch(0.55 0 0);
+  --radius-lg: 0.5rem;
+}
