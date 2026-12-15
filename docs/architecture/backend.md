@@ -5298,10 +5298,14 @@ representation, not permission for global or thread-local storage.
 `NativeBorrowedDispatchView` describes checked selected class/base/interface
 addresses with preserved access. A selected plain base alias is classified by its
 presented place, even when its provenance loan protects a larger derived object;
-forwarding that alias does not repeat the original base adjustment. A retained
-owned receiver may invoke a readonly or mutable member as well as a consuming
-member: the caller retains its existing cleanup obligation through the full
-expression, including failure. `NativeVirtualInvocation` requires the exact
+forwarding that alias does not repeat the original base adjustment.
+A range cursor can protect the container while an accessor selects the
+element. When a local reborrow carries only the parent loan as provenance,
+admission and emission use the child loan's exact, type-matched source place.
+The selected place still requires its own access and dispatch proofs.
+A retained owned receiver may invoke a readonly or mutable member as well as
+a consuming member. The caller retains its existing cleanup obligation through
+the full expression, including failure. `NativeVirtualInvocation` requires the exact
 sealed root, one evaluated receiver and physical adjustment, through the
 root's shared ABI and MIR failure edge. Its signature is otherwise general:
 arguments, results and their loans keep their own proofs, a reference result
