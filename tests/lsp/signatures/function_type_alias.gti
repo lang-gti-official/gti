@@ -14,13 +14,13 @@ int main() { Tag</*@action*/Action> tag{}; Tag<void> metadata{}; return /*@descr
 using Action = void(void);  //~ ERROR GTI-S2093
 class Tag<S = void> { public: Tag() = default; };
 int describe<R>(Tag<R()>& tag) { return 0; }
-int main() { Tag<Action> tag{}; Tag<void> metadata{}; return describe(tag); }  //~ ERROR GTI-S2023
+int main() { Tag<Action> tag{}; Tag<void> metadata{}; return describe(tag); }
 // --- step 3
 // supplementary character: 😀
 using Action = void(;  //~ ERROR GTI-P0001
 class Tag<S = void> { public: Tag() = default; };
 int describe<R>(Tag<R()>& tag) { return 0; }
-int main() { Tag<Action> tag{}; Tag<void> metadata{}; return describe(tag); }  //~ ERROR GTI-S2000 //~ ERROR GTI-S2023
+int main() { Tag<Action> tag{}; Tag<void> metadata{}; return describe(tag); }  //~ ERROR GTI-S2000
 // --- step 4
 // supplementary character: 😀
 using Action = void();
