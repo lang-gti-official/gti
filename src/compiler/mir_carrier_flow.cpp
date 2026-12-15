@@ -3839,7 +3839,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             }
             return fact;
           };
+          std::size_t keptEffects = 0;
           for (const auto &effect : effects.effects) {
+            // A receiver keeping what it already holds stores nothing new.
+            // Its input would be the receiver operand, whose own access
+            // loan is not part of the object's contents.
+            if (effect.source.kind == MirPlaceRootKind::This &&
+                effect.source == effect.destination) {
+              ++keptEffects;
+              continue;
+            }
             const auto *target = actual(effect.destination);
             const auto *input = actual(effect.source);
             record(result.retainingInputs[instruction.id], effect.source,
@@ -3901,7 +3910,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // without using an override body to infer its result or other
           // effects.
           if (symbolicSummary && declaredOnly && mappedWrites &&
-              instruction.receiver && writes.size() == effects.effects.size() &&
+              instruction.receiver &&
+              writes.size() + keptEffects == effects.effects.size() &&
               declaresViewSink(*callee, effects)) {
             const auto receiver =
                 operandStorage(body, state, *instruction.receiver);

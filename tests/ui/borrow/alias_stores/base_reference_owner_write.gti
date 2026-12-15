@@ -1,0 +1,25 @@
+// A view stored through a reference still keeps its owner from changing.
+//@ check-fail
+import std.string;
+import std.vector;
+
+class Base {
+public:
+  mut std::vector<std::string_view> items;
+  Base() : items(std::vector<std::string_view>()) {}
+  void put(std::string_view value) mut { this.items.push_back(value); }
+};
+class Derived : public Base {
+public:
+  Derived() : Base() {}
+};
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  mut Derived owner{};
+  mut Base& alias = owner;
+  alias.put(text.view());
+  text = std::string("another text that is long enough to reuse the heap");  //~ ERROR GTI-S2017
+  std::string_view kept = owner.items[0u64];
+  return kept.size() == 0u64 ? 1 : 0;
+}

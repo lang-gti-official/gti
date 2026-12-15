@@ -1,0 +1,24 @@
+// A same-class reference stores into its local the same way.
+//@ run-pass
+//@ stdout: 2
+import std.io;
+import std.string;
+import std.vector;
+
+class Log {
+public:
+  mut std::vector<std::string_view> entries;
+  Log() : entries(std::vector<std::string_view>()) {}
+  void put(std::string_view value) mut { this.entries.push_back(value); }
+};
+
+int main() {
+  std::string first{"first"};
+  std::string second{"second"};
+  mut Log log{};
+  mut Log& alias = log;
+  alias.put(first.view());
+  alias.entries.push_back(second.view());
+  std::println(log.entries.size());
+  return 0;
+}

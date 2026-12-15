@@ -16648,6 +16648,65 @@ private:
     rootedGroups.insert(loan.id);
   }
 
+  // The local a store to `place` writes: the place's own binding, or the
+  // local that a local reference was bound to whole. A reference names one
+  // object for its whole life, so a store through it is a store to that
+  // object. `projected` says whether the store changes only part of it.
+  struct StoredLocal {
+    HirBindingId binding = 0;
+    bool projected = false;
+  };
+  enum class StoredPart { Fields, Direct, Any };
+  std::optional<StoredLocal> storedLocal(const MirPlace &place,
+                                         StoredPart part) const {
+    if (place.root != MirPlaceRootKind::Binding)
+      return std::nullopt;
+    const auto *binding = findBinding(place.binding);
+    if (!binding)
+      return std::nullopt;
+    auto projections = place.projections.begin();
+    HirBindingId target = place.binding;
+    if (binding->info.type.kind == SemanticType::Reference) {
+      std::optional<HirBindingId> referenced;
+      for (const auto &loan : output.loans) {
+        if (std::find(loan.carriers.begin(), loan.carriers.end(),
+                      place.binding) == loan.carriers.end())
+          continue;
+        const auto *source = output.findPlace(loan.source);
+        const auto *owner = source && source->root == MirPlaceRootKind::Binding
+                                ? findBinding(source->binding)
+                                : nullptr;
+        if (referenced || loan.kind != MirLoanKind::Local || loan.parent ||
+            loan.escapes || !owner || !source->projections.empty() ||
+            owner->info.type.kind == SemanticType::Reference)
+          return std::nullopt;
+        referenced = source->binding;
+      }
+      if (!referenced)
+        return std::nullopt;
+      target = *referenced;
+      if (projections != place.projections.end() &&
+          projections->kind == MirProjectionKind::Dereference)
+        ++projections;
+    }
+    const auto allowed = [part](const auto &projection) {
+      switch (part) {
+      case StoredPart::Fields:
+        return projection.kind == MirProjectionKind::Field;
+      case StoredPart::Direct:
+        return projection.kind != MirProjectionKind::Dereference &&
+               projection.kind != MirProjectionKind::RawDereference &&
+               projection.kind != MirProjectionKind::RawIndex;
+      case StoredPart::Any:
+        return true;
+      }
+      return false;
+    };
+    if (!std::all_of(projections, place.projections.end(), allowed))
+      return std::nullopt;
+    return StoredLocal{target, projections != place.projections.end()};
+  }
+
   // A committed whole-local store retains a shared value's external group,
   // just as initialization does. Keep the group's identity: existing copies
   // must continue to protect their own dependencies after this binding changes.
@@ -16847,23 +16906,16 @@ private:
       place = accessorOwner(*place);
       projectedOwner = true;
     }
-    if (!place || place->root != MirPlaceRootKind::Binding ||
-        place->type.kind == SemanticType::Reference)
+    if (!place || place->type.kind == SemanticType::Reference)
       return;
-    if (!place->projections.empty()) {
-      const auto *owner = findBinding(place->binding);
-      if (!owner || owner->info.type.kind == SemanticType::Reference ||
-          !std::all_of(place->projections.begin(), place->projections.end(),
-                       [](const auto &projection) {
-                         return projection.kind == MirProjectionKind::Field;
-                       }))
-        return;
-      // Replacing a field changes only part of the owning record. Its
-      // other fields must keep their dependencies.
-      projectedOwner = true;
-    }
+    const auto stored = storedLocal(*place, StoredPart::Fields);
+    if (!stored)
+      return;
+    // Replacing a field changes only part of the owning record. Its other
+    // fields must keep their dependencies.
+    projectedOwner = projectedOwner || stored->projected;
     BindingLoanSet contents = copiedContentsForValue(sourceValue);
-    retainStoredGroups(place->binding, std::move(contents), replacementStore,
+    retainStoredGroups(stored->binding, std::move(contents), replacementStore,
                        projectedOwner);
   }
 
@@ -16942,8 +16994,10 @@ private:
                              : std::nullopt;
       const auto *place =
           input ? output.findPlace(placeForValue(*input)) : nullptr;
-      if (place && place->root == MirPlaceRootKind::Binding)
-        destinations.insert(place->binding);
+      if (place && place->root == MirPlaceRootKind::Binding) {
+        const auto stored = storedLocal(*place, StoredPart::Any);
+        destinations.insert(stored ? stored->binding : place->binding);
+      }
     }
     held = withOwnerContents(std::move(held));
     for (const auto destination : destinations) {
@@ -17021,6 +17075,11 @@ private:
       return;
     std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
     for (const auto &effect : effects.effects) {
+      // A receiver keeping what it holds writes nothing new. Through a
+      // reference, the receiver's value is the reference, not its contents.
+      if (effect.source.kind == MirPlaceRootKind::This &&
+          effect.source == effect.destination)
+        continue;
       const auto destination = actual(effect.destination);
       const auto input = actual(effect.source);
       if (!destination || !input)
@@ -17029,21 +17088,11 @@ private:
       if (place && place->root == MirPlaceRootKind::Loan &&
           place->projections.empty())
         place = accessorOwner(*place);
-      if (!place || place->root != MirPlaceRootKind::Binding ||
-          std::any_of(place->projections.begin(), place->projections.end(),
-                      [](const auto &projection) {
-                        return projection.kind ==
-                                   MirProjectionKind::Dereference ||
-                               projection.kind ==
-                                   MirProjectionKind::RawDereference ||
-                               projection.kind == MirProjectionKind::RawIndex;
-                      }))
+      const auto stored =
+          place ? storedLocal(*place, StoredPart::Direct) : std::nullopt;
+      if (!stored)
         continue;
-      const auto *binding = findBinding(place->binding);
-      if (!binding || binding->info.type.kind == SemanticType::Reference)
-        continue; // Reference aliases require independently resolved storage
-                  // roots.
-      writes.emplace_back(place->binding,
+      writes.emplace_back(stored->binding,
                           withOwnerContents(loansForValue(*input)));
     }
     // Resolve every input before applying writes: aliased actuals must not
