@@ -1,0 +1,50 @@
+#pragma once
+#include "../compiler/staged_dependency_results.h"
+#include "../compiler/verified_macro_unit.h"
+#include "procedural_library.h"
+
+namespace lang {
+struct ProceduralTransport {
+  static StagedExpansion snapshot(MirProceduralRequest &);
+  static SyntaxLimits limits(const SyntaxArena &a) { return a.limits_; }
+  static auto trace(const SyntaxArena &a) { return a.expansionTrace_; }
+  static void publish(MirProceduralRequest &, const StagedExpansion &,
+                      SyntaxBudget);
+};
+} // namespace lang
+namespace lang::driver::worker {
+using Word = uint64_t;
+inline constexpr Word protocol = 1, maxBytes = 32 * 1024 * 1024,
+                      maxEdges = 131072;
+using Packet = std::array<Word, macro_abi::SyntaxWords>;
+using ServiceDescriptor = ProceduralLowering::ServiceSite;
+void require(bool);
+std::string digest(std::string_view);
+struct Request {
+  Word id, generation, depth;
+  SyntaxLimits limits;
+  StagedExpansion input;
+  std::string symbol, image;
+  std::vector<ServiceDescriptor> sites;
+  std::string encode() const;
+  static Request decode(std::string_view);
+};
+struct Edge {
+  Word site, first, second, third, before, answer, after;
+  bool operator==(const Edge &) const = default;
+};
+struct Response {
+  Word status = 0;
+  Packet packet{};
+  SyntaxBudget storage;
+  std::vector<Edge> edges;
+  std::string error;
+  std::string encode(std::string_view binding) const;
+  static Response decode(std::string_view, std::string_view binding);
+};
+Response execute(const Request &, macro_abi::Entry);
+MirProceduralEvaluation validate(const ProceduralLowering &,
+                                 MirProceduralRequest &, const Request &,
+                                 const Response &);
+void verifyImage(std::string_view bytes, std::string_view symbol);
+} // namespace lang::driver::worker

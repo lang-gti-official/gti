@@ -4672,9 +4672,73 @@ packet size and version. No application flags or manifest inputs participate.
 `gti_unit_tests --no-fork --test procedural_host -- <directory> [integers...]`
 retains IR, objects and libraries for inspection, compares results, locations
 and budgets against the interpreter and reports separate timings. The
-controlled in-process harness runs only these admitted helpers. Complete
-syntax execution, cancellation in a worker and artifact reuse remain future
-work. Macro expansion still uses the interpreter.
+controlled in-process harness runs only these admitted helpers.
+
+### Native procedural macro worker
+
+[RFC 0020 Phase 3](https://github.com/lang-gti-official/rfcs/blob/e09676d4a943b7ae6ac02704708c2d05c4754fc4/rfcs/0020-aot-macro-libraries.md#phase-3-run-a-complete-macro-through-the-worker)
+adds a separate admission route for the verified macro root. It accepts
+`expr(tokens)`, the preceding scalar helper profile, unsigned 64-bit
+indices, passive syntax bindings and five operations on captured input.
+`size`, `location`, `slice`, `parse` and `fail` use the existing
+`SyntaxArena`. The lowering plan checks each signature and records its MIR
+site. Diagnostic text must be a literal. Its checked site number selects the
+text, so no text address crosses the interface. Other services, generated
+bindings, source mode, layout queries, file reads and active destruction
+remain outside this profile. Unsupported operations in untaken blocks
+also prevent emission.
+
+The production body emitter stores each handle in a 64-bit slot and
+uses the ordinary argument, destination, copy, passive drop and return
+paths. The only additional indirect call is a local worker service on
+the versioned request. The service checks the active packet and site,
+then resolves typed indices under that request and generation. Native
+helpers call each other directly. The entry increments the invocation
+counter. Scalar failures retain their checked site and call chain.
+Syntax failures stop at the first error and never unwind across LLVM.
+
+For each forced invocation the driver emits and links a new host library.
+The only permitted external definition is the versioned producer entry.
+The driver and worker inspect the linked image, including dynamic
+dependencies and initializers. Darwin permits the system umbrella.
+Linux uses a dependency-free ELF shared object. The driver starts its
+own executable via `posix_spawn` with an empty environment, null stdio,
+a private socket and a read-only library descriptor. The worker checks
+the parent executable and peer PID. It verifies the image digest and
+loads via that descriptor. No project-provided path, callback, environment
+variable or application linker setting selects the library.
+
+Frames are length limited to 32 MiB and integrity checked with SHA-256.
+A request binds the wire and service versions, host, producer symbol,
+linked bytes, fresh identity, generation, limits, charged input and
+service table. The syntax archive carries spelling, text ranges, origins
+and lookup identities together. The response binds to the entire request.
+It carries a bounded derivation graph (at most 131072 edges), live failure
+frames, charges and an empty observation list. Each edge references only
+earlier nodes and permitted sites. The parent validates the derivation
+against its own input in a scratch arena, including syntax work and the
+first error. This deliberately repeats syntax validation and parsing.
+Scalar control flow and arithmetic run only in the library. The parent
+checks step and depth bounds and maps native failures through the
+verified unit. Only after successful protocol validation, process exit
+and a final cancellation and generation check can the shared budget and
+sealed result or diagnostic be published. Malformed data and worker
+termination abort the request. The driver polls for cancellation and
+bounds worker lifetime to 30 seconds. Each new request starts fresh.
+
+This is a restricted compiler profile, not an OS sandbox for arbitrary
+native libraries. The system compiler, linker, compiler installation and
+private temporary storage are trusted. The POSIX path targets Darwin and
+Linux with descriptor-closing spawn support. There is no resident worker,
+library cache or change to default execution.
+
+`GTI_MACRO_ENGINE=aot GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
+exercises the forced path. Run the output and check for exit status 20.
+Trace records separate native calls from interpreter execution and
+expansion replay. Timings in microseconds cover emission, linking,
+launch and send, time to readiness (including loading), loading,
+execution, receipt and total process/transport overhead excluding load
+and execution. The intervals overlap.
 
 ### LLVM Target, Layout And Execution ABI
 

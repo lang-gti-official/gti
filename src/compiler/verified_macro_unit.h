@@ -94,4 +94,12 @@ private:
   std::string identity;
   std::vector<Dependency> sources;
 };
+// A host can install a forced executor once at startup, before starting
+// analysis threads. The driver owns process management. The frontend owns
+// verification, cancellation and caller publication.
+using ProceduralExecutor =
+    MirProceduralEvaluation (*)(std::shared_ptr<const VerifiedMacroUnit>,
+                                MirProceduralRequest &, size_t, size_t);
+void installProceduralExecutor(ProceduralExecutor);
+ProceduralExecutor proceduralExecutor();
 } // namespace lang

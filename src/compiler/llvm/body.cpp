@@ -1545,6 +1545,22 @@ private:
         return constructed;
       }
     } else if (instruction.intrinsic != IntrinsicKind::None) {
+      if (const auto *plan = session.procedural()) {
+        std::vector<llvm::Value *> args;
+        for (const auto &value : instruction.operands) {
+          auto *arg = operand(value);
+          if (plan->isHandle(value.type))
+            arg = ir.CreateLoad(ir.getInt64Ty(), arg);
+          args.push_back(arg);
+        }
+        auto *answer = ProceduralFrame(ir, failureDestination, address.owner)
+                           .service(instruction.id, args);
+        if (!plan->isHandle(instruction.info.type))
+          return answer;
+        auto *slot = destination(*instruction.result);
+        ir.CreateStore(answer, slot);
+        return slot;
+      }
 #if defined(GTI_LLVM_C04_MIR_EVALUATION)
       if (instruction.intrinsic == IntrinsicKind::ThreadScope) {
         if (current->terminator.kind != MirTerminatorKind::Invoke ||
@@ -2033,7 +2049,7 @@ private:
       throw BackendUnsupportedError(
           "LLVM cleanup requires its exact sealed obligation/recipe");
     if (!recipe->requiresActiveCleanup &&
-        !addressValue(session.mir(), recipe->type)) {
+        (session.procedural() || !addressValue(session.mir(), recipe->type))) {
       // A passive SSA value has a checked lifetime but no runtime cleanup.
       // In particular, failure before its producer cannot materialize that
       // value merely to call an empty cleanup helper: the SSA definition
@@ -2118,6 +2134,13 @@ private:
                              : nullptr;
     switch (instruction.kind) {
     case MirInstructionKind::Compute: {
+      if (session.procedural() &&
+          instruction.info.type == SemanticType::StringView) {
+        // The admitted consumer is a diagnostic service. Pass its sealed
+        // literal index instead of exporting a pointer to text storage.
+        result = ir.getInt64(instruction.id);
+        break;
+      }
       if (instruction.programConstantSubstitution &&
           instruction.operation == MirOperation::Literal &&
           !instruction.literal) {
@@ -3883,7 +3906,7 @@ private:
               if (const auto *place = input.findPlace(operand.place))
                 debug->endLocal(ir, *place);
         }
-        if (session.procedural())
+        if (session.procedural() && !current->activeFailure)
           ProceduralFrame(ir, failureDestination, address.owner)
               .charge(id, row.id);
         instruction(row);

@@ -1,0 +1,371 @@
+#include "procedural_worker.h"
+#include "procedural_protocol.h"
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <thread>
+#include <utility>
+#if defined(__APPLE__) || defined(__linux__)
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/un.h>
+#endif
+#endif
+namespace lang::driver::worker {
+namespace {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+long long micros(Clock::time_point t) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t)
+      .count();
+}
+#if defined(__APPLE__) || defined(__linux__)
+constexpr int channel = 3, imageFile = 4;
+struct FD {
+  int fd;
+  explicit FD(int n) : fd(n) { require(fd >= 0); }
+  FD(const FD &) = delete;
+  ~FD() { close(); }
+  void close() {
+    if (fd != -1)
+      ::close(std::exchange(fd, -1));
+  }
+};
+struct Pipe {
+  int fd;
+  std::function<bool()> cancel;
+  Clock::time_point deadline = Clock::now() + 30s;
+  Pipe(int fd, std::function<bool()> cancel = {})
+      : fd(fd), cancel(std::move(cancel)) {
+#ifdef __APPLE__
+    int yes = 1;
+    require(!setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)));
+#endif
+  }
+  void check() {
+    if (cancel && cancel())
+      throw SyntaxError("Syntax request cancelled.");
+    if (Clock::now() > deadline)
+      throw std::runtime_error("procedural worker timed out");
+  }
+  void transfer(char *to, const char *from, size_t n) {
+    while (n) {
+      check();
+      pollfd p{fd, static_cast<short>(to ? POLLIN : POLLOUT), 0};
+      auto ready = poll(&p, 1, 20);
+      if (!ready || (ready < 0 && errno == EINTR))
+        continue;
+      require(ready > 0);
+      int flags = MSG_DONTWAIT;
+#ifdef __linux__
+      flags |= MSG_NOSIGNAL;
+#endif
+      auto count = to ? recv(fd, to, n, flags) : send(fd, from, n, flags);
+      if (count < 0 &&
+          (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+        continue;
+      if (count <= 0)
+        throw std::runtime_error("procedural worker terminated during request");
+      n -= count;
+      if (to)
+        to += count;
+      else
+        from += count;
+    }
+  }
+  void write(std::string_view bytes) {
+    require(bytes.size() <= maxBytes);
+    char len[4];
+    for (unsigned i = 0; i < 4; i++)
+      len[i] = static_cast<char>((bytes.size() >> (8 * i)) & 255);
+    transfer(nullptr, len, 4);
+    transfer(nullptr, bytes.data(), bytes.size());
+    auto sum = digest(bytes);
+    transfer(nullptr, sum.data(), sum.size());
+  }
+  std::string read() {
+    char len[4];
+    transfer(len, nullptr, 4);
+    Word n = 0;
+    for (unsigned i = 0; i < 4; i++)
+      n |= Word(static_cast<unsigned char>(len[i])) << (8 * i);
+    require(n <= maxBytes);
+    std::string data(n, '\0');
+    transfer(data.data(), nullptr, n);
+    std::string sum(64, '\0');
+    transfer(sum.data(), nullptr, 64);
+    require(sum == digest(data));
+    return data;
+  }
+};
+std::string executable(pid_t pid) {
+#ifdef __APPLE__
+  char name[PROC_PIDPATHINFO_MAXSIZE];
+  require(proc_pidpath(pid, name, sizeof(name)) > 0);
+  return name;
+#else
+  return "/proc/" + std::to_string(pid) + "/exe";
+#endif
+}
+struct Child {
+  pid_t pid = -1;
+  ~Child() {
+    if (pid <= 0)
+      return;
+    int status = 0;
+    pid_t ready;
+    do {
+      ready = waitpid(pid, &status, WNOHANG);
+    } while (ready < 0 && errno == EINTR);
+    if (!ready) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+      }
+    }
+  }
+  void finish(Pipe &pipe) {
+    for (;;) {
+      pipe.check();
+      int status = 0;
+      auto result = waitpid(pid, &status, WNOHANG);
+      if (result == pid) {
+        pid = -1;
+        require(WIFEXITED(status) && !WEXITSTATUS(status));
+        char extra;
+        require(recv(pipe.fd, &extra, 1, MSG_DONTWAIT) == 0);
+        return;
+      }
+      if (result < 0 && errno != EINTR) {
+        pid = -1;
+        throw std::runtime_error("lost procedural worker");
+      }
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+};
+struct Actions {
+  posix_spawn_file_actions_t files;
+  posix_spawnattr_t attr;
+  Actions() {
+    require(!posix_spawn_file_actions_init(&files));
+    if (posix_spawnattr_init(&attr)) {
+      posix_spawn_file_actions_destroy(&files);
+      throw std::runtime_error("cannot configure procedural worker");
+    }
+  }
+  ~Actions() {
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attr);
+  }
+};
+void launch(Child &child, int socket, const std::filesystem::path &path) {
+  FD image(open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+  // Move sources above both reserved destinations before adding dup actions.
+  FD library(fcntl(image.fd, F_DUPFD_CLOEXEC, 5)),
+      transport(fcntl(socket, F_DUPFD_CLOEXEC, 5));
+  Actions a;
+  require(!posix_spawn_file_actions_adddup2(&a.files, library.fd, imageFile) &&
+          !posix_spawn_file_actions_adddup2(&a.files, transport.fd, channel));
+  for (int fd = 0; fd < 3; ++fd)
+    require(!posix_spawn_file_actions_addopen(&a.files, fd, "/dev/null", O_RDWR,
+                                              0));
+#ifdef __APPLE__
+  require(!posix_spawnattr_setflags(&a.attr, POSIX_SPAWN_CLOEXEC_DEFAULT));
+#elif defined(__GLIBC__) && __GLIBC_PREREQ(2, 34)
+  require(!posix_spawn_file_actions_addclosefrom_np(&a.files, 5));
+#else
+  throw std::runtime_error("host lacks closed descriptor spawn");
+#endif
+  auto exe = executable(getpid());
+  char mode[] = "--internal-procedural-worker";
+  char *argv[] = {exe.data(), mode, nullptr};
+  char *env[] = {nullptr};
+  pid_t pid = 0;
+  if (posix_spawn(&pid, exe.c_str(), &a.files, &a.attr, argv, env))
+    throw std::runtime_error("cannot start procedural worker");
+  child.pid = pid;
+}
+void serve() {
+  // No path or compiler inputs via argv, environment or stdin. Require
+  // a live compiler parent and the inherited local transport.
+  auto parent = getppid();
+  require(parent > 1 && std::filesystem::equivalent(executable(parent),
+                                                    executable(getpid())));
+  sockaddr_storage addr{};
+  socklen_t len = sizeof(addr);
+  require(!getpeername(channel, reinterpret_cast<sockaddr *>(&addr), &len) &&
+          addr.ss_family == AF_UNIX);
+#ifdef __APPLE__
+  pid_t peer = 0;
+  len = sizeof(peer);
+  require(!getsockopt(channel, SOL_LOCAL, LOCAL_PEERPID, &peer, &len) &&
+          peer == parent);
+#else
+  ucred peer{};
+  len = sizeof(peer);
+  require(!getsockopt(channel, SOL_SOCKET, SO_PEERCRED, &peer, &len) &&
+          peer.pid == parent);
+#endif
+  Pipe io(channel);
+  auto raw = io.read();
+  auto q = Request::decode(raw);
+  struct stat st{};
+  require(getppid() == parent && !fstat(imageFile, &st) &&
+          S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_size > 0 &&
+          static_cast<Word>(st.st_size) <= maxBytes);
+  std::string bytes(st.st_size, '\0');
+  require(pread(imageFile, bytes.data(), bytes.size(), 0) == st.st_size &&
+          digest(bytes) == q.image);
+  verifyImage(bytes, q.symbol);
+  auto start = Clock::now();
+#ifdef __APPLE__
+  const char *file = "/dev/fd/4";
+#else
+  const char *file = "/proc/self/fd/4";
+#endif
+  void *handle = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+  require(handle);
+  auto entry =
+      reinterpret_cast<macro_abi::Entry>(dlsym(handle, q.symbol.c_str()));
+  require(entry);
+  io.write(std::to_string(micros(start)));
+  start = Clock::now();
+  auto response = execute(q, entry);
+  auto duration = micros(start);
+  require(!dlclose(handle));
+  io.write(std::to_string(duration));
+  io.write(response.encode(digest(raw)));
+}
+
+long long duration(const std::string &s) {
+  auto n = std::stoll(s);
+  require(n >= 0 && n <= 30000000 && std::to_string(n) == s);
+  return n;
+}
+MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
+                            MirProceduralRequest &r, size_t steps,
+                            size_t depth) {
+  const bool trace = std::getenv("GTI_TRACE_MACRO_UNITS");
+  // Separate process epochs as well as successive invocations. A handle
+  // embeds the generation, and the full request identity binds each packet.
+  static const Word epoch = []() {
+    std::random_device random;
+    return (Word(random()) << 32) | random();
+  }();
+  static std::atomic<Word> next{1};
+  if (r.cancelled && r.cancelled())
+    throw SyntaxError("Syntax request cancelled.");
+  auto start = Clock::now();
+  auto plan = ProceduralLowering::macro(unit);
+  auto object = ProceduralObject::emit(plan);
+  auto emission = micros(start);
+  Request q{};
+  q.generation = next.fetch_add(1);
+  q.id = epoch ^ q.generation;
+  require(q.id && q.generation < (Word(1) << 40));
+  q.depth = depth;
+  q.limits = ProceduralTransport::limits(r.arena);
+  q.input = ProceduralTransport::snapshot(r);
+  q.input.steps = steps;
+  q.symbol = plan.symbol();
+  q.sites.assign(plan.services().begin(), plan.services().end());
+  MirProceduralEvaluation result;
+  start = Clock::now();
+  linkProcedural(
+      object, nullptr, [&](const auto &path, std::string_view bytes) {
+        const auto link = micros(start);
+        verifyImage(bytes, q.symbol);
+        q.image = digest(bytes);
+        auto raw = q.encode();
+        auto binding = digest(raw);
+        int pair[2];
+        require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+        FD parent(pair[0]), child(pair[1]);
+        Pipe pipe(parent.fd, r.cancelled);
+        Child proc;
+        pipe.check();
+        auto startup = Clock::now();
+        launch(proc, child.fd, path);
+        child.close();
+        pipe.write(raw);
+        auto sent = micros(startup);
+        auto loading = duration(pipe.read());
+        auto ready = micros(startup);
+        if (trace)
+          std::fprintf(stderr,
+                       "macro-worker request=%llu pid=%d parent=%d entry=%s "
+                       "image=%s binding=%s\n",
+                       static_cast<unsigned long long>(q.id), proc.pid,
+                       getpid(), q.symbol.c_str(), q.image.c_str(),
+                       binding.c_str());
+        auto execution = duration(pipe.read());
+        auto reading = Clock::now();
+        auto reply = pipe.read();
+        auto received = micros(reading);
+        proc.finish(pipe);
+        auto transfer = micros(startup) - loading - execution;
+        auto response = Response::decode(reply, binding);
+        result = validate(plan, r, q, response);
+        if (trace)
+          std::fprintf(
+              stderr,
+              "macro-native request=%llu calls=%llu services=%zu steps=%zu "
+              "emit_us=%lld link_us=%lld ready_us=%lld load_us=%lld "
+              "execute_us=%lld spawn_send_us=%lld receive_us=%lld "
+              "ipc_start_stop_us=%lld sent=%zu received=%zu\n",
+              static_cast<unsigned long long>(q.id),
+              static_cast<unsigned long long>(
+                  response.packet[macro_abi::Invocations]),
+              response.edges.size(), result.execution.steps, emission, link,
+              ready, loading, execution, sent, received, transfer, raw.size(),
+              reply.size());
+      });
+  return result;
+}
+#endif
+MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
+                               MirProceduralRequest &r, size_t steps,
+                               size_t depth) {
+  try {
+#if defined(__APPLE__) || defined(__linux__)
+    return run(std::move(unit), r, steps, depth);
+#else
+    (void)unit;
+    (void)r;
+    (void)steps;
+    (void)depth;
+    throw std::runtime_error("unsupported procedural worker host");
+#endif
+  } catch (const std::exception &e) {
+    MirProceduralEvaluation result;
+    result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.execution.detail =
+        std::string("Forced AOT macro execution failed: ") + e.what();
+    return result;
+  }
+}
+} // namespace
+int workerMain() {
+#if defined(__APPLE__) || defined(__linux__)
+  try {
+    serve();
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+#else
+  return 1;
+#endif
+}
+void enable() { installProceduralExecutor(forced); }
+} // namespace lang::driver::worker

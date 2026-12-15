@@ -4,7 +4,10 @@
 #include "mir_staged_program_codec.h"
 #include "semantic_analyzer_impl.h"
 #include "staged_dependency_results.h"
+#include "verified_macro_unit.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <type_traits>
 #include <utility>
 
@@ -463,18 +466,18 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portablePart(token.lexeme);
       }
     }
+    const bool allowReplay = reuseConstantEvaluations && !proceduralExecutor();
     auto local = std::find_if(
         proceduralExpansions.begin(), proceduralExpansions.end(),
         [&](const auto &entry) {
-          return reuseConstantEvaluations && entry.key == key &&
+          return allowReplay && entry.key == key &&
                  entry.genericContext.types == genericContext.types &&
                  entry.genericContext.values == genericContext.values;
         });
     // Displacement of this invocation from the one a portable result was
     // produced for. An exact reuse stays where it is.
     bool relocated = false;
-    if (local == proceduralExpansions.end() && reuseConstantEvaluations &&
-        portable) {
+    if (local == proceduralExpansions.end() && allowReplay && portable) {
       if (const auto found = proceduralPortableExpansions.find(portableKey);
           found != proceduralPortableExpansions.end()) {
         local = proceduralExpansions.begin() +
@@ -493,7 +496,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
     const bool independent =
-        reuseConstantEvaluations && portable && cache &&
+        allowReplay && portable && cache &&
         cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
         !proceduralWork->stagingDepth && !definition.name().generated &&
         !definition.name().expansion &&
@@ -544,6 +547,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         cache->retain(programKey, cache->find(programKey));
     }
     if (reused) {
+      if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+        std::fprintf(stderr, "macro-replay\n");
       if (workMetrics)
         ++workMetrics->proceduralExpansionReuses;
       const auto replay = [&](std::size_t cost, std::size_t &used,
@@ -699,7 +704,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       const auto retainedBytes =
           storage.bytes + key.size() +
           sealed->syntax->tokens.size() * sizeof(Token) * 2;
-      if (reuseConstantEvaluations && proceduralExpansions.size() < 256 &&
+      if (allowReplay && proceduralExpansions.size() < 256 &&
           retainedBytes <=
               8 * 1024 * 1024 - std::min(proceduralCacheBytes,
                                          std::size_t{8 * 1024 * 1024})) {

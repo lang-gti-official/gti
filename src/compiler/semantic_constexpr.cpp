@@ -10,6 +10,8 @@
 #include "staged_dependency_results.h"
 #include "staged_mir_program.h"
 #include "verified_macro_unit.h"
+#include <cstdio>
+#include <cstdlib>
 
 #include <algorithm>
 #include <chrono>
@@ -1939,8 +1941,23 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
     if (context.procedural) {
       auto &request = *context.procedural;
-      auto execution = closure->macro->evaluate(
-          request, limits.steps, limits.callDepth, nativeObjectLayout);
+      const auto executor = proceduralExecutor();
+      auto execution =
+          executor
+              ? executor(closure->macro, request, limits.steps,
+                         limits.callDepth)
+              : closure->macro->evaluate(request, limits.steps,
+                                         limits.callDepth, nativeObjectLayout);
+      if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+        std::fprintf(stderr,
+                     "macro-execution engine=%s steps=%zu failure=%u "
+                     "function=%u block=%u instruction=%u\n",
+                     executor ? "aot" : "interpreter",
+                     execution.execution.steps,
+                     static_cast<unsigned>(execution.execution.failure),
+                     static_cast<unsigned>(execution.execution.function),
+                     static_cast<unsigned>(execution.execution.block),
+                     static_cast<unsigned>(execution.execution.instruction));
       if (nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       context.procedural->programReference.clear();

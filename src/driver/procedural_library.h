@@ -2,6 +2,7 @@
 #include "../compiler/procedural_lowering.h"
 #include "gti/mir_constant_evaluator.h"
 #include <chrono>
+#include <filesystem>
 
 namespace lang::driver {
 // One controlled load, never a path, manifest, or application link request.
@@ -27,4 +28,10 @@ private:
   void *handle = nullptr;
   macro_abi::Entry entry = nullptr;
 };
+using LinkedConsumer =
+    std::function<void(const std::filesystem::path &, std::string_view)>;
+void linkProcedural(const ProceduralObject &, ProceduralLibrary::Inspection *,
+                    const LinkedConsumer &);
+MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &,
+                                              std::span<const uint64_t>);
 } // namespace lang::driver

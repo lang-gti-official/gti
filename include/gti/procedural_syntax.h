@@ -124,6 +124,7 @@ public:
   exchangeWorkCharge(std::function<void(std::size_t)> charge);
 
 private:
+  friend struct ProceduralTransport;
   struct Node;
   const Node &get(std::uint64_t session, std::size_t generation,
                   std::size_t node, SyntaxCategory category) const;

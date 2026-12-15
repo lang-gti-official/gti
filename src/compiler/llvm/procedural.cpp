@@ -86,6 +86,27 @@ void ProceduralFrame::pop() {
   req.write(Depth, ir.CreateSub(req.read(Depth), ir.getInt64(1)));
 }
 
+llvm::Value *ProceduralFrame::service(MirInstructionId site,
+                                      std::span<llvm::Value *> args) {
+  Request req{ir, request};
+  req.set(ServiceSite, site);
+  for (unsigned i = 0; i < 3; i++)
+    req.write(First + i, i < args.size() ? args[i] : ir.getInt64(0));
+  auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
+                                       {ir.getPtrTy(), ir.getInt64Ty()}, false);
+  auto *status =
+      ir.CreateCall(type, ir.CreateIntToPtr(req.read(Callback), ir.getPtrTy()),
+                    {request, ir.getInt64(SyntaxWords)});
+  auto *fn = ir.GetInsertBlock()->getParent();
+  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "syntax.ok", fn);
+  auto *fail = llvm::BasicBlock::Create(ir.getContext(), "syntax.failed", fn);
+  ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt32(Success)), ok, fail);
+  ir.SetInsertPoint(fail);
+  ir.CreateRet(ir.getFalse());
+  ir.SetInsertPoint(ok);
+  return req.read(Answer);
+}
+
 void emitEntry(Session &session) {
   const auto &plan = *session.procedural();
   auto *helper = session.abi().declareFunction(plan.root());
@@ -105,13 +126,23 @@ void emitEntry(Session &session) {
   auto *failed = block("failed");
   Request req{ir, entry->getArg(0)};
   ir.CreateCondBr(
-      ir.CreateAnd(ir.CreateIsNotNull(req.base),
-                   ir.CreateICmpEQ(entry->getArg(1), ir.getInt64(Words))),
+      ir.CreateAnd(
+          ir.CreateIsNotNull(req.base),
+          ir.CreateICmpEQ(entry->getArg(1),
+                          ir.getInt64(plan.isMacro() ? unsigned(SyntaxWords)
+                                                     : unsigned(Words)))),
       header, invalid);
   ir.SetInsertPoint(header);
   auto *input = req.read(Input);
   auto *arg = ir.CreateTrunc(input, ir.getInt32Ty());
   auto *canonical = ir.CreateICmpEQ(input, ir.CreateSExt(arg, ir.getInt64Ty()));
+  if (plan.isMacro()) {
+    canonical = ir.CreateAnd(ir.CreateIsNotNull(input),
+                             ir.CreateIsNotNull(req.read(Callback)));
+    for (auto word : {RequestIdentity, Generation})
+      canonical = ir.CreateAnd(canonical, ir.CreateIsNotNull(req.read(word)));
+    arg = req.at(Input);
+  }
   ir.CreateCondBr(
       ir.CreateAnd(canonical,
                    ir.CreateICmpEQ(req.read(Version), ir.getInt64(version))),
@@ -121,14 +152,17 @@ void emitEntry(Session &session) {
   ir.SetInsertPoint(invoke);
   for (unsigned word = Steps; word < Trace; ++word)
     req.set(word, 0);
-  auto *result = ir.CreateAlloca(ir.getInt32Ty());
+  if (plan.isMacro())
+    req.write(Invocations, ir.CreateAdd(req.read(Invocations), ir.getInt64(1)));
+  auto *storage = plan.isMacro() ? ir.getInt64Ty() : ir.getInt32Ty();
+  auto *result = ir.CreateAlloca(storage);
   auto *call = ir.CreateCall(helper, {result, req.base, arg});
   const auto &fn = *plan.mir().findFunctionInstance(plan.root());
   session.abi().gti(fn.returnType, fn.parameterTypes, true).applyTo(*call);
   ir.CreateCondBr(call, success, failed);
   ir.SetInsertPoint(success);
-  req.write(Result, ir.CreateSExt(ir.CreateLoad(ir.getInt32Ty(), result),
-                                  ir.getInt64Ty()));
+  req.write(Result,
+            ir.CreateSExt(ir.CreateLoad(storage, result), ir.getInt64Ty()));
   ir.CreateRet(ir.getInt32(Success));
   ir.SetInsertPoint(failed);
   ir.CreateRet(ir.getInt32(Failed));

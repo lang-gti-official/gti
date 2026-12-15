@@ -38,27 +38,94 @@ bool reachable(const VerifiedMacroUnit &unit, HirFunctionInstanceId root) {
   return false;
 }
 
-void admit(const MirInstruction &op) {
+using Site = ProceduralLowering::ServiceSite;
+
+// Only the macro root can issue syntax calls. Their types are checked
+// against the trusted declarations of this particular extracted unit.
+Site service(const MirBody &body, const MirInstruction &op,
+             const VerifiedMacroUnit &unit) {
+  const auto &t = unit.syntaxTypes();
+  const SemanticType index = SemanticType::UInt64;
+  Site site{
+      op.id, op.intrinsic, static_cast<unsigned>(op.operands.size()), 0, {}};
+  auto require = [&](SemanticType result, std::vector<SemanticType> args) {
+    if (!op.result || op.info.type != result ||
+        op.operands.size() != args.size())
+      reject("invalid syntax signature");
+    for (size_t i = 0; i < args.size(); ++i)
+      if (op.operands[i].type != args[i])
+        reject("invalid syntax argument");
+  };
+  switch (op.intrinsic) {
+  case IntrinsicKind::SyntaxSize:
+    require(index, {t[0]});
+    break;
+  case IntrinsicKind::SyntaxSpan:
+    require(t[2], {t[0], index, index});
+    break;
+  case IntrinsicKind::SyntaxSlice:
+    require(t[0], {t[0], index, index});
+    break;
+  case IntrinsicKind::SyntaxParse:
+    require(t[1], {t[0]});
+    break;
+  case IntrinsicKind::SyntaxFail: {
+    require(t[1], {t[2], SemanticType::StringView});
+    const auto *v = body.findValue(op.operands[1].value);
+    if (v)
+      for (const auto &row : body.findBlock(v->definitionBlock)->instructions)
+        if (row.id == v->definition && row.operation == MirOperation::Literal &&
+            row.literal)
+          if (auto *s = std::get_if<std::string>(&*row.literal)) {
+            site.messageId = row.id;
+            site.message = *s;
+            return site;
+          }
+    reject("requires literal diagnostic text");
+  }
+  default:
+    reject("unsupported syntax service");
+  }
+  return site;
+}
+
+void admit(const MirInstruction &op, const ProceduralLowering &plan,
+           bool root) {
+  const bool syntax = root && op.intrinsic != IntrinsicKind::None;
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       op.tracksCaller || op.rawMemoryAccess ||
       op.unsafeOperation != UnsafeOperationKind::None ||
-      op.intrinsic != IntrinsicKind::None || op.receiver || op.bodyTarget ||
-      op.constructorTarget || op.lambdaTarget ||
+      (!syntax && op.intrinsic != IntrinsicKind::None) || op.receiver ||
+      op.bodyTarget || op.constructorTarget || op.lambdaTarget ||
       op.functionPointerFunctionTarget || op.functionPointerLambdaTarget ||
       op.nativeCalleeType || op.callableInvocation ||
       op.nativeCallbackAdapter || op.threadTaskAdapter ||
       op.threadLocalStorage ||
       op.synchronization.kind != SynchronizationOperationKind::None ||
       op.dispatch != CallDispatch::Static ||
-      (op.kind == MirInstructionKind::Call) != op.functionTarget.has_value())
+      (op.kind == MirInstructionKind::Call) !=
+          (op.functionTarget.has_value() || syntax) ||
+      (syntax && op.functionTarget))
     reject("unsupported operation or non-static dependency");
   for (const auto &operand : op.operands)
-    if (!scalar(operand.type))
+    if (!scalar(operand.type) &&
+        !(root && (plan.isHandle(operand.type) ||
+                   operand.type == SemanticType::UInt64 ||
+                   (syntax && operand.type == SemanticType::StringView))))
       reject("non-scalar operand");
   switch (op.kind) {
+  case MirInstructionKind::Drop:
+    if (!root || op.replacementCleanup)
+      reject("unsupported cleanup");
+    break;
   case MirInstructionKind::Compute:
+    if (op.info.type == SemanticType::StringView &&
+        (op.operation != MirOperation::Literal || !op.literal ||
+         !std::holds_alternative<std::string>(*op.literal)))
+      reject("unsupported text producer");
+    break;
   case MirInstructionKind::Load:
   case MirInstructionKind::Initialize:
   case MirInstructionKind::Assign:
@@ -100,33 +167,49 @@ void admit(const MirInstruction &op) {
   }
 }
 
-void admit(const MirFunctionInstance &fn) {
+void admit(const MirFunctionInstance &fn, const ProceduralLowering &plan,
+           bool root, std::vector<Site> &services) {
+  auto local = [&](const SemanticType &t) {
+    return scalar(t) ||
+           (root && (plan.isHandle(t) || t == SemanticType::UInt64));
+  };
   const auto &body = fn.body;
-  if (fn.definitionKind != MirDefinitionKind::Source || !fn.constexprFunction ||
-      fn.proceduralFunction || fn.virtualMethod ||
-      fn.entryKind != ProgramEntryKind::None ||
+  if (fn.definitionKind != MirDefinitionKind::Source ||
+      (!root && !fn.constexprFunction) || fn.proceduralFunction != root ||
+      fn.virtualMethod || fn.entryKind != ProgramEntryKind::None ||
       fn.cThreadOperation != CThreadRuntimeOperation::None ||
       fn.processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
       fn.owner || fn.async || fn.requiresUnsafe || fn.tracksCaller ||
       fn.linkage != LanguageLinkage::Gti || !body.entry ||
-      !body.findBlock(body.entry) || !scalar(fn.returnType) ||
-      !std::all_of(fn.parameterTypes.begin(), fn.parameterTypes.end(), scalar))
+      !body.findBlock(body.entry) || !local(fn.returnType) ||
+      !std::all_of(fn.parameterTypes.begin(), fn.parameterTypes.end(), local))
     reject("requires a complete, free scalar constexpr definition");
-  if (!body.loans.empty() || !body.dropObligations.empty())
+  for (const auto &drop : body.dropObligations)
+    if (!root || drop.kind != MirDropObligationKind::Binding ||
+        !plan.isHandle(drop.dropType.type) ||
+        drop.dropType.requiresActiveCleanup)
+      reject("unsupported cleanup obligation");
+  if (!body.loans.empty())
     reject("unsupported loan or cleanup obligation");
   for (const auto &place : body.places)
     if (place.root != MirPlaceRootKind::Binding || !place.projections.empty() ||
-        !scalar(place.type) || place.foreignStorage)
+        !local(place.type) || place.foreignStorage)
       reject("requires local scalar storage");
   for (const auto &value : body.values)
-    if (!scalar(value.info.type))
+    if (!local(value.info.type) &&
+        !(root && value.info.type == SemanticType::StringView))
       reject("non-scalar value");
   for (const auto &block : body.blocks) {
     if (!block.parameters.empty() ||
         block.terminator.provenance.kind != MirTerminatorProvenanceKind::None)
       reject("requires canonical unoptimized control flow");
     if (block.activeFailure &&
-        (!block.instructions.empty() ||
+        (std::any_of(block.instructions.begin(), block.instructions.end(),
+                     [&](auto &i) {
+                       return !root ||
+                              (i.kind != MirInstructionKind::Drop &&
+                               i.kind != MirInstructionKind::Lifecycle);
+                     }) ||
          block.terminator.kind != MirTerminatorKind::PropagateFailure))
       reject("requires propagation-only failure edges");
     switch (block.terminator.kind) {
@@ -140,8 +223,11 @@ void admit(const MirFunctionInstance &fn) {
     default:
       reject("unsupported terminator");
     }
-    for (const auto &op : block.instructions)
-      admit(op);
+    for (const auto &op : block.instructions) {
+      admit(op, plan, root);
+      if (op.intrinsic != IntrinsicKind::None)
+        services.push_back(service(body, op, plan.unit()));
+    }
   }
 }
 } // namespace
@@ -160,13 +246,33 @@ ConstantEvaluationFailure proceduralFailure(DefinedFailureCode code) {
 
 ProceduralLowering::ProceduralLowering(
     std::shared_ptr<const VerifiedMacroUnit> unit, HirFunctionInstanceId root)
-    : unit_(std::move(unit)), root_(root) {
-  if (!unit_ || !root || root == unit_->entry() || !reachable(*unit_, root))
+    : ProceduralLowering(std::move(unit), root, false) {}
+ProceduralLowering
+ProceduralLowering::macro(std::shared_ptr<const VerifiedMacroUnit> unit) {
+  return ProceduralLowering(unit, unit ? unit->entry() : 0, true);
+}
+bool ProceduralLowering::isHandle(const SemanticType &t) const {
+  const auto &types = unit_->syntaxTypes();
+  return macro_ && t.kind == SemanticType::Class &&
+         std::find(types.begin(), types.begin() + 3, t) != types.begin() + 3;
+}
+ProceduralLowering::ProceduralLowering(
+    std::shared_ptr<const VerifiedMacroUnit> unit, HirFunctionInstanceId root,
+    bool macro)
+    : macro_(macro), unit_(std::move(unit)), root_(root) {
+  if (!unit_ || !root ||
+      (!macro && (root == unit_->entry() || !reachable(*unit_, root))))
     reject("expected a reachable macro helper");
   const auto *entry = mir().findFunctionInstance(root);
-  if (!entry || entry->parameterTypes.size() != 1 ||
-      entry->parameterTypes.front() != SemanticType::Int32 ||
-      entry->returnType != SemanticType::Int32)
+  if (macro) {
+    if (!entry || unit_->grammar() != SyntaxCategory::Tokens ||
+        entry->parameterTypes.size() != 1 ||
+        entry->parameterTypes.front() != unit_->syntaxTypes()[0] ||
+        entry->returnType != unit_->syntaxTypes()[1])
+      reject("requires expr(tokens)");
+  } else if (!entry || entry->parameterTypes.size() != 1 ||
+             entry->parameterTypes.front() != SemanticType::Int32 ||
+             entry->returnType != SemanticType::Int32)
     reject("private entry requires int(int)");
   // Bound static frame chains even if the caller supplies an excessive
   // depth budget. Reuse completed subgraphs, including their longest path.
@@ -182,7 +288,7 @@ ProceduralLowering::ProceduralLowering(
     if (height)
       return height;
     height = macro_abi::maxFrames + 1;
-    admit(*fn);
+    admit(*fn, *this, macro && root == id, services_);
     bodies_.push_back({MirBodyKind::Function, id});
     unsigned longest = 1;
     for (const auto &block : fn->body.blocks)
@@ -201,7 +307,8 @@ const TargetInfo &ProceduralLowering::host() const {
   return unit_->hostTarget();
 }
 std::string ProceduralLowering::symbol() const {
-  return "gti_macro_v" + std::to_string(macro_abi::version) + "_" +
-         unit_->producerIdentity() + "_" + std::to_string(root_);
+  return (macro_ ? "gti_macro_syntax_v" : "gti_macro_v") +
+         std::to_string(macro_abi::version) + "_" + unit_->producerIdentity() +
+         "_" + std::to_string(root_);
 }
 } // namespace lang

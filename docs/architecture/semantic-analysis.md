@@ -187,8 +187,20 @@ evidence for comparison, never authority to execute or restore code. Set
 `GTI_TRACE_MACRO_UNITS=1` to see extracted entries, concrete members and
 per-invocation identities and step counts. Known runtime-only edges,
 indirect calls, unavailable bodies or layouts and unaudited services block
-future native admission. An empty restriction set is not a native proof.
-The interpreter remains the only engine for macro expansion. A synchronous
+native admission. An empty restriction set is insufficient for emission.
+The interpreter remains the default engine. An embedding host can install
+a compiler-owned executor once before analysis threads start. The CLI
+selects the [native worker](backend.md#native-procedural-macro-worker)
+with `GTI_MACRO_ENGINE=aot`. This disables local, relocated and persistent
+expansion reuse and publication. Engine selection applies when analysis
+runs. Use a direct source build or disable the project build cache for
+an execution proof. An unsupported macro is a forced-mode error.
+The executor receives the same immutable producer, remaining limits,
+caller capture and cancellation hook as the interpreter. The first
+native profile only selects syntax from the input. Validation obtains
+all spelling, spans and binding domains from the current caller's
+capture. Normal caller-side semantic analysis checks the sealed result.
+The language server continues to use the default executor. A synchronous
 observer may retain the verified producer on extraction for the
 [controlled scalar host profile](backend.md#procedural-host-libraries).
 Observing the producer neither runs native code nor changes expansion reuse.

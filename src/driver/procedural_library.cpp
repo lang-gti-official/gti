@@ -35,8 +35,8 @@ const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
   invalid();
 }
 
-MirConstantEvaluation decode(const ProceduralLowering &plan, const Packet &req,
-                             uint32_t status) {
+MirConstantEvaluation decode(const ProceduralLowering &plan,
+                             std::span<const uint64_t> req, uint32_t status) {
   MirConstantEvaluation result;
   result.steps = req[Steps];
   if (status == Success) {
@@ -111,14 +111,50 @@ MirConstantEvaluation decode(const ProceduralLowering &plan, const Packet &req,
 }
 } // namespace
 
+MirConstantEvaluation decodeProceduralFailure(const ProceduralLowering &plan,
+                                              std::span<const uint64_t> req) {
+  if (req.size() < Words)
+    invalid();
+  return decode(plan, req, Failed);
+}
+
 ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
                                      const ProceduralLowering &expected,
                                      uint64_t abi, Inspection *inspection)
     : plan(object.plan()) {
-  if (abi != macro_abi::version || &expected.mir() != &plan.mir() ||
-      expected.symbol() != plan.symbol() || object.bytes().empty() ||
-      plan.host() != TargetInfo::host())
+  if (plan.isMacro() || abi != macro_abi::version ||
+      &expected.mir() != &plan.mir() || expected.symbol() != plan.symbol() ||
+      object.bytes().empty() || plan.host() != TargetInfo::host())
     throw std::invalid_argument("incompatible procedural entry");
+#if defined(__APPLE__) || defined(__linux__)
+  using Clock = std::chrono::steady_clock;
+  linkProcedural(
+      object, inspection, [&](const auto &library, std::string_view) {
+        const auto loading = Clock::now();
+        const auto name = plan.symbol();
+        handle = ::dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle)
+          throw std::runtime_error(std::string("procedural load failed: ") +
+                                   ::dlerror());
+        entry = reinterpret_cast<Entry>(::dlsym(handle, name.c_str()));
+        if (!entry) {
+          ::dlclose(handle);
+          throw std::runtime_error("missing private procedural entry");
+        }
+        if (inspection)
+          inspection->load = Clock::now() - loading;
+      });
+#else
+  (void)inspection;
+  throw std::runtime_error("unsupported procedural host");
+#endif
+}
+void linkProcedural(const ProceduralObject &object,
+                    ProceduralLibrary::Inspection *inspection,
+                    const LinkedConsumer &consume) {
+  const auto &plan = object.plan();
+  if (plan.host() != TargetInfo::host() || object.bytes().empty())
+    throw std::invalid_argument("incompatible procedural object");
 #if defined(__APPLE__) || defined(__linux__)
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
@@ -152,32 +188,28 @@ ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
   command.insert(command.end(), {input.string(), "-o", library.string()});
   const auto linked =
       invokeProcess(command, {.captureSuccessfulOutput = true,
-                              .description = "procedural host link"});
+                              .description = "procedural host link",
+                              .timeout = std::chrono::seconds(30),
+                              .captureLimit = 65536});
   if (!linked.succeeded())
     throw std::runtime_error("procedural link failed: " +
                              linked.driverDiagnostic.value_or(linked.output));
   const auto finished = Clock::now();
+  std::ifstream file(library, std::ios::binary | std::ios::ate);
+  if (!file || file.tellg() <= 0 || file.tellg() > 32 * 1024 * 1024)
+    throw std::runtime_error("invalid procedural image size");
+  std::string bytes(static_cast<size_t>(file.tellg()), '\0');
+  if (!file.seekg(0).read(bytes.data(), bytes.size()))
+    throw std::runtime_error("cannot read procedural image");
   if (inspection) {
     inspection->link = finished - start;
     inspection->command = command;
-    std::ifstream file(library, std::ios::binary);
-    inspection->library.assign(std::istreambuf_iterator<char>(file), {});
+    inspection->library = bytes;
   }
-  const auto loading = Clock::now();
-  const auto name = plan.symbol();
-  handle = ::dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!handle)
-    throw std::runtime_error(std::string("procedural load failed: ") +
-                             ::dlerror());
-  entry = reinterpret_cast<Entry>(::dlsym(handle, name.c_str()));
-  if (!entry) {
-    ::dlclose(handle);
-    throw std::runtime_error("missing private procedural entry");
-  }
-  if (inspection)
-    inspection->load = Clock::now() - loading;
+  consume(library, bytes);
 #else
   (void)inspection;
+  (void)consume;
   throw std::runtime_error("unsupported procedural host");
 #endif
 }

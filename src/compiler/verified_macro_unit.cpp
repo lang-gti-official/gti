@@ -4,11 +4,22 @@
 #include "staged_mir_program.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <ranges>
 
 namespace lang {
+namespace {
+std::atomic<ProceduralExecutor> forced{};
+}
+void installProceduralExecutor(ProceduralExecutor executor) {
+  ProceduralExecutor empty = nullptr;
+  if (!executor || !forced.compare_exchange_strong(empty, executor))
+    throw std::logic_error("procedural executor already installed");
+}
+ProceduralExecutor proceduralExecutor() { return forced.load(); }
+
 namespace {
 // Inventory, never permission to emit an arbitrary runtime call. These
 // services have explicit handlers in the MIR interpreter. A new intrinsic

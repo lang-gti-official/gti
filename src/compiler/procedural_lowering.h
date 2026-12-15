@@ -27,6 +27,21 @@ enum Word : unsigned {
   Trace,
   Words = Trace + 3 * maxFrames
 };
+// A syntax entry extends the scalar packet. The function address is
+// supplied only by the worker, never serialized or controlled by GTI.
+enum SyntaxWord : unsigned {
+  RequestIdentity = Words,
+  Generation,
+  Callback,
+  Invocations,
+  ServiceSite,
+  First,
+  Second,
+  Third,
+  Answer,
+  SyntaxWords
+};
+using Service = std::uint32_t (*)(std::uint64_t *, std::uint64_t) noexcept;
 enum Limit : std::uint64_t { ArgumentBudget = 1, DispatchBudget, DepthBudget };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -38,6 +53,18 @@ public:
   // leave an empty moved-from seal.
   ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
                      HirFunctionInstanceId);
+  static ProceduralLowering macro(std::shared_ptr<const VerifiedMacroUnit>);
+  struct ServiceSite {
+    MirInstructionId id;
+    IntrinsicKind kind;
+    unsigned arity;
+    MirInstructionId messageId = 0;
+    std::string message;
+  };
+  std::span<const ServiceSite> services() const { return services_; }
+  bool isMacro() const { return macro_; }
+  bool isHandle(const SemanticType &) const;
+  const VerifiedMacroUnit &unit() const { return *unit_; }
   ProceduralLowering(const ProceduralLowering &) = default;
   ProceduralLowering &operator=(const ProceduralLowering &) = delete;
   const MirProgram &mir() const;
@@ -47,6 +74,10 @@ public:
   std::string symbol() const;
 
 private:
+  ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
+                     HirFunctionInstanceId, bool);
+  bool macro_;
+  std::vector<ServiceSite> services_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;
   HirFunctionInstanceId root_;
   std::vector<MirBodyAddress> bodies_;
