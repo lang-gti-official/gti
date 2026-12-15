@@ -1,4 +1,5 @@
 // Editing a library function's lifetimes rechecks an open caller.
+//@ slow
 // --- app/main.gti
 import dep.keeper;
 import std.string;
