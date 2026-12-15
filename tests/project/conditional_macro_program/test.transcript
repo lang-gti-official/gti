@@ -1,0 +1,17 @@
+// Staged syntax can key a resolved flag but must never reuse the opposite branch.
+$ gti run --verbose
+? 7
+!stderr: compiled procedural macro programs
+$ sh -c "sed 's/{7}/{8}/' main.gti > edit && mv edit main.gti"
+$ gti run --verbose
+? 8
+stderr: compiled procedural macro programs
+$ gti run --verbose -D OVERRIDE
+? 17
+!stderr: compiled procedural macro programs
+$ sh -c "sed 's/{8}/{9}/' main.gti > edit && mv edit main.gti"
+$ gti run --verbose -D OVERRIDE
+? 17
+stderr: compiled procedural macro programs
+$ gti run --no-cache
+? 9

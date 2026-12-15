@@ -62,6 +62,13 @@ bool addDeclarations(IdentityBuilder &identity, std::string_view path,
 } // namespace
 
 void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
+  // A widened edit or fallback runs the frontend again. Only the original
+  // authenticated inputs survive. Even an early return must discard the
+  // previous attempt's eligibility and unpublished results.
+  current.clear();
+  reused = 0;
+  if (evaluations)
+    *evaluations = {};
   if (!parsed.sourceValid || !parsed.syntaxValid ||
       !parsed.diagnostics.empty() || inputs.materials.units.size() > maxEntries)
     return;
@@ -132,7 +139,6 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
         }
     }
     evaluations->prepare(outline, std::move(fixed), previousEvaluations);
-    previousEvaluations.clear();
   }
   if (previous.size() != current.size() || !previous.starts_with(outline))
     return;

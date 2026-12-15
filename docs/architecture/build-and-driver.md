@@ -1061,12 +1061,15 @@ Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
 the checked HIR, admitted source bytes and parser tokens of its source
-dependencies, type and borrow contracts, target and failure metadata. The
-driver binds the artifact digest and its input key to a separate private
+dependencies, type and borrow contracts, target and failure metadata.
+For a `defined` condition the key includes the flag token and the value
+resolved at its source position. Unresolved conditions cannot provide a
+key. This does not enable restoring flags from compiled templates.
+The driver binds the artifact digest and its input key to a separate private
 per-user stamp for this compiler, entry and configuration. The interpreter
 restores a bounded MIR representation and rebinds snapshot-scoped contracts
-against the current semantic model. It checks the reconstructed program digest
-and reruns whole-program and borrow verification before interpretation. Edited
+against the current semantic model. Seal-validation builds also rerun
+failure metadata and whole-program MIR verification before interpretation. Edited
 helpers, unsupported inputs, damaged artifacts and missing attestations take
 the ordinary lowering path. If an incomplete closure previously failed to
 lower, an authenticated retry hint can reschedule it while one of its actual
@@ -1085,10 +1088,11 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
-When the invocation tokens change, that same table can link a top-level
-macro in a fixed dependency to its authenticated, verified interpreter
-program. The record binds the definition, input grammar, limits, local
-symbols and staging cost. Both records must authenticate.
+When the invocation tokens change, that same table can link a macro in
+a fixed dependency to its authenticated, verified interpreter program.
+Only portable top-level calls can import a saved expansion. A generated
+or nested call can run the program with its own tokens. The record binds
+the definition, input grammar, limits, local symbols and staging cost. Both records must authenticate.
 The interpreter checks declaration ownership and reissues intrinsic
 contracts against the current model. Its private copy has no current
 failure metadata and cannot be emitted. The compiler runs it with fresh
@@ -1097,6 +1101,15 @@ generated expression normally. Layout queries use the current frontend,
 including queries reached only by the new input. A diagnostic or failed
 execution discards the attempt and stages normally with the original
 budget and arena. Seal-validation mode always uses the ordinary path.
+
+One frontend analysis keeps the two most recently restored dependency
+programs for alternating outer and nested calls. Each use matches the exact
+authenticated invocation record, semantic snapshot and target, rechecks the
+root and fixed declarations, and runs a new interpreter. Verbose output
+counts actual restorations separately from invocations. When an edited
+build widens its set of callers or retries the whole program, each frontend
+pass starts again from the previous build's authenticated records. An
+abandoned pass cannot contribute results to its successor.
 
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first

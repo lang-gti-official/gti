@@ -1,0 +1,14 @@
+export module conditional;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr select(std::syntax::tokens input) {
+  if (std::syntax::size(input) == 3u64) {
+#if defined(OVERRIDE)
+    auto origin = std::syntax::location(input, 1u64, 2u64);
+    return std::syntax::parse(std::syntax::literal("17", origin));
+#else
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+#endif
+  }
+  return std::syntax::parse(input);
+}

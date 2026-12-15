@@ -1,0 +1,17 @@
+export module framework;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr select(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
+
+// Model a view macro generating an invocation of a style macro.
+export #macro(proc) std::syntax::expr wrap(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, 0u64, 1u64);
+  auto name = std::syntax::identifier("select", origin);
+  mut auto output = std::syntax::join(name, std::syntax::punctuation("!", origin));
+  output = std::syntax::join(output, std::syntax::punctuation("(", origin));
+  output = std::syntax::join(output, input);
+  output = std::syntax::join(output, std::syntax::punctuation(")", origin));
+  return std::syntax::parse(output);
+}

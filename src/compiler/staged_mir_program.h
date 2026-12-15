@@ -8,6 +8,7 @@
 
 namespace lang {
 class MirVerificationCache;
+struct MacroReplayCache;
 
 // A closed, immutable program for the constant interpreter. Only a successful
 // whole-program lowering can construct it. The caller can execute it repeatedly
@@ -31,7 +32,7 @@ public:
   static std::optional<MirProceduralEvaluation>
   replayMacro(MirVerificationCache &, const SemanticModel &, FunctionId,
               std::string_view key, MirProceduralRequest &, MirConstantLimits,
-              bool &nativeLayout);
+              bool &nativeLayout, std::shared_ptr<MacroReplayCache> &);
 
   [[nodiscard]] const MirProgram &program() const { return program_; }
   [[nodiscard]] MirConstantEvaluation

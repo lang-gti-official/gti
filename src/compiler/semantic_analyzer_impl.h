@@ -41,6 +41,8 @@
 
 namespace lang {
 
+struct MacroReplayCache;
+
 // Diagnostic text spelling lives in its own translation unit
 // (semantic_spelling.cpp); the analyzer consumes it unqualified.
 using semantic_spelling::callableSpelling;
@@ -6772,6 +6774,7 @@ private:
   // only what a procedural body can observe (the definition, the limits and
   // the written argument tokens relative to their start), so equal arguments
   // written elsewhere replay one evaluation at their own locations.
+  std::shared_ptr<MacroReplayCache> proceduralReplays;
   std::vector<ProceduralCachedExpansion> proceduralExpansions;
   std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;

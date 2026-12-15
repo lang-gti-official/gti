@@ -477,9 +477,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         relocated = true;
       }
     }
-    // A dependency cannot observe the caller's locals. Only written, portable
-    // inputs to an independently compiled definition may cross builds. The
-    // current invocation still supplies lookup, scopes, budgets and hygiene.
+    // Generated tokens and nested expansions cannot reuse a saved result.
+    // They can still run a fixed dependency's program: the input arena,
+    // lookup, scopes, budgets and hygiene all come from this invocation.
     const auto &effects = requestSession.programConcreteEffects;
     const auto cache =
         adoptedPreamble && applicationBodies && applicationBodies->macros
@@ -488,16 +488,15 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
     const bool independent =
-        reuseConstantEvaluations && portable && cache &&
-        cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
-        !proceduralWork->stagingDepth && !definition.name().generated &&
-        !definition.name().expansion &&
+        reuseConstantEvaluations && cache &&
+        cache->fixed(function->sourceUnit) && !proceduralWork->stagingDepth &&
+        !definition.name().generated && !definition.name().expansion &&
         (!effects || effects->invalidInstances.empty());
     std::string dependencyKey;
     std::optional<ProceduralCachedExpansion> restored;
     const auto *reused =
         local == proceduralExpansions.end() ? nullptr : &*local;
-    if (!reused && independent) {
+    if (!reused && independent && portable && macroExpansionDepth == 1) {
       dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
                       std::to_string(definition.name().position) + ":" +
                       portableKey;
@@ -530,7 +529,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     std::optional<ProceduralCachedExpansion> pendingCache;
     std::optional<SealedSyntaxExpression> sealed;
     std::string programKey;
-    if (independent && !requestSession.layoutAssertionWork) {
+    if (independent && !requestSession.layoutAssertionWork &&
+        proceduralVerificationCache &&
+        proceduralVerificationCache->stagedDependencies == cache) {
       programKey = "program-v2:" + std::to_string(function->sourceUnit) + ":" +
                    std::to_string(definition.name().position) + ":" +
                    std::to_string(function->id) + ":" + grammar + ":" +
@@ -679,7 +680,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         };
         auto replay = StagedMirProgram::replayMacro(
             *proceduralVerificationCache, semanticModel, function->id,
-            programKey, attempt, limits, context.proceduralNativeLayout);
+            programKey, attempt, limits, context.proceduralNativeLayout,
+            proceduralReplays);
         if (replay) {
           context.proceduralNativeLayout |= nativeLayout;
           if (context.proceduralNativeLayout)
