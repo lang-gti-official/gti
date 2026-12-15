@@ -7114,8 +7114,7 @@ private:
           resolved->intrinsic == IntrinsicKind::SourceExpressionText) {
         const ExpressionInfo *info = model.findExpression(*raw);
         const auto constant = model.findConstant(*raw);
-        const auto *text =
-            constant ? std::get_if<std::string>(&*constant) : nullptr;
+        const auto *text = constant ? constantText(*constant) : nullptr;
         if (!info || info->type != SemanticType::StringView || !text) {
           lifecycleValid = false;
           return std::nullopt;
@@ -7128,7 +7127,7 @@ private:
                                .kind = HirValueKind::Literal,
                                .source = raw,
                                .info = *info,
-                               .literal = Literal{*text},
+                               .literal = Literal{std::string(*text)},
                                .constant = constant,
                                .programConstantSubstitution = true});
         output.program.sourceValueIds[raw].push_back(id);

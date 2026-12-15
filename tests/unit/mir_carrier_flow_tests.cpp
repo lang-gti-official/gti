@@ -100,6 +100,35 @@ void intrinsicRetentionEffects() {
 }
 
 void constantStorageRetentionEffects() {
+  MirProgram program;
+  const auto chars = SemanticType::rawPointerTo(SemanticType::Char);
+  for (const auto kind : {IntrinsicKind::ConstantConstructText,
+                          IntrinsicKind::ConstantDestroyChars}) {
+    auto mir = body();
+    MirInstruction call{.id = 1,
+                        .kind = MirInstructionKind::Call,
+                        .unsafeOperation = UnsafeOperationKind::ObjectLifetime,
+                        .intrinsic = kind,
+                        .info = {.type = SemanticType::Void,
+                                 .traits = semanticTraits(SemanticType::Void)}};
+    call.parameterTypes =
+        kind == IntrinsicKind::ConstantConstructText
+            ? std::vector<SemanticType>{chars, SemanticType::StringView,
+                                        SemanticType::UInt64,
+                                        SemanticType::UInt64}
+            : std::vector<SemanticType>{chars, SemanticType::UInt64};
+    for (const auto &type : call.parameterTypes)
+      call.operands.push_back({.kind = MirOperandKind::Value, .type = type});
+    mir.blocks[0].instructions = {call};
+    expect(deriveMirCarrierFlow(mir, &program).effectsComplete &&
+               effects(call).writesUnknownMemory && effects(call).mayTrap,
+           "character lifetime changes mutate storage without retaining "
+           "checked inputs");
+    mir.blocks[0].instructions[0].parameterTypes[0] =
+        SemanticType::rawPointerTo(SemanticType::Char, AccessMode::ReadOnly);
+    expect(!deriveMirCarrierFlow(mir, &program).effectsComplete,
+           "only a writable character range has the no-retention contract");
+  }
   const auto rawVoid = SemanticType::rawPointerTo(SemanticType::Void);
   for (const auto kind :
        {IntrinsicKind::ConstantAllocate, IntrinsicKind::ConstantRelease}) {

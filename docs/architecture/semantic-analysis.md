@@ -4702,6 +4702,24 @@ constructors now stage their canonical field initialization schedules. Stored
 references and initialization targets without that explicit MIR schedule remain
 outside constant execution.
 
+A counted text constant shares immutable bytes across MIR operand loads,
+projections and calls. Indexing reads a single unsigned byte. Constant equality,
+hashes, literal publication and staged cache keys still use the counted bytes,
+including embedded NULs. Narrowing checks the bounds relative to the current
+view and changes only that view's range. It traverses no bytes, so it incurs
+the ordinary instruction charge without a bulk copy charge. Staged memory
+accounting includes the retained backing even for a short slice.
+
+The private constant storage operations for text construct a checked slice
+of a counted view in vacant character slots and destroy a live character
+prefix in reverse order. Both require the exact writable pointer and object
+lifetime permission in verified MIR. Each charges the complete count before
+traversal and checks every slot against the request's typed allocation,
+bounds, epoch and liveness. Characters have no destructor. Other element
+types still drain through the ordinary source cleanup loop. Native code folds
+the constant-evaluation query to false and traps on any unguarded use of
+these evaluator-only operations.
+
 Ordinary scoped enums use the canonical MIR integral-enum catalog and
 `EnumConstant` operation. The executor reconstructs a nominal `ConstantEnum`
 with the semantic underlying domain, validates external constant arguments

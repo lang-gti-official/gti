@@ -23053,6 +23053,8 @@ verifyMirProgramContracts(const MirProgram &program,
             instruction.intrinsic == IntrinsicKind::ObjectSize ||
             instruction.intrinsic == IntrinsicKind::ObjectAlignment;
         if ((instruction.intrinsic == IntrinsicKind::ObjectDestroy ||
+             instruction.intrinsic == IntrinsicKind::ConstantConstructText ||
+             instruction.intrinsic == IntrinsicKind::ConstantDestroyChars ||
              instruction.intrinsic == IntrinsicKind::ObjectRelocate ||
              instruction.intrinsic == IntrinsicKind::ObjectRelocateRange ||
              instruction.intrinsic == IntrinsicKind::ObjectTake ||
@@ -23065,6 +23067,10 @@ verifyMirProgramContracts(const MirProgram &program,
             !((instruction.intrinsic == IntrinsicKind::ObjectRelocate ||
                instruction.intrinsic == IntrinsicKind::ObjectRelocateRange)
                   ? mir_detail::objectRelocate(program, instruction)
+              : (instruction.intrinsic ==
+                     IntrinsicKind::ConstantConstructText ||
+                 instruction.intrinsic == IntrinsicKind::ConstantDestroyChars)
+                  ? mir_detail::constantCharacterStorage(program, instruction)
               : instruction.intrinsic == IntrinsicKind::ObjectTake
                   ? mir_detail::objectTake(program, instruction)
               : instruction.intrinsic == IntrinsicKind::ObjectRelocateOwned

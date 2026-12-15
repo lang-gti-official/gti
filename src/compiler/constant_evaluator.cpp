@@ -123,8 +123,7 @@ ConstantEvaluation convertConstantToType(const ConstantValue &value,
   if ((target == SemanticType::Bool && std::holds_alternative<bool>(value)) ||
       (target == SemanticType::Char &&
        std::holds_alternative<CharacterLiteral>(value)) ||
-      (target == SemanticType::StringView &&
-       std::holds_alternative<std::string>(value)) ||
+      (target == SemanticType::StringView && constantText(value) != nullptr) ||
       ((target == SemanticType::NullPtr ||
         (target.kind == SemanticType::RawPointer &&
          isReadOnlyConstantAddressType(target))) &&
@@ -139,7 +138,7 @@ std::optional<ConstantValue> dataConstantInType(const ConstantValue &value,
   if (std::holds_alternative<NullConstant>(value) &&
       type.acceptsNullInitialization())
     return value;
-  if (std::holds_alternative<std::string>(value) &&
+  if (constantText(value) != nullptr &&
       (type.kind == SemanticType::StringView ||
        type.kind == SemanticType::CString))
     return value;
@@ -167,10 +166,10 @@ std::optional<Literal> dataConstantLiteral(const ConstantValue &value,
   if (const auto *character = std::get_if<CharacterLiteral>(&value))
     return type == SemanticType::Char ? std::optional<Literal>{*character}
                                       : std::nullopt;
-  if (const auto *text = std::get_if<std::string>(&value))
+  if (const auto *text = constantText(value))
     return type.kind == SemanticType::StringView ||
                    type.kind == SemanticType::CString
-               ? std::optional<Literal>{*text}
+               ? std::optional<Literal>{std::string(*text)}
                : std::nullopt;
   if (std::holds_alternative<NullConstant>(value))
     return type.acceptsNullInitialization()
@@ -180,7 +179,7 @@ std::optional<Literal> dataConstantLiteral(const ConstantValue &value,
 }
 
 ConstantEvaluation evaluateConstantTextSize(const ConstantValue &text) {
-  const auto *bytes = std::get_if<std::string>(&text);
+  const auto *bytes = constantText(text);
   if (bytes == nullptr) {
     return {.failure = ConstantEvaluationFailure::InvalidOperands};
   }
@@ -189,7 +188,7 @@ ConstantEvaluation evaluateConstantTextSize(const ConstantValue &text) {
 }
 
 ConstantEvaluation evaluateConstantTextEmpty(const ConstantValue &text) {
-  const auto *bytes = std::get_if<std::string>(&text);
+  const auto *bytes = constantText(text);
   if (bytes == nullptr) {
     return {.failure = ConstantEvaluationFailure::InvalidOperands};
   }
@@ -198,7 +197,7 @@ ConstantEvaluation evaluateConstantTextEmpty(const ConstantValue &text) {
 
 ConstantEvaluation evaluateConstantTextIndex(const ConstantValue &text,
                                              const ConstantValue &index) {
-  const auto *bytes = std::get_if<std::string>(&text);
+  const auto *bytes = constantText(text);
   const auto offset = constantUnsignedMagnitude(index);
   if (bytes == nullptr || !offset || *offset >= bytes->size()) {
     return {.failure = ConstantEvaluationFailure::InvalidOperands};
@@ -448,8 +447,8 @@ evaluateConstantComparison(TokenKind operation, const ConstantValue &left,
                  : floatOrdering == BinaryFloatOrdering::Greater ? 1
                                                                  : 0;
     }
-  } else if (const auto *leftString = std::get_if<std::string>(&left)) {
-    if (const auto *rightString = std::get_if<std::string>(&right)) {
+  } else if (const auto *leftString = constantText(left)) {
+    if (const auto *rightString = constantText(right)) {
       ordering = leftString->compare(*rightString);
     }
   } else if (const auto *leftCharacter = std::get_if<CharacterLiteral>(&left)) {

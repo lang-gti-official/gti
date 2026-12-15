@@ -142,8 +142,8 @@ struct StagedHash {
     if (const auto *integer = std::get_if<ConstantInteger>(&value)) {
       add(integer->magnitude);
       add(integer->negative);
-    } else if (const auto *text = std::get_if<std::string>(&value)) {
-      add(std::hash<std::string>{}(*text));
+    } else if (const auto *text = constantText(value)) {
+      add(std::hash<std::string_view>{}(*text));
     } else if (const auto *flag = std::get_if<bool>(&value)) {
       add(*flag);
     } else if (const auto *enumerator = std::get_if<ConstantEnum>(&value)) {
@@ -794,8 +794,12 @@ std::size_t tableBytes(const std::vector<T> &...tables) {
   return ((tables.capacity() * sizeof(T)) + ...);
 }
 
-template <typename Variant>
-std::size_t textBytes(const std::optional<Variant> &value) {
+std::size_t textBytes(const std::optional<ConstantValue> &value) {
+  const auto *text = value ? std::get_if<ConstantText>(&*value) : nullptr;
+  return text ? text->retainedBytes() : 0;
+}
+
+std::size_t textBytes(const std::optional<Literal> &value) {
   const auto *text = value ? std::get_if<std::string>(&*value) : nullptr;
   return text ? text->capacity() : 0;
 }

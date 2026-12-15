@@ -1,0 +1,20 @@
+// Owned strings can build and inspect moderate counted text under the default constexpr budget.
+import std.string;
+
+constexpr bool build(std::string_view block) {
+  mut std::string text{};
+  for (mut uint64_t i = 0; i < 128; i++) {
+    text.append(block);
+  }
+  if (text.size() != block.size() * uint64_t(128)) { return false; }
+  for (mut uint64_t i = 0; i < 128; i++) {
+    if (text[i * block.size()] != 'a' || text[(i + uint64_t(1)) * block.size() - uint64_t(1)] != 'z') {
+      return false;
+    }
+  }
+  return true;
+}
+
+static_assert(build("abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789z"));
+
+int main() { return 0; }

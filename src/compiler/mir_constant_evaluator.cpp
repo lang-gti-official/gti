@@ -643,7 +643,7 @@ private:
       auto text = operand(frame, instruction.operands.front());
       if (!text)
         return fail(frame, text.failure);
-      const auto *bytes = std::get_if<std::string>(&*text.value);
+      const auto *bytes = constantText(*text.value);
       if (bytes == nullptr)
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
       message = *bytes;
@@ -1699,7 +1699,7 @@ private:
     if (depth >= limits.callDepth || !charge(1) || units >= limits.heapUnits)
       return ConstantEvaluationFailure::ResourceLimit;
     ++units;
-    if (const auto *text = std::get_if<std::string>(&value)) {
+    if (const auto *text = constantText(value)) {
       if (text->size() > limits.heapUnits - units)
         return ConstantEvaluationFailure::ResourceLimit;
       units += text->size();
@@ -2102,6 +2102,17 @@ private:
     return {.value = makeConstantAggregate(std::move(aggregate))};
   }
 
+  // These literals belong to immutable instructions or operands of this
+  // request's MIR program. Materialize their bytes once, even when the
+  // literal itself occurs inside a loop. A returned constant owns its bytes
+  // independently of the program and this request-local table.
+  ConstantEvaluation literalValue(const Literal &literal,
+                                  const SemanticType &type) {
+    if (const auto *bytes = std::get_if<std::string>(&literal))
+      return {.value = literalTexts.try_emplace(bytes, *bytes).first->second};
+    return evaluateConstantLiteral(literal, constantIntegerDomain(type));
+  }
+
   ConstantEvaluation operand(Frame &frame, const MirOperand &input) {
     if (input.kind == MirOperandKind::Loan && input.loan < frame.loans.size() &&
         frame.loans[input.loan]) {
@@ -2112,8 +2123,7 @@ private:
                  : located;
     }
     if (input.kind == MirOperandKind::Constant && input.literal) {
-      return evaluateConstantLiteral(*input.literal,
-                                     constantIntegerDomain(input.type));
+      return literalValue(*input.literal, input.type);
     }
     if (input.kind == MirOperandKind::Value && input.value != 0 &&
         input.value < frame.values.size() && frame.values[input.value]) {
@@ -2173,8 +2183,7 @@ private:
       return {.failure = ConstantEvaluationFailure::InvalidOperands};
     }
     if (instruction.operation == MirOperation::Literal && instruction.literal) {
-      return evaluateConstantLiteral(*instruction.literal,
-                                     constantIntegerDomain(type));
+      return literalValue(*instruction.literal, type);
     }
     if (instruction.operation == MirOperation::Identity && values.size() == 1) {
       return {.value = values.front()};
@@ -3034,9 +3043,9 @@ private:
           return fail(frame, r.failure);
         voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::TextViewNarrow) {
-        // A constant view holds its own bytes, so narrowing replaces them
-        // with the selected range. The caller's unsafe obligation
-        // (offset + count <= size) is checked here rather than trusted.
+        // The bounds are relative to the current view. Changing its range
+        // shares the immutable backing and neither copies nor traverses any
+        // bytes. The ordinary instruction charge still applies.
         if (arguments.size() != 3)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         Location view;
@@ -3048,18 +3057,16 @@ private:
         const auto current = readLocation(view);
         if (!current)
           return fail(frame, current.failure);
-        const auto *bytes = std::get_if<std::string>(&*current.value);
+        const auto *bytes = constantText(*current.value);
         const auto *offset = std::get_if<ConstantInteger>(&arguments[1]);
         const auto *count = std::get_if<ConstantInteger>(&arguments[2]);
         if (!bytes || !offset || !count || offset->negative ||
             count->negative || offset->magnitude > bytes->size() ||
             count->magnitude > bytes->size() - offset->magnitude)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        if (!charge(static_cast<std::size_t>(count->magnitude)))
-          return stepLimitFailure(frame);
+        const auto &text = std::get<ConstantText>(*current.value);
         const auto written = writeLocation(
-            view,
-            ConstantValue{bytes->substr(offset->magnitude, count->magnitude)});
+            view, text.substr(offset->magnitude, count->magnitude));
         if (!written)
           return fail(frame, written.failure);
         voidResult = true;
@@ -3233,6 +3240,61 @@ private:
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         evaluated = allocateRaw(bytes->magnitude, alignment->magnitude,
                                 instruction.info.type);
+      } else if (instruction.intrinsic ==
+                 IntrinsicKind::ConstantConstructText) {
+        // A constant view owns its bytes. Check the complete source interval
+        // and charge the traversal before touching evaluator-owned storage.
+        if (arguments.size() != 4)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto *text = constantText(arguments[1]);
+        const auto first = signedOffset(arguments[2]);
+        const auto count = signedOffset(arguments[3]);
+        if (!text || !first || !count || *first < 0 || *count < 0 ||
+            static_cast<std::size_t>(*first) > text->size() ||
+            static_cast<std::size_t>(*count) > text->size() - *first)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(*count)))
+          return stepLimitFailure(frame);
+        for (std::int64_t index = 0; index < *count; ++index) {
+          Location slot;
+          const auto resolved = resolvePointer(arguments[0], index, slot, true);
+          if (resolved.failure != ConstantEvaluationFailure::None)
+            return fail(frame, resolved.failure);
+          if (!slot.slot || *slot.type != SemanticType::Char ||
+              slot.access != AccessMode::Mutable || storage(slot))
+            return fail(frame, ConstantEvaluationFailure::InvalidOperands,
+                        "Text construction requires vacant character slots.");
+          const CharacterLiteral byte{
+              static_cast<std::uint8_t>((*text)[*first + index])};
+          const auto stored = writeLocation(slot, byte, true);
+          if (!stored)
+            return fail(frame, stored.failure);
+        }
+        voidResult = true;
+      } else if (instruction.intrinsic == IntrinsicKind::ConstantDestroyChars) {
+        if (arguments.size() != 2)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto count = signedOffset(arguments[1]);
+        if (!count || *count < 0)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(*count)))
+          return stepLimitFailure(frame);
+        // A character has no destructor. End each lifetime exactly as for
+        // ObjectDestroy, including invalidating references to the old slot.
+        for (std::int64_t end = *count; end > 0; --end) {
+          Location slot;
+          const auto resolved =
+              resolvePointer(arguments[0], end - 1, slot, true);
+          if (resolved.failure != ConstantEvaluationFailure::None)
+            return fail(frame, resolved.failure);
+          if (!slot.slot || *slot.type != SemanticType::Char ||
+              slot.access != AccessMode::Mutable || !storage(slot))
+            return fail(frame, ConstantEvaluationFailure::InvalidOperands,
+                        "Character destruction requires live character slots.");
+          storage(slot).reset();
+          ++epoch(slot);
+        }
+        voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::ConstantRelease) {
         if (arguments.size() != 1)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
@@ -4317,14 +4379,14 @@ private:
     const auto decodedString = [&](std::size_t i) {
       return syntaxHandle<SyntaxDecodedString>(argument(i));
     };
-    const auto text = [&](std::size_t i) -> const std::string & {
-      const auto *value = std::get_if<std::string>(&argument(i));
+    const auto text = [&](std::size_t i) {
+      const auto *value = constantText(argument(i));
       if (!value)
         throw SyntaxError("Syntax spelling requires compile-time text.");
       if (!charge(value->size()))
         throw SyntaxLimitError(&CompileLimits::constexprSteps,
                                "Procedural constexpr-steps limit exceeded.");
-      return *value;
+      return std::string(*value);
     };
     const auto index = [&](std::size_t i) -> std::size_t {
       const auto *value = std::get_if<ConstantInteger>(&argument(i));
@@ -4440,6 +4502,7 @@ private:
       storageTypes;
   mutable std::unordered_map<const MirPlace *, bool> supportedPlaces;
   mutable std::unordered_map<const MirPlace *, MirPlaceId> canonicalCells;
+  std::unordered_map<const std::string *, ConstantText> literalTexts;
   std::unordered_map<const ConstantAggregate *, SyntaxValue> syntaxValues;
   std::vector<std::shared_ptr<const ConstantAggregate>> syntaxNodes;
   std::optional<Diagnostic> syntaxDiagnostic;

@@ -6,6 +6,7 @@
 // from the former compiler_constexpr_tests.cpp; its GTI-source cases became
 // tests/ui/constexpr files.)
 #include "../../src/compiler/staged_closure_journal.h"
+#include "../../src/compiler/staged_dependency_results.h"
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
@@ -302,9 +303,9 @@ template <typename Predicate>
   const auto &steps = program.programInitializationPlan().steps;
   return literal ||
          std::any_of(steps.begin(), steps.end(), [&](const auto &step) {
-           const auto *value =
-               step.dataConstant ? std::get_if<std::string>(&*step.dataConstant)
-                                 : nullptr;
+           const auto *value = step.dataConstant
+                                   ? lang::constantText(*step.dataConstant)
+                                   : nullptr;
            return value != nullptr && value->find(text) != std::string::npos;
          });
 }
@@ -1363,6 +1364,101 @@ constexpr int bad = invalid<1>(7);
          "execution");
 }
 
+void testConstantTextStorage() {
+  const std::string bytes("a\0b", 3);
+  const lang::ConstantValue original = bytes;
+  const auto copied = original;
+  const lang::ConstantValue equal = std::string(bytes);
+  const lang::ConstantValue different = std::string("a\0c", 3);
+  expect(lang::constantText(original) &&
+             lang::constantText(original)->data() ==
+                 lang::constantText(copied)->data() &&
+             original == equal && original != different,
+         "constant text shares immutable storage but compares counted bytes");
+  const lang::ConstantValue slice =
+      lang::ConstantText(std::string("za\0bc", 5)).substr(1, 3);
+  const auto saved = lang::encodeStagedConstant({.value = original});
+  const auto restored = lang::decodeStagedConstant(saved);
+  expect(restored && restored->value == original &&
+             saved == lang::encodeStagedConstant({.value = equal}) &&
+             saved == lang::encodeStagedConstant({.value = slice}) &&
+             saved != lang::encodeStagedConstant({.value = different}),
+         "staged text serialization retains every byte, not backing identity");
+
+  const auto frontend = lang::Frontend().analyze(
+      "constant-text-storage.gti", R"(
+import std.string;
+constexpr uint64_t copy_bytes(std::string_view bytes) {
+  mut std::string text{bytes};
+  auto count = text.size();
+  text.clear();
+  return count;
+}
+int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
+)",
+      {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
+  expect(frontend.canGenerateCode(), "constant character storage verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::HirFunctionInstanceId id = 0;
+  for (const auto &function : frontend.hir.functionInstances())
+    if (function.source && function.source->name().lexeme == "copy_bytes")
+      id = function.id;
+  const auto copy = [&](std::size_t length, lang::MirConstantLimits limits) {
+    limits.objectLayout = [](const lang::SemanticType &type)
+        -> std::optional<lang::ObjectLayout> {
+      if (type == lang::SemanticType::Char)
+        return lang::ObjectLayout{.size = 1};
+      // The source allocator also queries the target's C size limit.
+      if (auto scalar =
+              lang::TargetInfo::host().nativeCScalar(type.nativeCScalar))
+        return lang::ObjectLayout{.size = scalar->layout.sizeBytes,
+                                  .alignment =
+                                      scalar->layout.abiAlignmentBytes};
+      return std::nullopt;
+    };
+    const std::array arguments{lang::ConstantValue{std::string(length, 'x')}};
+    const auto result =
+        lang::evaluateMirConstantFunction(frontend.mir, id, arguments, limits);
+    if (!result &&
+        result.failure != lang::ConstantEvaluationFailure::ResourceLimit)
+      std::cerr << "copy_bytes id=" << id << " failed "
+                << static_cast<int>(result.failure) << " steps=" << result.steps
+                << " at " << result.body.owner << ':' << result.instruction
+                << " " << result.detail << '\n';
+    return result;
+  };
+  const auto small = copy(1, {});
+  const auto large = copy(2049, {});
+  // Every extra slot is charged for typing the raw region, constructing
+  // the byte and ending its lifetime. A smaller budget must still stop.
+  expect(small && large && large.steps >= small.steps + 3 * 2048,
+         "typed text storage charges both character traversals");
+  const auto limited = copy(2049, {.steps = small.steps + 2 * 2048});
+  expect(limited.failure == lang::ConstantEvaluationFailure::ResourceLimit &&
+             limited.exhaustedLimit == &lang::CompileLimits::constexprSteps,
+         "bulk text operations respect the request's step limit");
+  const auto tooLarge = copy(2049, {.heapUnits = 2049});
+  expect(tooLarge.failure == lang::ConstantEvaluationFailure::ResourceLimit,
+         "a character prefix must also have room for its terminator");
+  for (const auto intrinsic : {lang::IntrinsicKind::ConstantConstructText,
+                               lang::IntrinsicKind::ConstantDestroyChars}) {
+    auto malformed = frontend.mir;
+    bool changed = false;
+    for (const auto &function : malformed.functionInstances()) {
+      auto &body = const_cast<lang::MirBody &>(function.body);
+      for (auto &block : body.blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.intrinsic == intrinsic) {
+            instruction.unsafeOperation = lang::UnsafeOperationKind::None;
+            changed = true;
+          }
+    }
+    expect(changed && !lang::verifyMirProgram(malformed).valid(),
+           "constant character storage requires object lifetime permission");
+  }
+}
+
 void testMirConstantRecords() {
   lang::FrontendWorkMetrics observerMetrics;
   const auto observers =
@@ -2222,6 +2318,7 @@ GTI_UNIT_TEST(constant_evaluation_api) {
   testBinaryFloatApi();
   testStagedIntrinsicContracts();
   testMirConstantEvaluation();
+  testConstantTextStorage();
   testMirConstantRecords();
   testConstantEvaluationReuse();
   testNativeStackSegmentsAreInvisible();

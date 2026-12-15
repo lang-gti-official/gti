@@ -173,6 +173,8 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
     return supported("pure execution-context query; scalar interpretation "
                      "overdefined until a backend or the evaluator decides it");
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease:
     return barrier("evaluator-owned raw storage; never executed natively");
   case IntrinsicKind::ObjectBorrowOwned:

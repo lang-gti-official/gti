@@ -3833,6 +3833,8 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         // the evaluator reports its own failures.
         case IntrinsicKind::ConstantEvaluation:
         case IntrinsicKind::ConstantAllocate:
+        case IntrinsicKind::ConstantDestroyChars:
+        case IntrinsicKind::ConstantConstructText:
         case IntrinsicKind::ConstantRelease:
           break;
         case IntrinsicKind::MutexLockFailure:
