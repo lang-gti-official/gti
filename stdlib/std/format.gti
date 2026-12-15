@@ -765,120 +765,6 @@ format_argument_status append_float64(mut string& output, double& value,
   return format_argument_status::appended;
 }
 
-constexpr void append_digits(mut string& output, uint64_t digits, int32_t first, int32_t count) {
-  // Writes digit positions [first, first + count) of `digits`, counted from
-  // the most significant one.
-  int32_t total = detail::float_text::digit_count(digits);
-  for (mut int32_t index = first; index < first + count; index++) {
-    mut uint64_t rest = digits;
-    for (mut int32_t skip = index + int32_t(1); skip < total; skip++) {
-      rest = rest / uint64_t(10);
-    }
-    output.push_back(char(uint8_t(uint8_t(48) + uint8_t(rest % uint64_t(10)))));
-  }
-}
-
-// The text std::to_chars writes in general format without a precision:
-// shortest digits, fixed notation for decimal exponents -4 through 5, and
-// otherwise scientific notation with a signed exponent of at least two digits.
-constexpr void append_shortest(mut string& output, bool negative,
-                               detail::float_text::decimal value) {
-  if (negative) {
-    output.push_back('-');
-  }
-  int32_t count = detail::float_text::digit_count(value.digits);
-  int32_t exponent = value.exponent + count - int32_t(1);
-  if (exponent >= int32_t(-4) && exponent < int32_t(6)) {
-    if (value.exponent >= int32_t(0)) {
-      append_digits(output, value.digits, int32_t(0), count);
-      for (mut int32_t zero = int32_t(0); zero < value.exponent; zero++) {
-        output.push_back('0');
-      }
-    } else if (exponent >= int32_t(0)) {
-      append_digits(output, value.digits, int32_t(0), exponent + int32_t(1));
-      output.push_back('.');
-      append_digits(output, value.digits, exponent + int32_t(1), count - exponent - int32_t(1));
-    } else {
-      output.append("0.");
-      for (mut int32_t zero = int32_t(1); zero < -exponent; zero++) {
-        output.push_back('0');
-      }
-      append_digits(output, value.digits, int32_t(0), count);
-    }
-    return;
-  }
-  append_digits(output, value.digits, int32_t(0), int32_t(1));
-  if (count > int32_t(1)) {
-    output.push_back('.');
-    append_digits(output, value.digits, int32_t(1), count - int32_t(1));
-  }
-  output.push_back('e');
-  output.push_back(exponent < int32_t(0) ? '-' : '+');
-  uint64_t magnitude = uint64_t(exponent < int32_t(0) ? -exponent : exponent);
-  if (magnitude < uint64_t(10)) {
-    output.push_back('0');
-  }
-  append_digits(output, magnitude, int32_t(0), detail::float_text::digit_count(magnitude));
-}
-
-}  // namespace detail
-
-/// Appends the shortest text that std::from_chars reads back as `value`: the
-/// text std::format("{}", value) writes. Constant evaluation computes it in
-/// GTI source; it spells every NaN "nan" because a NaN's sign is not
-/// observable there.
-export constexpr void to_chars(mut string& output, double value) {
-  if (gti_internal::constant_evaluation()) {
-    if (value != value) {
-      output.append("nan");
-    } else if (value == 0.0d) {
-      output.append(detail::float_text::negative_zero_double(value) ? "-0" : "0");
-    } else {
-      bool negative = value < 0.0d;
-      double magnitude = negative ? -value : value;
-      if (magnitude == detail::float_text::infinity_double()) {
-        output.append(negative ? "-inf" : "inf");
-      } else {
-        detail::float_text::rounded parts = detail::float_text::decompose_double(magnitude);
-        detail::append_shortest(
-            output, negative,
-            detail::float_text::shortest(parts.mantissa, parts.exponent,
-                                         detail::float_text::binary64()));
-      }
-    }
-    return;
-  }
-  format_spec spec{};
-  [[discard]] detail::append_float64(output, value, spec);
-}
-
-export constexpr void to_chars(mut string& output, float value) {
-  if (gti_internal::constant_evaluation()) {
-    if (value != value) {
-      output.append("nan");
-    } else if (value == 0.0) {
-      output.append(detail::float_text::negative_zero_float(value) ? "-0" : "0");
-    } else {
-      bool negative = value < 0.0;
-      float magnitude = negative ? -value : value;
-      if (magnitude == detail::float_text::infinity_float()) {
-        output.append(negative ? "-inf" : "inf");
-      } else {
-        detail::float_text::rounded parts = detail::float_text::decompose_float(magnitude);
-        detail::append_shortest(
-            output, negative,
-            detail::float_text::shortest(parts.mantissa, parts.exponent,
-                                         detail::float_text::binary32()));
-      }
-    }
-    return;
-  }
-  format_spec spec{};
-  [[discard]] detail::append_float32(output, value, spec);
-}
-
-namespace detail {
-
 // Keep type-specific parser/render state out of the common formatting loop.
 // This also prevents a large custom renderer inflating default-field callers.
 [[noinline]]
@@ -1838,3 +1724,120 @@ for <T, U> concept std::formatting<std::pair<T, U>>
     return;
   }
 };
+
+namespace std {
+namespace detail {
+
+constexpr void append_digits(mut string& output, uint64_t digits, int32_t first, int32_t count) {
+  // Writes digit positions [first, first + count) of `digits`, counted from
+  // the most significant one.
+  int32_t total = detail::float_text::digit_count(digits);
+  for (mut int32_t index = first; index < first + count; index++) {
+    mut uint64_t rest = digits;
+    for (mut int32_t skip = index + int32_t(1); skip < total; skip++) {
+      rest = rest / uint64_t(10);
+    }
+    output.push_back(char(uint8_t(uint8_t(48) + uint8_t(rest % uint64_t(10)))));
+  }
+}
+
+// The text std::to_chars writes in general format without a precision:
+// shortest digits, fixed notation for decimal exponents -4 through 5, and
+// otherwise scientific notation with a signed exponent of at least two digits.
+constexpr void append_shortest(mut string& output, bool negative,
+                               detail::float_text::decimal value) {
+  if (negative) {
+    output.push_back('-');
+  }
+  int32_t count = detail::float_text::digit_count(value.digits);
+  int32_t exponent = value.exponent + count - int32_t(1);
+  if (exponent >= int32_t(-4) && exponent < int32_t(6)) {
+    if (value.exponent >= int32_t(0)) {
+      append_digits(output, value.digits, int32_t(0), count);
+      for (mut int32_t zero = int32_t(0); zero < value.exponent; zero++) {
+        output.push_back('0');
+      }
+    } else if (exponent >= int32_t(0)) {
+      append_digits(output, value.digits, int32_t(0), exponent + int32_t(1));
+      output.push_back('.');
+      append_digits(output, value.digits, exponent + int32_t(1), count - exponent - int32_t(1));
+    } else {
+      output.append("0.");
+      for (mut int32_t zero = int32_t(1); zero < -exponent; zero++) {
+        output.push_back('0');
+      }
+      append_digits(output, value.digits, int32_t(0), count);
+    }
+    return;
+  }
+  append_digits(output, value.digits, int32_t(0), int32_t(1));
+  if (count > int32_t(1)) {
+    output.push_back('.');
+    append_digits(output, value.digits, int32_t(1), count - int32_t(1));
+  }
+  output.push_back('e');
+  output.push_back(exponent < int32_t(0) ? '-' : '+');
+  uint64_t magnitude = uint64_t(exponent < int32_t(0) ? -exponent : exponent);
+  if (magnitude < uint64_t(10)) {
+    output.push_back('0');
+  }
+  append_digits(output, magnitude, int32_t(0), detail::float_text::digit_count(magnitude));
+}
+
+}  // namespace detail
+
+/// Appends the shortest text that std::from_chars reads back as `value`: the
+/// text std::format("{}", value) writes. Constant evaluation computes it in
+/// GTI source; it spells every NaN "nan" because a NaN's sign is not
+/// observable there.
+export constexpr void to_chars(mut string& output, double value) {
+  if (gti_internal::constant_evaluation()) {
+    if (value != value) {
+      output.append("nan");
+    } else if (value == 0.0d) {
+      output.append(detail::float_text::negative_zero_double(value) ? "-0" : "0");
+    } else {
+      bool negative = value < 0.0d;
+      double magnitude = negative ? -value : value;
+      if (magnitude == detail::float_text::infinity_double()) {
+        output.append(negative ? "-inf" : "inf");
+      } else {
+        detail::float_text::rounded parts = detail::float_text::decompose_double(magnitude);
+        detail::append_shortest(
+            output, negative,
+            detail::float_text::shortest(parts.mantissa, parts.exponent,
+                                         detail::float_text::binary64()));
+      }
+    }
+    return;
+  }
+  format_spec spec{};
+  [[discard]] detail::append_float64(output, value, spec);
+}
+
+export constexpr void to_chars(mut string& output, float value) {
+  if (gti_internal::constant_evaluation()) {
+    if (value != value) {
+      output.append("nan");
+    } else if (value == 0.0) {
+      output.append(detail::float_text::negative_zero_float(value) ? "-0" : "0");
+    } else {
+      bool negative = value < 0.0;
+      float magnitude = negative ? -value : value;
+      if (magnitude == detail::float_text::infinity_float()) {
+        output.append(negative ? "-inf" : "inf");
+      } else {
+        detail::float_text::rounded parts = detail::float_text::decompose_float(magnitude);
+        detail::append_shortest(
+            output, negative,
+            detail::float_text::shortest(parts.mantissa, parts.exponent,
+                                         detail::float_text::binary32()));
+      }
+    }
+    return;
+  }
+  format_spec spec{};
+  [[discard]] detail::append_float32(output, value, spec);
+}
+
+}  // namespace std
