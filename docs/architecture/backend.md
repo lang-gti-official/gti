@@ -5415,6 +5415,13 @@ The backend uses that address when the store activates the loan. Replacing a bas
 inside a larger object could change that object's dynamic type and stays
 `PolymorphicTransfer`.
 
+A verified `ObjectTake` publishes a fresh owned result directly into the
+planned destination, including a caller's return slot. The source is one
+initialized complete object in raw storage. MIR verifies the exact pointer,
+result and failure-free relocation contract. The existing typed relocation
+rebuilds dispatch state and transfers cleanup ownership. A consuming range
+retires the extracted slot and remains responsible for its unread elements.
+
 A restoring exchange or swap of objects containing hierarchy storage relocates
 each whole object with the type's generated relocation, which rebuilds the
 dispatch state in its destination. The moved replacement of `std::exchange`

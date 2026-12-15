@@ -1,0 +1,27 @@
+// Consuming an erased callback relocates its captured owner and drops the unread suffix once.
+//@ run-pass
+import std.functional;
+import std.utility;
+import std.vector;
+
+mut int dropped = 0;
+struct Token {
+  int id;
+  Token(int id) : id(id) {}
+  ~Token() { dropped = dropped * 10 + this.id; }
+};
+
+using Job = std::move_only_function<int()>;
+
+int main() {
+  {
+    mut std::vector<Job> jobs{};
+    jobs.push_back(Job([token = Token(1)]() -> int { return token.id; }));
+    jobs.push_back(Job([token = Token(2)]() -> int { return token.id; }));
+    for (auto job : std::move(jobs).into_range()) {
+      if (job() != 1 || dropped != 0) return 1;
+      break;
+    }
+  }
+  return dropped == 12 ? 0 : 2;
+}
