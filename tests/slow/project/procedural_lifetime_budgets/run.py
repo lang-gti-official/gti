@@ -45,6 +45,9 @@ CASES = {
     'param_ptr_cycle_caller_ptr': (["constexpr int cycle(mut int* p) { unsafe { auto n=std::take_at(p); std::construct_at(p,n); } return 0; }", "mut int a=42; unsafe { auto q=&a; auto t=cycle(q); return *q; }"], (38, 3, 5, 1, 5)),
     'param_ref_destroy_caller_read': (["constexpr int kill(mut int& r) { unsafe { std::destroy_at(&r); } return 0; }", "mut int a=42; auto t=kill(a); return a;"], (26, 3, 2, 1, 8)),
     'idx_take': ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); return a[1];}", (19, 2, 3, 1, 2)),
+    'one_field_recv': (["class One { public: mut int x = 0; constexpr One() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } };", "mut One p{}; p.x=42; return p.grab();"], (31, 2, 4, 1, 2)),
+    'one_field_nested': (["class In { public: mut int x = 0; constexpr In() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } }; class Out { public: mut In i{}; constexpr Out() {} constexpr int grab() mut { return this.i.grab(); } };", "mut Out p{}; p.i.x=42; return p.grab();"], (56, 2, 5, 1, 2)),
+    'one_field_ref': (["class One { public: mut int x = 0; constexpr One() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } };\nconstexpr int pull(mut int& r) { unsafe { auto n=std::take_at(&r); return n; } }", "mut One p{}; p.x=42; return pull(p.x);"], (38, 2, 4, 1, 2)),
 }
 
 import os

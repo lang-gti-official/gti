@@ -154,6 +154,25 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
+// Marks a Storage::Local formed by a source address-of, whose path operand
+// is the designator it was formed through.
+inline constexpr std::uint64_t formedDesignator = std::uint64_t{1} << 62;
+// An address operand whose own projections select an element or field of
+// the object they start from (after the last dereference, if any).
+inline bool designatesSubobject(const MirBody &body, const MirOperand &arg) {
+  const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+  if (!place)
+    return false;
+  bool selected = false;
+  for (const auto &part : place->projections)
+    if (part.kind == MirProjectionKind::Dereference ||
+        part.kind == MirProjectionKind::RawDereference)
+      selected = false;
+    else if (part.kind == MirProjectionKind::Field ||
+             part.kind == MirProjectionKind::Index)
+      selected = true;
+  return selected;
+}
 // The only instructions that register a host storage cell (Storage::Local
 // or Static). A frame containing one releases its cells on return
 // (Storage::Leave), so a later frame never reuses a cell it registered.

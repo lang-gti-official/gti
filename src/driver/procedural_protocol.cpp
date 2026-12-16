@@ -1118,7 +1118,11 @@ struct RequestStorage {
     case S::Static:
     case macro_abi::Storage::Local: {
       Word frame = operation == S::Static ? Word(0) : depth;
-      const Word size = type >> 32, kind = type & 0xffffffff;
+      const Word size = (type >> 32) & 0x3fffffff, kind = type & 0xffffffff;
+      // An element or field: selected by the address-of itself, or reached
+      // through a designator whose path already selects one.
+      const bool subobject =
+          (type >> 63) || ((type >> 62 & 1) && offset(aux) != 0);
       // An address formed through a reference to a caller's local names
       // that caller's object and inherits the reference's generation: an
       // address formed through a stale reference is itself stale.
@@ -1132,8 +1136,9 @@ struct RequestStorage {
               origin = &found->second;
             break;
           }
-      const bool interior = origin && (value != origin->address ||
-                                       (size && size != origin->size));
+      const bool interior =
+          subobject || (origin && (value != origin->address ||
+                                   (size && size != origin->size)));
       if (origin) {
         frame = origin->depth;
         // Staleness is a property of the referenced root object, whose

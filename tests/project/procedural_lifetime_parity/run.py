@@ -21,6 +21,8 @@ CASES = {
     'param_ptr_take_caller_read': (["constexpr int take(mut int* p) { unsafe { auto n=std::take_at(p); return n; } }", "mut int a=42; unsafe { auto t=take(&a); } return a;"], (26, 3, 2, 1, 9)),
     'ptr_take_assign': ("mut int a=42; unsafe {auto p=&a; auto n=std::take_at(p); a=n; return *p;}", (25, 3, 2, 1, 16)),
     'idx_take': ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); return a[1];}", (19, 2, 3, 1, 2)),
+    'one_field_recv': (["class One { public: mut int x = 0; constexpr One() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } };", "mut One p{}; p.x=42; return p.grab();"], (31, 2, 4, 1, 2)),
+    'one_field_nested': (["class In { public: mut int x = 0; constexpr In() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } }; class Out { public: mut In i{}; constexpr Out() {} constexpr int grab() mut { return this.i.grab(); } };", "mut Out p{}; p.i.x=42; return p.grab();"], (56, 2, 5, 1, 2)),
 }
 
 import os

@@ -2690,14 +2690,19 @@ private:
                           ? macro_abi::Storage::Static
                           : macro_abi::Storage::Local,
                       current->id, instruction.id, result,
-                      // The pointee size lets the host tell an element or
-                      // field from the whole object it was formed in.
+                      // The host tells an element or field from the whole
+                      // object: statically from the place's own projections,
+                      // and through a reference from that reference's path.
                       uint64_t(instruction.info.type.arguments.at(0).kind) |
                           uint64_t(
                               session.layouts()
                                   .get(instruction.info.type.arguments.at(0))
                                   .size)
-                              << 32);
+                              << 32 |
+                          uint64_t(procedural::designatesSubobject(
+                              input, instruction.operands.at(0)))
+                              << 63 |
+                          procedural::formedDesignator);
         break;
       }
       if (instruction.operation == MirOperation::PointerAdd ||
