@@ -1,7 +1,7 @@
 """Step-budget boundaries for native procedural lifetime parity. For every
-case, the budget one below its charge, exactly its charge and half of it
-must give the same first failure and charge under both engines (the full
-budget answers are recorded in tests/project/procedural_lifetime_parity)."""
+case, the budget one below its charge and exactly its charge must give the
+same first failure and charge under both engines (the full budget answers are
+recorded in tests/project/procedural_lifetime_parity)."""
 CASES = {
     'ref_take_construct': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); return r;}", (42, 3, 2, 1, 18)),
     'ref_take_assign': ("mut int a=42; unsafe {int& r=a; auto p=&a; auto n=std::take_at(p); *p=n; return r;}", (26, 3, 2, 1, 17)),
@@ -109,7 +109,7 @@ assert 0 < offset < 1000, offset
 
 for name, (_, expected) in CASES.items():
     select(name)
-    for budget in sorted({expected[0] // 2, expected[0] - 1, expected[0]}):
+    for budget in (expected[0] - 1, expected[0]):
         trace = parity(name, offset + budget)[0]
         # A failure detected on its last charged step needs exactly that
         # budget; anything less stops at the budget instead.

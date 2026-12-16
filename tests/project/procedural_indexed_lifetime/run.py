@@ -1,4 +1,5 @@
-"""Check indexed identity and reject unsupported fixed-array element lifetime changes."""
+"""Check indexed identity, and that both engines refuse taking a fixed-array
+element (one lifetime per root object) with the same failure and charge."""
 import os
 from pathlib import Path
 import re
@@ -59,20 +60,18 @@ for name, (body, native_steps, unsupported) in cases.items():
             assert len(re.findall(r"macro-native request=" + request[0][0], log)) == 1, (name, log)
             assert "macro-run " not in log, (name, log)
             assert "entry=gti_macro_syntax_v12_" + request[0][1] in log, (name, log)
-            assert f"steps={native_steps} failure={failure}" in log, (name, log)
         else:
             assert "macro-native " not in log, (name, log)
-            if not unsupported:
-                assert f"steps={native_steps} failure={failure}" in log, (name, log)
+        assert f"steps={native_steps} failure={failure}" in log, (name, engine, log)
         if failure:
             assert result.returncode == 65 and not executable.exists(), (name, engine, log)
             assert outcome[0][3:] == (str(failure), "0"), (name, engine, log)
             assert "error[GTI-S2124]" in log and "main.gti:3:33:" in log, (name, engine, log)
-            if not unsupported or engine == "aot":
-                assert (f"function={function} block={block} "
-                        f"instruction={instruction}") in log, (name, engine, log)
-            if unsupported and engine == "aot":
-                assert "Indexed object lifetime is outside the native procedural profile." in log, (name, log)
+            assert (f"function={function} block={block} "
+                    f"instruction={instruction}") in log, (name, engine, log)
+            if unsupported:
+                assert ("Constant evaluation cannot take an element or field "
+                        "out of its enclosing object.") in log, (name, engine, log)
         else:
             assert result.returncode == 0 and outcome[0][3:] == ("0", "1"), (name, engine, log)
             assert subprocess.run([str(executable)], timeout=5).returncode == 42, (name, engine, log)
@@ -80,5 +79,4 @@ for name, (body, native_steps, unsupported) in cases.items():
         diagnostics[engine] = [row for row in log.splitlines()
                                if ": error[" in row or ": note:" in row]
     assert observations["interpreter"] == observations["aot"], (name, observations)
-    if not unsupported:
-        assert diagnostics["interpreter"] == diagnostics["aot"], (name, diagnostics)
+    assert diagnostics["interpreter"] == diagnostics["aot"], (name, diagnostics)

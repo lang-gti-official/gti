@@ -2690,7 +2690,14 @@ private:
                           ? macro_abi::Storage::Static
                           : macro_abi::Storage::Local,
                       current->id, instruction.id, result,
-                      instruction.info.type.arguments.at(0).kind);
+                      // The pointee size lets the host tell an element or
+                      // field from the whole object it was formed in.
+                      uint64_t(instruction.info.type.arguments.at(0).kind) |
+                          uint64_t(
+                              session.layouts()
+                                  .get(instruction.info.type.arguments.at(0))
+                                  .size)
+                              << 32);
         break;
       }
       if (instruction.operation == MirOperation::PointerAdd ||

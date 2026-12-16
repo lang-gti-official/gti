@@ -555,6 +555,9 @@ struct RequestStorage {
     bool immutable;
     bool live = true, current = true;
     Word count = 0, width = 0, generation = 0;
+    // Formed inside a larger captured local (an element or a field): the
+    // evaluator keeps one lifetime for the whole object.
+    bool interior = false;
   };
   // Fixed arrays retain the full logical index, separately from their
   // cell identity. Only a successful resolve forms a native address.
@@ -1015,6 +1018,8 @@ struct RequestStorage {
           return fail(F::InvalidOperands);
         if (selected && (operation == S::Take || operation == S::BorrowObject))
           return fail(F::UnsupportedType, IndexedLifetime);
+        if (cell.interior && operation == S::Take)
+          return fail(F::UnsupportedType, IndexedLifetime);
         if (selected && construct && !cell.live)
           return fail(F::NonConstantReference);
         if (!current(cell)) {
@@ -1113,8 +1118,7 @@ struct RequestStorage {
     case S::Static:
     case macro_abi::Storage::Local: {
       Word frame = operation == S::Static ? Word(0) : depth;
-      // An address formed through a reference to a caller's local names
-      // that caller's object, so it shares the caller's generation.
+      const Word size = type >> 32, kind = type & 0xffffffff;
       // An address formed through a reference to a caller's local names
       // that caller's object and inherits the reference's generation: an
       // address formed through a stale reference is itself stale.
@@ -1128,6 +1132,8 @@ struct RequestStorage {
               origin = &found->second;
             break;
           }
+      const bool interior = origin && (value != origin->address ||
+                                       (size && size != origin->size));
       if (origin) {
         frame = origin->depth;
         // Staleness is a property of the referenced root object, whose
@@ -1135,17 +1141,18 @@ struct RequestStorage {
         // address being formed.
         if (origin->generation != generation({frame, origin->address})) {
           require(serial < p[StepLimit] && serial + 1 < stride);
-          cells.emplace(++serial, Cell{frame, value, type, aux, false, true,
-                                       true, 0, 0, origin->generation});
+          cells.emplace(++serial,
+                        Cell{frame, value, kind, aux, false, true, true, 0, 0,
+                             origin->generation, interior});
           p[Answer] = serial;
           return Success;
         }
       }
-      require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
+      require(value && kind && p[Steps] && p[Steps] <= p[StepLimit]);
       if (auto existing = borrowed.find(value); existing != borrowed.end()) {
         const auto id = existing->second.path;
         auto *r = region(id);
-        if (r && r->element == type && offset(id) < r->slots.size() &&
+        if (r && r->element == kind && offset(id) < r->slots.size() &&
             r->slots[offset(id)] && r->slots[offset(id)]->address() == value &&
             r->epochs[offset(id)] == existing->second.epoch) {
           p[Answer] = id;
@@ -1157,15 +1164,15 @@ struct RequestStorage {
           identities.try_emplace(std::pair{frame, value}, serial + 1);
       if (added) {
         require(serial < p[StepLimit] && serial + 1 < stride);
-        cells.emplace(++serial,
-                      Cell{frame, value, type, aux, operation == S::Static,
-                           true, true, 0, 0, generation({frame, value})});
+        cells.emplace(++serial, Cell{frame, value, kind, aux,
+                                     operation == S::Static, true, true, 0, 0,
+                                     generation({frame, value}), interior});
       }
       if (added && vacant.contains({frame, value})) {
         cells.at(it->second).live = false;
-        require(vacant.at({frame, value}) == type);
+        require(vacant.at({frame, value}) == kind);
       }
-      require(cells.at(it->second).type == type);
+      require(cells.at(it->second).type == kind);
       p[Answer] = it->second;
       return Success;
     }

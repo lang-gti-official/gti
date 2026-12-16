@@ -13,15 +13,13 @@ bodies = {
     "destroy": "mut int[2] a={1,42}; unsafe {std::destroy_at(&a[1]); return 42;}",
     "sibling": "mut int[2] a={1,42}; unsafe {std::destroy_at(&a[1]); return a[0]+41;}",
 }
-# Each row is (limit, interpreter trace, forced-native trace). Indexed take
-# is a known unsupported operation. The other two shapes must match exactly.
+# Each row is (limit, interpreter trace, forced-native trace); both engines
+# must agree. Both refuse an indexed take at the intrinsic.
 cases = {
     "take": [
         (38, (19, 4, 3, 1, 2), (19, 4, 3, 1, 2)),
-        (39, (20, 4, 3, 1, 3), (19, 2, 3, 1, 2)),
-        (40, (21, 4, 3, 1, 0), (19, 2, 3, 1, 2)),
-        (41, (21, 2, 3, 1, 0), (19, 2, 3, 1, 2)),
-        (42, (21, 2, 3, 1, 0), (19, 2, 3, 1, 2)),
+        (39, (19, 2, 3, 1, 2), (19, 2, 3, 1, 2)),
+        (40, (19, 2, 3, 1, 2), (19, 2, 3, 1, 2)),
     ],
     "destroy": [
         (73, (54, 4, 1, 4, 12), (54, 4, 1, 4, 12)),
@@ -68,5 +66,4 @@ for name, rows in cases.items():
                 assert "macro-native " not in log, (name, limit, log)
             diagnostics[engine] = [row for row in log.splitlines()
                                    if ": error[" in row or ": note:" in row]
-        if name != "take":
-            assert diagnostics["interpreter"] == diagnostics["aot"], (name, limit, diagnostics)
+        assert diagnostics["interpreter"] == diagnostics["aot"], (name, limit, diagnostics)
