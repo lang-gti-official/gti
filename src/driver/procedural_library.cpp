@@ -217,6 +217,15 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     throw std::logic_error(
         "procedural host: a stored reference field's path was read before "
         "its constructor published it");
+  } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
+             req[Detail] == UnrootedAddress) {
+    // Only a receiver-rooted address may lack a root; any other is a
+    // compiler defect, never a property of the macro.
+    throw std::logic_error(
+        "procedural host: an address was formed with no registered root, "
+        "capture or owner");
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(

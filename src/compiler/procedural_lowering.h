@@ -113,6 +113,16 @@ inline constexpr std::uint64_t vacatedPart = std::uint64_t{1} << 63;
 // stale local designator answers 0 instead of failing (see the host).
 inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
 inline constexpr std::uint64_t rootSymbol = std::uint64_t{1} << 62;
+// On an address's root token: the root binding is a reference, whose own
+// storage is not the object the address names. The object's root is the
+// capture on the address's path; without one the host refuses the address
+// where it is formed rather than give it the reference's root.
+inline constexpr std::uint64_t rootBorrowed = std::uint64_t{1} << 63;
+// The whole root token of an address formed from a method's receiver
+// (`&this.f`) whose object carries no capture origin: the one ordinary
+// address the host may still root by frame and address. No other address
+// gets an anonymous root; the second publish designates the receiver.
+inline constexpr std::uint64_t rootReceiver = rootBorrowed | rootSymbol;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -189,7 +199,10 @@ enum Limit : std::uint64_t {
   IndexedLifetime,
   DestroyedReceiver,
   // Storage::Unpublished: a carrier's path word the host never issued.
-  UnpublishedPath
+  UnpublishedPath,
+  // An address with no registered root, capture origin or owner that the
+  // emitter did not mark as receiver-rooted.
+  UnrootedAddress
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -220,6 +233,7 @@ public:
   size_t referentTag(const MirInstruction &) const;
   const MirDropType *cleanup(MirBodyAddress, const MirInstruction &) const;
   size_t fieldCount(SymbolId) const;
+  size_t fieldPosition(SymbolId) const;
   bool referenceField(SymbolId symbol) const {
     return referenceFields_.contains(symbol);
   }

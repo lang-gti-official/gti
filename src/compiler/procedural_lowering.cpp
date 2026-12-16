@@ -856,6 +856,13 @@ ProceduralLowering::layout(const SemanticType &type) const {
   }
   reject("requires verified target layout");
 }
+size_t ProceduralLowering::fieldPosition(SymbolId symbol) const {
+  for (const auto &instance : mir().classInstances())
+    for (size_t i = 0; i < instance.declaredFields.size(); ++i)
+      if (instance.declaredFields[i].symbol == symbol)
+        return i;
+  reject("missing procedural field");
+}
 size_t ProceduralLowering::fieldCount(SymbolId symbol) const {
   for (const auto &instance : mir().classInstances())
     for (const auto &field : instance.declaredFields)
@@ -870,6 +877,18 @@ bool ProceduralLowering::mayHoldCell(const SemanticType &type) const {
     return true;
   if (type.kind == SemanticType::Array && type.arguments.size() == 1)
     return mayHoldCell(type.arguments.front());
+  // A payload enum holds what its variants' payloads hold.
+  if (type.kind == SemanticType::Enum) {
+    const auto *payload = mir().findPayloadEnum(type);
+    return payload &&
+           std::ranges::any_of(payload->variants, [&](const auto &variant) {
+             return std::ranges::any_of(
+                 variant.payloadTypes, [&](const SemanticType &field) {
+                   return field.kind != SemanticType::Reference &&
+                          mayHoldCell(field);
+                 });
+           });
+  }
   if (type.kind != SemanticType::Class)
     return false;
   // An unknown record is treated as holding one, never as exempt.

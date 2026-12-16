@@ -28,7 +28,8 @@ public:
   void push(MirBlockId, MirInstructionId, bool macro);
   void beginCleanup(MirBlockId, MirInstructionId, size_t);
   void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
-  llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t);
+  llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t,
+                       size_t selector = 0);
   llvm::Value *replacementPath();
   // The path of an object replaced through a pointer: its designator's.
   void setReplacementPath(llvm::Value *path);
@@ -60,6 +61,9 @@ class Places;
 // {nullptr, nullptr}.
 std::pair<llvm::Value *, llvm::Value *>
 rootWords(Session &, llvm::IRBuilder<> &, Places &, const MirPlace &);
+// An address's root words: a reference root binding is marked borrowed.
+std::pair<llvm::Value *, llvm::Value *>
+addressRootWords(Session &, llvm::IRBuilder<> &, Places &, const MirPlace &);
 struct FunctionAbi;
 struct ParameterLane;
 // Side information only: a path counts selections, never an address or
@@ -117,14 +121,18 @@ private:
   // elements, so a raw pointer, whose node holds its offset as an element,
   // is two nodes there; every other node charge counts it as one value.
   bool measuring = false;
-  // `capture` marks a path that forms a reference or address: a local that
-  // may change generation is recorded on the path so later uses re-check it.
+  // The path of a reference, borrow or address being formed (see the
+  // definition). Only it records captures and array shapes.
+  llvm::Value *designate(const MirOperand &);
+  // `capture`, set only by designate: a local that may change generation is
+  // recorded on the path so later uses re-check it.
   llvm::Value *path(const MirOperand &, bool, bool retain = false,
                     bool swapping = false, llvm::Value **selected = nullptr,
                     bool capture = false);
   llvm::Value *captureLocal(const MirPlace &, llvm::Value *base,
                             bool reference);
-  void recordShape(const MirPlace &, llvm::Value *path);
+  void recordShape(const MirPlace &, size_t prefix, const SemanticType &array,
+                   llvm::Value *path);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   void unpublished(llvm::Value *word);
   void storeFieldPath(MirBlockId, MirInstructionId, SymbolId field,

@@ -550,6 +550,29 @@ struct RequestStorage {
     auto it = owners.find(address);
     return it != owners.end() && it->second.units;
   }
+  // The live heap object whose storage holds address, as (object address,
+  // byte size): a unique owner's object or an occupied region slot. A part
+  // of a heap object belongs to that object, however its address was
+  // formed: through a reference, or from a method's receiver.
+  std::optional<std::pair<Word, Word>> heapHolding(Word address) {
+    if (auto it = owners.upper_bound(address); it != owners.begin()) {
+      --it;
+      const Word bytes = it->second.data.size() * sizeof(Word);
+      if (it->second.units && address - it->first < bytes)
+        return std::pair{it->first, bytes};
+    }
+    for (auto &[id, r] : regions)
+      for (auto &slot : r.slots)
+        if (slot) {
+          const Word base = slot->address();
+          const Word bytes = slot->record.empty()
+                                 ? sizeof(Word)
+                                 : slot->record.size() * sizeof(Word);
+          if (address - base < bytes)
+            return std::pair{base, bytes};
+        }
+    return std::nullopt;
+  }
   Region *region(Word id) {
     auto it = regions.find(id / stride);
     return it == regions.end() ? nullptr : &it->second;
@@ -664,6 +687,23 @@ struct RequestStorage {
     return std::tuple{cell.root, cell.address + (e ? e->index * cell.width : 0),
                       cell.type};
   }
+  // Whether two local designators name the same object, as the evaluator's
+  // pointer equality does: elements of one array at one index, or one part
+  // selected by the same path from the same root, whatever generation each
+  // was formed in. An array's end is its element, never a following field.
+  std::optional<bool> sameObject(Word a, Word b) const {
+    const auto *x = element(a), *y = element(b);
+    const auto left = place(x ? x->cell : a), right = place(y ? y->cell : b);
+    if (!left || !right)
+      return std::nullopt;
+    if (bool(x) != bool(y))
+      return false;
+    if (x && x->index != y->index)
+      return false;
+    const auto &l = cells.at(x ? x->cell : a), &r = cells.at(y ? y->cell : b);
+    return *left == *right && l.width == r.width &&
+           chargesAlike(l.length, r.length);
+  }
   bool live(Word id) {
     id = base(id);
     if (id < stride) {
@@ -691,9 +731,11 @@ struct RequestStorage {
     return root && root->generation == cell.generation;
   }
   bool held(const Cell &cell) { return current(cell) && rootFor(cell)->live; }
-  // Whether two paths charge alike: the same selected count, and the same
-  // widths up the chain. Capture and borrow nodes have no width and record
-  // only how the designator was formed.
+  // Whether two paths charge alike and select the same part: the same
+  // selected count, and the same width and selector at each node up the
+  // chain. Capture and borrow nodes have neither and record only how the
+  // designator was formed, so an address formed through a reference has
+  // the path of the one formed directly.
   bool chargesAlike(Word left, Word right) const {
     if (offset(left) != offset(right))
       return false;
@@ -807,7 +849,11 @@ struct RequestStorage {
   uint32_t invoke(Word *p) {
     const auto depth = p[Depth], value = p[Second], type = p[Third];
     // The registered root a local service names (RootToken), if any.
-    const Word token = p[RootToken];
+    // An address formed through a reference binding (rootBorrowed) is
+    // registered only by the capture on its path, never by the reference.
+    const bool receiverRoot = p[RootToken] == rootReceiver;
+    const bool borrowedRoot = !receiverRoot && p[RootToken] & rootBorrowed;
+    const Word token = receiverRoot ? 0 : p[RootToken] & ~rootBorrowed;
     p[Answer] = 0;
     using S = macro_abi::Storage;
     using F = ConstantEvaluationFailure;
@@ -834,8 +880,8 @@ struct RequestStorage {
     };
     auto rebuild = [&](Word path) {
       for (auto node = path / stride; node;) {
-        auto [parent, width] = paths.at(node);
-        if (!charge(width))
+        auto [parent, word] = paths.at(node);
+        if (!charge(word & UINT32_MAX))
           return fail(F::ResourceLimit, RebuildBudget);
         node = parent;
       }
@@ -861,7 +907,8 @@ struct RequestStorage {
       return Success;
     }
     case S::Project: {
-      require(type && value / stride < paths.size() &&
+      // type: the node's width, and above it the part it selects.
+      require((type & UINT32_MAX) && value / stride < paths.size() &&
               offset(value) < UINT32_MAX);
       auto key = std::pair{value / stride, type};
       auto [it, added] = indexes.try_emplace(key, paths.size());
@@ -1047,7 +1094,9 @@ struct RequestStorage {
         };
         const auto a = array(left), b = array(right);
         if (!a || a != b ||
-            cells.at(left->cell).width != cells.at(right->cell).width)
+            cells.at(left->cell).width != cells.at(right->cell).width ||
+            !chargesAlike(cells.at(left->cell).length,
+                          cells.at(right->cell).length))
           return fail(F::InvalidOperands);
         p[Answer] = left->index - right->index;
       } else if (value / stride != type / stride)
@@ -1465,12 +1514,21 @@ struct RequestStorage {
       // even through a reference parameter: its lifetime is the owner's
       // object root, which the owner's own uses check.
       const bool owned = ownerObject(value);
-      const Word root = origin  ? origin->root
-                        : owned ? rootId(0, 0, value, size, p[StepLimit])
-                        : token
-                            ? rootId(frame, token, p[RootBase],
-                                     (token >> 32) & 0x3fffffff, p[StepLimit])
-                            : rootId(frame, 0, value, size, p[StepLimit]);
+      const auto holder = (borrowedRoot || receiverRoot) && !origin && !owned
+                              ? heapHolding(value)
+                              : std::nullopt;
+      if (borrowedRoot && !origin && !owned && !holder)
+        return fail(F::UnsupportedExpression);
+      const Word root =
+          origin   ? origin->root
+          : owned  ? rootId(0, 0, value, size, p[StepLimit])
+          : holder ? rootId(0, 0, holder->first, holder->second, p[StepLimit])
+          : token  ? rootId(frame, token, p[RootBase],
+                            (token >> 32) & 0x3fffffff, p[StepLimit])
+          : receiverRoot ? rootId(frame, 0, value, size, p[StepLimit])
+                         : 0;
+      if (!root)
+        return fail(F::UnsupportedExpression, UnrootedAddress);
       // An address formed through a reference to an element of an array
       // whose elements were already designated is that element, wherever
       // the address came from, so it compares and steps as one.
@@ -1483,6 +1541,14 @@ struct RequestStorage {
                 value - array->second.address <
                     array->second.count * array->second.width &&
                 (value - array->second.address) % size == 0) {
+              // As in the evaluator, forming an element's address projects
+              // the array from its root: one step per selection above the
+              // element. A directly indexed local array has none.
+              if (const auto above = offset(array->second.length);
+                  above > 1 && !charge(above - 1)) {
+                p[Steps] = p[StepLimit];
+                return fail(F::ResourceLimit, ValueBudget);
+              }
               p[Answer] = designate(id, (value - array->second.address) / size,
                                     p[StepLimit]);
               return Success;
@@ -1646,10 +1712,10 @@ struct RequestStorage {
       if (!value || !right)
         return Success;
       if (base(value) < stride && base(right) < stride) {
-        const auto a = place(value), b = place(right);
-        if (!a || !b)
+        const auto same = sameObject(value, right);
+        if (!same)
           return fail(F::InvalidOperands);
-        p[Answer] = *a == *b;
+        p[Answer] = *same;
         return Success;
       }
       if (!live(value) || !live(right))

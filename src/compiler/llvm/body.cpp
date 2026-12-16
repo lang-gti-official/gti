@@ -2990,7 +2990,7 @@ private:
         if (auto *plan = session.procedural())
           result =
               ProceduralFrame(ir, failureDestination, plan->frame(address))
-                  .root(rootWords(
+                  .root(addressRootWords(
                       session, ir, memory,
                       *input.findPlace(instruction.operands.at(0).place)))
                   .storage(
