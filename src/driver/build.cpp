@@ -15,6 +15,7 @@
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/staged_dependency_cache.h"
+#include "gti/test_case.h"
 #include "native_dependency_fingerprints.h"
 #include "sha256.h"
 #include "verified_units.h"
@@ -2133,6 +2134,35 @@ struct CacheMetadata {
 
 constexpr std::string_view cacheSymbolsDirectory = "symbols.dSYM";
 
+bool testFunctionName(std::string_view s) {
+  if (s.empty())
+    return false;
+  const auto start = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  while (!s.empty()) {
+    if (!start(s.front()))
+      return false;
+    s.remove_prefix(1);
+    while (!s.empty() &&
+           (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
+      s.remove_prefix(1);
+    if (s.empty())
+      return true;
+    if (!s.starts_with("::"))
+      return false;
+    s.remove_prefix(2);
+  }
+  return false;
+}
+
+bool validCatalogName(std::string_view name) {
+  const auto slash = name.find('/');
+  return name.size() <= 4096 && testFunctionName(name.substr(0, slash)) &&
+         (slash == std::string_view::npos ||
+          validTestCaseLabel(name.substr(slash + 1)));
+}
+
 std::string testCatalogText(const std::vector<std::string> &names) {
   std::string text;
   for (const std::string &name : names)
@@ -2321,14 +2351,10 @@ readCacheMetadata(const std::filesystem::path &path, bool object,
   }
   for (std::size_t i = 0; i < testCount; ++i) {
     std::string label, name;
-    if (!(input >> label >> name) || label != "case" || name.empty() ||
-        name.size() > 4096 ||
-        !std::all_of(name.begin(), name.end(),
-                     [](unsigned char c) {
-                       return (c >= 'a' && c <= 'z') ||
-                              (c >= 'A' && c <= 'Z') ||
-                              (c >= '0' && c <= '9') || c == '_' || c == ':';
-                     }) ||
+    // Read the complete identity after the fixed separator. A row label
+    // can contain whitespace, including at either end, but never a newline.
+    if (!(input >> label) || label != "case" || input.get() != ' ' ||
+        !std::getline(input, name) || !validCatalogName(name) ||
         (!metadata.testCases.empty() && name <= metadata.testCases.back())) {
       errorMessage = "metadata has an invalid or unordered test name";
       return std::nullopt;
@@ -3077,25 +3103,7 @@ private:
   // Only simple function identifiers enter generated source. Named test rows
   // and other spellings use the original discovery path.
   static bool plainName(std::string_view s) {
-    if (s.empty() || s.size() > 1024)
-      return false;
-    const auto start = [](char c) {
-      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-    };
-    while (!s.empty()) {
-      if (!start(s.front()))
-        return false;
-      s.remove_prefix(1);
-      while (!s.empty() &&
-             (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
-        s.remove_prefix(1);
-      if (s.empty())
-        return true;
-      if (!s.starts_with("::"))
-        return false;
-      s.remove_prefix(2);
-    }
-    return false;
+    return s.size() <= 1024 && testFunctionName(s);
   }
   const ManagedOutputPolicy &policy;
   std::string key;

@@ -1596,8 +1596,11 @@ read-only.
 
 Annotated test targets compile one suite, then execute each semantically selected
 `[[test]] void` function in a separate captured child process. The driver retains
-the sorted qualified-name catalog from compilation, including on whole-program
-cache hits; cache schema `gti-build-cache-v4` stores and verifies its digest.
+the sorted test catalog from compilation and verifies its digest on whole-program
+cache hits. Each record stores a qualified function name and an optional
+`/label` suffix. The reader preserves the exact UTF-8 label, including spaces,
+and applies the same label rules as semantic analysis. The separate incremental
+dispatcher hint still accepts only plain qualified function names.
 Test mode is a distinct cache input. The reusable `runTestSuites` driver owns
 selection, the bounded scheduler and result accounting; the CLI owns options
 and presentation. Legacy test executables with `main` and no annotated functions

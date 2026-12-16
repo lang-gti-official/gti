@@ -249,6 +249,7 @@ paths = [
   "tests/corpus/gti_corpus.cpp",
   "src/compiler/semantic_*",
   "include/gti/semantic_*",
+  "include/gti/test_case.h",
   "include/gti/generic_constraint.h",
   "include/gti/generic_instantiation_limits.h",
   "include/gti/concurrency.h",
