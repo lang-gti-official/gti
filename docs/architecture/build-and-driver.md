@@ -1263,11 +1263,30 @@ before, or the reverse, makes the build compile everything.
 implementations can be retained conditionally. A complete build records
 every dynamic view, including empty ones, and its concrete implementations
 through ordinary and structural bases. The identity includes the capture
-layout of closures. An edited fragment cannot introduce a new implementation
-or omit a possible borrow carrier for a view it uses. A hidden borrow-free
-implementation can still have an active destructor, so a partial program
-treats dynamic cleanup as unknown. An edited fragment that invokes function
-pointers, forms a named pointer or adds an adapter falls back. A previously
+layout of closures. MIR lowering marks a program in which the previous
+build's bodies stand in for application functions as partial, whether or not
+the entry is among the edited functions. Recorded code that is not compiled
+again can still create an implementation the edited program never
+instantiates. The edited program therefore assumes every recorded
+implementation of a view it uses, with its recorded borrow fact, unless that
+implementation is present. This assumption lives in the analysis's one
+answer to which implementations a view may have: a view with a hidden
+implementation has no known cleanup selection, a borrow query through it is
+borrow-free only as an inventory dependency and only if every hidden
+implementation is, and a hidden borrow carrier makes the view
+inventory-dependent. The edited inventory then lists the assumed
+implementations, so it covers the recorded one. A removed last
+implementation is indistinguishable from a hidden one and stays assumed. An
+edited fragment still cannot introduce a new implementation. A hidden
+borrow-free implementation can still have an active destructor, so a partial
+program treats dynamic cleanup as unknown. A partial program that invokes
+function pointers, forms a named pointer or adds an adapter falls back: the
+record does not list the named functions whose address omitted code takes.
+`GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
+whole program and aborts unless the diagnostics, the inventory (apart from
+assumed implementations) and the verified MIR of every compiled body,
+compared by persistent identity, are equal. `GTI_EDIT_COMPARE_DUMP=<dir>`
+writes the two canonical texts of the first differing body there. A previously
 known dependency lambda adapter must be proved free of persistent storage
 effects again. These conditions supplement the ordinary storage and
 retention checks for native dependencies. They do not change what a library

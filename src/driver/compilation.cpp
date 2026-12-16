@@ -5,6 +5,7 @@
 #include "application_records.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
+#include "edit_comparison.h"
 #include "gti/driver/borrow_dependencies.h"
 
 #ifndef GTI_HAS_CPP_BACKEND
@@ -738,14 +739,20 @@ detail::compileEdited(const CompilationRequest &request,
   const auto packageCode = inputs.packageCode;
   FrontendResult frontend;
   std::optional<LlvmReplacement> replacement;
+  CompilationInputs current;
   // Each change to what the callers of a function rely on adds them.
   for (int round = 0; !replacement; ++round) {
     if (round == 4)
       return records.miss("too many functions depend on the edited ones"),
              std::nullopt;
-    auto current = inputs;
+    current = inputs;
     current.sourceGraph.attachApplicationEntries(records.entries());
-    frontend = analyzeForArtifact(request, std::move(current), progress);
+    // Kept only for the comparison of an accepted edit.
+    frontend =
+        analyzeForArtifact(request,
+                           detail::compareEdits() ? CompilationInputs(current)
+                                                  : std::move(current),
+                           progress);
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
       return records.miss("an edited function has errors or other warnings"),
@@ -766,6 +773,9 @@ detail::compileEdited(const CompilationRequest &request,
     return records.miss("an edited function needs more than its own code"),
            std::nullopt;
   result.diagnostics = records.warnings(std::move(result.diagnostics));
+  if (detail::compareEdits())
+    detail::compareAcceptedEdit(request, inputs, current, *replacement,
+                                result.diagnostics, progress);
   result.artifact->objects =
       records.link(std::move(result.artifact->objects.front()));
   return result;
