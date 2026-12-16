@@ -2915,11 +2915,10 @@ shared `constexpr-steps` budget. Nested expansions and successful cache replay
 consume the same logical limits; a cache hit cannot make an over-budget program
 acceptable. No syntax capacity is refunded during an outer expansion.
 
-The default depth is Clang's `-fconstexpr-depth` default. The default step
-limit, 2^25, is 32 times Clang's `-fconstexpr-steps` default and well below
-GCC's `-fconstexpr-ops-limit` default of 2^33. It leaves room for procedural
-macros that read and parse package files, such as a theme, in every
-invocation. The guaranteed minimum stays at Clang's 2^20. A step is one unit of
+The default depth is Clang's `-fconstexpr-depth` default. GTI's default of
+2^25 steps leaves room for procedural macros that read and parse package
+files, such as a theme, in every invocation. The guaranteed minimum remains
+2^20 steps. A step is one unit of
 evaluator work: one executed MIR instruction or terminator, or one expression
 or statement of the compatibility interpreter, with bulk charges for copying
 and traversing aggregate storage. The count is deterministic for a compiler

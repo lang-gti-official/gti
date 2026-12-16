@@ -28,9 +28,9 @@ struct CompileLimits {
   // Errors per frontend analysis, unlike the per-evaluation budgets below.
   // Zero disables this limit. Warnings and notes do not count.
   std::size_t errorLimit = 20;
-  // Constant-evaluation steps per request (Clang -fconstexpr-steps).
-  // Clang's default is 2^20 and GCC's -fconstexpr-ops-limit 2^33; 2^25 leaves
-  // room for procedural macros that read and parse package files.
+  // Constant-evaluation steps per request. A budget of 2^25 leaves room
+  // for procedural macros that read and parse package files. The guaranteed
+  // minimum remains 2^20 steps.
   std::size_t constexprSteps = 33554432;
   // Nested constant-evaluation calls, including staged evaluation, per
   // request (Clang -fconstexpr-depth; C++ [implimits] recursive constexpr
