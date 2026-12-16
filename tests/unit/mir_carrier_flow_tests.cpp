@@ -655,6 +655,12 @@ void targetedPrefixEntries() {
   check(33, set({1, 2}));
   mir.places.push_back({.id = 8, .root = MirPlaceRootKind::Value, .value = 9});
   check(34, set({2}));
+  expect(mir.valueUses.size() == 1 && mir.valueUses.front().empty() &&
+             mir.blocks[34].terminator.kind == MirTerminatorKind::None &&
+             mir.blocks[35].terminator.kind == MirTerminatorKind::None &&
+             mir.blocks[33].terminator.kind == MirTerminatorKind::Goto,
+         "prefix flow restores all unfinished exits and the previous use "
+         "index after a failed index rebuild");
 }
 void unindexedBodyMatchesIndexed() {
   // A body MirBodyLowerer is still lowering has no value-use index. Carrier

@@ -1,0 +1,11 @@
+import "../src/lib.gti";
+import "../src/widgets.gti";
+import std.string;
+
+int main() {
+    mut std::string local = std::string("test");
+    auto view = local.view();
+    auto count = ui::width(view);
+    local.append("!");
+    return count == 4 ? ui::compute(extra()) : 1;
+}

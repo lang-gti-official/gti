@@ -1,0 +1,28 @@
+// Each borrowed range element keeps its own virtual dispatch and aliases the vector slot.
+//@ run-pass
+import std.vector;
+
+interface Readable {
+  int read();
+};
+
+struct Entry : public Readable {
+  mut int value;
+  Entry(int value) : value(value) {}
+  int read() override { return this.value; }
+};
+
+int read(Readable& entry) { return entry.read(); }
+
+int main() {
+  mut std::vector<Entry> entries{};
+  entries.emplace_back(10);
+  entries.emplace_back(30);
+  mut int seen = 0;
+  for (mut auto& entry : entries) {
+    entry.value += 1;
+    seen = seen * 100 + read(entry);
+  }
+  if (seen != 1131) return 1;
+  return entries[0].value == 11 && entries[1].value == 31 ? 0 : 2;
+}

@@ -1006,6 +1006,12 @@ dispatch-table slot. The backend discards temporary candidate metadata for
 optimized dispatch before
 partitioning at `-O0`. The published and imported native names retain their ABI.
 
+At `-O2` and `-O3` each library unit publishes an immutable bitcode snapshot
+after simplification, or restores it with its cached object. Application units
+can start importing once all snapshots are available, while library workers
+finish optimization and machine-code generation in their own LLVM contexts.
+The driver still joins every worker and checks its result before linking.
+
 On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys
 each eligible unit on the compiler configuration, path, exact source bytes and
@@ -1057,6 +1063,12 @@ system temporary directory ties each project record and its expression-boundary
 facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
 Verbose output counts restored function proofs and expression boundaries separately.
+
+When a project builds a procedural macro program, independent MIR bodies can
+use the same worker limit as ordinary project lowering and verification.
+Checks still complete before interpretation and report in program order.
+The interpreter runs the invocation once on the requesting thread.
+
 Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
@@ -1584,8 +1596,11 @@ read-only.
 
 Annotated test targets compile one suite, then execute each semantically selected
 `[[test]] void` function in a separate captured child process. The driver retains
-the sorted qualified-name catalog from compilation, including on whole-program
-cache hits; cache schema `gti-build-cache-v4` stores and verifies its digest.
+the sorted test catalog from compilation and verifies its digest on whole-program
+cache hits. Each record stores a qualified function name and an optional
+`/label` suffix. The reader preserves the exact UTF-8 label, including spaces,
+and applies the same label rules as semantic analysis. The separate incremental
+dispatcher hint still accepts only plain qualified function names.
 Test mode is a distinct cache input. The reusable `runTestSuites` driver owns
 selection, the bounded scheduler and result accounting; the CLI owns options
 and presentation. Legacy test executables with `main` and no annotated functions
@@ -3294,6 +3309,20 @@ The current key includes:
 - embedded file inputs by requesting unit and call offset, with the exact
   loaded bytes hashed by SHA-256. Changing only an asset invalidates the cache,
   and a missing asset cannot reuse the last successful executable;
+- the files procedural macros read through `std.macro` (RFC 0018) in this
+  target's previous build, each as its package root, package-relative path and
+  current state: its content digest, or that the case-exact path is absent.
+  Such files are not known before semantic analysis, so after each successful
+  compile the driver records the set the build observed in
+  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  observed set differs from the one its keys covered publishes nothing under
+  those keys (the whole-program entry, the compiled-object entry and the
+  verified-unit queries) and records the new set; the next build is keyed by
+  it. A content edit therefore misses at once, while a change in which files
+  are read costs one extra compile before the result is cached. Targets whose
+  macros read nothing add nothing to the key. The checked-library cache sees
+  the same reads through `BuildInputs`, and an expansion that read files is
+  never stored in the cross-run expansion cache;
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);
@@ -4101,10 +4130,10 @@ also check optimized code generation or compare source and packaged execution.
 
 ### Toolchain package of standard-library code
 
-The bundles above save parsing. A development build spends its time checking,
-lowering and generating code for the standard-library functions a program
-calls, so the toolchain also ships those as a compiled package,
-`share/gti/precompiled-stdlib/packages/<target>/dev/std.gtilib`. It is an ordinary
+The bundles above save parsing. To reuse checked functions and native code,
+the toolchain also ships a compiled package for each of `dev` and `release` at
+`share/gti/precompiled-stdlib/packages/<target>/<profile>/std.gtilib`.
+Each has its own checksum receipt and is an ordinary
 package-profile library. Its project is `cmake/precompiled-stdlib`, and
 `src/instances.gti` there is the list of what it contains: the functions it
 calls and everything they reach. There is no rule about particular
@@ -4113,10 +4142,11 @@ arguments it owns or takes from the toolchain, and a consumer looks it up by the
 same identity as any other package entry. An instance with a type argument
 from an application or another package belongs to that program instead.
 
-A build uses the package when it is an LLVM project build at `-O0`, single-threaded,
+A build uses the matching package when it is an LLVM project build at
+`-O0` (dev) or `-O3` (release), single-threaded,
 with the capability to start threads and without debug information or
 instrumentation, and it produces an executable or a package-profile library. `--no-cache`
-makes no difference. The rest compile from source: optimized, test, debug and
+makes no difference. Other configurations include `-O1`, `-O2`, test, debug and
 instrumented builds, `gti check`, direct compilation of one file, the C++
 backend and the language server. A host that embeds the driver opts in with
 `StandardLibraryLayout::useInstalledBundles`.
@@ -4134,8 +4164,11 @@ everywhere else. `gti build --verbose` then says why.
 
 A function is therefore skipped only because this compiler already checked its
 source. Its callers are checked against its declaration as for any
-package entry. Development builds read the standard library's source when
-this package is usable, rather than the bundles.
+package entry. With a matching package, both library producers and executable
+consumers read the same standard-library source declarations. This lets the
+consumer match the producer's checked source closure even when module bundles
+are installed. The optimized producer still leaves small bodies available
+for inlining in the consumer.
 
 The digest of the package is part of the identity of every library built
 with it, so replacing it rebuilds them. A library producer binds the
@@ -4381,14 +4414,26 @@ loan checks. A locally verified producer may include executable MIR for checked
 constexpr functions, constructors, and procedural macros. The consumer verifies
 the restored program and evaluates it with the current arguments and limits.
 A consumer imports these records only with a matching local archive receipt.
-When the package root is present, the complete producer closure must match.
-For direct imports that omit the root, version 6 stores a digest for each
-verified source unit. The consumer walks all imported package units, their
+When the package root is present, its complete import closure must match.
+The package build also verifies independently registered public interfaces.
+Their unit digests cover direct submodule imports both on their own and
+alongside the root. The native entry inventory stays scoped to the root.
+The consumer walks all imported package units, their
 transitive imports, module implementations and the prelude. Every row must
 match, including its source, embedded inputs, configured tokens, owner,
 outgoing edges, implicit roots and compile limits. Missing evidence or a
-path back to the application entry keeps ordinary source checking. The
-producer checks unreachable bodies in transitive source dependencies too.
+path back to the application entry keeps ordinary source checking.
+
+The bounded staged-program section can also hold expanded syntax for calls
+written inside the package. Both the invocation and the macro definition
+must belong to the same authenticated archive and its matching units. The
+key includes both source locations, the grammar, compile limits and written
+token input. The consumer parses the tokens again, rebinds hygiene, charges
+execution and syntax budgets and checks the result in the caller. A cache
+miss executes the macro normally. Staged MIR and syntax encode consecutive
+repeated source names once. Older encodings miss.
+
+The producer checks unreachable bodies in transitive source dependencies too.
 Matching these units covers only that scheduling decision. Their symbols
 and contracts still belong to their respective packages. A dependency with a
 default library, including a source package, is compiled to its own archive

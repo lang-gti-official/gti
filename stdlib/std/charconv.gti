@@ -17,16 +17,16 @@ export from_chars_result from_chars<std::integral T>(string_view input, mut T& o
   return std::from_chars(input, output, 10);
 }
 
-export from_chars_result from_chars(string_view input, mut float& output, chars_format format) {
+export constexpr from_chars_result from_chars(string_view input, mut float& output, chars_format format) {
   return detail::parse_float(input, size_t(0), output, format);
 }
-export from_chars_result from_chars(string_view input, mut double& output, chars_format format) {
+export constexpr from_chars_result from_chars(string_view input, mut double& output, chars_format format) {
   return detail::parse_float(input, size_t(0), output, format);
 }
-export from_chars_result from_chars(string_view input, mut float& output) {
+export constexpr from_chars_result from_chars(string_view input, mut float& output) {
   return std::from_chars(input, output, chars_format::general);
 }
-export from_chars_result from_chars(string_view input, mut double& output) {
+export constexpr from_chars_result from_chars(string_view input, mut double& output) {
   return std::from_chars(input, output, chars_format::general);
 }
 }

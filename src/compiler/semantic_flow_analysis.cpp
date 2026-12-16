@@ -558,16 +558,23 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           state->queries[owner.id - 1].complete = true;
           return;
         }
-        if (depth >= 64 || state->analyzed >= 16384) {
-          // This query is uncertified, not an empty effect set. Ordinary HIR
-          // discovery owns its canonical budget diagnostic; if it can analyse
-          // this exact request, the retained failure still gates that provider.
-          rejectQuery(owner,
-                      {makeDiagnostic(
-                          DiagnosticId::GenericInstantiationLimit, query.site,
-                          {depth >= 64 ? "initializer-effect-depth"
-                                       : "initializer-effect-instance",
-                           depth >= 64 ? "64" : "16384"})});
+        const bool depthLimit =
+            depth >= GenericInstantiationLimits::maximumDepth;
+        if (depthLimit || state->analyzed >= compileLimits.genericInstances) {
+          // An uncertified query is not an empty effect set. Keep the failure
+          // for the exact provider even when ordinary discovery succeeds.
+          auto diagnostic = makeDiagnostic(
+              DiagnosticId::GenericInstantiationLimit, query.site,
+              {depthLimit ? "initializer-effect-depth"
+                          : "initializer-effect-instance",
+               std::to_string(depthLimit
+                                  ? GenericInstantiationLimits::maximumDepth
+                                  : compileLimits.genericInstances)});
+          if (!depthLimit)
+            diagnostic.hints.push_back(compileLimitHint(
+                compileLimitInfo(&CompileLimits::genericInstances),
+                compileLimits.genericInstances));
+          rejectQuery(owner, {std::move(diagnostic)});
           return;
         }
         ++state->analyzed;
@@ -3774,6 +3781,16 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::SyntaxReadStringLiteral:
         case IntrinsicKind::SyntaxStringValue:
         case IntrinsicKind::SyntaxSourceSpan:
+        case IntrinsicKind::MacroCaller:
+        case IntrinsicKind::MacroDefinition:
+        case IntrinsicKind::MacroPackageName:
+        case IntrinsicKind::MacroHasDependency:
+        case IntrinsicKind::MacroDependency:
+        case IntrinsicKind::MacroRead:
+        case IntrinsicKind::MacroFileFound:
+        case IntrinsicKind::MacroFileContents:
+        case IntrinsicKind::MacroFilePath:
+        case IntrinsicKind::MacroFileSpan:
         case IntrinsicKind::StringViewSize:
         case IntrinsicKind::StringViewEmpty:
         case IntrinsicKind::ArrayRangeBegin:

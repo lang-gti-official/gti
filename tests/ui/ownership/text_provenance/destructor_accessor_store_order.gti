@@ -1,0 +1,21 @@
+// The viewed text must outlive the object whose cleanup reads the view.
+import std.string;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+struct Holder {
+  mut Label label;
+  Holder() : label(Label()) {}
+  mut Label& at() mut { return this.label; }
+};
+
+int main() {  //~ ERROR GTI-S2017
+  mut Holder holder{};
+  std::string owner{"dynamic"};
+  holder.at().text = owner.view();
+  return 0;
+}

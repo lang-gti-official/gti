@@ -17,6 +17,18 @@
 #include <vector>
 
 namespace lang::native_llvm {
+namespace {
+// These operations relocate an owned object directly into the supplied
+// result destination. Placement and the hierarchy publication proof must
+// agree on the producer, including extraction from initialized raw storage.
+bool relocatesIntoResult(IntrinsicKind intrinsic) {
+  return intrinsic == IntrinsicKind::ObjectTake ||
+         intrinsic == IntrinsicKind::ThreadResultTake ||
+         intrinsic == IntrinsicKind::AsyncTaskTake ||
+         intrinsic == IntrinsicKind::RestoringExchange;
+}
+} // namespace
+
 bool isFreshObjectProducer(const MirProgram &program,
                            const MirInstruction &producer) {
   // A closure returned by value is published by its callee in the result
@@ -31,14 +43,8 @@ bool isFreshObjectProducer(const MirProgram &program,
   // itself is still fresh.
   if (producer.kind == MirInstructionKind::Construct)
     return producer.constructorKind == ConstructorKind::Ordinary;
-  // A taken thread result is relocated out of its runtime box, a taken task
-  // result out of its frame, and the previous object of a restoring exchange
-  // out of the place the exchange vacates, into the destination the operation
-  // is given, like a by-value call result.
   if (producer.kind == MirInstructionKind::Call &&
-      (producer.intrinsic == IntrinsicKind::ThreadResultTake ||
-       producer.intrinsic == IntrinsicKind::AsyncTaskTake ||
-       producer.intrinsic == IntrinsicKind::RestoringExchange))
+      relocatesIntoResult(producer.intrinsic))
     return !producer.loan && !producer.receiver && !producer.functionTarget &&
            !producer.constructorTarget && !producer.lambdaTarget &&
            !producer.bodyTarget && !producer.threadTaskAdapter;
@@ -2789,9 +2795,7 @@ bool Placement::fresh(MirValueId value) const {
          (stage.kind == MirInstructionKind::Call &&
           (!stage.loan || stage.info.category == ValueCategory::Value) &&
           (stage.intrinsic == IntrinsicKind::None ||
-           stage.intrinsic == IntrinsicKind::ThreadResultTake ||
-           stage.intrinsic == IntrinsicKind::AsyncTaskTake ||
-           stage.intrinsic == IntrinsicKind::RestoringExchange)) ||
+           relocatesIntoResult(stage.intrinsic))) ||
          (stage.kind == MirInstructionKind::Compute &&
           (stage.operation == MirOperation::Aggregate ||
            stage.operation == MirOperation::PayloadConstruct ||
@@ -2825,6 +2829,39 @@ const Placement::Target *Placement::target(MirValueId value) const {
 bool generatedCopyIsBitwise(const MirProgram &program,
                             const SemanticType &type) {
   return bitwiseGeneratedCopy(program, type);
+}
+
+// A cursor loan can name the container, and a Stored entry loan can
+// name its by-value carrier. Neither publishes the referent's address.
+// Sealed MIR must tie the child directly to that loan and supply an exact
+// referent place. An explicit operand place takes precedence.
+const MirPlace *carrierBorrowSource(const MirBody &body,
+                                    const MirOperand &operand,
+                                    const MirLoan &produced) {
+  if (operand.kind != MirOperandKind::Loan || operand.place)
+    return nullptr;
+  const auto *provenance = body.findLoan(operand.loan);
+  if (!provenance || provenance->source == 0 || produced.source == 0 ||
+      produced.parent != provenance->id)
+    return nullptr;
+  const auto *carrier = body.findPlace(provenance->source);
+  const auto *referent = body.findPlace(produced.source);
+  if (!carrier || !referent || referent->type != operand.type)
+    return nullptr;
+  if (carrier->type != operand.type)
+    return referent;
+  // A construction or call that produces the provenance loan publishes its
+  // own result under it -- the carrier -- whatever referent the loan names
+  // as its source.
+  for (const auto &block : body.blocks)
+    for (const auto &stage : block.instructions)
+      if (!stage.tombstone && stage.loan == provenance->id &&
+          (stage.kind == MirInstructionKind::Construct ||
+           stage.kind == MirInstructionKind::Call ||
+           stage.kind == MirInstructionKind::CallBody) &&
+          stage.info.type != operand.type)
+        return referent;
+  return nullptr;
 }
 
 bool carrierLoanDependency(

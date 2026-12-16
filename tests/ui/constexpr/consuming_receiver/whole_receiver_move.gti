@@ -1,0 +1,33 @@
+// A consuming method that moves its whole receiver out retires the caller's
+// receiver place, so the caller's later shell cleanup skips it and the moved
+// owner is destroyed exactly once, by its new owner.
+import std.memory;
+
+class owner {
+  mut std::unique_ptr<int32_t> value;
+public:
+  constexpr owner(int32_t value) : value(std::make_unique<int32_t>(value)) {}
+  owner(owner&& other) = default;
+  ~owner() {}
+  constexpr owner bump() && {
+    this.value = std::make_unique<int32_t>(*this.value + 1);
+    return std::move(this);
+  }
+  constexpr int32_t get() { return *this.value; }
+};
+
+constexpr int32_t temporary() {
+  owner result = owner(1).bump();
+  return result.get();
+}
+
+constexpr int32_t named() {
+  owner first = owner(2);
+  owner result = std::move(first).bump().bump();
+  return result.get();
+}
+
+static_assert(temporary() == 2);
+static_assert(named() == 4);
+
+int main() { return 0; }

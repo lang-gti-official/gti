@@ -1,0 +1,19 @@
+// Owning a vector locally does not permit transferring its confined observers to a worker.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+import std.vector;
+
+using Observers = std::vector<std::weak_ptr<std::ref_cell<int>>>;
+
+static_assert(!std::transferable<Observers>);
+static_assert(!std::shareable<Observers>);
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<int>>(42);
+  mut Observers observers{};
+  observers.push_back(cell.downgrade());
+  auto worker = std::thread::start([list = std::move(observers)]() -> void {});  //~ ERROR GTI-S2084 A managed thread requires
+  return 0;
+}

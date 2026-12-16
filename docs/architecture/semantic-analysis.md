@@ -22,6 +22,11 @@ records it as `disjointElements` when the selected mutable cursor's class
 carries it, or when the range is a fixed array. HIR preserves the fact and MIR
 loan verification is its only consumer.
 
+`[[unsafe_drop_unobserved]]` is class-declaration metadata too. Semantics
+reads it when deciding whether a class is a cleanup-bound borrow carrier; HIR
+and MIR carry it as `unobservedDrop`, and the MIR program verifier recomputes
+the same decision from it.
+
 ## Typed statement macro expansion
 
 Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`
@@ -1964,7 +1969,7 @@ registering a query in a speculative cache is not a root; discarded
 `if constexpr` arms do not contribute effects. Nongeneric bridge
 calls retain their graph edges, and source constructor/destructor/field effects
 use the same exact instance identity. Query expansion is bounded by 64 generic
-ancestry steps and 16,384 analyzed distinct instances, with located `GTI-S2105`
+ancestry steps and the configured `generic-instances` budget (32,768 by default), with located `GTI-S2105`
 diagnostics. Exhaustion leaves an uncertified exact query, not an empty summary;
 ordinary discovery owns its canonical diagnostic when it independently reaches
 the limit, and retained query errors otherwise gate the exact provider result.

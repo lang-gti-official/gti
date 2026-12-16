@@ -706,6 +706,8 @@ struct HirClassInstance {
   CompileTimeSyntaxKind syntaxKind = CompileTimeSyntaxKind::None;
   bool lifecycleBoundBorrowCarrier = false;
   bool mutexGuardBorrowCarrier = false;
+  // The source destructor is declared [[unsafe_drop_unobserved]].
+  bool unobservedDrop = false;
   ConcurrencyCapabilityPolicy transferPolicy =
       ConcurrencyCapabilityPolicy::Structural;
   ConcurrencyCapabilityPolicy sharePolicy =

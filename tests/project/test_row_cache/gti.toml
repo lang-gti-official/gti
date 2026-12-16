@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "test-row-cache"
+version = "0.1.0"
+[targets.rows]
+kind = "test"
+root = "rows.gti"

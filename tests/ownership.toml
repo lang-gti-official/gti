@@ -249,6 +249,7 @@ paths = [
   "tests/corpus/gti_corpus.cpp",
   "src/compiler/semantic_*",
   "include/gti/semantic_*",
+  "include/gti/test_case.h",
   "include/gti/generic_constraint.h",
   "include/gti/generic_instantiation_limits.h",
   "include/gti/concurrency.h",
@@ -297,6 +298,27 @@ consumers = [
   "lowered_program_corpus_census",
   "typed_differential_smoke",
   "feature_interaction_smoke",
+]
+
+[[area]]
+area = "procedural-execution"
+paths = [
+  "src/compiler/llvm/native_macro.cpp",
+  "src/compiler/mir_native_macro.h",
+  "src/compiler/mir_constant_evaluator.cpp",
+  "src/driver/native_macro.h",
+  "tests/procedural_html_tests.cpp",
+]
+owners = [
+  "procedural_execution_example",
+  "procedural_html_semantics",
+  "gti_unit_tests",
+]
+consumers = [
+  "procedural_html_lsp",
+  "procedural_html_workflow",
+  "procedural_html_installed",
+  "procedural_html_cost",
 ]
 
 [[area]]
@@ -711,6 +733,7 @@ paths = [
   "runtime/src/thread.cpp",
   "runtime/src/thread_internal.h",
   "runtime/src/native_thread.h",
+  "runtime/src/thread_mutex.h",
   "runtime/include/gti/runtime_thread.*",
 ]
 owners = [
@@ -742,6 +765,7 @@ risk = "system"
 paths = [
   "runtime/src/cthread*",
   "runtime/src/native_thread.h",
+  "runtime/src/thread_mutex.h",
   "runtime/include/gti/cthread.h",
 ]
 owners = [
@@ -1534,6 +1558,8 @@ area = "release-packaging"
 risk = "system"
 paths = [
   "scripts/build_stdlib_bundles.py",
+  "scripts/build_stdlib_package.py",
+  "tests/ci_release_test.py",
   "scripts/stdlib_package_coverage.py",
   "cmake/stdlib-bundles/",
   "scripts/check_release_version.py",

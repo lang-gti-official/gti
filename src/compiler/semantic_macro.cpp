@@ -1,6 +1,7 @@
 #include "gti/mir_verification_cache.h"
 #include "gti/parser.h"
 #include "gti/staged_dependency_cache.h"
+#include "mir_staged_program_codec.h"
 #include "semantic_analyzer_impl.h"
 #include "staged_dependency_results.h"
 #include "staged_mir_program.h"
@@ -174,6 +175,23 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
   return true;
 }
 
+// RFC 0018 warns once per macro and path about reading the build output
+// tree. Compare against the diagnostics this analysis kept, not a separate
+// record, so a speculative pass whose diagnostics were discarded cannot
+// suppress the warning a later pass reports.
+[[nodiscard]] static bool
+repeatsBuildOutputWarning(const std::vector<Diagnostic> &diagnostics,
+                          std::size_t end, const Diagnostic &warning) {
+  return warning.code ==
+             diagnosticDescriptor(DiagnosticId::MacroReadsBuildOutput).code &&
+         std::any_of(diagnostics.begin(),
+                     diagnostics.begin() + static_cast<std::ptrdiff_t>(end),
+                     [&](const Diagnostic &earlier) {
+                       return earlier.code == warning.code &&
+                              earlier.message == warning.message;
+                     });
+}
+
 // Execute only the selected imported declaration. Generated expressions then
 // re-enter the caller's ordinary semantic and ownership flow through an alias.
 auto SemanticVisitor::Impl::executeProceduralMacro(
@@ -300,23 +318,30 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   caller.lexicalLambdaDepth = lambdaDepth;
   caller.localScopeEnd =
       std::min(caller.localScopeEnd.value_or(scopes.size()), scopes.size());
+  const auto &site = expressionToken(call);
+  caller.origin = ExpansionSite{
+      {LambdaSite::MacroArgument, sourceUnitFor(site), site.position},
+      site.expansion};
   const auto callerContext = ++nextExpansion;
   macroLookup.emplace(callerContext, std::move(caller));
   const auto definitionContext = ++nextExpansion;
   macroLookup.emplace(
       definitionContext,
-      MacroLookupContext{.namespaceScope = function->namespaceScope,
-                         .sourceUnit = function->sourceUnit,
-                         .definition = true,
-                         .definitionOffset = definition.name().position,
-                         .localScopeBegin = scopes.size(),
-                         .lexicalLambdaDepth = lambdaDepth,
-                         .declarationOrder =
-                             declarationOrders.contains(&definition)
-                                 ? declarationOrders.at(&definition)
-                                 : currentDeclarationOrder,
-                         .evaluationOrder = currentDeclarationOrder,
-                         .invocation = expressionToken(call)});
+      MacroLookupContext{
+          .namespaceScope = function->namespaceScope,
+          .sourceUnit = function->sourceUnit,
+          .definition = true,
+          .definitionOffset = definition.name().position,
+          .localScopeBegin = scopes.size(),
+          .lexicalLambdaDepth = lambdaDepth,
+          .declarationOrder = declarationOrders.contains(&definition)
+                                  ? declarationOrders.at(&definition)
+                                  : currentDeclarationOrder,
+          .evaluationOrder = currentDeclarationOrder,
+          .invocation = expressionToken(call),
+          .origin = ExpansionSite{
+              {LambdaSite::MacroBody, sourceUnitFor(site), site.position},
+              site.expansion}});
   try {
     std::vector<std::uint32_t> freshContexts;
     const auto makeArena = [&] {
@@ -360,15 +385,36 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     const auto beforeCapture = *proceduralSyntaxBudget;
     const auto beforeCaptureSteps = proceduralWork->steps;
     const auto input = captureInput(arena);
-    MirProceduralRequest request{
-        .arena = arena, .input = input, .cancelled = [&] {
-          throwIfCancelled();
-          return false;
-        }};
+    // std.macro roots (RFC 0018): the caller is the package of the unit that
+    // contains the outermost written invocation, which is the unit under
+    // analysis even when another macro generated this call; the definition
+    // is the package of the macro's own unit.
+    MacroInputAccess fileInputs;
+    if (auto *snapshot = sourceGraph ? sourceGraph->macroInputs() : nullptr) {
+      const auto *callerUnit = sourceGraph->findUnit(currentSourceUnit);
+      const auto *definitionUnit = sourceGraph->findUnit(function->sourceUnit);
+      if (callerUnit && definitionUnit) {
+        fileInputs.snapshot = snapshot;
+        fileInputs.caller = snapshot->packageFor(callerUnit->path);
+        fileInputs.definition = snapshot->packageFor(definitionUnit->path);
+      }
+    }
+    MirProceduralRequest request{.arena = arena,
+                                 .input = input,
+                                 .cancelled =
+                                     [&] {
+                                       throwIfCancelled();
+                                       return false;
+                                     },
+                                 .inputs = &fileInputs};
     for (std::size_t i = 0; i < request.types.size(); ++i) {
       const auto kind = static_cast<CompilerTypeKind>(
           static_cast<std::size_t>(CompilerTypeKind::SyntaxTokens) + i);
       const auto found = compilerTypeClasses.find(kind);
+      // std.macro's handles are declared only when some unit imports it.
+      if (found == compilerTypeClasses.end() &&
+          kind >= CompilerTypeKind::MacroPackage)
+        continue;
       if (found == compilerTypeClasses.end()) {
         reject("The trusted syntax capability declarations are unavailable.");
         return true;
@@ -431,6 +477,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     const auto &written = *call.capturedArguments();
     const auto &first = written.tokens.front();
     std::string portableKey;
+    std::size_t argumentOffset = 0;
     bool portable = written.textRanges.size() == written.tokens.size() &&
                     written.start == first.position;
     for (std::size_t i = 0; portable && i < written.tokens.size(); ++i) {
@@ -447,7 +494,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       };
       portablePart(grammar);
       portablePart(std::to_string(function->id));
+      argumentOffset = portableKey.size();
       portablePart(compileLimitsIdentity(compileLimits));
+      // std::macro::caller() differs between packages, so equal arguments
+      // written in another package are a different request.
+      portablePart(fileInputs.caller ? fileInputs.caller->identity : "");
       portablePart(written.text);
       for (const auto &token : written.tokens) {
         throwIfCancelled();
@@ -481,26 +532,59 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     // inputs to an independently compiled definition may cross builds. The
     // current invocation still supplies lookup, scopes, budgets and hygiene.
     const auto &effects = requestSession.programConcreteEffects;
-    const auto cache =
+    auto cache =
         adoptedPreamble && applicationBodies && applicationBodies->macros
             ? applicationBodies->macros
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool independent =
-        reuseConstantEvaluations && portable && cache &&
-        cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
+    const bool eligible =
+        reuseConstantEvaluations && portable && macroExpansionDepth == 1 &&
         !proceduralWork->stagingDepth && !definition.name().generated &&
         !definition.name().expansion &&
         (!effects || effects->invalidInstances.empty());
+    // Inside a compiled library the producer has checked this exact
+    // invocation. Require both source files to be owned by the same table.
+    // Dense declaration and unit IDs can differ in the consuming program.
+    bool packaged = false;
+    if (eligible && proceduralVerificationCache && sourceGraph &&
+        !proceduralVerificationCache->packageExpansions.empty()) {
+      const auto &packages = proceduralVerificationCache->packageExpansions;
+      const auto owner = packages.find(function->sourceUnit);
+      const auto callerUnit = packages.find(currentSourceUnit);
+      if (owner != packages.end() && callerUnit != packages.end() &&
+          owner->second && owner->second == callerUnit->second &&
+          sourceGraph->sourceUnitForPath(first.source.text()) ==
+              currentSourceUnit &&
+          sourceGraph->sourceUnitForPath(definition.name().source.text()) ==
+              function->sourceUnit) {
+        cache = owner->second;
+        packaged = true;
+      }
+    }
+    const bool independent =
+        eligible && !packaged && cache && cache->fixed(function->sourceUnit);
     std::string dependencyKey;
     std::optional<ProceduralCachedExpansion> restored;
     const auto *reused =
         local == proceduralExpansions.end() ? nullptr : &*local;
-    if (!reused && independent) {
-      dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
-                      std::to_string(definition.name().position) + ":" +
-                      portableKey;
+    if (!reused && (independent || packaged)) {
+      if (packaged) {
+        const auto add = [&](std::string_view value) {
+          dependencyKey += std::to_string(value.size()) + ":";
+          dependencyKey += value;
+        };
+        add(grammar);
+        add(definition.name().source.text());
+        add(std::to_string(definition.name().position));
+        add(first.source.text());
+        add(std::to_string(written.start));
+        add(std::string_view(portableKey).substr(argumentOffset));
+      } else {
+        dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
+                        std::to_string(definition.name().position) + ":" +
+                        portableKey;
+      }
       auto saved = cache->find(dependencyKey);
       if (auto decoded = decodeStagedExpansion(saved)) {
         auto syntax =
@@ -522,8 +606,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
               .sourceLine = decoded->line});
           reused = &*restored;
           relocated = true;
-          cache->retain(dependencyKey, saved);
-          ++cache->expansions;
+          if (packaged) {
+            ++proceduralVerificationCache->packageExpansionHits;
+          } else {
+            cache->retain(dependencyKey, saved);
+            ++cache->expansions;
+          }
         }
       }
     }
@@ -627,8 +715,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                     {.token = remap, .capture = relocateCapture}),
           std::move(syntax), std::move(trace)};
       const auto warningsBegin = diagnostics.size();
-      diagnostics.insert(diagnostics.end(), reused->warnings.begin(),
-                         reused->warnings.end());
+      for (const auto &warning : reused->warnings)
+        if (!repeatsBuildOutputWarning(diagnostics, warningsBegin, warning))
+          diagnostics.push_back(warning);
       for (auto i = warningsBegin; i < diagnostics.size(); ++i) {
         relocateSpan(diagnostics[i].primary);
         for (auto &related : diagnostics[i].related)
@@ -647,7 +736,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       context.procedural = &request;
       if (workMetrics)
         ++workMetrics->proceduralExecutions;
-      if (!programKey.empty() && !cache->find(programKey).empty()) {
+      const auto previous =
+          programKey.empty() ? std::string_view{} : cache->find(programKey);
+      if (!previous.empty() && StagedMirProgram::canReplayWithoutStaging()) {
         // A failed attempt can consume syntax handles and create hygiene
         // contexts. Keep its arena separate from the ordinary staging path.
         const auto expansionBefore = nextExpansion;
@@ -655,10 +746,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         auto speculative = makeArena();
         *proceduralSyntaxBudget = beforeCapture;
         proceduralWork->steps = beforeCaptureSteps;
+        const auto observationsBefore = fileInputs.observations.size();
         MirProceduralRequest attempt{.arena = speculative,
                                      .input = captureInput(speculative),
                                      .types = request.types,
-                                     .cancelled = request.cancelled};
+                                     .cancelled = request.cancelled,
+                                     .inputs = &fileInputs};
         MirConstantLimits limits{
             .steps = compileLimits.constexprSteps -
                      std::min(stepsBefore, compileLimits.constexprSteps),
@@ -689,6 +782,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           context.proceduralResult = std::move(replay->expression);
           cache->retain(programKey, cache->find(programKey));
         } else {
+          fileInputs.observations.resize(observationsBefore);
           while (freshContexts.size() > contextsBefore) {
             macroLookup.erase(freshContexts.back());
             freshContexts.pop_back();
@@ -704,12 +798,18 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         const auto result = executeStagedConstexpr(&definition, {}, {}, {},
                                                    call.paren(), context);
         if (!result || !context.proceduralResult) {
-          if (context.proceduralDiagnostic)
+          if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
-          else
-            reject(result ? result->detail
-                          : "The procedural closure could not be staged as "
-                            "verified MIR.");
+          } else if (result) {
+            auto text = proceduralFailureText(definition.name().lexeme,
+                                              result->failure, result->detail);
+            reject(std::move(text.message));
+            if (!text.hint.empty())
+              diagnostics.back().hints.push_back(std::move(text.hint));
+          } else {
+            reject("The procedural closure could not be staged as verified "
+                   "MIR.");
+          }
           if (result && !diagnostics.empty()) {
             if (!result->limitHint.empty())
               diagnostics.back().hints.push_back(result->limitHint);
@@ -721,7 +821,31 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           return true;
         }
       }
+      // Full staging can also execute the exact dependency program with
+      // new input. Count only a verified store hit and a successful run
+      // of the same entry, never a fresh lowering after a damaged record.
+      if (context.restoredProceduralProgram && !previous.empty()) {
+        using Codec = mir_detail::StagedProgramCodec;
+        const auto before = Codec::invocation(previous);
+        const auto after = Codec::invocation(request.programReference);
+        if (before && after && before->key == after->key &&
+            before->root == after->root)
+          ++cache->programs;
+      }
       sealed = std::move(context.proceduralResult);
+      // RFC 0018: reading the build output tree is allowed, but such an
+      // expansion may change on every build. Warn once per macro and path;
+      // the warning is cached and replayed with the expansion.
+      for (const auto &observation : fileInputs.observations) {
+        if (!observation.path.starts_with("build/gti/"))
+          continue;
+        auto warning = makeDiagnostic(
+            DiagnosticId::MacroReadsBuildOutput, call.paren(),
+            {std::string(definition.name().lexeme), observation.path});
+        if (!repeatsBuildOutputWarning(diagnostics, diagnostics.size(),
+                                       warning))
+          diagnostics.push_back(std::move(warning));
+      }
       const auto storage =
           SyntaxBudget{proceduralSyntaxBudget->nodes - storageBefore.nodes,
                        proceduralSyntaxBudget->bytes - storageBefore.bytes,
@@ -750,7 +874,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             .source = first.source,
             .sourceBegin = written.start,
             .sourceEnd = written.start + written.text.size(),
-            .sourceLine = first.line};
+            .sourceLine = first.line,
+            .observations = fileInputs.observations};
       }
     }
     const auto expression = sealed->expression;
@@ -769,6 +894,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       currentType = SemanticType::Unknown;
       return true;
     }
+    // An expansion that read files is valid only while those files are
+    // unchanged. The persistent tables cannot yet validate observations
+    // (RFC 0018, slice 3), so such a result stays within this analysis. Its
+    // verified program may still be kept: a replay executes, and reads, again.
+    const bool observedFiles =
+        pendingCache && !pendingCache->observations.empty();
     if (pendingCache && !programKey.empty() &&
         !request.programReference.empty() && pendingCache->warnings.empty()) {
       writeBodyDependentCache([cache, key = std::move(programKey),
@@ -778,7 +909,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     }
     if (pendingCache) {
       // Never import an expansion identity that this invocation cannot rebind.
-      if (!dependencyKey.empty() && pendingCache->warnings.empty() &&
+      if (!dependencyKey.empty() && !observedFiles &&
+          pendingCache->warnings.empty() &&
           std::ranges::all_of(
               pendingCache->sealed.syntax->tokens, [&](const Token &token) {
                 return !token.expansion || token.expansion == callerContext ||
@@ -1605,21 +1737,25 @@ auto SemanticVisitor::Impl::analyzeMacroCall(const Call &writtenCall,
               .end = span.end,
               .line = span.line};
   }
+  const auto &site = expressionToken(*call);
   const std::uint32_t bodyExpansion = ++nextExpansion;
   macroLookup.emplace(
       bodyExpansion,
-      MacroLookupContext{.namespaceScope = function->namespaceScope,
-                         .sourceUnit = function->sourceUnit,
-                         .definition = true,
-                         .definitionOffset = definition.name().position,
-                         .localScopeBegin = scopes.size(),
-                         .lexicalLambdaDepth = lambdaDepth,
-                         .declarationOrder =
-                             declarationOrders.contains(&definition)
-                                 ? declarationOrders.at(&definition)
-                                 : currentDeclarationOrder,
-                         .caller = origin,
-                         .invocation = invocation});
+      MacroLookupContext{
+          .namespaceScope = function->namespaceScope,
+          .sourceUnit = function->sourceUnit,
+          .definition = true,
+          .definitionOffset = definition.name().position,
+          .localScopeBegin = scopes.size(),
+          .lexicalLambdaDepth = lambdaDepth,
+          .declarationOrder = declarationOrders.contains(&definition)
+                                  ? declarationOrders.at(&definition)
+                                  : currentDeclarationOrder,
+          .caller = origin,
+          .invocation = invocation,
+          .origin = ExpansionSite{
+              {LambdaSite::MacroBody, sourceUnitFor(site), site.position},
+              site.expansion}});
   auto &bodyContext = macroLookup.at(bodyExpansion);
   std::size_t typeIndex = 0;
   std::size_t valueIndex = 0;

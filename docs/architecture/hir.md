@@ -653,8 +653,10 @@ parameter type can discover another concrete instance. A fixed pass over the
 initial declarations is therefore incorrect.
 
 Canonical discovery is bounded to 64 new-instance levels along one request
-chain and 16,384 distinct generic class/function/constructor/destructor instances per
-HIR request (ordinary or staged constant closure). Reusing an exact instance
+chain and, by default, 32,768 distinct generic class/function/constructor/destructor instances per
+HIR request (ordinary or staged constant closure). The semantic instance
+provider supplies the effective `generic-instances` limit, including during
+edited-body analysis. Reusing an exact instance
 does not consume another discovery level. The bounds are deterministic compiler
 resource limits, not a proof that polymorphic recursion terminates: a runtime
 condition does not stop concrete body discovery. Exceeding a bound reports
@@ -1113,7 +1115,10 @@ slices.
 
 A contextual conversion, a condition's `operator bool` or a declaration's
 implicit conversion operator, is an explicit synthetic HIR call whose receiver
-operand is the already lowered source expression. It has its own target,
+operand is the already lowered source expression. For an overloaded
+`operator->`, the conversion receives the field projected from the arrow
+call. The arrow call, field access and conversion each have a distinct HIR
+value, in that order. The conversion has its own target,
 dispatch, failure, borrow, receiver, and call-plan identity, and the
 conversion's result type and traits; the source value keeps its own. When one
 source expression therefore produces both a value and an outer conversion
@@ -1306,7 +1311,11 @@ direct/project logical root. It applies the canonical pre-optimization rules:
 definition anchors coalesce across concrete generic instances, outcome pairs
 are unioned and sorted, logical names never contain incidental absolute paths,
 and external names use exact source bytes plus the shortest lexicographically
-least include route. It then assigns one-based `FailureSiteId` values and
+least include route. In a package build, an external dependency reachable
+only through a sibling module uses that interface's package-relative path
+as the start of its route. Ordinary entry routes take precedence. This
+fallback has no effect on name visibility.
+The builder then assigns one-based `FailureSiteId` values and
 computes the SHA-256 identity over the immutable descriptor serialization.
 
 Staged constant evaluation computes the logical source table once per

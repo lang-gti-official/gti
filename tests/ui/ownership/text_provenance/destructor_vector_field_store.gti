@@ -1,0 +1,26 @@
+// A view stored into an element of a vector held in a field stays borrowed
+// until the record's cleanup destroys the element that reads it.
+//@ run-pass
+//@ stdout: dynamic
+import std.string;
+import std.vector;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+class Box {
+public:
+  mut std::vector<Label> labels{};
+  Box() = default;
+};
+
+int main() {
+  std::string owner{"dynamic"};
+  mut Box box{};
+  box.labels.push_back(Label());
+  box.labels[0u64].text = owner.view();
+  return 0;
+}

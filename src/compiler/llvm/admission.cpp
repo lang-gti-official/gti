@@ -916,8 +916,41 @@ public:
       return {};
     }
   }
-  std::optional<Shape> borrowed(const MirBody &body,
-                                const MirOperand &operand) {
+  std::optional<Shape> borrowed(const MirBody &body, const MirOperand &operand,
+                                const MirInstruction *use = nullptr) {
+    // A range cursor can protect the container while an accessor selects
+    // the element. Check the same place as emission for this Borrow and its
+    // operand. Other uses of the parent loan keep their own address proof.
+    if (use && use->kind == MirInstructionKind::Borrow && use->loan &&
+        operand.kind == MirOperandKind::Loan &&
+        operand.type.kind == SemanticType::Class) {
+      const auto *child = body.findLoan(*use->loan);
+      const auto *referent =
+          child && child->kind == MirLoanKind::Local
+              ? native_llvm::carrierBorrowSource(body, operand, *child)
+              : nullptr;
+      // An alias of a base view uses the parent itself. Only an
+      // independently selected accessor result supplies a new address.
+      const bool distinct =
+          referent && referent->root == MirPlaceRootKind::Loan &&
+          referent->loan != operand.loan && referent->projections.empty();
+      const auto *selected = distinct ? body.findLoan(referent->loan) : nullptr;
+      if (selected && selected->kind == MirLoanKind::CallResult &&
+          contains(operand.type)) {
+        const auto *parent = body.findLoan(operand.loan);
+        const auto *accessor = callResult(body, *selected);
+        if (!parent || !supportedLoan(body, *parent) ||
+            !supportedLoan(body, *child) || use->info.type != operand.type ||
+            !accessor || accessor->info.type != operand.type)
+          return {};
+        const auto access = child->access == AccessMode::Mutable
+                                ? MirOperandKind::BorrowWrite
+                                : MirOperandKind::BorrowRead;
+        return borrowed(
+            body,
+            {.kind = access, .place = referent->id, .type = operand.type});
+      }
+    }
     // A borrow of a closure holding hierarchy storage names its whole
     // environment. Its body selects each capture itself.
     if ((operand.kind == MirOperandKind::BorrowRead ||
@@ -3139,7 +3172,7 @@ private:
           if (!loan || !supportedLoan(body, *loan))
             return {};
         }
-        return borrowed(body, stage.operands.front());
+        return borrowed(body, stage.operands.front(), &stage);
       }
       // Invoking a closure holding hierarchy storage borrows its whole
       // environment; the closure body proves its own capture accesses.
@@ -5539,7 +5572,8 @@ public:
     }
   }
 
-  void operand(const MirOperand &operand, bool nativeFunctionBorrow = false) {
+  void operand(const MirOperand &operand, bool nativeFunctionBorrow = false,
+               const MirInstruction *use = nullptr) {
     const auto *place =
         currentBody ? currentBody->findPlace(operand.place) : nullptr;
     const bool selectedReference =
@@ -5557,7 +5591,7 @@ public:
     const bool borrowedUse = currentBody && !shellLoan &&
                              dispatchProofs.borrowedUse(*currentBody, operand);
     const auto view = currentBody
-                          ? dispatchProofs.borrowed(*currentBody, operand)
+                          ? dispatchProofs.borrowed(*currentBody, operand, use)
                           : std::nullopt;
     add(operand.kind,
         nativeFunctionBorrow ? std::optional(Shape::NativeCFunctionBorrow)
@@ -6238,7 +6272,7 @@ public:
         if (stage.receiver)
           operand(*stage.receiver);
         for (const auto &input : stage.operands)
-          operand(input, nativeFunctionBorrow);
+          operand(input, nativeFunctionBorrow, &stage);
         for (const auto &type : stage.parameterTypes)
           this->type(type);
         for (const auto &type : stage.closureCaptureTypes)

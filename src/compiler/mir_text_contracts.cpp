@@ -970,6 +970,24 @@ private:
               }) &&
           (instruction->intrinsic != IntrinsicKind::SyntaxKind ||
            instruction->operands[1].type == SemanticType::UInt64);
+    } else if (instruction && instruction->kind == MirInstructionKind::Call &&
+               (instruction->intrinsic == IntrinsicKind::MacroPackageName ||
+                instruction->intrinsic == IntrinsicKind::MacroFileContents ||
+                instruction->intrinsic == IntrinsicKind::MacroFilePath) &&
+               instruction->info.type == SemanticType::StringView &&
+               instruction->operands.size() == 1) {
+      // File input also copies into an owning ConstantValue: the view keeps
+      // nothing of the build's file snapshot alive.
+      const auto &input = instruction->operands.front().type;
+      answer.known = std::any_of(
+          program.classInstances().begin(), program.classInstances().end(),
+          [&](const auto &type) {
+            return type.type == input &&
+                   type.syntaxKind == (instruction->intrinsic ==
+                                               IntrinsicKind::MacroPackageName
+                                           ? CompileTimeSyntaxKind::MacroPackage
+                                           : CompileTimeSyntaxKind::MacroFile);
+          });
     } else if (instruction &&
                instruction->kind == MirInstructionKind::Compute &&
                instruction->operation == MirOperation::Aggregate &&

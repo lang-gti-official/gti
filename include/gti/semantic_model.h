@@ -351,6 +351,17 @@ enum class IntrinsicKind {
   SyntaxReadStringLiteral,
   SyntaxStringValue,
   SyntaxSourceSpan,
+  // std.macro: package roots and tracked file reads (RFC 0018).
+  MacroCaller,
+  MacroDefinition,
+  MacroPackageName,
+  MacroHasDependency,
+  MacroDependency,
+  MacroRead,
+  MacroFileFound,
+  MacroFileContents,
+  MacroFilePath,
+  MacroFileSpan,
 
   NumericTypeParameterConversion,
   NumericAliasConversion,
@@ -612,7 +623,7 @@ constantCharacterStorageParameters(IntrinsicKind kind,
 // Terminal failure identity is separate from message capture and owner policy.
 [[nodiscard]] constexpr bool syntaxIntrinsic(IntrinsicKind kind) {
   return kind >= IntrinsicKind::SyntaxSize &&
-         kind <= IntrinsicKind::SyntaxSourceSpan;
+         kind <= IntrinsicKind::MacroFileSpan;
 }
 
 [[nodiscard]] inline bool intrinsicTracksCaller(IntrinsicKind intrinsic) {
@@ -1129,8 +1140,20 @@ struct LambdaCaptureInfo {
   SymbolId bindingSymbol = 0;
 };
 
+// Lexical identity independent of the order in which bodies are checked.
+// Position is a byte offset in the identified source unit. A constexpr
+// iteration adds its one-based copy number.
+struct LambdaSite {
+  enum Kind { Bracket, MacroBody, MacroArgument, Iteration };
+  Kind kind;
+  SourceUnitId unit;
+  std::size_t position;
+  std::size_t copy = 0;
+};
+
 struct LambdaInfo {
   LambdaId id = 0;
+  std::vector<LambdaSite> sites;
   // Each additional parameter tuple owns distinct AST keys for its checked
   // body. Only the lexical declaration evaluates the capture list.
   std::shared_ptr<const ExpressionStmt> specialization;
@@ -1262,7 +1285,9 @@ enum class CompileTimeSyntaxKind {
   Span,
   Binding,
   DecodedString,
-  Source
+  Source,
+  MacroPackage,
+  MacroFile
 };
 
 // Classify already resolved capabilities. Selection alone does not permit
@@ -1310,6 +1335,9 @@ struct ClassTypeInfo {
   bool lifecycleBoundBorrowCarrier = false;
   // Separate trusted lock authority from general dependency retention.
   bool mutexGuardBorrowCarrier = false;
+  // `[[unsafe_drop_unobserved]]`: its source destructor reads no borrowed
+  // value the object holds; it only destroys what it owns.
+  bool unobservedDrop = false;
   ClassKind kind = ClassKind::Class;
   std::vector<ClassBaseTypeInfo> bases;
   std::vector<ClassVirtualDispatch> virtualDispatch;

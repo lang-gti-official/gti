@@ -1,0 +1,1084 @@
+export module detail.float_text;
+
+import std.string_view;
+import "charconv_types.gti";
+
+// Exact conversion between binary32/binary64 values and decimal or
+// hexadecimal text, written in GTI so that constant evaluation can run it.
+// Native code keeps the runtime's gti_rt_parse_*/gti_rt_format_* operations;
+// these functions produce the same results:
+//
+// - parsing follows std::from_chars: the written value is rounded once, to
+//   nearest with ties to even, and a value that overflows, or that rounds to
+//   zero from nonzero digits, is result_out_of_range;
+// - shortest() returns the fewest significant decimal digits that parse back
+//   to the same value, the closest such digits to it, and on a remaining tie
+//   the even last digit (std::to_chars without a precision).
+//
+// Every step is exact. Constant evaluation charges for each executed
+// operation, so the common cases use 64- and 128-bit integer arithmetic held
+// in scalars, and only very large or very small values reach the fixed-size
+// natural numbers below.
+namespace std::detail::float_text {
+
+/// An IEEE-754 binary format. A finite nonzero value is q * 2^e with
+/// 0 < q < 2^precision and min_exponent <= e <= max_exponent.
+export struct binary_format {
+  int32_t precision;
+  int32_t min_exponent;
+  int32_t max_exponent;
+  // A decimal value in [10^(m - 1), 10^m) overflows when
+  // m - 1 >= overflow_magnitude and rounds to zero when
+  // m <= underflow_magnitude.
+  int64_t overflow_magnitude;
+  int64_t underflow_magnitude;
+  // A value whose exact decimal expansion has at most this many significant
+  // digits has no shorter representation that rounds to it.
+  int32_t exact_digits;
+  // Significant digits that always suffice to round-trip a value.
+  int32_t round_trip_digits;
+  constexpr binary_format(int32_t bits, int32_t lowest, int32_t highest, int64_t overflow,
+                          int64_t underflow, int32_t exact, int32_t round_trip)
+      : precision(bits), min_exponent(lowest), max_exponent(highest),
+        overflow_magnitude(overflow), underflow_magnitude(underflow),
+        exact_digits(exact), round_trip_digits(round_trip) {}
+};
+
+export constexpr binary_format binary64() {
+  return binary_format(53i32, -1074i32, 971i32, 309i64, -324i64, 15i32, 17i32);
+}
+export constexpr binary_format binary32() {
+  return binary_format(24i32, -149i32, 104i32, 39i64, -46i64, 7i32, 9i32);
+}
+
+// ---------------------------------------------------------------------------
+// Scalar helpers.
+
+constexpr int64_t bit_length_of(uint64_t value) {
+  mut int64_t bits = 0i64;
+  mut uint64_t rest = value;
+  while (rest >= 0x10000u64) {
+    bits += 16i64;
+    rest = rest >> 16u64;
+  }
+  while (rest != 0u64) {
+    bits++;
+    rest = rest >> 1u64;
+  }
+  return bits;
+}
+
+constexpr int64_t floor_divide(int64_t a, int64_t b) {
+  int64_t quotient = a / b;
+  return (a % b != 0i64 && (a < 0i64) != (b < 0i64)) ? quotient - 1i64 : quotient;
+}
+
+constexpr uint64_t power_of_ten(int64_t count) {
+  mut uint64_t result = 1u64;
+  for (mut int64_t i = 0i64; i < count; i++) {
+    result = result * 10u64;
+  }
+  return result;
+}
+
+/// 5^count for count <= 27, the largest power of five below 2^63.
+constexpr uint64_t power_of_five(int64_t count) {
+  mut uint64_t result = 1u64;
+  for (mut int64_t i = 0i64; i < count; i++) {
+    result = result * 5u64;
+  }
+  return result;
+}
+
+/// The integer part of a scaled value, and whether a nonzero fraction was
+/// dropped.
+export struct truncated {
+  mut uint64_t value;
+  mut bool sticky;
+  constexpr truncated(uint64_t whole, bool inexact) : value(whole), sticky(inexact) {}
+};
+
+/// An unsigned 128-bit integer.
+struct wide {
+  mut uint64_t high;
+  mut uint64_t low;
+  constexpr wide(uint64_t upper, uint64_t lower) : high(upper), low(lower) {}
+};
+
+constexpr wide multiply(uint64_t a, uint64_t b) {
+  uint64_t mask = 0xFFFFFFFFu64;
+  uint64_t a0 = a & mask;
+  uint64_t a1 = a >> 32u64;
+  uint64_t b0 = b & mask;
+  uint64_t b1 = b >> 32u64;
+  uint64_t p00 = a0 * b0;
+  uint64_t p01 = a0 * b1;
+  uint64_t p10 = a1 * b0;
+  uint64_t p11 = a1 * b1;
+  uint64_t middle = (p00 >> 32u64) + (p01 & mask) + (p10 & mask);
+  return wide(p11 + (p01 >> 32u64) + (p10 >> 32u64) + (middle >> 32u64),
+              (p00 & mask) | ((middle & mask) << 32u64));
+}
+
+constexpr int64_t wide_bit_length(wide value) {
+  return value.high != 0u64 ? 64i64 + bit_length_of(value.high) : bit_length_of(value.low);
+}
+
+/// floor(value / 2^bits) for 0 <= bits < 128 and a result below 2^64.
+constexpr truncated shift_down(wide value, int64_t bits) {
+  if (bits == 0i64) {
+    return truncated(value.low, false);
+  }
+  if (bits < 64i64) {
+    uint64_t shift = uint64_t(bits);
+    uint64_t dropped = value.low & ((1u64 << shift) - 1u64);
+    return truncated((value.high << (64u64 - shift)) | (value.low >> shift), dropped != 0u64);
+  }
+  if (bits == 64i64) {
+    return truncated(value.high, value.low != 0u64);
+  }
+  uint64_t shift = uint64_t(bits - 64i64);
+  uint64_t dropped = value.high & ((1u64 << shift) - 1u64);
+  return truncated(value.high >> shift, dropped != 0u64 || value.low != 0u64);
+}
+
+/// floor(value / divisor) for divisor < 2^63 and value.high < divisor.
+constexpr truncated divide_wide(wide value, uint64_t divisor) {
+  mut uint64_t remainder = value.high;
+  mut uint64_t quotient = 0u64;
+  mut int64_t bit = 63i64;
+  while (bit >= 0i64) {
+    remainder = (remainder << 1u64) | ((value.low >> uint64_t(bit)) & 1u64);
+    quotient = quotient << 1u64;
+    if (remainder >= divisor) {
+      remainder -= divisor;
+      quotient = quotient | 1u64;
+    }
+    bit--;
+  }
+  return truncated(quotient, remainder != 0u64);
+}
+
+// ---------------------------------------------------------------------------
+// Natural numbers for the rare values that 128 bits cannot hold: up to 96
+// little-endian base-2^32 limbs, enough for 800 decimal digits scaled to
+// either end of the binary64 range. Limbs at and above `size` are zero, and
+// limb[size - 1] is nonzero unless the number is zero.
+
+export struct natural {
+  mut uint32_t[96] limb;
+  mut int32_t size;
+  constexpr natural() : limb({}), size(0i32) {}
+};
+
+constexpr natural natural_of(uint64_t value) {
+  mut natural result{};
+  if (value != 0u64) {
+    result.limb[0] = uint32_t(value & 0xFFFFFFFFu64);
+    result.limb[1] = uint32_t(value >> 32u64);
+    result.size = result.limb[1] != 0u32 ? 2i32 : 1i32;
+  }
+  return result;
+}
+
+constexpr int64_t natural_bit_length(natural& a) {
+  if (a.size == 0i32) {
+    return 0i64;
+  }
+  return int64_t(a.size - 1i32) * 32i64 + bit_length_of(uint64_t(a.limb[a.size - 1i32]));
+}
+
+/// a = a * factor + addend.
+constexpr void multiply_add(mut natural& a, uint32_t factor, uint32_t addend) {
+  mut uint64_t carry = uint64_t(addend);
+  for (mut int32_t i = 0i32; i < a.size; i++) {
+    uint64_t product = uint64_t(a.limb[i]) * uint64_t(factor) + carry;
+    a.limb[i] = uint32_t(product & 0xFFFFFFFFu64);
+    carry = product >> 32u64;
+  }
+  if (carry != 0u64) {
+    a.limb[a.size] = uint32_t(carry);
+    a.size++;
+  }
+}
+
+constexpr void multiply_power_of_five(mut natural& a, int64_t count) {
+  mut int64_t rest = count;
+  while (rest >= 13i64) {
+    multiply_add(a, 1220703125u32, 0u32);
+    rest -= 13i64;
+  }
+  if (rest > 0i64) {
+    multiply_add(a, uint32_t(power_of_five(rest)), 0u32);
+  }
+}
+
+constexpr void shift_left(mut natural& a, int64_t bits) {
+  if (a.size == 0i32 || bits <= 0i64) {
+    return;
+  }
+  int32_t limbs = int32_t(bits / 32i64);
+  uint64_t rest = uint64_t(bits % 32i64);
+  if (rest != 0u64) {
+    mut uint64_t carry = 0u64;
+    for (mut int32_t i = 0i32; i < a.size; i++) {
+      uint64_t shifted = (uint64_t(a.limb[i]) << rest) | carry;
+      a.limb[i] = uint32_t(shifted & 0xFFFFFFFFu64);
+      carry = shifted >> 32u64;
+    }
+    if (carry != 0u64) {
+      a.limb[a.size] = uint32_t(carry);
+      a.size++;
+    }
+  }
+  if (limbs != 0i32) {
+    for (mut int32_t i = a.size - 1i32; i >= 0i32; i--) {
+      a.limb[i + limbs] = a.limb[i];
+    }
+    for (mut int32_t i = 0i32; i < limbs; i++) {
+      a.limb[i] = 0u32;
+    }
+    a.size += limbs;
+  }
+}
+
+/// floor(a / 2^from), for a result below 2^64.
+constexpr truncated natural_shift_down(natural& a, int64_t from) {
+  int32_t first = int32_t(from / 32i64);
+  uint64_t offset = uint64_t(from % 32i64);
+  mut bool sticky = false;
+  for (mut int32_t i = 0i32; i < first && i < a.size; i++) {
+    if (a.limb[i] != 0u32) {
+      sticky = true;
+    }
+  }
+  if (first < a.size && offset != 0u64 &&
+      (uint64_t(a.limb[first]) & ((1u64 << offset) - 1u64)) != 0u64) {
+    sticky = true;
+  }
+  // Up to three limbs hold the 64 result bits.
+  mut uint64_t value = 0u64;
+  for (mut int32_t i = 2i32; i >= 0i32; i--) {
+    int32_t index = first + i;
+    uint64_t limb = index < a.size ? uint64_t(a.limb[index]) : 0u64;
+    if (i == 2i32) {
+      value = offset == 0u64 ? 0u64 : limb << (64u64 - offset);
+    } else if (i == 1i32) {
+      value = value | (offset == 0u64 ? limb << 32u64 : limb << (32u64 - offset));
+    } else {
+      value = value | (limb >> offset);
+    }
+  }
+  return truncated(value, sticky);
+}
+
+/// floor(u / v) for nonzero v and a quotient below 2^64 (Knuth's algorithm
+/// D on 32-bit limbs).
+constexpr truncated divide(natural& u, natural& v) {
+  uint64_t mask = 0xFFFFFFFFu64;
+  int32_t n = v.size;
+  if (u.size < n) {
+    return truncated(0u64, u.size != 0i32);
+  }
+  if (n == 1i32) {
+    uint64_t d = uint64_t(v.limb[0]);
+    mut uint64_t remainder = 0u64;
+    mut uint64_t quotient = 0u64;
+    for (mut int32_t i = u.size - 1i32; i >= 0i32; i--) {
+      uint64_t current = (remainder << 32u64) | uint64_t(u.limb[i]);
+      quotient = (quotient << 32u64) | (current / d);
+      remainder = current % d;
+    }
+    return truncated(quotient, remainder != 0u64);
+  }
+  int64_t normalize = 32i64 - bit_length_of(uint64_t(v.limb[n - 1i32]));
+  mut natural vn = v;
+  shift_left(vn, normalize);
+  mut natural un = u;
+  int32_t m = u.size - n;
+  shift_left(un, normalize);
+  // un has m + n + 1 limbs, the top one possibly zero.
+  mut uint64_t quotient = 0u64;
+  uint64_t top = uint64_t(vn.limb[n - 1i32]);
+  uint64_t next = uint64_t(vn.limb[n - 2i32]);
+  for (mut int32_t j = m; j >= 0i32; j--) {
+    uint64_t numerator = (uint64_t(un.limb[j + n]) << 32u64) | uint64_t(un.limb[j + n - 1i32]);
+    mut uint64_t estimate = numerator / top;
+    mut uint64_t rest = numerator % top;
+    while (estimate > mask ||
+           estimate * next > ((rest << 32u64) | uint64_t(un.limb[j + n - 2i32]))) {
+      estimate--;
+      rest += top;
+      if (rest > mask) {
+        break;
+      }
+    }
+    mut int64_t borrow = 0i64;
+    for (mut int32_t i = 0i32; i < n; i++) {
+      uint64_t product = estimate * uint64_t(vn.limb[i]);
+      int64_t difference = int64_t(un.limb[i + j]) - borrow - int64_t(product & mask);
+      un.limb[i + j] = uint32_t(uint64_t(difference & 0xFFFFFFFFi64));
+      borrow = int64_t(product >> 32u64) - (difference >> 32i64);
+    }
+    int64_t last = int64_t(un.limb[j + n]) - borrow;
+    un.limb[j + n] = uint32_t(uint64_t(last & 0xFFFFFFFFi64));
+    if (last < 0i64) {
+      estimate--;
+      mut uint64_t carry = 0u64;
+      for (mut int32_t i = 0i32; i < n; i++) {
+        uint64_t sum = uint64_t(un.limb[i + j]) + uint64_t(vn.limb[i]) + carry;
+        un.limb[i + j] = uint32_t(sum & mask);
+        carry = sum >> 32u64;
+      }
+      un.limb[j + n] = uint32_t((uint64_t(un.limb[j + n]) + carry) & mask);
+    }
+    quotient = (quotient << 32u64) | estimate;
+  }
+  mut bool sticky = false;
+  for (mut int32_t i = 0i32; i < n; i++) {
+    if (un.limb[i] != 0u32) {
+      sticky = true;
+    }
+  }
+  return truncated(quotient, sticky);
+}
+
+// ---------------------------------------------------------------------------
+// Rounding to a binary format.
+
+/// A finite value q * 2^e of a binary format, or the range error that
+/// rounding reached.
+export struct rounded {
+  mut parse_errc ec;
+  mut uint64_t mantissa;
+  mut int32_t exponent;
+  constexpr rounded(parse_errc error, uint64_t q, int32_t e)
+      : ec(error), mantissa(q), exponent(e) {}
+};
+
+constexpr rounded out_of_range() {
+  return rounded(parse_errc::result_out_of_range, 0u64, 0i32);
+}
+
+/// Rounds top * 2^exponent, plus a positive amount below 2^exponent when
+/// `sticky`, to nearest with ties to even. A sticky value has at least
+/// precision + 2 bits in `top`, so the amount only breaks ties.
+constexpr rounded round_bits(uint64_t top, int64_t exponent, bool sticky, binary_format format) {
+  int64_t precision = int64_t(format.precision);
+  mut int64_t e = exponent + bit_length_of(top) - precision;
+  if (e < int64_t(format.min_exponent)) {
+    e = int64_t(format.min_exponent);
+  }
+  int64_t shift = e - exponent;
+  if (shift <= 0i64) {
+    if (e > int64_t(format.max_exponent)) {
+      return out_of_range();
+    }
+    return rounded(parse_errc::none, top << uint64_t(-shift), int32_t(e));
+  }
+  if (shift > 64i64) {
+    // Below half of the smallest subnormal value.
+    return out_of_range();
+  }
+  mut uint64_t q = shift == 64i64 ? 0u64 : top >> uint64_t(shift);
+  uint64_t rest = shift == 64i64 ? top : top & ((1u64 << uint64_t(shift)) - 1u64);
+  uint64_t half = 1u64 << uint64_t(shift - 1i64);
+  if (rest > half || (rest == half && (sticky || (q & 1u64) == 1u64))) {
+    q++;
+  }
+  if (q == (1u64 << uint64_t(precision))) {
+    q = q >> 1u64;
+    e++;
+  }
+  if (e > int64_t(format.max_exponent) || q == 0u64) {
+    return out_of_range();
+  }
+  return rounded(parse_errc::none, q, int32_t(e));
+}
+
+// ---------------------------------------------------------------------------
+// from_chars text.
+
+export enum class number_kind { finite, infinity, nan };
+
+/// What scan() read. A finite decimal value is N * 10^exponent, where N is
+/// the `digits` significant digits starting at text[first] (skipping the
+/// point) without trailing zeros. A hexadecimal value is
+/// leading * 2^exponent, plus a positive amount below 2^exponent when
+/// `sticky`.
+export struct scanned {
+  mut parse_errc ec;
+  mut size_t position;
+  mut bool negative;
+  mut number_kind kind;
+  mut bool hex;
+  mut size_t first;
+  mut int64_t digits;
+  // The leading significant digits: up to 19 decimal digits, or 16
+  // hexadecimal digits.
+  mut uint64_t leading;
+  mut int64_t exponent;
+  mut bool sticky;
+  constexpr scanned()
+      : ec(parse_errc::invalid_argument), position(0u64), negative(false),
+        kind(number_kind::finite), hex(false), first(0u64), digits(0i64), leading(0u64),
+        exponent(0i64), sticky(false) {}
+};
+
+constexpr char lower(char c) {
+  uint8_t code = uint8_t(c);
+  return code >= 65u8 && code <= 90u8 ? char(uint8_t(code + 32u8)) : c;
+}
+
+constexpr bool word_at(std::string_view text, size_t at, std::string_view word) {
+  if (at > text.size() || text.size() - at < word.size()) {
+    return false;
+  }
+  for (mut size_t i = 0u64; i < word.size(); i++) {
+    if (lower(text[at + i]) != word[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+constexpr int64_t digit_in(char c, bool hex) {
+  uint8_t code = uint8_t(c);
+  if (code >= 48u8 && code <= 57u8) {
+    return int64_t(code - 48u8);
+  }
+  if (hex && code >= 97u8 && code <= 102u8) {
+    return int64_t(code - 87u8);
+  }
+  if (hex && code >= 65u8 && code <= 70u8) {
+    return int64_t(code - 55u8);
+  }
+  return -1i64;
+}
+
+constexpr bool nan_character(char c) {
+  uint8_t folded = uint8_t(lower(c));
+  return digit_in(c, false) >= 0i64 || (folded >= 97u8 && folded <= 122u8) || c == '_';
+}
+
+/// Reads an exponent's optional sign and decimal digits at `at` and returns
+/// the offset after them, or `at` when no digit follows. A large exponent
+/// saturates; such a value has overflowed or underflowed long before.
+constexpr size_t exponent_at(std::string_view text, size_t at, mut int64_t& value) {
+  mut size_t i = at;
+  mut bool negative = false;
+  if (i < text.size() && (text[i] == '+' || text[i] == '-')) {
+    negative = text[i] == '-';
+    i++;
+  }
+  size_t first = i;
+  mut int64_t magnitude = 0i64;
+  while (i < text.size() && digit_in(text[i], false) >= 0i64) {
+    if (magnitude < 1000000000i64) {
+      magnitude = magnitude * 10i64 + digit_in(text[i], false);
+    }
+    i++;
+  }
+  if (i == first) {
+    return at;
+  }
+  value = negative ? -magnitude : magnitude;
+  return i;
+}
+
+/// Scans text[offset...] as std::from_chars does for `format`: an optional
+/// minus sign, then an infinity, a NaN, or digits with an optional point and
+/// exponent. Whitespace, a plus sign and a 0x prefix are not part of a
+/// number.
+export constexpr scanned scan(std::string_view text, size_t offset, chars_format format) {
+  mut scanned result{};
+  result.position = offset;
+  mut size_t at = offset;
+  if (at < text.size() && text[at] == '-') {
+    result.negative = true;
+    at++;
+  }
+  if (word_at(text, at, "inf")) {
+    at += 3u64;
+    if (word_at(text, at, "inity")) {
+      at += 5u64;
+    }
+    result.kind = number_kind::infinity;
+    result.ec = parse_errc::none;
+    result.position = at;
+    return result;
+  }
+  if (word_at(text, at, "nan")) {
+    at += 3u64;
+    if (at < text.size() && text[at] == '(') {
+      mut size_t close = at + 1u64;
+      while (close < text.size() && nan_character(text[close])) {
+        close++;
+      }
+      if (close < text.size() && text[close] == ')') {
+        at = close + 1u64;
+      }
+    }
+    result.kind = number_kind::nan;
+    result.ec = parse_errc::none;
+    result.position = at;
+    return result;
+  }
+
+  bool hex = format == chars_format::hex;
+  result.hex = hex;
+  uint64_t base = hex ? 16u64 : 10u64;
+  int64_t leading_limit = hex ? 16i64 : 19i64;
+  mut bool any = false;
+  mut bool point = false;
+  mut int64_t fraction = 0i64;
+  mut int64_t trailing_zeros = 0i64;
+  while (at < text.size()) {
+    char c = text[at];
+    if (c == '.' && !point) {
+      point = true;
+      at++;
+      continue;
+    }
+    int64_t digit = digit_in(c, hex);
+    if (digit < 0i64) {
+      break;
+    }
+    any = true;
+    if (point) {
+      fraction++;
+    }
+    if (digit != 0i64 || result.digits != 0i64) {
+      if (result.digits == 0i64) {
+        result.first = at;
+      }
+      result.digits++;
+      if (result.digits <= leading_limit) {
+        result.leading = result.leading * base + uint64_t(digit);
+      } else if (digit != 0i64) {
+        result.sticky = true;
+      }
+      trailing_zeros = digit == 0i64 ? trailing_zeros + 1i64 : 0i64;
+    }
+    at++;
+  }
+  if (!any) {
+    result.position = offset;
+    return result;
+  }
+
+  mut int64_t written = 0i64;
+  mut bool has_exponent = false;
+  if (at < text.size()) {
+    char marker = lower(text[at]);
+    if ((hex && marker == 'p') || (!hex && format != chars_format::fixed && marker == 'e')) {
+      size_t after = exponent_at(text, at + 1u64, written);
+      if (after != at + 1u64) {
+        at = after;
+        has_exponent = true;
+      }
+    }
+  }
+  if (format == chars_format::scientific && !has_exponent) {
+    result.position = offset;
+    return result;
+  }
+  if (hex) {
+    int64_t dropped = result.digits > leading_limit ? result.digits - leading_limit : 0i64;
+    result.exponent = written - 4i64 * fraction + 4i64 * dropped;
+  } else {
+    // Trailing zeros scale the exponent instead of widening N.
+    if (result.digits <= leading_limit) {
+      for (mut int64_t i = 0i64; i < trailing_zeros; i++) {
+        result.leading = result.leading / 10u64;
+      }
+    } else if (result.digits - trailing_zeros <= leading_limit) {
+      for (mut int64_t i = result.digits - trailing_zeros; i < leading_limit; i++) {
+        result.leading = result.leading / 10u64;
+      }
+    }
+    result.digits -= trailing_zeros;
+    result.exponent = written - fraction + trailing_zeros;
+  }
+  result.ec = parse_errc::none;
+  result.position = at;
+  return result;
+}
+
+/// N for up to 800 leading digits of a scanned decimal value. Rounding
+/// the truncated value with a sticky remainder is exact: every midpoint
+/// between binary64 values has fewer significant digits, so none lies
+/// strictly between the truncated value and the written one.
+constexpr natural decimal_natural(std::string_view text, scanned& number, int64_t count) {
+  mut natural result{};
+  mut uint32_t chunk = 0u32;
+  mut uint32_t scale = 1u32;
+  mut int64_t taken = 0i64;
+  mut size_t at = number.first;
+  while (taken < count) {
+    char c = text[at];
+    at++;
+    if (c == '.') {
+      continue;
+    }
+    chunk = chunk * 10u32 + uint32_t(digit_in(c, false));
+    scale = scale * 10u32;
+    taken++;
+    if (scale == 1000000000u32 || taken == count) {
+      multiply_add(result, scale, chunk);
+      chunk = 0u32;
+      scale = 1u32;
+    }
+  }
+  return result;
+}
+
+/// Rounds a scanned finite decimal value with a nonzero digit.
+export constexpr rounded round_decimal(std::string_view text, scanned& number,
+                                       binary_format format) {
+  int64_t magnitude = number.digits + number.exponent;
+  if (magnitude - 1i64 >= format.overflow_magnitude ||
+      magnitude <= format.underflow_magnitude) {
+    return out_of_range();
+  }
+  if (number.digits <= 19i64 && number.exponent >= -27i64 && number.exponent <= 27i64) {
+    if (number.exponent >= 0i64) {
+      // N * 10^E = (N * 5^E) * 2^E, and N * 5^E < 2^127.
+      wide product = multiply(number.leading, power_of_five(number.exponent));
+      int64_t length = wide_bit_length(product);
+      int64_t drop = length > 64i64 ? length - 64i64 : 0i64;
+      truncated top = shift_down(product, drop);
+      return round_bits(top.value, drop + number.exponent, top.sticky, format);
+    }
+    // N / 10^k = (N * 2^j / 5^k) * 2^(-j - k), with N first raised to 64 bits
+    // so the quotient has 63 or 64 bits.
+    int64_t k = -number.exponent;
+    uint64_t divisor = power_of_five(k);
+    int64_t raise = 64i64 - bit_length_of(number.leading);
+    uint64_t normalized = number.leading << uint64_t(raise);
+    int64_t j = bit_length_of(divisor) - 1i64;
+    wide numerator = j == 0i64 ? wide(0u64, normalized)
+                               : wide(normalized >> uint64_t(64i64 - j), normalized << uint64_t(j));
+    truncated quotient = divide_wide(numerator, divisor);
+    return round_bits(quotient.value, -raise - j - k, quotient.sticky, format);
+  }
+  int64_t count = number.digits > 800i64 ? 800i64 : number.digits;
+  bool tail = number.digits > count;
+  int64_t exponent = number.exponent + (number.digits - count);
+  mut natural value = decimal_natural(text, number, count);
+  if (exponent >= 0i64) {
+    multiply_power_of_five(value, exponent);
+    int64_t length = natural_bit_length(value);
+    int64_t drop = length > 64i64 ? length - 64i64 : 0i64;
+    truncated top = natural_shift_down(value, drop);
+    return round_bits(top.value, drop + exponent, top.sticky || tail, format);
+  }
+  int64_t k = -exponent;
+  mut natural divisor = natural_of(1u64);
+  multiply_power_of_five(divisor, k);
+  int64_t j = 63i64 + natural_bit_length(divisor) - natural_bit_length(value);
+  if (j >= 0i64) {
+    shift_left(value, j);
+  } else {
+    shift_left(divisor, -j);
+  }
+  truncated quotient = divide(value, divisor);
+  return round_bits(quotient.value, -j - k, quotient.sticky || tail, format);
+}
+
+/// Rounds a scanned finite hexadecimal value with a nonzero digit.
+export constexpr rounded round_hex(scanned& number, binary_format format) {
+  int64_t magnitude = bit_length_of(number.leading) + number.exponent;
+  if (magnitude - 1i64 >= int64_t(format.max_exponent) + int64_t(format.precision) ||
+      magnitude <= int64_t(format.min_exponent) - 1i64) {
+    return out_of_range();
+  }
+  return round_bits(number.leading, number.exponent, number.sticky, format);
+}
+
+// ---------------------------------------------------------------------------
+// Building and decomposing values. Scaling by a power of two is exact while
+// the result is representable, and every intermediate below lies between the
+// starting and final magnitudes.
+
+constexpr double scale_double(double value, int32_t exponent) {
+  double up = 18446744073709551616.0d;
+  double down = 1.0d / up;
+  mut double result = value;
+  mut int32_t rest = exponent;
+  while (rest >= 64i32) {
+    result = result * up;
+    rest -= 64i32;
+  }
+  while (rest <= -64i32) {
+    result = result * down;
+    rest += 64i32;
+  }
+  while (rest > 0i32) {
+    result = result * 2.0d;
+    rest--;
+  }
+  while (rest < 0i32) {
+    result = result * 0.5d;
+    rest++;
+  }
+  return result;
+}
+
+constexpr float scale_float(float value, int32_t exponent) {
+  float up = 18446744073709551616.0;
+  float down = 1.0 / up;
+  mut float result = value;
+  mut int32_t rest = exponent;
+  while (rest >= 64i32) {
+    result = result * up;
+    rest -= 64i32;
+  }
+  while (rest <= -64i32) {
+    result = result * down;
+    rest += 64i32;
+  }
+  while (rest > 0i32) {
+    result = result * 2.0;
+    rest--;
+  }
+  while (rest < 0i32) {
+    result = result * 0.5;
+    rest++;
+  }
+  return result;
+}
+
+export constexpr double infinity_double() {
+  mut double value = 18446744073709551616.0d;
+  for (mut int32_t i = 0i32; i < 4i32; i++) {
+    value = value * value;
+  }
+  return value;
+}
+
+export constexpr float infinity_float() {
+  float value = 18446744073709551616.0;
+  return value * value;
+}
+
+export constexpr bool negative_zero_double(double value) {
+  return value == 0.0d && 1.0d / value < 0.0d;
+}
+
+export constexpr bool negative_zero_float(float value) {
+  return value == 0.0 && 1.0 / value < 0.0;
+}
+
+/// The positive finite value as q * 2^e in the format's exponent range: q is
+/// below 2^precision, and below 2^(precision - 1) only for a subnormal value.
+export constexpr rounded decompose_double(double value) {
+  double big = 18446744073709551616.0d;
+  double small = 1.0d / big;
+  double top = 9007199254740992.0d;
+  double half = 4503599627370496.0d;
+  mut double y = value;
+  mut int32_t e = 0i32;
+  while (y >= top * big) {
+    y = y * small;
+    e += 64i32;
+  }
+  while (y >= top) {
+    y = y * 0.5d;
+    e++;
+  }
+  while (y < half * small) {
+    y = y * big;
+    e -= 64i32;
+  }
+  while (y < half) {
+    y = y * 2.0d;
+    e--;
+  }
+  mut uint64_t q = uint64_t(y);
+  if (e < -1074i32) {
+    q = q >> uint64_t(-1074i32 - e);
+    e = -1074i32;
+  }
+  return rounded(parse_errc::none, q, e);
+}
+
+export constexpr rounded decompose_float(float value) {
+  float big = 18446744073709551616.0;
+  float small = 1.0 / big;
+  float top = 16777216.0;
+  float half = 8388608.0;
+  mut float y = value;
+  mut int32_t e = 0i32;
+  while (y >= top * big) {
+    y = y * small;
+    e += 64i32;
+  }
+  while (y >= top) {
+    y = y * 0.5;
+    e++;
+  }
+  while (y < half * small) {
+    y = y * big;
+    e -= 64i32;
+  }
+  while (y < half) {
+    y = y * 2.0;
+    e--;
+  }
+  mut uint64_t q = uint64_t(y);
+  if (e < -149i32) {
+    q = q >> uint64_t(-149i32 - e);
+    e = -149i32;
+  }
+  return rounded(parse_errc::none, q, e);
+}
+
+// ---------------------------------------------------------------------------
+// Parsing into a value.
+
+/// Parses text[offset...] like std::from_chars. `output` changes only on
+/// success.
+export constexpr from_chars_result parse_double(std::string_view text, size_t offset,
+                                                mut double& output, chars_format format) {
+  scanned number = scan(text, offset, format);
+  if (number.ec != parse_errc::none) {
+    return from_chars_result(number.position, number.ec);
+  }
+  mut double value = 0.0d;
+  if (number.kind == number_kind::infinity) {
+    value = infinity_double();
+  } else if (number.kind == number_kind::nan) {
+    value = infinity_double() - infinity_double();
+  } else if (number.digits == 0i64) {
+    value = 0.0d;
+  } else if (!number.hex && number.digits <= 19i64 && number.leading <= 9007199254740992u64 &&
+             number.exponent >= -22i64 && number.exponent <= 22i64) {
+    // Both operands are exact, so one correctly rounded operation gives the
+    // correctly rounded value.
+    mut double scale = 1.0d;
+    for (mut int64_t i = 0i64; i < number.exponent || i < -number.exponent; i++) {
+      scale = scale * 10.0d;
+    }
+    value = number.exponent >= 0i64 ? double(number.leading) * scale
+                                    : double(number.leading) / scale;
+  } else {
+    rounded exact = number.hex ? round_hex(number, binary64())
+                               : round_decimal(text, number, binary64());
+    if (exact.ec != parse_errc::none) {
+      return from_chars_result(number.position, exact.ec);
+    }
+    value = scale_double(double(exact.mantissa), exact.exponent);
+  }
+  output = number.negative ? -value : value;
+  return from_chars_result(number.position, parse_errc::none);
+}
+
+export constexpr from_chars_result parse_float(std::string_view text, size_t offset,
+                                               mut float& output, chars_format format) {
+  scanned number = scan(text, offset, format);
+  if (number.ec != parse_errc::none) {
+    return from_chars_result(number.position, number.ec);
+  }
+  mut float value = 0.0;
+  if (number.kind == number_kind::infinity) {
+    value = infinity_float();
+  } else if (number.kind == number_kind::nan) {
+    value = infinity_float() - infinity_float();
+  } else if (number.digits == 0i64) {
+    value = 0.0;
+  } else if (!number.hex && number.digits <= 19i64 && number.leading <= 16777216u64 &&
+             number.exponent >= -10i64 && number.exponent <= 10i64) {
+    mut float scale = 1.0;
+    for (mut int64_t i = 0i64; i < number.exponent || i < -number.exponent; i++) {
+      scale = scale * 10.0;
+    }
+    value = number.exponent >= 0i64 ? float(number.leading) * scale
+                                    : float(number.leading) / scale;
+  } else {
+    rounded exact = number.hex ? round_hex(number, binary32())
+                               : round_decimal(text, number, binary32());
+    if (exact.ec != parse_errc::none) {
+      return from_chars_result(number.position, exact.ec);
+    }
+    value = scale_float(float(exact.mantissa), exact.exponent);
+  }
+  output = number.negative ? -value : value;
+  return from_chars_result(number.position, parse_errc::none);
+}
+
+// ---------------------------------------------------------------------------
+// Shortest round-trip digits.
+
+/// digits * 10^exponent, with no trailing zero digit.
+export struct decimal {
+  mut uint64_t digits;
+  mut int32_t exponent;
+  constexpr decimal(uint64_t significant, int32_t power) : digits(significant), exponent(power) {}
+};
+
+export constexpr int32_t digit_count(uint64_t value) {
+  mut int32_t count = 1i32;
+  mut uint64_t rest = value;
+  while (rest >= 10u64) {
+    rest = rest / 10u64;
+    count++;
+  }
+  return count;
+}
+
+constexpr decimal strip_zeros(uint64_t digits, int64_t exponent) {
+  mut uint64_t rest = digits;
+  mut int64_t power = exponent;
+  while (rest != 0u64 && rest % 10u64 == 0u64) {
+    rest = rest / 10u64;
+    power++;
+  }
+  return decimal(rest, int32_t(power));
+}
+
+/// floor(m * 2^e / 10^s) for a result below 2^64, and whether it dropped a
+/// nonzero fraction.
+constexpr truncated scale_to_decimal(uint64_t m, int64_t e, int64_t s) {
+  if (s <= 0i64) {
+    // m * 5^c * 2^(c + e) with c = -s.
+    int64_t c = -s;
+    int64_t shift = c + e;
+    if (c <= 27i64) {
+      wide product = multiply(m, power_of_five(c));
+      if (shift >= 0i64) {
+        return truncated(product.low << uint64_t(shift), false);
+      }
+      if (-shift < 128i64) {
+        return shift_down(product, -shift);
+      }
+      return truncated(0u64, true);
+    }
+    mut natural value = natural_of(m);
+    multiply_power_of_five(value, c);
+    if (shift >= 0i64) {
+      shift_left(value, shift);
+      return natural_shift_down(value, 0i64);
+    }
+    return natural_shift_down(value, -shift);
+  }
+  // m * 2^(e - a) / 5^a with a = s.
+  int64_t a = s;
+  int64_t shift = e - a;
+  if (a <= 27i64 && shift >= 0i64 && bit_length_of(m) + shift <= 126i64) {
+    wide numerator = shift == 0i64 ? wide(0u64, m)
+                     : shift < 64i64
+                         ? wide(m >> uint64_t(64i64 - shift), m << uint64_t(shift))
+                         : wide(m << uint64_t(shift - 64i64), 0u64);
+    return divide_wide(numerator, power_of_five(a));
+  }
+  mut natural numerator = natural_of(m);
+  mut natural divisor = natural_of(1u64);
+  multiply_power_of_five(divisor, a);
+  if (shift >= 0i64) {
+    shift_left(numerator, shift);
+  } else {
+    shift_left(divisor, -shift);
+  }
+  return divide(numerator, divisor);
+}
+
+/// The digits of q * 2^e when its exact decimal expansion has at most
+/// exact_digits significant digits, and zero digits otherwise. Such a value
+/// differs by more than half a unit in the last place from every number with
+/// fewer digits, so its exact digits are also its shortest.
+constexpr decimal exact_short(uint64_t q, int32_t e, binary_format format) {
+  mut uint64_t m = q;
+  mut int64_t power = int64_t(e);
+  while ((m & 1u64) == 0u64) {
+    m = m >> 1u64;
+    power++;
+  }
+  uint64_t limit = power_of_ten(int64_t(format.exact_digits));
+  if (power >= 0i64) {
+    if (bit_length_of(m) + power > 63i64) {
+      return decimal(0u64, 0i32);
+    }
+    decimal result = strip_zeros(m << uint64_t(power), 0i64);
+    return result.digits < limit ? result : decimal(0u64, 0i32);
+  }
+  // m * 2^power = (m * 5^-power) * 10^power, and m * 5^-power has no
+  // trailing zero because m is odd.
+  mut uint64_t digits = m;
+  for (mut int64_t i = power; i < 0i64; i++) {
+    if (digits >= limit) {
+      return decimal(0u64, 0i32);
+    }
+    digits = digits * 5u64;
+  }
+  return digits < limit ? decimal(digits, int32_t(power)) : decimal(0u64, 0i32);
+}
+
+/// The shortest round-trip digits of the positive finite value q * 2^e.
+export constexpr decimal shortest(uint64_t q, int32_t e, binary_format format) {
+  decimal fast = exact_short(q, e, format);
+  if (fast.digits != 0u64) {
+    return fast;
+  }
+  // The values that round to q * 2^e lie between the midpoints to its
+  // neighbours, counted here in units of 2^(e - 2). The lower neighbour is
+  // closer when q is the smallest normal mantissa. Midpoints round to the
+  // even mantissa, so they belong to an even q.
+  bool even = (q & 1u64) == 0u64;
+  bool closer_below = q == (1u64 << uint64_t(format.precision - 1i32)) &&
+                      e > format.min_exponent;
+  uint64_t middle = q << 2u64;
+  uint64_t upper = middle + 2u64;
+  uint64_t lower = middle - (closer_below ? 1u64 : 2u64);
+  int64_t binary = int64_t(e) - 2i64;
+
+  // X = floor(log10(value)) is floor(log10(2) * L) or one more, for
+  // L = floor(log2(value)); 78913 / 2^18 gives floor(log10(2) * L) exactly
+  // for |L| <= 1650. With s = that estimate - 16, the value scaled by 10^-s
+  // has 17 or 18 integer digits.
+  int64_t log2 = bit_length_of(q) + int64_t(e) - 1i64;
+  int64_t s = floor_divide(log2 * 78913i64, 262144i64) - 16i64;
+  // Twice the scaled value tells whether the fraction is below, at, or above
+  // one half.
+  truncated doubled = scale_to_decimal(middle << 1u64, binary, s);
+  uint64_t value = doubled.value >> 1u64;
+  bool half_or_more = (doubled.value & 1u64) == 1u64;
+  // 0 no fraction, 1 below one half, 2 one half, 3 above.
+  int32_t fraction = half_or_more ? (doubled.sticky ? 3i32 : 2i32)
+                                  : (doubled.sticky ? 1i32 : 0i32);
+  truncated high = scale_to_decimal(upper, binary, s);
+  truncated low = scale_to_decimal(lower, binary, s);
+
+  int32_t total = digit_count(value);
+  for (mut int32_t count = 1i32; count <= format.round_trip_digits; count++) {
+    uint64_t unit = power_of_ten(int64_t(total - count));
+    uint64_t floor_digits = value / unit;
+    uint64_t below = floor_digits * unit;
+    uint64_t above = below + unit;
+    bool below_ok = below > low.value || (below == low.value && !low.sticky && even);
+    bool above_ok = above < high.value || (above == high.value && (high.sticky || even));
+    if (!below_ok && !above_ok) {
+      continue;
+    }
+    mut bool take_above = above_ok;
+    if (below_ok && above_ok) {
+      // With the scaled value = value + fraction, `below` is closer exactly
+      // when 2 * fraction < (above - value) - (value - below).
+      int64_t gap = int64_t(above - value) - int64_t(value - below);
+      if (gap >= 2i64) {
+        take_above = false;
+      } else if (gap == 1i64) {
+        take_above = fraction == 3i32 || (fraction == 2i32 && (floor_digits & 1u64) == 1u64);
+      } else if (gap == 0i64) {
+        take_above = fraction != 0i32 || (floor_digits & 1u64) == 1u64;
+      } else {
+        take_above = true;
+      }
+    }
+    return strip_zeros(take_above ? above : below, s);
+  }
+  // round_trip_digits always suffice; this is not reached.
+  return strip_zeros(value, s);
+}
+
+}

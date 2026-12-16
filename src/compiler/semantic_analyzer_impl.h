@@ -16,6 +16,7 @@
 #include "gti/object_layout.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
+#include "gti/test_case.h"
 #include "gti/work_census.h"
 #include "semantic_body_context.h"
 #include "semantic_declaration_index.h"
@@ -111,6 +112,10 @@ class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
 public:
+  std::size_t genericInstanceLimit() const override {
+    return compileLimits.genericInstances;
+  }
+
   enum class ThreadTransferBoundary { Owned, Scoped };
 
   [[nodiscard]] std::optional<ScopedThreadTaskShape>
@@ -307,6 +312,7 @@ public:
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+  unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
@@ -1898,6 +1904,8 @@ private:
     SyntaxBinding,
     SyntaxDecodedString,
     SyntaxSource,
+    MacroPackage,
+    MacroFile,
   };
 
   static constexpr ComputedTypeProjectionKind
@@ -1975,6 +1983,9 @@ private:
     // `[[not_across_await]]`: values may not be live across a suspension.
     bool notAcrossAwait = false;
     bool unsafeDisjoint = false;
+    // `[[unsafe_drop_unobserved]]`: the source destructor destroys what the
+    // object holds without reading a borrowed value in it.
+    bool unobservedDrop = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1999,6 +2010,7 @@ private:
     std::optional<Token> unsafeOwnedSource;
     std::optional<Token> notAcrossAwaitSource;
     std::optional<Token> unsafeDisjointSource;
+    std::optional<Token> unobservedDropSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;
@@ -2354,6 +2366,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+    unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may
@@ -2383,6 +2396,7 @@ private:
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
     bool proceduralNativeLayout = false;
+    bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -6640,7 +6654,15 @@ private:
   // The element binding of the `constexpr for` copy being analysed and the
   // element it is initialized with; visitCallExpr binds the generated
   // initializer to a default construction of that element.
+  struct ExpansionSite {
+    LambdaSite site;
+    std::uint32_t parent = 0;
+  };
+  [[nodiscard]] std::vector<LambdaSite>
+  lambdaSites(const Token &bracket, std::uint32_t expansion) const;
   struct ConstexprForFrame {
+    std::uint32_t expansion = 0;
+    ExpansionSite origin{};
     const Call *initializer = nullptr;
     SemanticType element = SemanticType::Unknown;
   };
@@ -6686,6 +6708,8 @@ private:
     // Expression copies retain the lexical identity of caller-written
     // lambdas independently of their fresh lookup/binding expansion domain.
     std::optional<std::uint32_t> callableSourceExpansion;
+    // Immediate lexical caller, even when diagnostics use the outermost call.
+    std::optional<ExpansionSite> origin;
     std::unordered_map<std::string, SemanticType> types;
     std::unordered_map<std::string, CompileTimeValue> values;
   };
@@ -6765,6 +6789,10 @@ private:
     TokenSourceName source;
     std::size_t sourceBegin = 0, sourceEnd = 0;
     int sourceLine = 0;
+    // Files the evaluation observed through std.macro (RFC 0018). Within one
+    // analysis every read comes from the same build snapshot, so a reuse
+    // observes the same bytes and needs no revalidation.
+    std::vector<MacroObservation> observations;
   };
   // Reuse within this analysis only; no editor-preamble or process cache
   // retains these frontend contexts. Bound retained cache memory. An exact
@@ -8772,6 +8800,7 @@ private:
     bool analyzingCallCallee = false;
     bool currentStaticMemberFunction = false;
     bool allowPackTypeReference = false;
+    bool allowProceduralSyntaxType = false;
     LoanFlowState loanFlow;
     BodyFlowState bodyFlow;
     std::vector<ProgramFullExpressionState> fullExpressionStates;

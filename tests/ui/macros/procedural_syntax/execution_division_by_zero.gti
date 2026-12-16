@@ -1,0 +1,12 @@
+// Division by zero during procedural execution names the macro, not an empty message.
+// --- main.gti
+import "library.gti";
+int main() { return divide!{0}; }  //~ ERROR GTI-S2124 Division by zero occurred while evaluating procedural macro 'divide'.
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr divide(std::syntax::tokens input) {
+  uint64_t zero = 0u64;
+  uint64_t quotient = 7u64 / zero;
+  return std::syntax::parse(input);
+}

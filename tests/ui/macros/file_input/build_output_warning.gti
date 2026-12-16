@@ -1,0 +1,25 @@
+// Reading the build output tree is allowed with one warning per macro and
+// path, since the expansion may change on every build.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  int32_t first = stamp!({});  //~ WARN GTI-S2142 build/gti/stamp.txt
+  int32_t second = stamp!({});
+  return first == 4 && second == 4 ? 0 : 1;
+}
+// --- library.gti
+export module build_output_library;
+import std.macro;
+import std.string_view;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr stamp(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, uint64_t(0), uint64_t(1));
+  auto found = std::macro::caller().read("build/gti/stamp.txt");
+  if (!found)
+    return std::syntax::fail(at, "no stamp");
+  return std::syntax::parse(std::syntax::literal("4", at));
+}
+// --- build/gti/stamp.txt
+generated

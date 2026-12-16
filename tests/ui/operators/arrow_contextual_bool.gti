@@ -1,0 +1,24 @@
+// An overloaded arrow projection still receives its contextual bool call.
+//@ run-pass
+class Flag {
+public:
+  bool enabled = true;
+  Flag() = default;
+  operator bool() { return this.enabled; }
+};
+class Item {
+public:
+  mut Flag flag{};
+  Item() = default;
+};
+class Wrapper {
+public:
+  mut Item item{};
+  Wrapper() = default;
+  mut Item& operator->() mut { return this.item; }
+};
+int main() {
+  mut Wrapper wrapper{};
+  if (wrapper->flag && true) return 0;
+  return 1;
+}

@@ -40,7 +40,7 @@ if(GTI_REBUILD_LSP)
   target_compile_features(gti_lsp_state PUBLIC cxx_std_20)
   add_executable(gti_lsp "${PROJECT_SOURCE_DIR}/src/lsp/main.cpp")
   target_include_directories(gti_lsp SYSTEM PRIVATE "${GTI_REUSE_TOOLCHAIN}/include/gti-llvm")
-  target_link_libraries(gti_lsp PRIVATE GTI::project_services gti_lsp_state Threads::Threads)
+  target_link_libraries(gti_lsp PRIVATE GTI::project_services gti_lsp_state Threads::Threads GTI::llvm_backend)
   target_compile_definitions(gti_lsp PRIVATE GTI_VERSION="${PROJECT_VERSION}"
     GTI_BUILD_STDLIB_ROOT="${GTI_REUSE_TOOLCHAIN}/share/gti/stdlib")
 endif()

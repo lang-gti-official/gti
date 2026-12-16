@@ -1,0 +1,1 @@
+Floating-point `std::from_chars`, and the `string_view` overloads of `std::stof` and `std::stod`, are now `constexpr`, and the new `constexpr` `std::to_chars(std::string&, float|double)` in `std.format` appends the shortest round-trip text that `std::format("{}", value)` prints. Constant evaluation runs exact GTI-source algorithms that match the native run-time results.

@@ -2154,6 +2154,69 @@ GTI_UNIT_TEST(staged_closure_journal_limits) {
   return failures == 0 ? 0 : 1;
 }
 
+GTI_UNIT_TEST(staged_expansion_sources) {
+  lang::StagedExpansion expansion;
+  const std::string path(512, 'x');
+  auto &tokens = expansion.syntax.tokens;
+  for (int i = 0; i < 32; ++i)
+    tokens.emplace_back(lang::TokenKind::IDENTIFIER, "value", lang::Literal{},
+                        i, 1, i == 9 ? "helper" : path);
+  const auto bytes = lang::encodeStagedExpansion(expansion);
+  const auto restored = lang::decodeStagedExpansion(bytes);
+  expect(!bytes.empty() && bytes.size() < tokens.size() * path.size() / 2,
+         "consecutive tokens share one encoded source name");
+  expect(restored && restored->syntax.tokens.size() == tokens.size(),
+         "decode a multi-source expansion");
+  if (restored && restored->syntax.tokens.size() == tokens.size()) {
+    const auto &decoded = restored->syntax.tokens;
+    for (std::size_t i = 0; i < tokens.size(); ++i)
+      expect(decoded[i].source == tokens[i].source,
+             "token source changes must round trip");
+    expect(&decoded[0].source.text() == &decoded[1].source.text(),
+           "decoded runs share the source string");
+  }
+  expect(!lang::decodeStagedExpansion(bytes.substr(0, bytes.size() / 2)),
+         "a truncated expansion must miss");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(procedural_body_workers) {
+  std::string library = "export module parallel_macro;\nimport std.syntax;\n";
+  std::string calls;
+  for (int i = 0; i < 24; ++i) {
+    const auto helper = "step" + std::to_string(i);
+    library += "constexpr uint64_t " + helper + "(uint64_t n) { return n; }\n";
+    calls += "n = " + helper + "(n);\n";
+  }
+  library += "export #macro(proc) std::syntax::expr "
+             "identity(std::syntax::tokens input) {\n"
+             "mut uint64_t n = std::syntax::size(input);\n" +
+             calls +
+             "return std::syntax::parse(std::syntax::slice(input, uint64_t(1), "
+             "n - uint64_t(1)));\n}";
+  gti_test::TemporaryDirectory project;
+  for (unsigned jobs : {1u, 4u}) {
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.mirLoweringJobs = jobs;
+    options.mirVerificationCache =
+        std::make_shared<lang::MirVerificationCache>();
+    options.workMetrics = &metrics;
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti",
+        "import \"library.gti\";\nint main() { return identity!({0}); }",
+        {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), library}},
+        {standardLibraryRoot()});
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+    expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
+               metrics.stagedMirVerificationWorkers == jobs,
+           "a macro uses its request's body workers and executes once");
+  }
+  return failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(procedural_expansion_portable_reuse) {
   // Equal written arguments are evaluated once per analysis wherever they
   // appear. Different arguments, and every invocation when reuse is disabled,
