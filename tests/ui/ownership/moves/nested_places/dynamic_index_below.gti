@@ -1,0 +1,20 @@
+// A dynamic index anywhere on a nested path may select any element, so the
+// path cannot be a move source.
+import std.string;
+
+class Two {
+public:
+  mut std::string s = std::string("ab");
+  mut std::string t = std::string("cde");
+  Two() = default;
+};
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("b")},
+                             {std::string("cd"), std::string("e")}};
+  mut Two[2] b = {Two(), Two()};
+  int i = 1;
+  auto element = std::move(a[i][0]); //~ ERROR GTI-S2018 a dynamic index may alias another element
+  auto field = std::move(b[i].t); //~ ERROR GTI-S2018 a dynamic index may alias another element
+  return 0;
+}

@@ -1,0 +1,9 @@
+// Reading a moved nested element is a language error naming the element.
+import std.string;
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("b")},
+                             {std::string("cd"), std::string("e")}};
+  auto moved = std::move(a[1][0]);
+  return int(a[1][0].size()); //~ ERROR GTI-S2018 Place 'a[1][0]' has already been moved
+}

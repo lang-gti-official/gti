@@ -2884,10 +2884,55 @@ verifyMirOwnershipFlow(const MirBody &body, std::size_t owner,
         if (instruction.ownership && !instruction.ownership->reachable) {
           continue;
         }
+        // A checked fixed-array selection forms its element's address to
+        // complete the bound check before a nested index or field projects
+        // from it. Forming the address reads and transfers nothing, so a moved
+        // element or field below it does not make it unavailable; the access
+        // that follows checks its own place. The element itself and every
+        // place containing it must still be available.
+        const bool checkedSelection =
+            instruction.kind == MirInstructionKind::Compute &&
+            instruction.operation == MirOperation::AddressOf &&
+            !instruction.definedFailure.localOrigins.empty() &&
+            instruction.operands.size() == 1 &&
+            instruction.operands.front().kind == MirOperandKind::Address &&
+            [&] {
+              const MirPlace *selected =
+                  body.findPlace(instruction.operands.front().place);
+              return selected != nullptr && !selected->projections.empty() &&
+                     selected->projections.back().kind ==
+                         MirProjectionKind::Index;
+            }();
+        const auto requireFormable =
+            [&](MirPlaceId placeId) -> std::optional<MirVerificationResult> {
+          const std::optional<PlaceKey> place =
+              ownershipPlaceKey(body, placeId);
+          if (!validating || !place)
+            return std::nullopt;
+          for (const MirOwnershipPlaceState &candidate : state) {
+            if (candidate.state == OwnershipStateSet::Available)
+              continue;
+            const PlaceRelationResult relation =
+                placeRelation(candidate.place, *place);
+            if (relation.compatibleDomain &&
+                (relation.relation == PlaceRelation::Disjoint ||
+                 relation.relation == PlaceRelation::RightStrictPrefix))
+              continue;
+            return failure(body, owner,
+                           "checked selection requires a definitely "
+                           "available place (state " +
+                               std::to_string(candidate.state.bits) + ")",
+                           block->id, instruction.id);
+          }
+          return std::nullopt;
+        };
         const auto checkOperand = [&](const MirOperand &operand)
             -> std::optional<MirVerificationResult> {
           switch (operand.kind) {
           case MirOperandKind::Address:
+            if (checkedSelection)
+              return requireFormable(operand.place);
+            [[fallthrough]];
           case MirOperandKind::Copy:
           case MirOperandKind::BorrowRead:
           case MirOperandKind::BorrowWrite:
