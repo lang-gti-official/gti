@@ -450,9 +450,20 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
            place->projections.empty()) ||
           (place->root == MirPlaceRootKind::Loan && place->loan &&
            place->projections.empty()) ||
+          // Through a reference binding. A unique owner's object has a heap
+          // lifetime the native host does not track yet.
           (place->root == MirPlaceRootKind::Binding &&
            place->projections.size() == 1 &&
-           place->projections.front().kind == MirProjectionKind::Dereference) ||
+           place->projections.front().kind == MirProjectionKind::Dereference &&
+           std::ranges::none_of(body.places,
+                                [&](const auto &root) {
+                                  return root.root ==
+                                             MirPlaceRootKind::Binding &&
+                                         root.binding == place->binding &&
+                                         root.projections.empty() &&
+                                         root.type.kind ==
+                                             SemanticType::UniqueOwner;
+                                })) ||
           procedural::addressedArray(body, *place) ||
           ((place->root == MirPlaceRootKind::This ||
             place->root == MirPlaceRootKind::Binding) &&

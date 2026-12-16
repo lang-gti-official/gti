@@ -58,7 +58,17 @@ enum class Storage : uint64_t {
   // Record the current generation of a frame local on a fresh path node,
   // so a reference formed from it is re-validated when it is used. The
   // size word's top bit marks a reference, which a vacant local refuses.
-  Capture
+  Capture,
+  // A registered local's place was moved out (type word: its byte size).
+  // The whole local ends its lifetime; a part is recorded as moved.
+  Vacate,
+  // A named write into a registered local (type word: its byte size): the
+  // local must hold a value outside any moved enclosing part; the write
+  // restores the moved parts it covers.
+  CheckWrite,
+  // A member read through a record designator (aux): the member's address
+  // and byte size (type word) must not overlap a moved part of the root.
+  CheckMoved
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 // ConstructObject's size word: the caller runs a constructor first, so a

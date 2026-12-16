@@ -496,27 +496,34 @@ void ProceduralWork::read(const MirOperand &arg) {
   auto *work =
       path(arg, arg.kind != MirOperandKind::Value, false, false, &selected);
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
-  if (place &&
-      (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
-      place->root == MirPlaceRootKind::Binding &&
-      (std::ranges::any_of(place->projections,
-                           [](const auto &part) {
-                             return part.kind == MirProjectionKind::Index;
-                           }) ||
+  const bool value =
+      arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move;
+  const bool borrow = arg.kind == MirOperandKind::BorrowRead ||
+                      arg.kind == MirOperandKind::BorrowWrite;
+  if (place && (value || borrow) && place->root == MirPlaceRootKind::Binding &&
+      ((value && std::ranges::any_of(place->projections,
+                                     [](const auto &part) {
+                                       return part.kind ==
+                                              MirProjectionKind::Index;
+                                     })) ||
        // A field of a local whose lifetime can end: the evaluator finds
-       // the retired root after locating the field, before reading it.
+       // the retired root after locating the field, before reading or
+       // borrowing it.
        (tracked.contains(place->binding) && !place->projections.empty() &&
         std::ranges::all_of(place->projections,
                             [](const auto &part) {
                               return part.kind == MirProjectionKind::Field;
                             }))) &&
-      plan.elementKey(arg.type)) {
+      plan.elementKey(place->type)) {
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
         ir.CreatePtrToInt(memory.address(arg.place), ir.getInt64Ty()),
-        ir.getInt64(plan.elementKey(arg.type))};
+        ir.getInt64(plan.elementKey(place->type))};
     budget.root(rootWords(session, ir, memory, *place))
-        .service(0, args, nullptr, nullptr, block, op);
+        .service(
+            0, args,
+            ir.getInt64(value ? session.layouts().get(place->type).size : 0),
+            nullptr, block, op);
   }
   // A member of a record reached through a raw pointer: after locating
   // the member, the evaluator finds a retired or stale object before it
@@ -525,12 +532,18 @@ void ProceduralWork::read(const MirOperand &arg) {
       (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
       place->projections.size() > 1 &&
       place->projections.front().kind == MirProjectionKind::RawDereference) {
-    const auto &pointer = body.findValue(place->value)->info.type;
+    // Resolve the record (charging its path) and select the member, then
+    // check the member's own bytes against moved parts of the root.
+    memberProbe = true;
+    auto *member = memory.address(place->id);
+    memberProbe = false;
     llvm::Value *args[] = {
-        ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
-        ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
-        ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
-    budget.service(0, args, nullptr, nullptr, block, op);
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(member, ir.getInt64Ty()),
+        ir.getInt64(session.layouts().get(place->type).size)};
+    budget.service(
+        0, args, ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+        nullptr, block, op);
     ++preResolved;
   }
   const bool referent = procedural::readsDesignator(body, arg);
@@ -654,6 +667,17 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     MirOperand dest{};
     dest.place = *row.destination;
     auto *selected = path(dest, true, true);
+    // A named field write into a registered local: the evaluator checks the
+    // local holds a value outside any moved part before rebuilding it.
+    if (const auto *target = body.findPlace(dest.place);
+        target->root == MirPlaceRootKind::Binding &&
+        tracked.contains(target->binding) && !target->projections.empty() &&
+        std::ranges::all_of(target->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Field;
+        }))
+      budget.root(rootWords(session, ir, memory, *target))
+          .storage(Storage::CheckWrite, block, op, memory.address(target->id),
+                   session.layouts().get(target->type).size);
     if (!llvm::isa<llvm::ConstantInt>(selected) ||
         !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
       auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));

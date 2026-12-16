@@ -437,6 +437,52 @@ private:
     }
     return path;
   }
+  // The evaluator retires each moved place after the instruction: the whole
+  // registered local ends its lifetime, a field is recorded as moved.
+  // A drop retires its destination as the evaluator does: a whole
+  // registered local ends its lifetime, a field is recorded as moved.
+  void retireDestination(const MirInstruction &row) {
+    if (!row.destination || addressTaken.empty() || !session.procedural() ||
+        !session.procedural()->isMacro())
+      return;
+    vacatePlace(row, *input.findPlace(*row.destination));
+  }
+  void vacatePlace(const MirInstruction &row, const MirPlace &place) {
+    if (place.root != MirPlaceRootKind::Binding ||
+        !addressTaken.contains(place.binding) ||
+        !std::ranges::all_of(place.projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Field;
+        }))
+      return;
+    ProceduralFrame(ir, failureDestination,
+                    session.procedural()->frame(address))
+        .root(rootWords(session, ir, memory, place))
+        .storage(macro_abi::Storage::Vacate, current->id, row.id,
+                 memory.address(place.id),
+                 session.layouts().get(place.type).size);
+  }
+  void vacateMoved(const MirInstruction &row) {
+    if (addressTaken.empty() || !session.procedural() ||
+        !session.procedural()->isMacro())
+      return;
+    for (const auto &operand : row.operands) {
+      if (operand.kind != MirOperandKind::Move)
+        continue;
+      const auto *place = input.findPlace(operand.place);
+      if (!place || place->root != MirPlaceRootKind::Binding ||
+          !addressTaken.contains(place->binding) ||
+          !std::ranges::all_of(place->projections, [](const auto &part) {
+            return part.kind == MirProjectionKind::Field;
+          }))
+        continue;
+      ProceduralFrame(ir, failureDestination,
+                      session.procedural()->frame(address))
+          .root(rootWords(session, ir, memory, *place))
+          .storage(macro_abi::Storage::Vacate, current->id, row.id,
+                   memory.address(place->id),
+                   session.layouts().get(place->type).size);
+    }
+  }
   void trackMovedFields(const MirInstruction &row) {
     if (movedFields.empty())
       return;
@@ -2495,6 +2541,7 @@ private:
       // does not dominate such a failure edge. Retire only its live flag.
       if (obligation)
         ir.CreateStore(ir.getFalse(), live.at(obligation->id));
+      retireDestination(instruction);
       return;
     }
     auto *done =
@@ -2519,6 +2566,7 @@ private:
       destroyProcedural(instruction, *recipe, selected, sourcePath,
                         instruction.destination ? *instruction.destination
                                                 : obligation->place);
+      retireDestination(instruction);
       ir.CreateBr(done);
       ir.SetInsertPoint(done);
       return;
@@ -4521,7 +4569,10 @@ private:
         return ir.CreateIntToPtr(
             frame.service(
                 0, args,
-                ir.getInt64(!offset && work && work->resolvedPointer() ? 1 : 0),
+                ir.getInt64(work && work->memberProbe ? 0
+                            : !offset && work && work->resolvedPointer()
+                                ? 1
+                                : session.layouts().get(type).size << 1),
                 nullptr, current->id, stage->id),
             ir.getPtrTy());
       };
@@ -4581,12 +4632,15 @@ private:
               if (const auto *place = input.findPlace(operand.place))
                 debug->endLocal(ir, *place);
         }
-        if (work && !current->activeFailure)
+        if (work && !current->activeFailure) {
+          // Charges in before() that resolve a pointer belong to this row.
+          stage = &row;
           work->before(id, row);
+        }
         instruction(row, work && !current->activeFailure ? &*work : nullptr);
         if (ir.GetInsertBlock()->empty() ||
             !ir.GetInsertBlock()->back().isTerminator())
-          trackMovedFields(row);
+          trackMovedFields(row), vacateMoved(row);
         if (work && session.procedural()->isMacro() &&
             !current->activeFailure &&
             (ir.GetInsertBlock()->empty() ||

@@ -75,6 +75,8 @@ public:
   void finish(const MirBlock &);
   // Whether this instruction's next raw member access was already resolved
   // and charged, in the evaluator's order (read()). Consumes the mark.
+  // Set while read() computes a member's address itself.
+  bool memberProbe = false;
   bool resolvedPointer() {
     if (!preResolved)
       return false;

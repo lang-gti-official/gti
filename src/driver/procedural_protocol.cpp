@@ -546,6 +546,10 @@ struct RequestStorage {
   static constexpr Word erasedTag = Word{1} << 63;
   Word allocations = 0, units = 0;
   const MirConstantLimits limits{};
+  bool ownerObject(Word address) {
+    auto it = owners.find(address);
+    return it != owners.end() && it->second.units;
+  }
   Region *region(Word id) {
     auto it = regions.find(id / stride);
     return it == regions.end() ? nullptr : &it->second;
@@ -560,8 +564,27 @@ struct RequestStorage {
     Word depth, token, base, size;
     bool live = true;
     Word generation = 0;
+    // Byte ranges [first, second) moved out in this generation.
+    std::vector<std::pair<Word, Word>> moved;
   };
   std::map<Word, Root> roots;
+  // Whether [address, address + size) overlaps a moved part of the root,
+  // or, with `enclosing`, lies strictly inside one.
+  bool movedOver(const Root &root, Word address, Word size,
+                 bool enclosing = false) {
+    size = std::max<Word>(size, 1);
+    return std::ranges::any_of(root.moved, [&](const auto &range) {
+      return enclosing
+                 ? range.first <= address && address + size <= range.second &&
+                       range.second - range.first > size
+                 : address < range.second && range.first < address + size;
+    });
+  }
+  void restore(Root &root, Word address, Word size) {
+    std::erase_if(root.moved, [&](const auto &range) {
+      return address <= range.first && range.second <= address + size;
+    });
+  }
   // (depth, token, address): the address only for a root formed without
   // a token, such as a parameter pack element or an unregistered receiver.
   std::map<std::tuple<Word, Word, Word>, Word> rootIds;
@@ -626,6 +649,7 @@ struct RequestStorage {
   bool held(const Cell &cell) { return current(cell) && rootFor(cell)->live; }
   void renew(Word id) {
     roots.at(id).generation = ++stamp;
+    roots.at(id).moved.clear();
     identities.erase(identities.lower_bound({id, 0, 0}),
                      identities.lower_bound({id + 1, 0, 0}));
   }
@@ -803,6 +827,10 @@ struct RequestStorage {
       if (!owners.contains(value) || !owners.at(value).units ||
           !owners.at(value).nodes)
         return fail(F::NonConstantReference);
+      // The owned object was destroyed or taken through its address.
+      if (auto it = rootIds.find(rootKey(0, 0, value));
+          it != rootIds.end() && !roots.at(it->second).live)
+        return fail(F::NonConstantReference);
       return Success;
     case S::FindOwner:
     case S::UpdateOwner: {
@@ -836,10 +864,21 @@ struct RequestStorage {
     case S::DestroyOwner: {
       auto &entry = owners.at(value);
       require(entry.units);
+      // The owned object was destroyed or taken through its address and
+      // not reconstructed: the owner's cleanup finds no object.
+      if (auto it = rootIds.find(rootKey(0, 0, value));
+          it != rootIds.end() && !roots.at(it->second).live)
+        return fail(F::NonConstantReference);
       units -= entry.units;
       // Retain the bounded backing memory until this request ends so a
       // later allocation can never share an identity with a retired owner.
       entry.units = 0;
+      if (auto it = rootIds.find(rootKey(0, 0, value)); it != rootIds.end()) {
+        identities.erase(identities.lower_bound({it->second, 0, 0}),
+                         identities.lower_bound({it->second + 1, 0, 0}));
+        roots.erase(it->second);
+        rootIds.erase(it);
+      }
       return Success;
     }
     case S::Allocate:
@@ -1000,9 +1039,13 @@ struct RequestStorage {
         // not whether the pointer to it was formed in its current lifetime.
         Cell *source = base(type) < stride ? &cells.at(base(type)) : nullptr;
         Cell *target = base(value) < stride ? &cells.at(base(value)) : nullptr;
-        for (Cell *cell : {source, target})
-          if (cell && (cell->type & recordTag))
-            return fail(F::NonConstantReference);
+        // A cleanup-free record relocates between two whole registered
+        // locals of one size.
+        const bool record = (source && (source->type & recordTag)) ||
+                            (target && (target->type & recordTag));
+        if (record && (!source || !target || source->type != target->type ||
+                       (source->type & liveCleanup)))
+          return fail(F::NonConstantReference);
         if (target && target->immutable)
           return fail(F::NonConstantReference);
         auto *from = source ? nullptr : region(type);
@@ -1016,8 +1059,24 @@ struct RequestStorage {
             source ? sourceRoot->live : bool(from->slots[offset(type)]);
         const bool occupied =
             target ? targetRoot->live : bool(to->slots[offset(value)]);
+        if (record) {
+          require(!source->interior && !target->interior &&
+                  sourceRoot->base == source->address &&
+                  targetRoot->base == target->address && sourceRoot->size &&
+                  sourceRoot->size == targetRoot->size);
+        }
         if (!held || occupied)
           return fail(F::InvalidOperands, OccupiedSlot);
+        if (record) {
+          std::memcpy(reinterpret_cast<void *>(target->address),
+                      reinterpret_cast<const void *>(source->address),
+                      sourceRoot->size);
+          sourceRoot->live = false;
+          renew(source->root);
+          targetRoot->live = true;
+          renew(target->root);
+          return Success;
+        }
         auto domain = constantIntegerDomain(
             SemanticType(static_cast<SemanticType::Kind>(kind)));
         const size_t width = domain ? domain->width / 8 : 1;
@@ -1263,7 +1322,10 @@ struct RequestStorage {
                         : token
                             ? rootId(frame, token, p[RootBase],
                                      (token >> 32) & 0x3fffffff, p[StepLimit])
-                            : rootId(frame, 0, value, size, p[StepLimit]);
+                            // A unique owner's object outlives the frame
+                            // that formed its address.
+                            : rootId(ownerObject(value) ? Word(0) : frame, 0,
+                                     value, size, p[StepLimit]);
       const auto [it, added] =
           identities.try_emplace(std::tuple{root, value, kind}, serial + 1);
       if (added) {
@@ -1335,6 +1397,8 @@ struct RequestStorage {
       // so an address formed while it was vacant designates the new value.
       // The next designator formed from the local is a new cell, charged by
       // its own path.
+      if (auto *root = named(depth, token))
+        root->moved.clear();
       if (auto *root = named(depth, token); root && !root->live) {
         root->live = true;
         const auto id = rootIds.at(rootKey(depth, token, 0));
@@ -1342,11 +1406,36 @@ struct RequestStorage {
                          identities.lower_bound({id + 1, 0, 0}));
       }
       return Success;
+    case S::Vacate:
+      if (auto *root = named(depth, token)) {
+        if (value == root->base && type >= root->size) {
+          root->live = false;
+          renew(rootIds.at(rootKey(depth, token, 0)));
+        } else
+          root->moved.push_back({value, value + std::max<Word>(type, 1)});
+      }
+      return Success;
+    case S::CheckMoved:
+      if (base(aux) < stride)
+        if (auto it = cells.find(base(aux)); it != cells.end())
+          if (auto *root = rootFor(it->second);
+              root && movedOver(*root, value, type))
+            return fail(F::NonConstantReference);
+      return Success;
+    case S::CheckWrite:
+      if (auto *root = named(depth, token)) {
+        if (!root->live || movedOver(*root, value, type, true))
+          return fail(F::NonConstantReference);
+        restore(*root, value, type);
+      }
+      return Success;
     case S::CheckValue: {
       // A direct read of a registered local, or a read through a loan or
-      // value of storage inside a registered root.
+      // value of storage inside a registered root. A named read gives its
+      // byte size, so a moved part fails as well.
       if (token) {
-        if (auto *root = named(depth, token); root && !root->live)
+        if (auto *root = named(depth, token);
+            root && (!root->live || (aux && movedOver(*root, value, aux))))
           return fail(F::NonConstantReference);
         return Success;
       }
@@ -1393,14 +1482,26 @@ struct RequestStorage {
       const auto *selected = element(value);
       if (selected && selected->index >= it->second.count)
         return fail(F::InvalidOperands);
+      const Word at = it->second.address +
+                      (selected ? selected->index * it->second.width : 0);
+      // aux >> 1: the accessed byte size (0: a member access checks its
+      // own bytes, Storage::CheckMoved). A read overlapping a moved part
+      // fails, a write only inside one, before the value's path is charged.
+      auto &root = *rootFor(it->second);
+      if ((aux >> 1) &&
+          movedOver(root, at, aux >> 1, operation == S::ResolveWrite))
+        return fail(F::NonConstantReference);
       if (!(aux & 1) && !charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
         return fail(F::ResourceLimit, ValueBudget);
       }
-      p[Answer] = it->second.address +
-                  (selected ? selected->index * it->second.width : 0);
-      return operation == S::ResolveWrite ? rebuild(it->second.length)
-                                          : Success;
+      p[Answer] = at;
+      if (operation == S::ResolveWrite) {
+        // The write restores the moved parts it covers.
+        restore(root, at, aux >> 1);
+        return rebuild(it->second.length);
+      }
+      return Success;
     }
     case macro_abi::Storage::Retire: {
       // A fresh initialization of a registered local begins a new object.

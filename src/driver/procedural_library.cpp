@@ -267,8 +267,23 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
             origin->operands.front().type.arguments.front().arguments.front());
     const bool designator = procedural::checksDesignator(
         *findMirBody(plan.mir(), result.body), *origin);
+    // A named field write into a registered local (Storage::CheckWrite).
+    const auto *written =
+        origin->kind == MirInstructionKind::Assign && origin->destination
+            ? findMirBody(plan.mir(), result.body)
+                  ->findPlace(*origin->destination)
+            : nullptr;
+    const bool fieldWrite =
+        written && written->root == MirPlaceRootKind::Binding &&
+        !written->projections.empty() &&
+        std::ranges::all_of(written->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Field;
+        });
+    // A unique owner's cleanup that finds its object gone.
+    const bool ownerCleanup = origin->kind == MirInstructionKind::Drop;
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
-        !designator && !plan.localAccess(*origin) && !cast && !offset &&
+        !fieldWrite && !ownerCleanup && !designator &&
+        !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
         (!region || allocate))
