@@ -3353,6 +3353,12 @@ private:
             return fail(frame, a.failure);
           if (b.failure != ConstantEvaluationFailure::None)
             return fail(frame, b.failure);
+          // Storage tracks one lifetime per root object, so relocating one
+          // element or field would move its whole enclosing object.
+          if (!source.path.empty() || !target.path.empty())
+            return fail(frame, ConstantEvaluationFailure::UnsupportedType,
+                        "Constant evaluation cannot relocate an element or "
+                        "field on its own.");
           auto &from = storage(source);
           if (!from || storage(target))
             return fail(frame, ConstantEvaluationFailure::InvalidOperands,
