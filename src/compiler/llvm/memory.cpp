@@ -672,6 +672,8 @@ bool Memory::handles(IntrinsicKind intrinsic) {
   case IntrinsicKind::ObjectDestroy:
   case IntrinsicKind::ConstantEvaluation:
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease:
   case IntrinsicKind::ObjectRelocate:
   case IntrinsicKind::ObjectRelocateRange:
@@ -843,6 +845,8 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
     // folds away.
     return {true, ir.getFalse()};
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease: {
     // Evaluator-owned storage has no native representation. A guarded call
     // is unreachable; reaching one anyway traps. Later instructions of the
@@ -853,7 +857,7 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
     ir.SetInsertPoint(llvm::BasicBlock::Create(
         session.context(), "constant.storage.unreachable",
         ir.GetInsertBlock()->getParent()));
-    if (instruction.intrinsic == IntrinsicKind::ConstantRelease)
+    if (instruction.intrinsic != IntrinsicKind::ConstantAllocate)
       return {true};
     return {true, llvm::ConstantPointerNull::get(session.layouts().pointer())};
   }

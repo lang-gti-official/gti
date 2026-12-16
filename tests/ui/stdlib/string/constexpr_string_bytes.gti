@@ -1,0 +1,19 @@
+// Counted text construction, slicing and reusing cleared slots agree at compile time and runtime.
+//@ run-pass
+import std.string;
+
+constexpr bool exercise(std::string_view bytes) {
+  mut std::string copy{bytes};
+  std::string part{uint64_t(1), uint64_t(5), copy};
+  if (part.size() != 4 || part[0] != '\0' || part[1] != bytes[2] ||
+      part[2] != bytes[3] || part[3] != 'z') { return false; }
+  copy.clear();
+  copy.append("");
+  copy.append(part.view());
+  copy.push_back('!');
+  copy[0] = 'A';
+  return copy.size() == 5 && copy.view() == "Aéz!" && part[0] == '\0';
+}
+
+static_assert(exercise("a\0éz!"));
+int main() { return exercise("a\0éz!") ? 0 : 1; }

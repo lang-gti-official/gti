@@ -50,6 +50,12 @@ export gti_internal::c_string c_string_from_address<Owner>(
 export bool constant_evaluation();
 export unsafe void* constant_allocate(uint64_t bytes, uint64_t alignment);
 export unsafe void constant_release(void* address);
+// Only during constant evaluation. The caller proves [first, first + count)
+// lies in source and destination has count vacant char slots.
+export unsafe void constant_construct_text(char* destination,
+    gti_internal::text_view source, uint64_t first, uint64_t count);
+// Only during constant evaluation. The caller owns count live characters.
+export unsafe void constant_destroy_chars(char* address, uint64_t count);
 
 export gti_internal::shared_owner<T> shared_owner_empty<T>();
 export gti_internal::shared_owner<T> shared_owner_from_unique<T>(gti_internal::unique_owner<T> owner);

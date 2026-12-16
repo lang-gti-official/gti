@@ -183,6 +183,8 @@ scalarReturnConversion(const MirBody &body, const MirOperand &operand);
                                          const MirInstruction &instruction);
 [[nodiscard]] bool objectConstruct(const MirProgram &program,
                                    const MirInstruction &instruction);
+[[nodiscard]] bool constantCharacterStorage(const MirProgram &program,
+                                            const MirInstruction &instruction);
 [[nodiscard]] bool objectRelocate(const MirProgram &program,
                                   const MirInstruction &instruction);
 [[nodiscard]] bool objectTake(const MirProgram &program,
