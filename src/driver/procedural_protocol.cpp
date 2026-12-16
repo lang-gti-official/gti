@@ -1073,6 +1073,14 @@ struct RequestStorage {
           vacant.erase({cell.depth, cell.address});
           p[Answer] =
               cell.address + (selected ? selected->index * cell.width : 0);
+          // A whole local record is stored by the caller into the answered
+          // address, as a heap slot's record is.
+          if (operation == S::ConstructObject) {
+            require(cell.type & recordTag);
+            advance(cell);
+            return Success;
+          }
+          require(!(cell.type & recordTag));
           const auto domain = constantIntegerDomain(
               SemanticType(static_cast<SemanticType::Kind>(cell.type)));
           const size_t width = domain ? domain->width / 8 : 1;

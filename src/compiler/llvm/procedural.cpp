@@ -590,6 +590,29 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       budget.debit(block, op, 1, AddressBudget);
     return;
   }
+  if (row.kind == MirInstructionKind::Drop && !plan.cleanup(address, row)) {
+    // A passive drop locates its obligation's place, then retires its
+    // destination as a move does, charging a projected place's path.
+    for (const auto &event : row.lifecycle)
+      if (event.kind == MirLifecycleEventKind::Drop && event.source)
+        if (auto *obligation = body.findDropObligation(event.source);
+            obligation &&
+            !body.findPlace(obligation->place)->projections.empty()) {
+          MirOperand held{};
+          held.place = obligation->place;
+          path(held, true);
+        }
+    if (row.destination &&
+        !body.findPlace(*row.destination)->projections.empty()) {
+      MirOperand dest{};
+      dest.place = *row.destination;
+      auto *length = path(dest, true);
+      budget.debit(block, op,
+                   ir.CreateSelect(ir.CreateIsNull(length), ir.getInt64(0),
+                                   ir.CreateAdd(length, ir.getInt64(1))),
+                   PathBudget);
+    }
+  }
   if (row.kind == MirInstructionKind::CleanupBeforeAssign) {
     MirOperand dest{};
     dest.place = *row.destination;

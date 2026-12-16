@@ -24,6 +24,7 @@ CASES = {
     'one_field_recv': (["class One { public: mut int x = 0; constexpr One() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } };", "mut One p{}; p.x=42; return p.grab();"], (31, 2, 4, 1, 2)),
     'one_field_nested': (["class In { public: mut int x = 0; constexpr In() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } }; class Out { public: mut In i{}; constexpr Out() {} constexpr int grab() mut { return this.i.grab(); } };", "mut Out p{}; p.i.x=42; return p.grab();"], (56, 2, 5, 1, 2)),
     'rel_whole': ("mut int a=0; mut int b=42; unsafe { std::destroy_at(&a); std::relocate_at(&a, &b); std::construct_at(&b, 1); } return a;", (87, 0, 0, 0, 0)),
+    'record_construct': (["struct P { mut int x; mut int y; constexpr P(int a, int b) : x(a), y(b) {} };", "mut P s{1,41}; unsafe { std::destroy_at(&s); std::construct_at(&s, P(2,40)); } return s.x+s.y;"], (127, 0, 0, 0, 0)),
 }
 
 import os

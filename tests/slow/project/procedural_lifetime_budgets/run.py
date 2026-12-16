@@ -55,6 +55,10 @@ CASES = {
     'rel_element': ("mut int[2] xs={1,42}; mut int b=0; unsafe { std::destroy_at(&b); std::relocate_at(&b, &xs[1]); } return b;", (38, 2, 4, 1, 3)),
     'rel_range_element': ("mut int[2] a = {1, 2}; mut int[2] b = {10, 40}; unsafe { std::destroy_at(&a[0]); std::relocate_range_at(&a[0], &b[0], 2u64); } return a[0];", (53, 2, 4, 1, 4)),
     'rel_same_live': ("mut int a=42; unsafe { std::relocate_at(&a, &a); } return a;", (18, 5, 3, 1, 3)),
+    'record_construct': (["struct P { mut int x; mut int y; constexpr P(int a, int b) : x(a), y(b) {} };", "mut P s{1,41}; unsafe { std::destroy_at(&s); std::construct_at(&s, P(2,40)); } return s.x+s.y;"], (127, 0, 0, 0, 0)),
+    'record_take': (["struct P { mut int x; mut int y; constexpr P(int a, int b) : x(a), y(b) {} };", "mut P s{1,41}; unsafe { auto n=std::take_at(&s); std::construct_at(&s,n); return s.x+s.y; }"], (108, 0, 0, 0, 0)),
+    'field_rw': (["class Pair { public: mut int x = 0; mut int y = 0; constexpr Pair() {} };", "mut Pair s{}; s.y=2; unsafe { auto p=&s.x; *p=40; return *p + s.y; }"], (83, 0, 0, 0, 0)),
+    'rel_field': (["class Pair { public: mut int x = 0; mut int y = 0; constexpr Pair() {} };", "mut Pair a{}; mut Pair b{}; a.y=2; b.x=10; b.y=40; unsafe { std::destroy_at(&a.x); std::relocate_at(&a.x, &b.x); } return a.x*100+a.y;"], (85, 2, 4, 1, 3)),
 }
 
 import os

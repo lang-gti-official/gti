@@ -440,7 +440,9 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
                             : nullptr;
     if (!plan.isMacro() || !place || op.kind != MirInstructionKind::Compute ||
         !op.result || op.operands.front().kind != MirOperandKind::Address ||
-        !localScalar(place->type) ||
+        !(localScalar(place->type) ||
+          (place->root == MirPlaceRootKind::Binding &&
+           place->projections.empty() && plan.elementKey(place->type))) ||
         !((place->root == MirPlaceRootKind::Symbol &&
            place->projections.empty() &&
            place->access == AccessMode::ReadOnly) ||
@@ -452,7 +454,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
            place->projections.size() == 1 &&
            place->projections.front().kind == MirProjectionKind::Dereference) ||
           procedural::addressedArray(body, *place) ||
-          (place->root == MirPlaceRootKind::This &&
+          ((place->root == MirPlaceRootKind::This ||
+            place->root == MirPlaceRootKind::Binding) &&
            !place->projections.empty() &&
            std::ranges::all_of(
                place->projections,
@@ -1155,6 +1158,25 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
     input(arg);
   if (op->receiver)
     input(*op->receiver);
+  // A passive drop locates its obligation's place and retires its
+  // destination's path.
+  if (op->kind == MirInstructionKind::Drop && !cleanup(id, *op)) {
+    for (const auto &event : op->lifecycle)
+      if (event.kind == MirLifecycleEventKind::Drop && event.source)
+        if (auto *obligation = body.findDropObligation(event.source);
+            obligation &&
+            !body.findPlace(obligation->place)->projections.empty()) {
+          MirOperand held{};
+          held.place = obligation->place;
+          input(held);
+        }
+    if (op->destination &&
+        !body.findPlace(*op->destination)->projections.empty()) {
+      MirOperand dest{};
+      dest.place = *op->destination;
+      input(dest);
+    }
+  }
   if (op->kind == MirInstructionKind::Borrow && op->loan &&
       id.kind == MirBodyKind::Constructor) {
     auto *loan = body.findLoan(*op->loan);

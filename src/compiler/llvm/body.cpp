@@ -2693,7 +2693,7 @@ private:
                       // The host tells an element or field from the whole
                       // object: statically from the place's own projections,
                       // and through a reference from that reference's path.
-                      uint64_t(instruction.info.type.arguments.at(0).kind) |
+                      plan->elementKey(instruction.info.type.arguments.at(0)) |
                           uint64_t(
                               session.layouts()
                                   .get(instruction.info.type.arguments.at(0))
