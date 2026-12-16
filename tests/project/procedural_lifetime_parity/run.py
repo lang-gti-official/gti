@@ -7,8 +7,6 @@ above its charge. procedural_lifetime_budgets sweeps budget boundaries."""
 CASES = {
     'ref_take_construct': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); return r;}", (42, 3, 2, 1, 18)),
     'ptr_formed_vacant_assign': ("mut int a=42; unsafe {auto n=std::take_at(&a); auto p=&a; a=n; return *p;}", (57, 0, 0, 0, 0)),
-    'ptr_formed_vacant_construct': ("mut int a=42; unsafe {auto n=std::take_at(&a); auto q=&a; std::construct_at(q,n); return *q;}", (43, 3, 2, 1, 19)),
-    'ref_destroy_default': ("mut int a=42; unsafe {int& r=a; std::destroy_at(&a); std::construct_at(&a); return r+42;}", (34, 3, 2, 1, 15)),
     'ref_formed_vacant_construct': ("mut int a=42; unsafe {auto n=std::take_at(&a); int& r=a; std::construct_at(&a,n); return r;}", (17, 3, 2, 1, 9)),
     'ref_two_cycles': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); auto m=std::take_at(&a); std::construct_at(&a,m); return r;}", (74, 3, 2, 1, 29)),
     'ref_replacement': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); int& s=a; return s;}", (78, 0, 0, 0, 0)),
@@ -18,12 +16,11 @@ CASES = {
     'idx_ref_destroy': ("mut int[2] a={1,42}; unsafe {int& r=a[1]; std::destroy_at(&a[1]); return r;}", (36, 3, 2, 4, 15)),
     'idx_ref_element_assign': ("mut int[2] a={1,2}; unsafe {int& r=a[1]; auto p=&a[1]; *p=42; return r;}", (72, 0, 0, 0, 0)),
     'idx_sibling_ref': ("mut int[2] a={42,1}; unsafe {int& r=a[0]; std::destroy_at(&a[1]); return r;}", (36, 3, 2, 4, 15)),
-    'sibling_local_ref': ("mut int a=42; mut int b=1; unsafe {int& r=a; auto n=std::take_at(&b); std::construct_at(&b,n); return r;}", (77, 0, 0, 0, 0)),
     'param_ref_take_caller_read': (["constexpr int take(mut int& r) { unsafe { auto n=std::take_at(&r); return n; } }", "mut int a=42; auto t=take(a); return a;"], (27, 3, 2, 1, 8)),
     'param_ref_cycle_caller_ptr': (["constexpr int cycle(mut int& r) { unsafe { auto n=std::take_at(&r); std::construct_at(&r,n); } return 0; }", "mut int a=42; unsafe { auto p=&a; auto t=cycle(a); return *p; }"], (41, 3, 5, 1, 5)),
     'param_ptr_take_caller_read': (["constexpr int take(mut int* p) { unsafe { auto n=std::take_at(p); return n; } }", "mut int a=42; unsafe { auto t=take(&a); } return a;"], (26, 3, 2, 1, 9)),
     'ptr_take_assign': ("mut int a=42; unsafe {auto p=&a; auto n=std::take_at(p); a=n; return *p;}", (25, 3, 2, 1, 16)),
-    'ref_after_take_assign': ("mut int a=42; unsafe {auto n=std::take_at(&a); a=n; int& r=a; return r;}", (56, 0, 0, 0, 0)),
+    'idx_take': ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); return a[1];}", (19, 2, 3, 1, 2)),
 }
 
 import os

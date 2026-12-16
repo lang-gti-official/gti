@@ -1,7 +1,6 @@
 """Step-budget boundaries for native procedural lifetime parity. For every
-case, the budget one below its charge and exactly its charge must give the
-same first failure and charge under both engines (the full budget answers are
-recorded in tests/project/procedural_lifetime_parity)."""
+case, the budget one below its charge and exactly its charge must give the same first failure and charge under both engines (the full
+budget answers are recorded in tests/project/procedural_lifetime_parity)."""
 CASES = {
     'ref_take_construct': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); return r;}", (42, 3, 2, 1, 18)),
     'ref_take_assign': ("mut int a=42; unsafe {int& r=a; auto p=&a; auto n=std::take_at(p); *p=n; return r;}", (26, 3, 2, 1, 17)),
@@ -45,6 +44,7 @@ CASES = {
     'param_ptr_take_caller_read': (["constexpr int take(mut int* p) { unsafe { auto n=std::take_at(p); return n; } }", "mut int a=42; unsafe { auto t=take(&a); } return a;"], (26, 3, 2, 1, 9)),
     'param_ptr_cycle_caller_ptr': (["constexpr int cycle(mut int* p) { unsafe { auto n=std::take_at(p); std::construct_at(p,n); } return 0; }", "mut int a=42; unsafe { auto q=&a; auto t=cycle(q); return *q; }"], (38, 3, 5, 1, 5)),
     'param_ref_destroy_caller_read': (["constexpr int kill(mut int& r) { unsafe { std::destroy_at(&r); } return 0; }", "mut int a=42; auto t=kill(a); return a;"], (26, 3, 2, 1, 8)),
+    'idx_take': ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); return a[1];}", (19, 2, 3, 1, 2)),
 }
 
 import os

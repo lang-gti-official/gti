@@ -872,7 +872,7 @@ private:
         const auto *place = input.findPlace(operand.place);
         if (actual.kind == SemanticType::Array &&
             actual.arguments.size() == 1 &&
-            plan->canAddressCell(actual.arguments.front()) && place &&
+            plan->elementKey(actual.arguments.front()) && place &&
             place->root == MirPlaceRootKind::Binding &&
             addressTaken.contains(place->binding))
           ProceduralFrame(ir, failureDestination, plan->frame(address))
@@ -892,8 +892,7 @@ private:
                           operand.kind == MirOperandKind::Move)) {
       auto *source = memory.address(operand.place);
       if (auto *plan = session.procedural();
-          plan && plan->isMacro() && stage &&
-          plan->canAddressCell(operand.type) &&
+          plan && plan->isMacro() && stage && plan->elementKey(operand.type) &&
           (addressTaken.contains(input.findPlace(operand.place)->binding) ||
            input.findPlace(operand.place)->root == MirPlaceRootKind::Loan ||
            input.findPlace(operand.place)->root == MirPlaceRootKind::Value ||
@@ -2636,8 +2635,8 @@ private:
       if (instruction.operation == MirOperation::AddressOf) {
         const auto *source = input.findPlace(instruction.operands.at(0).place);
         if (auto *plan = session.procedural();
-            plan && !procedural::indexGuard(input, instruction) && source &&
-            source->projections.size() == 1 &&
+            plan && procedural::registersStorage(input, instruction) &&
+            source && source->projections.size() == 1 &&
             source->projections.front().kind == MirProjectionKind::Index) {
           // Do not form an unchecked native GEP. An address can name a
           // logical endpoint, while only a live element may be accessed.
@@ -2679,7 +2678,8 @@ private:
           break;
         }
         result = memory.selected(instruction.operands.at(0));
-        if (session.procedural() && procedural::indexGuard(input, instruction))
+        if (session.procedural() &&
+            !procedural::registersStorage(input, instruction))
           break;
         if (auto *plan = session.procedural())
           result =
@@ -4351,8 +4351,7 @@ private:
       addressTaken = session.procedural()->trackedLocals(input);
       formsAddress = std::ranges::any_of(input.blocks, [&](const auto &b) {
         return std::ranges::any_of(b.instructions, [&](const auto &op) {
-          return op.operation == MirOperation::AddressOf &&
-                 !procedural::indexGuard(input, op);
+          return procedural::registersStorage(input, op);
         });
       });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,

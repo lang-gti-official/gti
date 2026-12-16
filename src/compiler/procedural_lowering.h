@@ -169,11 +169,6 @@ public:
   bool refusesCall(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
-  // Frame cells are only registered by a verified address-of. Region-backed
-  // loans have their own generation checks independent of this inventory.
-  bool canAddressCell(const SemanticType &type) const {
-    return cellTypes_.contains(type.kind);
-  }
   // Whether a value of this type can contain an object whose address is
   // taken somewhere in the unit, so take, construct or destroy can change
   // its generation. References formed from such a local are captured.

@@ -154,6 +154,12 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
+// The only instructions that register a host storage cell (Storage::Local
+// or Static). A frame containing one releases its cells on return
+// (Storage::Leave), so a later frame never reuses a cell it registered.
+inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
+  return op.operation == MirOperation::AddressOf && !indexGuard(body, op);
+}
 // A use through a reference, loan or dereference re-validates the
 // designator it reads (Storage::CheckPath). The worker may report a stale
 // designator only at an instruction for which this holds.

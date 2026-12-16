@@ -502,7 +502,7 @@ void ProceduralWork::read(const MirOperand &arg) {
                           [](const auto &part) {
                             return part.kind == MirProjectionKind::Index;
                           }) &&
-      plan.canAddressCell(arg.type)) {
+      plan.elementKey(arg.type)) {
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
         ir.CreatePtrToInt(memory.address(arg.place), ir.getInt64Ty()),
@@ -967,61 +967,28 @@ llvm::Value *ProceduralFrame::service(MirInstructionId site,
                                       llvm::Value *textSize,
                                       llvm::Type *textResult, MirBlockId block,
                                       MirInstructionId op) {
-  // Keep the callback ABI and failure record in one private function.
-  // Each call still checks the status before consuming any returned data.
-  auto *fn = ir.GetInsertBlock()->getParent();
-  auto *module = fn->getParent();
-  auto *bridge = module->getFunction("gti.service");
-  if (!bridge) {
-    auto *word = ir.getInt64Ty();
-    auto *ptr = ir.getPtrTy();
-    auto *signature = llvm::FunctionType::get(
-        ir.getInt1Ty(), {ptr, word, word, word, word, word, word, word, word},
-        false);
-    bridge = llvm::Function::Create(
-        signature, llvm::GlobalValue::InternalLinkage, "gti.service", module);
-    auto bb = [&](const char *name) {
-      return llvm::BasicBlock::Create(ir.getContext(), name, bridge);
-    };
-    llvm::IRBuilder<> b(bb("entry"));
-    auto *packet = bridge->getArg(0);
-    auto *service = bridge->getArg(1);
-    Request shared{b, packet};
-    shared.write(ServiceSite, service);
-    shared.write(TextSize, bridge->getArg(2));
-    for (unsigned i = 0; i < 3; ++i)
-      shared.write(First + i, bridge->getArg(i + 3));
-    auto *type = llvm::FunctionType::get(b.getInt32Ty(), {ptr, word}, false);
-    auto *status =
-        b.CreateCall(type, b.CreateIntToPtr(shared.read(Callback), ptr),
-                     {packet, b.getInt64(SyntaxWords)});
-    auto *ok = b.CreateICmpEQ(status, b.getInt32(Success));
-    auto *record = bb("storage.failed"), *done = bb("done");
-    // Syntax services already identify their instruction by service number.
-    b.CreateCondBr(b.CreateOr(ok, b.CreateIsNotNull(service)), done, record);
-    b.SetInsertPoint(record);
-    shared.write(Owner, bridge->getArg(6));
-    shared.write(Block, bridge->getArg(7));
-    shared.write(Instruction, bridge->getArg(8));
-    b.CreateBr(done);
-    b.SetInsertPoint(done);
-    b.CreateRet(ok);
-  }
-  auto arg = [&](size_t i) -> llvm::Value * {
-    return i < args.size() ? args[i] : ir.getInt64(0);
-  };
-  auto *success = ir.CreateCall(
-      bridge, {request, ir.getInt64(site), textSize ? textSize : ir.getInt64(0),
-               arg(0), arg(1), arg(2), ir.getInt64(owner), ir.getInt64(block),
-               ir.getInt64(op)});
-  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "syntax.ok", fn);
-  if (!exhausted) {
-    exhausted = llvm::BasicBlock::Create(ir.getContext(), "service.failed", fn);
-    llvm::IRBuilder<>(exhausted).CreateRet(ir.getFalse());
-  }
-  ir.CreateCondBr(success, ok, exhausted);
-  ir.SetInsertPoint(ok);
   Request req{ir, request};
+  req.set(ServiceSite, site);
+  req.write(TextSize, textSize ? textSize : ir.getInt64(0));
+  for (unsigned i = 0; i < 3; i++)
+    req.write(First + i, i < args.size() ? args[i] : ir.getInt64(0));
+  auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
+                                       {ir.getPtrTy(), ir.getInt64Ty()}, false);
+  auto *status =
+      ir.CreateCall(type, ir.CreateIntToPtr(req.read(Callback), ir.getPtrTy()),
+                    {request, ir.getInt64(SyntaxWords)});
+  auto *fn = ir.GetInsertBlock()->getParent();
+  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "syntax.ok", fn);
+  auto *fail = llvm::BasicBlock::Create(ir.getContext(), "syntax.failed", fn);
+  ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt32(Success)), ok, fail);
+  ir.SetInsertPoint(fail);
+  if (!site) {
+    req.set(Owner, owner);
+    req.set(Block, block);
+    req.set(Instruction, op);
+  }
+  ir.CreateRet(ir.getFalse());
+  ir.SetInsertPoint(ok);
   auto *answer = req.read(Answer);
   if (textResult) {
     auto *view =
