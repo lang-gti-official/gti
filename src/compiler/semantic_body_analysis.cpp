@@ -2123,13 +2123,13 @@ auto SemanticVisitor::Impl::constantLiteralExpression(
   const auto builtinToken = [&]() -> std::optional<Token> {
     return isInteger(type) ? builtinTypeToken(type, anchor) : std::nullopt;
   };
-  if (const auto *text = std::get_if<std::string>(&value)) {
+  if (const auto *text = constantText(value)) {
     if (type.kind != SemanticType::StringView &&
         type.kind != SemanticType::CString) {
       return nullptr;
     }
-    return literal(TokenKind::STRING_LITERAL, "\"" + *text + "\"",
-                   Literal{*text});
+    return literal(TokenKind::STRING_LITERAL, "\"" + std::string(*text) + "\"",
+                   Literal{std::string(*text)});
   }
   if (const auto *flag = std::get_if<bool>(&value)) {
     if (type != SemanticType::Bool) {
@@ -17086,7 +17086,7 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
       if (evaluated) {
         return constexprSuccess(source, *evaluated.value, context);
       }
-      const auto *bytes = std::get_if<std::string>(&*object.value);
+      const auto *bytes = constantText(*object.value);
       return constexprFailure(
           expressionToken(indexExpression->index()), evaluated.failure,
           bytes == nullptr

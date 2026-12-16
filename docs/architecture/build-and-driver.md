@@ -4212,8 +4212,9 @@ reports how many functions the toolchain supplied.
 The package is one object file. Its entries have hidden visibility, so a program
 that links it, or any other package object, keeps only what it calls. The link
 uses `-dead_strip` with `-export_dynamic` on macOS, and `--gc-sections` with
-`-z nostart-stop-gc` on Linux. Neither removes a global symbol that the program
-could already find by name.
+`--export-dynamic` and `-z nostart-stop-gc` on Linux. The export options make the
+program's own global symbols roots, so neither linker removes one that nothing
+refers to. The program can also find them with `dlsym`.
 
 A build tree contains the package beside its compiler, at
 `precompiled-stdlib/`, after the `gti_precompiled_stdlib` target (part of the

@@ -202,7 +202,8 @@ public:
       integer(n);
       if constexpr (Read)
         value = static_cast<T>(n);
-    } else if constexpr (std::same_as<T, std::string>) {
+    } else if constexpr (std::same_as<T, std::string> ||
+                         (!Read && std::same_as<T, std::string_view>)) {
       if constexpr (Read) {
         auto len = number();
         if (len > input.size())
@@ -215,6 +216,20 @@ public:
         if (value.size() > limit - output.size())
           throw BadArchive{};
         output.append(value);
+      }
+    } else if constexpr (std::same_as<T, ConstantText>) {
+      // Retain the original counted-string wire representation. The shared
+      // backing is local to this decode, never an on-disk identity.
+      if constexpr (Read) {
+        charge(1, sizeof(std::string));
+        std::string bytes;
+        field(bytes);
+        value = ConstantText(std::move(bytes));
+      } else {
+        const auto *bytes = value.bytes();
+        if (!bytes)
+          throw BadArchive{};
+        field(*bytes);
       }
     } else if constexpr (std::same_as<T, std::monostate> ||
                          std::same_as<T, std::nullptr_t> ||

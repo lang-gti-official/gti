@@ -1,0 +1,38 @@
+// Whole locals and heap slots still relocate during constant evaluation.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.vector;
+class Pair {
+public:
+  mut int x = 0;
+  mut int y = 0;
+  constexpr Pair() {}
+};
+constexpr int locals() {
+  mut Pair a{};
+  mut Pair b{};
+  b.x = 10;
+  b.y = 4;
+  unsafe {
+    std::destroy_at(&a);
+    std::relocate_at(&a, &b);
+    std::construct_at(&b);
+  }
+  return a.x + a.y;
+}
+constexpr int growth() {
+  mut std::vector<Pair> pairs{};
+  mut std::string text{};
+  mut int i = 0;
+  while (i < 20) {
+    mut Pair p{};
+    p.x = i;
+    pairs.push_back(p);
+    text.push_back('a');
+    i = i + 1;
+  }
+  return pairs[19].x + pairs[0].y + (text.size() == 20u64 ? 1 : 0);
+}
+constexpr int value = locals() + growth();
+int main() { return value - 34; }

@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <llvm/ADT/SmallVector.h>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -95,6 +96,15 @@ std::optional<TokenKind> operatorToken(MirOperation operation) {
     return std::nullopt;
   }
 }
+
+// Type and value structure is bounded separately from calls: constexpr-depth
+// counts nested calls only. A type or value nested deeper than this stops the
+// request with a resource-limit failure; it is fixed, not configurable, and
+// far beyond any type a program spells.
+constexpr std::size_t kStructureNestingLimit = 512;
+constexpr const char *kStructureNestingDetail =
+    "Constant MIR type or value nesting exceeded the fixed limit of 512 "
+    "levels.";
 
 class Evaluation {
 public:
@@ -174,6 +184,17 @@ public:
   MirConstantEvaluation run(MirBodyAddress root,
                             std::span<const ConstantValue> arguments,
                             const std::optional<ConstantValue> &receiver) {
+    try {
+      return runChecked(root, arguments, receiver);
+    } catch (StructureNestingExceeded &exceeded) {
+      exceeded.failure.steps = steps;
+      return std::move(exceeded.failure);
+    }
+  }
+
+  MirConstantEvaluation
+  runChecked(MirBodyAddress root, std::span<const ConstantValue> arguments,
+             const std::optional<ConstantValue> &receiver) {
     if (!verified) {
       const auto verification = verifyMirProgram(program);
       if (!verification.valid()) {
@@ -302,7 +323,8 @@ private:
     const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
     if (!aggregate)
       return {.value = value};
-    if (depth >= limits.callDepth || !charge(1))
+    requireStructureDepth(depth);
+    if (!charge(1))
       return {.failure = ConstantEvaluationFailure::ResourceLimit};
     if (!aggregate->value)
       return {.failure = ConstantEvaluationFailure::InvalidOperands};
@@ -358,7 +380,8 @@ private:
   }
 
   bool persistentType(const SemanticType &type, std::size_t depth = 0) const {
-    if (depth >= limits.callDepth || type.kind == SemanticType::UniqueOwner)
+    requireStructureDepth(depth);
+    if (type.kind == SemanticType::UniqueOwner)
       return false;
     if (type.kind == SemanticType::Reference ||
         type.kind == SemanticType::RawPointer)
@@ -486,6 +509,18 @@ private:
   }
 
   bool storageTypeUncached(const SemanticType &type, std::size_t depth) const {
+    // A type that contains itself (through an owner or a payload) has no
+    // finite constant representation here; refuse it as unsupported rather
+    // than walking it to the structure limit.
+    if (std::any_of(
+            storageTypesEntered.begin(), storageTypesEntered.end(),
+            [&](const SemanticType *entered) { return *entered == type; }))
+      return false;
+    storageTypesEntered.push_back(&type);
+    struct Leave {
+      std::vector<const SemanticType *> &entered;
+      ~Leave() { entered.pop_back(); }
+    } leave{storageTypesEntered};
     if (const auto *instance = record(type);
         instance && instance->syntaxKind != CompileTimeSyntaxKind::None)
       return syntaxType(type);
@@ -493,7 +528,8 @@ private:
       return true;
     if (type.kind == SemanticType::Enum) {
       if (const auto *payload = program.findPayloadEnum(type)) {
-        if (depth >= limits.callDepth || payload->traits.containsBorrowedState)
+        requireStructureDepth(depth);
+        if (payload->traits.containsBorrowedState)
           return false;
         for (const auto &variant : payload->variants)
           for (const auto &field : variant.payloadTypes)
@@ -505,8 +541,7 @@ private:
       return enumeration &&
              constantIntegerDomain(enumeration->underlyingType).has_value();
     }
-    if (depth >= limits.callDepth)
-      return false;
+    requireStructureDepth(depth);
     if (type.kind == SemanticType::UniqueOwner)
       return type.arguments.size() == 1 &&
              storageType(type.arguments[0], depth + 1);
@@ -641,6 +676,9 @@ private:
     std::size_t serial = 0;
   };
 
+  // Set while locating the operand of a raw address-of.
+  bool formingAddress = false;
+
   // A frame-local pointer base is usable only while its frame executes.
   bool baseAlive(const PointerBase &base) const {
     return base.frameSerial == 0 || liveFrames.contains(base.frameSerial);
@@ -672,6 +710,25 @@ private:
     return result;
   }
 
+  // Thrown where a type or value nests deeper than kStructureNestingLimit and
+  // caught by run(), which reports it at the innermost executing frame.
+  struct StructureNestingExceeded {
+    MirConstantEvaluation failure;
+  };
+  void requireStructureDepth(std::size_t depth) const {
+    if (depth < kStructureNestingLimit)
+      return;
+    MirConstantEvaluation failure{.failure =
+                                      ConstantEvaluationFailure::ResourceLimit,
+                                  .detail = kStructureNestingDetail};
+    if (!activeFrames.empty()) {
+      failure =
+          fail(*activeFrames.back(), ConstantEvaluationFailure::ResourceLimit,
+               kStructureNestingDetail);
+    }
+    throw StructureNestingExceeded{std::move(failure)};
+  }
+
   // limits.callDepth is what remains of the request's configured depth after
   // any enclosing staged evaluations; the caller names the configured value.
   MirConstantEvaluation depthLimitFailure(const Frame &frame) {
@@ -694,7 +751,7 @@ private:
       auto text = operand(frame, instruction.operands.front());
       if (!text)
         return fail(frame, text.failure);
-      const auto *bytes = std::get_if<std::string>(&*text.value);
+      const auto *bytes = constantText(*text.value);
       if (bytes == nullptr)
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
       message = *bytes;
@@ -730,6 +787,7 @@ private:
         result.body = caller.address;
         result.block = caller.block;
         result.instruction = caller.instruction;
+        result.entered = true;
         return result;
       }
     }
@@ -958,6 +1016,7 @@ private:
         if (!projectedType || projectedType->kind != SemanticType::Array ||
             projectedType->arguments.size() != 1)
           return {.failure = ConstantEvaluationFailure::UnsupportedType};
+        const std::uint64_t length = projectedType->arrayLength;
         projectedType = &projectedType->arguments.front();
         if (projection.index != 0) {
           if (projection.index >= frame.values.size() ||
@@ -966,6 +1025,12 @@ private:
           projection.constantIndex =
               constantUnsignedMagnitude(*frame.values[projection.index]);
           projection.index = 0;
+          // Forming an address keeps the index's bounds check (a read
+          // finds a missing element where it reads).
+          if (formingAddress && projection.constantIndex &&
+              *projection.constantIndex >= length)
+            return {.failure = ConstantEvaluationFailure::InvalidOperands};
+          projection.selection = 0;
         }
         if (!projection.constantIndex)
           return {.failure = ConstantEvaluationFailure::InvalidOperands};
@@ -1529,8 +1594,7 @@ private:
 
   // A type whose objects end without running any cleanup.
   bool passiveType(const SemanticType &type, std::size_t depth = 0) const {
-    if (depth >= limits.callDepth)
-      return false;
+    requireStructureDepth(depth);
     if (scalarType(type) || type.kind == SemanticType::RawPointer)
       return true;
     if (type.kind == SemanticType::Array)
@@ -1747,10 +1811,11 @@ private:
     if (nativeStackNearlyExhausted())
       return onFreshNativeStack(
           [&] { return measureValue(value, units, depth); });
-    if (depth >= limits.callDepth || !charge(1) || units >= limits.heapUnits)
+    requireStructureDepth(depth);
+    if (!charge(1) || units >= limits.heapUnits)
       return ConstantEvaluationFailure::ResourceLimit;
     ++units;
-    if (const auto *text = std::get_if<std::string>(&value)) {
+    if (const auto *text = constantText(value)) {
       if (text->size() > limits.heapUnits - units)
         return ConstantEvaluationFailure::ResourceLimit;
       units += text->size();
@@ -2140,7 +2205,7 @@ private:
   }
 
   ConstantEvaluation arrayValue(const SemanticType &type,
-                                const std::vector<ConstantValue> &values) {
+                                std::span<const ConstantValue> values) {
     if (!storageType(type) || type.kind != SemanticType::Array)
       return {.failure = ConstantEvaluationFailure::UnsupportedType};
     if (values.size() > type.arrayLength)
@@ -2161,6 +2226,17 @@ private:
     return {.value = makeConstantAggregate(std::move(aggregate))};
   }
 
+  // These literals belong to immutable instructions or operands of this
+  // request's MIR program. Materialize their bytes once, even when the
+  // literal itself occurs inside a loop. A returned constant owns its bytes
+  // independently of the program and this request-local table.
+  ConstantEvaluation literalValue(const Literal &literal,
+                                  const SemanticType &type) {
+    if (const auto *bytes = std::get_if<std::string>(&literal))
+      return {.value = literalTexts.try_emplace(bytes, *bytes).first->second};
+    return evaluateConstantLiteral(literal, constantIntegerDomain(type));
+  }
+
   ConstantEvaluation operand(Frame &frame, const MirOperand &input) {
     if (input.kind == MirOperandKind::Loan && input.loan < frame.loans.size() &&
         frame.loans[input.loan]) {
@@ -2171,8 +2247,7 @@ private:
                  : located;
     }
     if (input.kind == MirOperandKind::Constant && input.literal) {
-      return evaluateConstantLiteral(*input.literal,
-                                     constantIntegerDomain(input.type));
+      return literalValue(*input.literal, input.type);
     }
     if (input.kind == MirOperandKind::Value && input.value != 0 &&
         input.value < frame.values.size() && frame.values[input.value]) {
@@ -2191,7 +2266,7 @@ private:
   }
 
   ConstantEvaluation compute(Frame &frame, const MirInstruction &instruction,
-                             const std::vector<ConstantValue> &values,
+                             std::span<const ConstantValue> values,
                              macro_native::Binary binary) {
     const auto &type = instruction.info.type;
     // The LLVM arithmetic kernel is only valid for two exact operands.
@@ -2221,7 +2296,7 @@ private:
                              .identity = type.enumId,
                              .exactType =
                                  std::make_shared<const SemanticType>(type),
-                             .elements = values,
+                             .elements = {values.begin(), values.end()},
                              .variant = *instruction.enumVariant};
       const auto value = makeConstantAggregate(std::move(node));
       return exactValue(value, type);
@@ -2254,8 +2329,7 @@ private:
       return {.failure = ConstantEvaluationFailure::InvalidOperands};
     }
     if (instruction.operation == MirOperation::Literal && instruction.literal) {
-      return evaluateConstantLiteral(*instruction.literal,
-                                     constantIntegerDomain(type));
+      return literalValue(*instruction.literal, type);
     }
     if (instruction.operation == MirOperation::Identity && values.size() == 1) {
       return {.value = values.front()};
@@ -2366,13 +2440,18 @@ private:
     return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
   }
 
+  // `depth` is the call depth a destructor runs at; `nesting` counts the
+  // subobjects and owned objects entered below the destroyed object, which
+  // are data structure, not calls.
   MirConstantEvaluation destroy(const MirDropType &recipe, Location location,
-                                Frame &caller, std::size_t depth) {
+                                Frame &caller, std::size_t depth,
+                                std::size_t nesting = 0) {
     if (nativeStackNearlyExhausted())
       return onFreshNativeStack(
-          [&] { return destroy(recipe, location, caller, depth); });
+          [&] { return destroy(recipe, location, caller, depth, nesting); });
     if (!recipe.requiresActiveCleanup)
       return {};
+    requireStructureDepth(nesting);
     if (!charge(1))
       return fail(caller, ConstantEvaluationFailure::ResourceLimit);
     if (depth >= limits.callDepth)
@@ -2406,7 +2485,8 @@ private:
       if (!recipe.aggregate.empty()) {
         if (recipe.aggregate.size() != 1)
           return fail(caller, ConstantEvaluationFailure::InvalidOperands);
-        auto result = destroy(recipe.aggregate[0], object, caller, depth + 1);
+        auto result =
+            destroy(recipe.aggregate[0], object, caller, depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       } else if (recipe.destructor) {
@@ -2414,7 +2494,7 @@ private:
                                .classInstance = recipe.uniquePointeeClass,
                                .destructor = recipe.destructor,
                                .requiresActiveCleanup = true};
-        auto result = destroy(leaf, object, caller, depth + 1);
+        auto result = destroy(leaf, object, caller, depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       }
@@ -2433,8 +2513,8 @@ private:
         element.path.push_back(
             {.kind = MirProjectionKind::Index, .constantIndex = index - 1});
         element.type = &recipe.aggregate[0].type;
-        auto result =
-            destroy(recipe.aggregate[0], std::move(element), caller, depth + 1);
+        auto result = destroy(recipe.aggregate[0], std::move(element), caller,
+                              depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       }
@@ -2461,7 +2541,8 @@ private:
                               .constantIndex = *child.payloadField,
                               .selection = *child.payloadVariant});
         field.type = &child.type;
-        const auto result = destroy(child, std::move(field), caller, depth + 1);
+        const auto result =
+            destroy(child, std::move(field), caller, depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       }
@@ -2494,7 +2575,8 @@ private:
       field.path.push_back(
           {.kind = MirProjectionKind::Field, .field = child.uniqueOwnerField});
       field.type = &child.type;
-      auto result = destroy(child, std::move(field), caller, depth + 1);
+      auto result =
+          destroy(child, std::move(field), caller, depth, nesting + 1);
       if (result.failure != ConstantEvaluationFailure::None)
         return result;
     }
@@ -2664,8 +2746,10 @@ private:
         instruction.operands.front().kind == MirOperandKind::Address &&
         instruction.info.type.kind == SemanticType::RawPointer) {
       Location location;
+      formingAddress = true;
       const auto located =
           locate(frame, instruction.operands.front().place, location);
+      formingAddress = false;
       if (located.failure != ConstantEvaluationFailure::None)
         return fail(frame, located.failure);
       if (location.erased)
@@ -2755,7 +2839,10 @@ private:
         return {};
       }
     }
-    std::vector<ConstantValue> arguments;
+    // Inline the common unary and binary operand lists, including text
+    // indexing. The scratch space is local to this instruction across calls.
+    llvm::SmallVector<ConstantValue, 2> arguments;
+    arguments.reserve(instruction.operands.size());
     for (const auto &input : instruction.operands) {
       auto value = operand(frame, input);
       if (instruction.operation == MirOperation::PayloadExtract &&
@@ -3114,9 +3201,9 @@ private:
           return fail(frame, r.failure);
         voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::TextViewNarrow) {
-        // A constant view holds its own bytes, so narrowing replaces them
-        // with the selected range. The caller's unsafe obligation
-        // (offset + count <= size) is checked here rather than trusted.
+        // The bounds are relative to the current view. Changing its range
+        // shares the immutable backing and neither copies nor traverses any
+        // bytes. The ordinary instruction charge still applies.
         if (arguments.size() != 3)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         Location view;
@@ -3128,18 +3215,16 @@ private:
         const auto current = readLocation(view);
         if (!current)
           return fail(frame, current.failure);
-        const auto *bytes = std::get_if<std::string>(&*current.value);
+        const auto *bytes = constantText(*current.value);
         const auto *offset = std::get_if<ConstantInteger>(&arguments[1]);
         const auto *count = std::get_if<ConstantInteger>(&arguments[2]);
         if (!bytes || !offset || !count || offset->negative ||
             count->negative || offset->magnitude > bytes->size() ||
             count->magnitude > bytes->size() - offset->magnitude)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        if (!charge(static_cast<std::size_t>(count->magnitude)))
-          return stepLimitFailure(frame);
+        const auto &text = std::get<ConstantText>(*current.value);
         const auto written = writeLocation(
-            view,
-            ConstantValue{bytes->substr(offset->magnitude, count->magnitude)});
+            view, text.substr(offset->magnitude, count->magnitude));
         if (!written)
           return fail(frame, written.failure);
         voidResult = true;
@@ -3207,10 +3292,12 @@ private:
           failed.runtimeCallee = callee->id;
           return failed;
         }
-        std::vector<std::optional<Location>> origins(arguments.size());
+        std::vector<std::optional<Location>> origins;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
           if (callee->parameterTypes[index].kind != SemanticType::Reference)
             continue;
+          if (origins.empty())
+            origins.resize(arguments.size());
           Location location;
           const auto located =
               locateOperand(frame, instruction.operands[index], location);
@@ -3313,6 +3400,61 @@ private:
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         evaluated = allocateRaw(bytes->magnitude, alignment->magnitude,
                                 instruction.info.type);
+      } else if (instruction.intrinsic ==
+                 IntrinsicKind::ConstantConstructText) {
+        // A constant view owns its bytes. Check the complete source interval
+        // and charge the traversal before touching evaluator-owned storage.
+        if (arguments.size() != 4)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto *text = constantText(arguments[1]);
+        const auto first = signedOffset(arguments[2]);
+        const auto count = signedOffset(arguments[3]);
+        if (!text || !first || !count || *first < 0 || *count < 0 ||
+            static_cast<std::size_t>(*first) > text->size() ||
+            static_cast<std::size_t>(*count) > text->size() - *first)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(*count)))
+          return stepLimitFailure(frame);
+        for (std::int64_t index = 0; index < *count; ++index) {
+          Location slot;
+          const auto resolved = resolvePointer(arguments[0], index, slot, true);
+          if (resolved.failure != ConstantEvaluationFailure::None)
+            return fail(frame, resolved.failure);
+          if (!slot.slot || *slot.type != SemanticType::Char ||
+              slot.access != AccessMode::Mutable || storage(slot))
+            return fail(frame, ConstantEvaluationFailure::InvalidOperands,
+                        "Text construction requires vacant character slots.");
+          const CharacterLiteral byte{
+              static_cast<std::uint8_t>((*text)[*first + index])};
+          const auto stored = writeLocation(slot, byte, true);
+          if (!stored)
+            return fail(frame, stored.failure);
+        }
+        voidResult = true;
+      } else if (instruction.intrinsic == IntrinsicKind::ConstantDestroyChars) {
+        if (arguments.size() != 2)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto count = signedOffset(arguments[1]);
+        if (!count || *count < 0)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(*count)))
+          return stepLimitFailure(frame);
+        // A character has no destructor. End each lifetime exactly as for
+        // ObjectDestroy, including invalidating references to the old slot.
+        for (std::int64_t end = *count; end > 0; --end) {
+          Location slot;
+          const auto resolved =
+              resolvePointer(arguments[0], end - 1, slot, true);
+          if (resolved.failure != ConstantEvaluationFailure::None)
+            return fail(frame, resolved.failure);
+          if (!slot.slot || *slot.type != SemanticType::Char ||
+              slot.access != AccessMode::Mutable || !storage(slot))
+            return fail(frame, ConstantEvaluationFailure::InvalidOperands,
+                        "Character destruction requires live character slots.");
+          storage(slot).reset();
+          ++epoch(slot);
+        }
+        voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::ConstantRelease) {
         if (arguments.size() != 1)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
@@ -3470,6 +3612,12 @@ private:
             return fail(frame, a.failure);
           if (b.failure != ConstantEvaluationFailure::None)
             return fail(frame, b.failure);
+          // Storage tracks one lifetime per root object, so relocating one
+          // element or field would move its whole enclosing object.
+          if (!source.path.empty() || !target.path.empty())
+            return fail(frame, ConstantEvaluationFailure::UnsupportedType,
+                        "Constant evaluation cannot relocate an element or "
+                        "field on its own.");
           auto &from = storage(source);
           if (!from || storage(target))
             return fail(frame, ConstantEvaluationFailure::InvalidOperands,
@@ -3886,13 +4034,21 @@ private:
         .receiverAccess = receiverAccess,
         .serial = ++frameSerials};
     liveFrames.insert(frame.serial);
+    activeFrames.push_back(&frame);
     struct FrameExit {
       std::unordered_set<std::size_t> &live;
+      std::vector<const Frame *> &active;
       std::size_t serial;
-      ~FrameExit() { live.erase(serial); }
-    } frameExit{liveFrames, frame.serial};
-    if (depth >= limits.callDepth)
-      return depthLimitFailure(frame);
+      ~FrameExit() {
+        live.erase(serial);
+        active.pop_back();
+      }
+    } frameExit{liveFrames, activeFrames, frame.serial};
+    if (depth >= limits.callDepth) {
+      auto failure = depthLimitFailure(frame);
+      failure.entered = false;
+      return failure;
+    }
     for (const auto &obligation : body.dropObligations) {
       frame.liveDrops[obligation.id] = obligation.initiallyActive;
       if (!storageType(obligation.dropType.type)) {
@@ -4530,7 +4686,7 @@ private:
     }
   }
   ConstantEvaluation executeSyntax(const MirInstruction &instruction,
-                                   const std::vector<ConstantValue> &args) {
+                                   std::span<const ConstantValue> args) {
     auto &arena = procedural->arena;
     const auto &types = procedural->types;
     const SemanticType tokensType = types[0], exprType = types[1],
@@ -4690,14 +4846,14 @@ private:
     const auto decodedString = [&](std::size_t i) {
       return syntaxHandle<SyntaxDecodedString>(argument(i));
     };
-    const auto text = [&](std::size_t i) -> const std::string & {
-      const auto *value = std::get_if<std::string>(&argument(i));
+    const auto text = [&](std::size_t i) {
+      const auto *value = constantText(argument(i));
       if (!value)
         throw SyntaxError("Syntax spelling requires compile-time text.");
       if (!charge(value->size()))
         throw SyntaxLimitError(&CompileLimits::constexprSteps,
                                "Procedural constexpr-steps limit exceeded.");
-      return *value;
+      return std::string(*value);
     };
     const auto index = [&](std::size_t i) -> std::size_t {
       const auto *value = std::get_if<ConstantInteger>(&argument(i));
@@ -4827,6 +4983,7 @@ private:
       storageTypes;
   mutable std::unordered_map<const MirPlace *, bool> supportedPlaces;
   mutable std::unordered_map<const MirPlace *, MirPlaceId> canonicalCells;
+  std::unordered_map<const std::string *, ConstantText> literalTexts;
   std::unordered_map<const ConstantAggregate *, SyntaxValue> syntaxValues;
   std::vector<std::shared_ptr<const ConstantAggregate>> syntaxNodes;
   std::optional<Diagnostic> syntaxDiagnostic;
@@ -4837,6 +4994,11 @@ private:
   // Designators held by stored-reference fields (TransientReference).
   std::vector<PointerBase> referenceBases;
   std::unordered_set<std::size_t> liveFrames;
+  // The executing frames, innermost last, for failures raised outside a
+  // frame's own instruction (structure nesting).
+  std::vector<const Frame *> activeFrames;
+  // The types storageTypeUncached is inside, outermost first.
+  mutable std::vector<const SemanticType *> storageTypesEntered;
   std::size_t frameSerials = 0;
   std::unordered_map<SymbolId, std::size_t> programStorage;
   std::vector<const MirBody *> initializedStorageBodies;

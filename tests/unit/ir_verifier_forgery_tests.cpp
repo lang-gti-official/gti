@@ -566,9 +566,9 @@ template <typename Predicate>
   const auto &steps = program.programInitializationPlan().steps;
   return literal ||
          std::any_of(steps.begin(), steps.end(), [&](const auto &step) {
-           const auto *value =
-               step.dataConstant ? std::get_if<std::string>(&*step.dataConstant)
-                                 : nullptr;
+           const auto *value = step.dataConstant
+                                   ? lang::constantText(*step.dataConstant)
+                                   : nullptr;
            return value != nullptr && value->find(text) != std::string::npos;
          });
 }
