@@ -1,0 +1,31 @@
+// An edit above procedural calls in the same body keeps the early body check:
+// each moved call replays the input grammar the loader chose for it, for
+// token input (identity) and source input (view) alike. The body check
+// publishes only to report or retract an error, so version 2 introduces one
+// above both calls and version 3 repairs it. A missing semicolon above the
+// calls (4) is still reported first.
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "library.gti", "text": "export module library;\nimport std.syntax;\nexport #macro(proc) std::syntax::expr view(std::syntax::source input) {\n  auto groups = std::syntax::interpolations(input);\n  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));\n}\nexport #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {\n  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));\n}\n"}}
+{"file": {"name": "main.gti", "text": "import \"library.gti\";\nint compute() {\n  int count = 42;\n  int twice = identity! { count + count };\n  return view! { Don't miss {twice} } - 84;\n}\nint main() { return compute(); }\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "import \"library.gti\";\nint compute() {\n  int count = 42;\n  int twice = identity! { count + count };\n  return view! { Don't miss {twice} } - 84;\n}\nint main() { return compute(); }\n"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 3}}
+{"expect": {"id": 3, "result": {}}}
+{"analysisTrace": {"generation": 1, "mirVerified": true}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "import \"library.gti\";\nint compute() {\n  int count = missing;\n  int twice = identity! { count + count };\n  return view! { Don't miss {twice} } - 84;\n}\nint main() { return compute(); }\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": [{"code": "GTI-S2001"}], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 4}}
+{"expect": {"id": 4, "result": {}}}
+{"analysisTrace": {"generation": 2, "mirVerified": false}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "import \"library.gti\";\nint compute() {\n  int count = 40 + 2;\n  int twice = identity! { count + count };\n  return view! { Don't miss {twice} } - 84;\n}\nint main() { return compute(); }\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": [], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 5}}
+{"expect": {"id": 5, "result": {}}}
+{"analysisTrace": {"generation": 3, "mirVerified": true}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 4}, "contentChanges": [{"text": "import \"library.gti\";\nint compute() {\n  int count = 40 + 2\n  int twice = identity! { count + count };\n  return view! { Don't miss {twice} } - 84;\n}\nint main() { return compute(); }\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 4, "diagnostics": {"$contains": [{"code": "GTI-P0001"}]}}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "shutdown"}}
+{"expect": {"id": 2, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit"}}
+{"exit": 0}

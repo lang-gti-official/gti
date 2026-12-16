@@ -342,9 +342,12 @@ The source loader chooses each written procedural invocation's input grammar
 analysis rejects a choice that disagrees with the resolved signature. The
 query keeps no prefix index, so it rescans the document with the loader's
 recorded choices (`SourceUnit::proceduralSourceGroups`). A brace before the
-first changed byte has the same prefix and keeps its choice. A brace the edit
-inserted or moved within the edited body could select differently, so the
-query declines and the complete frontend reports the call.
+first changed byte has the same prefix and keeps its choice. A brace in the
+unchanged text after the edit is the same brace moved and keeps its choice,
+but the edit may have changed what the call's name resolves to (a local
+`using`, for example). If the query then reports a macro error at such a
+call, it declines and the complete frontend reports the call. A brace inside
+the changed text has no recorded choice, so the query declines.
 
 A completed type environment can also serve local type queries if MIR
 rejected only imported code. Every error, related location and repair must
