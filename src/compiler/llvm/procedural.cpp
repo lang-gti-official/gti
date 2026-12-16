@@ -1,5 +1,5 @@
 #include "procedural.h"
-#include "../procedural_services.h"
+#include "../procedural_mir_queries.h"
 #include "abi.h"
 #include "body.h"
 #include "failure.h"

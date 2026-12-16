@@ -1,6 +1,6 @@
 #include "body.h"
 #include "../mir_verification_queries.h"
-#include "../procedural_services.h"
+#include "../procedural_mir_queries.h"
 #include "atomics.h"
 #include "callables.h"
 #include "closure_environment.h"

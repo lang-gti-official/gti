@@ -1,5 +1,5 @@
-//@ run-pass
 // A checked runtime index forms an element pointer, as a constant index does.
+//@ run-pass
 class Holder {
 public:
   mut int[3] xs = {40, 41, 42};
