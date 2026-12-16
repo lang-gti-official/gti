@@ -1,9 +1,10 @@
-#include "semantic_analyzer_impl.h"
 #include "preparation_identity.h"
+#include "semantic_analyzer_impl.h"
 
 #include "failure_metadata_session.h"
 #include "gti/hir.h"
 #include "gti/mir_constant_evaluator.h"
+#include "gti/mir_printer.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/staged_dependency_cache.h"
 #include "mir_staged_program_codec.h"
@@ -12,9 +13,15 @@
 #include "staged_mir_program.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <span>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 
 namespace lang {
 namespace {
@@ -195,15 +202,12 @@ prep::Reason censusPreparationReason(const void *results,
   if (!prep::enabled())
     return prep::Reason::Auto;
   static std::mutex mutex;
-  static std::map<std::string,
-                  std::map<const void *, std::set<std::size_t>>>
+  static std::map<std::string, std::map<const void *, std::set<std::size_t>>>
       seen;
   std::lock_guard lock(mutex);
   auto &byResults = seen[root];
-  const bool elsewhere =
-      std::ranges::any_of(byResults, [&](const auto &entry) {
-        return entry.first != results;
-      });
+  const bool elsewhere = std::ranges::any_of(
+      byResults, [&](const auto &entry) { return entry.first != results; });
   auto [found, fresh] = byResults.try_emplace(results);
   if (!key) {
     return prep::Reason::Ineligible;
@@ -743,6 +747,16 @@ auto SemanticVisitor::Impl::StagedConstantResults::environment(
       .first->second;
 }
 
+namespace {
+// Two entries of one key prove the same thing only with the same reads.
+template <class Entry> bool sameReads(const Entry &left, const Entry &right) {
+  return left.reads.exact == right.reads.exact &&
+         left.reads.declarations == right.reads.declarations &&
+         left.reads.completions == right.reads.completions &&
+         (left.reads.exact || left.wholeEnvironment == right.wholeEnvironment);
+}
+} // namespace
+
 auto SemanticVisitor::Impl::StagedConstantResults::hash(const Key &key)
     -> std::size_t {
   StagedHash hash;
@@ -804,16 +818,18 @@ auto SemanticVisitor::Impl::StagedConstantResults::same(const Key &left,
          left.arguments == right.arguments && left.receiver == right.receiver;
 }
 
-auto SemanticVisitor::Impl::StagedConstantResults::find(const Key &key) const
-    -> const Result * {
+auto SemanticVisitor::Impl::StagedConstantResults::find(
+    const Key &key, const AvailabilityCheck &holds) const -> const Result * {
   if (!enabled)
     return nullptr;
   const auto bucket = results.find(hash(key));
   if (bucket == results.end())
     return nullptr;
-  const auto found =
-      std::find_if(bucket->second.begin(), bucket->second.end(),
-                   [&](const Result &result) { return same(result.key, key); });
+  const auto found = std::find_if(
+      bucket->second.begin(), bucket->second.end(), [&](const Result &result) {
+        return same(result.key, key) &&
+               holds(result.reads, result.wholeEnvironment);
+      });
   return found == bucket->second.end() ? nullptr : &*found;
 }
 
@@ -824,7 +840,7 @@ auto SemanticVisitor::Impl::StagedConstantResults::record(Result result)
   auto &bucket = results[hash(result.key)];
   const auto found =
       std::find_if(bucket.begin(), bucket.end(), [&](const Result &existing) {
-        return same(existing.key, result.key);
+        return same(existing.key, result.key) && sameReads(existing, result);
       });
   if (found != bucket.end()) {
     // A deeper success proves the shallower ones too.
@@ -918,6 +934,8 @@ template <typename Program> std::size_t programBytes(const Program &program) {
 struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // The result key without arguments or receiver.
   Key key;
+  AvailabilityReads reads;
+  std::size_t wholeEnvironment = 0;
   HirProgram hir;
   std::unique_ptr<const StagedMirProgram> staged;
   MirBodyAddress root;
@@ -958,8 +976,8 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
 };
 
 auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
-    const Key &key, std::size_t depth, std::size_t remainingSteps)
-    -> std::shared_ptr<const Closure> {
+    const Key &key, std::size_t depth, std::size_t remainingSteps,
+    const AvailabilityCheck &holds) -> std::shared_ptr<const Closure> {
   if (!enabled)
     return nullptr;
   const auto [first, last] = closures.equal_range(hash(key));
@@ -967,7 +985,8 @@ auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
     auto &entry = it->second;
     const auto &closure = entry.closure;
     if (same(closure->key, key) && closure->depth >= depth &&
-        closure->steps <= remainingSteps) {
+        closure->steps <= remainingSteps &&
+        holds(closure->reads, closure->wholeEnvironment)) {
       entry.uses = std::min(entry.uses + 1, 4U);
       entry.priority =
           evictionAge + entry.uses * closure->preparationCostPerByte;
@@ -1010,7 +1029,8 @@ auto SemanticVisitor::Impl::StagedConstantResults::recordClosure(
   unsigned uses = 1;
   for (auto it = first; it != last; ++it) {
     const auto &entry = it->second;
-    if (same(entry.closure->key, closure->key)) {
+    if (same(entry.closure->key, closure->key) &&
+        sameReads(*entry.closure, *closure)) {
       // A deeper lowering proves the shallower ones too.
       if (entry.closure->depth >= closure->depth)
         return;
@@ -1046,7 +1066,8 @@ auto SemanticVisitor::Impl::stagedConstantKey(
     const FunctionInfo *function, const std::vector<ConstantValue> &arguments,
     const GenericSubstitution &substitution,
     const std::optional<ConstantValue> &receiver,
-    std::vector<FunctionId> completed, std::vector<ConstructorId> constructors)
+    std::vector<FunctionId> completed, std::vector<ConstructorId> constructors,
+    std::size_t &wholeEnvironment)
     -> std::optional<StagedConstantResults::Key> {
   if (!std::all_of(arguments.begin(), arguments.end(),
                    StagedConstantResults::reusable) ||
@@ -1054,6 +1075,8 @@ auto SemanticVisitor::Impl::stagedConstantKey(
     return std::nullopt;
   // What the evaluation may execute: the definitions and constructors its
   // worker copies (those declared before this point) and those HIR lowers.
+  // Entries are checked against their reads of this state instead (see
+  // AvailabilityReads); the whole of it serves only inexact entries.
   std::vector<std::uintptr_t> identity{concreteReanalysis() ? 1U : 0U};
   const auto append = [&](std::vector<std::uintptr_t> values) {
     std::sort(values.begin(), values.end());
@@ -1075,12 +1098,15 @@ auto SemanticVisitor::Impl::stagedConstantKey(
   append(std::move(values));
   append({completed.begin(), completed.end()});
   append({constructors.begin(), constructors.end()});
+  const bool reanalysis = identity.front() != 0;
+  wholeEnvironment =
+      requestSession.stagedConstants->environment(std::move(identity));
   StagedConstantResults::Key key{
       .substitution = substitution,
       .arguments = arguments,
       .receiver = receiver,
       .environment =
-          requestSession.stagedConstants->environment(std::move(identity))};
+          requestSession.stagedConstants->environment({reanalysis ? 1U : 0U})};
   if (const auto *construction =
           std::get_if<ResolvedConstructionInfo>(&selected)) {
     key.constructor = construction->constructor;
@@ -1114,6 +1140,75 @@ auto SemanticVisitor::Impl::appendStagedWarnings(
   }
 }
 
+auto SemanticVisitor::Impl::stagedReadRecorders()
+    -> std::vector<StagedReadRecorder> & {
+  // A preparation and its staged workers run on one thread.
+  thread_local std::vector<StagedReadRecorder> recorders;
+  return recorders;
+}
+
+auto SemanticVisitor::Impl::noteStagedAvailabilityRead(const Stmt *declaration,
+                                                       bool constructor)
+    -> void {
+  auto &recorders = stagedReadRecorders();
+  if (!recorders.empty() && declaration != nullptr)
+    recorders.back().declarations.emplace_back(declaration, constructor);
+}
+
+auto SemanticVisitor::Impl::stagedAvailabilityReads(
+    const std::vector<std::pair<const Stmt *, bool>> &declarations,
+    const std::vector<std::pair<bool, std::size_t>> &completions,
+    const StagedCompletion &completion) const
+    -> StagedConstantResults::AvailabilityReads {
+  StagedConstantResults::AvailabilityReads reads;
+  for (const auto &[declaration, constructor] : declarations)
+    reads.declarations.push_back(
+        {.declaration = declaration,
+         .constructor = constructor,
+         .analyzed =
+             constructor
+                 ? constexprConstructorsAnalyzed.contains(
+                       static_cast<const ConstructorDecl *>(declaration))
+                 : constexprDefinitionsAnalyzed.contains(
+                       static_cast<const FunctionDecl *>(declaration)),
+         .visible = declaredBeforeCurrent(declaration)});
+  const auto in = [](const auto &ids, std::size_t id) {
+    return std::binary_search(ids.begin(), ids.end(), id);
+  };
+  for (const auto &[constructor, id] : completions)
+    reads.completions.push_back(
+        {.constructor = constructor,
+         .id = id,
+         .completed = constructor ? in(completion.constructors, id)
+                                  : in(completion.functions, id),
+         .visible = constructor ? in(completion.visibleConstructors, id)
+                                : in(completion.visibleFunctions, id)});
+  std::ranges::sort(reads.declarations);
+  reads.declarations.erase(std::ranges::unique(reads.declarations).begin(),
+                           reads.declarations.end());
+  std::ranges::sort(reads.completions);
+  reads.completions.erase(std::ranges::unique(reads.completions).begin(),
+                          reads.completions.end());
+  return reads;
+}
+
+auto SemanticVisitor::Impl::stagedAvailabilityHolds(
+    const StagedConstantResults::AvailabilityReads &reads,
+    const StagedCompletion &completion) const -> bool {
+  if (!reads.exact)
+    return false;
+  std::vector<std::pair<const Stmt *, bool>> declarations;
+  for (const auto &read : reads.declarations)
+    declarations.emplace_back(read.declaration, read.constructor);
+  std::vector<std::pair<bool, std::size_t>> completions;
+  for (const auto &read : reads.completions)
+    completions.emplace_back(read.constructor, read.id);
+  const auto now =
+      stagedAvailabilityReads(declarations, completions, completion);
+  return now.declarations == reads.declarations &&
+         now.completions == reads.completions;
+}
+
 auto SemanticVisitor::Impl::stagedWorkerFor(
     const SemanticModel &stagingModel,
     const std::shared_ptr<ConstexprWorkBudget> &work) -> Impl & {
@@ -1136,7 +1231,7 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
       worker.bodyRevision != bodyRevision) {
     const PhaseTimeScope workerScope("constexpr-staged-worker");
     prep::count("staged-worker-rebuild",
-                worker.impl == nullptr           ? "new"
+                worker.impl == nullptr            ? "new"
                 : worker.reanalysis != reanalysis ? "reanalysis"
                 : worker.declarationOrder != currentDeclarationOrder
                     ? "declaration-order"
@@ -1429,6 +1524,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       (*function)->isProceduralMacro() && info && sourceGraph &&
       currentSourceUnit != info->sourceUnit &&
       sourceGraph->sameModule(currentSourceUnit, info->sourceUnit);
+  if (function && *function && !expressionRoot)
+    noteStagedAvailabilityRead(*function, false);
+  if (construction && !construction->generatedDefault)
+    noteStagedAvailabilityRead(construction->declaration, true);
   if ((function && !expressionRoot &&
        (info == nullptr || !constexprDefinitionsAnalyzed.contains(*function) ||
         (!moduleMacro && !declaredBeforeCurrent(*function)))) ||
@@ -1496,9 +1595,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
   std::vector<ConstructorId> constructors;
+  // What reads of completion state find here (see AvailabilityReads).
+  StagedCompletion completion;
   for (const auto *declaration : constexprConstructorsAnalyzed) {
     if (const auto *candidate = stagingModel.findConstructor(*declaration)) {
       constructors.push_back(candidate->id);
+      completion.constructors.push_back(candidate->id);
+      if (declaredBeforeCurrent(declaration))
+        completion.visibleConstructors.push_back(candidate->id);
       if (trackVisibility && declaredBeforeCurrent(declaration))
         visibleConstructors.push_back(candidate->id);
     }
@@ -1513,6 +1617,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const auto *declaration : constexprDefinitionsAnalyzed) {
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         completed.push_back(candidate->id);
+        completion.functions.push_back(candidate->id);
+        if (declaredBeforeCurrent(declaration))
+          completion.visibleFunctions.push_back(candidate->id);
         if (trackVisibility && declaredBeforeCurrent(declaration))
           visibleFunctions.push_back(candidate->id);
       }
@@ -1552,15 +1659,39 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (receiver)
     collectStorage(*receiver);
   // A closure with external addresses must contain the named storage.
+  std::size_t wholeEnvironment = 0;
   const auto reuseKey =
       !expressionRoot &&
               (!concreteEffects || concreteEffects->invalidInstances.empty())
           ? stagedConstantKey(selected, info, arguments, substitution, receiver,
-                              keyCompleted, constructors)
+                              keyCompleted, constructors, wholeEnvironment)
           : std::nullopt;
+  for (auto *ids : {&completion.functions, &completion.visibleFunctions,
+                    &completion.constructors, &completion.visibleConstructors})
+    std::ranges::sort(*ids);
+  const StagedConstantResults::AvailabilityCheck availabilityHolds =
+      [&](const StagedConstantResults::AvailabilityReads &reads,
+          std::size_t environment) {
+        return reads.exact ? stagedAvailabilityHolds(reads, completion)
+                           : environment == wholeEnvironment;
+      };
+  // A reused entry's reads become reads of the enclosing preparation.
+  const auto inheritReads =
+      [](const StagedConstantResults::AvailabilityReads &reads) {
+        auto &recorders = stagedReadRecorders();
+        if (recorders.empty())
+          return;
+        auto &recorder = recorders.back();
+        recorder.exact = recorder.exact && reads.exact;
+        for (const auto &read : reads.declarations)
+          recorder.declarations.emplace_back(read.declaration,
+                                             read.constructor);
+        for (const auto &read : reads.completions)
+          recorder.completions.emplace_back(read.constructor, read.id);
+      };
   const std::size_t depth = enclosingDepth + context.callDepth;
   if (reuseKey && !context.procedural) {
-    const auto *reused = stagedConstants->find(*reuseKey);
+    const auto *reused = stagedConstants->find(*reuseKey, availabilityHolds);
     // A void success replays only where a fresh void completion would be
     // accepted; elsewhere the fresh evaluation reports it as before.
     if (reused != nullptr && reused->depth >= depth &&
@@ -1568,6 +1699,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         (!reused->voidCompletion || context.allowVoidCompletion)) {
       context.work->steps += reused->steps;
       appendStagedWarnings(reused->warnings);
+      inheritReads(reused->reads);
       if (reused->nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       if (workMetrics != nullptr)
@@ -1663,12 +1795,24 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       if (workMetrics)
         ++workMetrics->constexprStagedReuses;
       cache->retain(dependencyKey, saved);
+      // Its key names whole visible sets, not individual reads.
+      if (auto &recorders = stagedReadRecorders(); !recorders.empty())
+        recorders.back().exact = false;
       ++cache->constants;
       return ConstexprEvaluation{.value = std::move(answer->value),
                                  .location = callSite};
     }
   }
   const std::size_t stepsBefore = context.work->steps;
+  // As for a closure: a result whose evaluation raised no need may be
+  // recorded at once.
+  const std::uint64_t needSerialAtCall = bodyNeedSerial();
+  const auto recordResult = [&](std::function<void()> write) {
+    if (bodyNeedSerial() == needSerialAtCall)
+      write();
+    else
+      writeBodyDependentCache(std::move(write));
+  };
   // The closure this evaluation executes: an equal closure this request
   // already lowered (see StagedConstantResults), or a fresh lowering.
   std::optional<StagedConstantResults::Key> closureKey;
@@ -1681,8 +1825,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       closureKey && context.work->steps <= compileLimits.constexprSteps
           ? stagedConstants->findClosure(*closureKey, depth,
                                          compileLimits.constexprSteps -
-                                             context.work->steps)
+                                             context.work->steps,
+                                         availabilityHolds)
           : nullptr;
+  // GTI_PREPARATION_COMPARE: a closure reused only because its reads hold
+  // (the whole completion state differs) is prepared again and compared.
+  std::shared_ptr<const StagedConstantResults::Closure> readProved;
+  if (closure != nullptr && prep::compareIncremental() &&
+      !(closure->reads.exact && closure->wholeEnvironment == wholeEnvironment))
+    readProved = std::exchange(closure, nullptr);
   std::string stagedDetail =
       function ? info->qualifiedName : std::string("constructor");
   for (const auto &[parameter, type] : substitution.types)
@@ -1699,12 +1850,16 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         StagedConstantResults::hash(*closureKey));
     for (auto it = first; it != last; ++it)
       if (StagedConstantResults::same(it->second.closure->key, *closureKey))
-        detail = it->second.closure->depth < depth ? "refused-depth"
-                                                   : "refused-steps";
+        detail = !availabilityHolds(it->second.closure->reads,
+                                    it->second.closure->wholeEnvironment)
+                     ? "reads-changed"
+                 : it->second.closure->depth < depth ? "refused-depth"
+                                                     : "refused-steps";
     prep::count("staged-closure-miss", detail);
   }
   if (closure != nullptr) {
     prep::count("staged-closure-hit", stagedDetail);
+    inheritReads(closure->reads);
     context.work->steps += closure->steps;
     appendStagedWarnings(closure->warnings);
     if (closure->nativeObjectLayout)
@@ -1723,10 +1878,46 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                        : std::nullopt));
     struct CensusOutcome {
       const std::string &root;
+      prep::Scope &prepare;
       std::string outcome = "abandoned";
-      ~CensusOutcome() { prep::count("staged-outcome", root + " " + outcome); }
-    } censusOutcome{stagedDetail};
+      ~CensusOutcome() {
+        prep::count("staged-outcome", root + " " + outcome);
+        prepare.identify(root + " " + outcome);
+      }
+    } censusOutcome{stagedDetail, censusPrepare};
     const auto preparationStart = std::chrono::steady_clock::now();
+    // A preparation during which no body need was raised read no unavailable
+    // body: its closure may be recorded at once, whatever its attempt does.
+    const std::uint64_t needSerialAtStart = bodyNeedSerial();
+    // Collect what this preparation and its staged workers read of the
+    // completion state; nested preparations pass theirs on when they end.
+    struct ReadScope {
+      std::vector<StagedReadRecorder> &recorders;
+      std::size_t index;
+      ReadScope() : recorders(stagedReadRecorders()), index(recorders.size()) {
+        recorders.emplace_back();
+      }
+      ~ReadScope() {
+        auto finished = std::move(recorders.back());
+        recorders.pop_back();
+        if (recorders.empty())
+          return;
+        auto &parent = recorders.back();
+        parent.exact = parent.exact && finished.exact;
+        parent.declarations.insert(parent.declarations.end(),
+                                   finished.declarations.begin(),
+                                   finished.declarations.end());
+        parent.completions.insert(parent.completions.end(),
+                                  finished.completions.begin(),
+                                  finished.completions.end());
+      }
+      StagedReadRecorder &recorder() { return recorders[index]; }
+    } readScope;
+    // Reads are evaluated against the state at the end; that is the state
+    // they were made in only if no completion or declaration moved since.
+    const std::array completionAtStart{constexprDefinitionsAnalyzed.size(),
+                                       constexprConstructorsAnalyzed.size(),
+                                       currentDeclarationOrder};
     // Reanalysis may reset all body-local scopes and flow. Never run it on
     // this in-progress visitor. A request-local snapshot reuses the ordinary
     // semantic provider and exact declaration identities without lending it
@@ -1791,6 +1982,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               (body->isConstexpr() || body->isProceduralMacro()))
             noteBodyNeed(body);
     };
+    for (const auto &read : hir.constantCompletionReads)
+      readScope.recorder().completions.emplace_back(read.constructor, read.id);
     if (prep::enabled()) {
       std::vector<std::string> members;
       for (const auto &instance : hir.program.functionInstances())
@@ -1997,17 +2190,96 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
       lowered->key = *closureKey;
+      lowered->reads =
+          stagedAvailabilityReads(readScope.recorder().declarations,
+                                  readScope.recorder().completions, completion);
+      lowered->reads.exact =
+          readScope.recorder().exact &&
+          completionAtStart == std::array{constexprDefinitionsAnalyzed.size(),
+                                          constexprConstructorsAnalyzed.size(),
+                                          currentDeclarationOrder};
+      lowered->wholeEnvironment = wholeEnvironment;
       lowered->measureRetention(std::chrono::steady_clock::now() -
                                 preparationStart);
       auto held = stagedConstants->reserveClosure(lowered);
       prep::count("staged-closure-record", held ? "reserved" : "no-room");
-      if (held)
-        writeBodyDependentCache(
-            [stagedConstants, held] { stagedConstants->recordClosure(*held); });
+      if (held) {
+        const auto record = [stagedConstants, held] {
+          stagedConstants->recordClosure(*held);
+        };
+        if (bodyNeedSerial() == needSerialAtStart) {
+          prep::count("staged-closure-record", "immediate");
+          record();
+        } else {
+          writeBodyDependentCache(record);
+        }
+      }
     }
-    censusOutcome.outcome =
-        closure == nullptr && lowered->staged->restored() ? "ok-restored"
-                                                          : "ok";
+    censusOutcome.outcome = closure == nullptr && lowered->staged->restored()
+                                ? "ok-restored"
+                                : "ok";
+    if (readProved) {
+      // Symbol numbers come from the preparing worker and differ between
+      // equal preparations; compare up to a consistent renumbering.
+      const auto canonical = [](std::string text) {
+        std::unordered_map<std::string, std::string> renumbered;
+        std::string out;
+        out.reserve(text.size());
+        std::size_t at = 0;
+        while (at < text.size()) {
+          std::size_t field = std::string::npos;
+          std::size_t length = 0;
+          for (std::string_view name : {"symbol=", "root="}) {
+            const auto found = text.find(name, at);
+            if (found < field) {
+              field = found;
+              length = name.size();
+            }
+          }
+          if (field == std::string::npos) {
+            out.append(text, at);
+            break;
+          }
+          std::size_t end = field + length;
+          while (end < text.size() && text[end] >= '0' && text[end] <= '9')
+            ++end;
+          out.append(text, at, field + length - at);
+          const std::string number =
+              text.substr(field + length, end - field - length);
+          out +=
+              number.empty()
+                  ? std::string()
+                  : renumbered
+                        .try_emplace(number, std::to_string(renumbered.size()))
+                        .first->second;
+          at = end;
+        }
+        return out;
+      };
+      const auto reusedText =
+          canonical(MirPrinter().print(readProved->staged->program()));
+      const auto freshText =
+          canonical(MirPrinter().print(lowered->staged->program()));
+      if (reusedText != freshText) {
+        if (const char *dir = std::getenv("GTI_PREPARATION_TRACE")) {
+          for (const auto &[name, text] :
+               {std::pair{"/compare-reused.mir", &reusedText},
+                std::pair{"/compare-fresh.mir", &freshText}})
+            if (FILE *out =
+                    std::fopen((std::string(dir) + name).c_str(), "w")) {
+              std::fwrite(text->data(), 1, text->size(), out);
+              std::fclose(out);
+            }
+        }
+        std::fprintf(stderr,
+                     "internal compiler error: the staged closure of %s "
+                     "reused through its availability reads differs from a "
+                     "fresh preparation\n",
+                     stagedDetail.c_str());
+        std::abort();
+      }
+      prep::noteIncrementalComparison("staged-closure-reads");
+    }
     closure = std::move(lowered);
   }
   const HirProgram &hirProgram = closure->hir;
@@ -2118,17 +2390,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                               "A void constexpr call does not produce a "
                               "constant value.");
     if (recordable)
-      writeBodyDependentCache(
-          [stagedConstants,
-           recorded = StagedConstantResults::Result{
-               .key = *reuseKey,
-               .voidCompletion = true,
-               .steps = context.work->steps - stepsBefore,
-               .depth = depth,
-               .warnings = closure->warnings,
-               .nativeObjectLayout = nativeObjectLayout}]() mutable {
-            stagedConstants->record(std::move(recorded));
-          });
+      recordResult([stagedConstants,
+                    recorded = StagedConstantResults::Result{
+                        .key = *reuseKey,
+                        .reads = closure->reads,
+                        .wholeEnvironment = wholeEnvironment,
+                        .voidCompletion = true,
+                        .steps = context.work->steps - stepsBefore,
+                        .depth = depth,
+                        .warnings = closure->warnings,
+                        .nativeObjectLayout = nativeObjectLayout}]() mutable {
+        stagedConstants->record(std::move(recorded));
+      });
     return ConstexprEvaluation{.voidCompletion = true, .location = callSite};
   }
   const auto sourceLocation =
@@ -2177,17 +2450,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               });
         }
       }
-      writeBodyDependentCache(
-          [stagedConstants,
-           recorded = StagedConstantResults::Result{
-               .key = *reuseKey,
-               .value = *result.value,
-               .steps = context.work->steps - stepsBefore,
-               .depth = depth,
-               .warnings = closure->warnings,
-               .nativeObjectLayout = nativeObjectLayout}]() mutable {
-            stagedConstants->record(std::move(recorded));
-          });
+      recordResult([stagedConstants,
+                    recorded = StagedConstantResults::Result{
+                        .key = *reuseKey,
+                        .reads = closure->reads,
+                        .wholeEnvironment = wholeEnvironment,
+                        .value = *result.value,
+                        .steps = context.work->steps - stepsBefore,
+                        .depth = depth,
+                        .warnings = closure->warnings,
+                        .nativeObjectLayout = nativeObjectLayout}]() mutable {
+        stagedConstants->record(std::move(recorded));
+      });
     }
     return ConstexprEvaluation{.value = std::move(result.value),
                                .location = callSite};

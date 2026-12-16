@@ -4636,10 +4636,11 @@ A staged evaluation is a pure function of its target (function, or the exact
 resolved construction), substitution, argument and receiver constants, and of
 its environment: whether a concrete reanalysis is open, the constexpr
 definitions and constructors its worker may execute (those declared before the
-current point) and those HIR may lower. One request therefore records each
+current point) and those HIR may lower. It depends on that environment only
+through the entries it consults. One request therefore records each
 successful evaluation once (`StagedConstantResults`, shared like the work
 budget by the primary analysis, its reanalyses and every worker they stage
-through) and replays it wherever all of those match. A replay charges the steps
+through) and replays it wherever its inputs and the consulted entries match. A replay charges the steps
 the evaluation consumed and reports its warnings again, and is used only where
 the evaluation's limits still hold: the current steps plus that charge stay
 within the request's step limit, and the current staging plus call depth is no
@@ -4770,8 +4771,22 @@ the flag and manifest key (see
 `StagedConstantResults` is shared by every analyzer of one analysis request and
 reset with it, so no reuse crosses a compilation or editor snapshot. It keys a
 staged evaluation by callee identity, generic substitution, constant arguments
-and receiver, and its environment: whether a concrete reanalysis is open and the
-constexpr definitions and constructors the worker may execute and HIR may lower.
+and receiver, and whether a concrete reanalysis is open. The completion state
+is not in the key. Each entry instead records the completion facts its
+preparation read (`AvailabilityReads`): for each constexpr definition or
+constructor that it, its staged workers or a nested preparation consulted,
+whether it was complete and declared before the current point, and for each
+callee HIR asked about, whether it was complete. An entry is reused only where
+every recorded fact reads the same, so a definition completed elsewhere does not
+prevent reuse, while a callee that becomes complete does. Every decision these
+preparations make about availability is a function of exactly those two facts
+for the declaration consulted. A preparation that also consulted a saved
+cross-build result, or during which the completion state moved, records inexact
+reads and is reused only under an equal whole completion state. A closure whose
+preparation raised no body need is recorded at once rather than through the
+enclosing attempt's journal. The trace-only `GTI_PREPARATION_COMPARE=1`
+prepares every closure reused through its reads again and stops with an
+internal compiler error if the verified MIR differs (up to symbol numbering).
 A successful value or void completion is replayed; the lowered call closure (HIR
 plus verified MIR, keyed without arguments and receiver) is executed again with
 new arguments instead of being lowered again. A replay charges the steps the

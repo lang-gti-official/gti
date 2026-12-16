@@ -2315,6 +2315,39 @@ private:
   // recordLimitExhaustion and describeLimitExhaustion), never by matching
   // failure text.
   struct StagedConstantResults {
+    // The completed constexpr definitions and constructors a preparation
+    // consulted, and what it found: a closure or result depends on the
+    // completion state only through these, so it is reused wherever each
+    // still reads the same, instead of only where the whole state is equal.
+    // `analyzed` and `visible` are the preparing visitor's view: whether the
+    // declaration was a completed definition, and whether it was declared
+    // before the current declaration. Every decision a preparation or its
+    // staged workers make is a function of those two facts per consulted
+    // declaration, so equal facts mean equal decisions.
+    struct AvailabilityReads {
+      struct Declaration {
+        const Stmt *declaration = nullptr;
+        bool constructor = false;
+        bool analyzed = false;
+        bool visible = false;
+        auto operator<=>(const Declaration &) const = default;
+      };
+      // An HIR completion query by identity: whether a completed definition
+      // has this identity, and whether a visible one does.
+      struct Completion {
+        bool constructor = false;
+        std::size_t id = 0;
+        bool completed = false;
+        bool visible = false;
+        auto operator<=>(const Completion &) const = default;
+      };
+      std::vector<Declaration> declarations;
+      std::vector<Completion> completions;
+      // False when the preparation also observed an input these reads do not
+      // describe (a saved result keyed on whole visible sets): then only an
+      // equal whole environment proves reuse.
+      bool exact = true;
+    };
     struct Key {
       FunctionId function = 0;
       ConstructorId constructor = 0;
@@ -2331,10 +2364,18 @@ private:
       GenericSubstitution substitution;
       std::vector<ConstantValue> arguments;
       std::optional<ConstantValue> receiver;
+      // Whether a concrete reanalysis is open. The completion state is
+      // checked through AvailabilityReads instead.
       std::size_t environment = 0;
     };
+    // Whether an entry recorded with `reads` (and, when they are not exact,
+    // the whole environment `environment`) is valid here.
+    using AvailabilityCheck =
+        std::function<bool(const AvailabilityReads &, std::size_t)>;
     struct Result {
       Key key;
+      AvailabilityReads reads;
+      std::size_t wholeEnvironment = 0;
       ConstantValue value;
       // A successful void execution (an immediate void statement).
       bool voidCompletion = false;
@@ -2377,10 +2418,12 @@ private:
     [[nodiscard]] std::size_t environment(std::vector<std::uintptr_t> identity);
     [[nodiscard]] static std::size_t hash(const Key &key);
     [[nodiscard]] static bool same(const Key &left, const Key &right);
-    [[nodiscard]] const Result *find(const Key &key) const;
+    [[nodiscard]] const Result *find(const Key &key,
+                                     const AvailabilityCheck &holds) const;
     void record(Result result);
     [[nodiscard]] std::shared_ptr<const Closure>
-    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps);
+    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps,
+                const AvailabilityCheck &holds);
     std::shared_ptr<ClosureReservation>
     reserveClosure(std::shared_ptr<const Closure> closure);
     void recordClosure(ClosureReservation &reservation);
@@ -2466,6 +2509,8 @@ private:
       const std::optional<ConstantValue> &receiver, const Token &callSite,
       ConstexprInterpreter &context, const Expr *expressionRoot = nullptr);
   // The reuse key of a staged evaluation, or none when it cannot be reused.
+  // `wholeEnvironment` receives the interned whole completion state, which
+  // an entry with inexact reads must match.
   [[nodiscard]] std::optional<StagedConstantResults::Key> stagedConstantKey(
       const std::variant<const FunctionDecl *, ResolvedConstructionInfo>
           &target,
@@ -2473,7 +2518,37 @@ private:
       const GenericSubstitution &substitution,
       const std::optional<ConstantValue> &receiver,
       std::vector<FunctionId> completed,
-      std::vector<ConstructorId> constructors);
+      std::vector<ConstructorId> constructors, std::size_t &wholeEnvironment);
+  // Records, while a staged preparation is open on this thread, that a
+  // decision read whether this definition or constructor is available.
+  static void noteStagedAvailabilityRead(const Stmt *declaration,
+                                         bool constructor);
+  // The preparations open on this thread, innermost last, each collecting
+  // what it reads (see StagedConstantResults::AvailabilityReads).
+  struct StagedReadRecorder {
+    std::vector<std::pair<const Stmt *, bool>> declarations;
+    std::vector<std::pair<bool, std::size_t>> completions;
+    bool exact = true;
+  };
+  static std::vector<StagedReadRecorder> &stagedReadRecorders();
+  // The identities of the completed constexpr definitions and constructors
+  // here, all and those declared before the current declaration, sorted.
+  struct StagedCompletion {
+    std::vector<FunctionId> functions;
+    std::vector<FunctionId> visibleFunctions;
+    std::vector<ConstructorId> constructors;
+    std::vector<ConstructorId> visibleConstructors;
+  };
+  // The reads relative to this visitor's completion state.
+  [[nodiscard]] StagedConstantResults::AvailabilityReads
+  stagedAvailabilityReads(
+      const std::vector<std::pair<const Stmt *, bool>> &declarations,
+      const std::vector<std::pair<bool, std::size_t>> &completions,
+      const StagedCompletion &completion) const;
+  // Whether exact `reads` read the same here.
+  [[nodiscard]] bool
+  stagedAvailabilityHolds(const StagedConstantResults::AvailabilityReads &reads,
+                          const StagedCompletion &completion) const;
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;

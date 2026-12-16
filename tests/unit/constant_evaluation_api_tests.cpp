@@ -1834,6 +1834,20 @@ void testConstantEvaluationReuse() {
          "a replay charges the recorded steps, so exhaustion through "
          "repeated calls is identical with and without reuse");
 
+  // A closure is reused across completion-state changes it never read: the
+  // definitions completed between these calls are not its callees.
+  std::string interleaved = "consteval uint64_t total(uint64_t n) { return "
+                            "accumulate(n, uint64_t(0)).sum; }\n";
+  for (int index = 1; index <= 10; ++index)
+    interleaved += "static_assert(total(uint64_t(" + std::to_string(index) +
+                   ")) > uint64_t(0));\nconstexpr int unrelated" +
+                   std::to_string(index) + "() { return " +
+                   std::to_string(index) + "; }\n";
+  const auto unrelated = both(interleaved, defaultSteps);
+  expect(unrelated.first.result.canGenerateCode() &&
+             unrelated.first.metrics.constexprClosureReuses >= 9,
+         "completing an unrelated definition keeps a call closure reusable");
+
   // Failures are never recorded as successes: each failing call reports.
   const auto failing = both(
       "consteval uint64_t checked(uint64_t n) { return uint64_t(1) / n; }\n"

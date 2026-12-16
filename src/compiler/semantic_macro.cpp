@@ -250,6 +250,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       }
     }
     (void)requireBody(&definition);
+    noteStagedAvailabilityRead(&definition, false);
     if (function && constexprDefinitionsAnalyzed.contains(&definition))
       return true;
     reject("The procedural definition must complete semantic analysis before "
