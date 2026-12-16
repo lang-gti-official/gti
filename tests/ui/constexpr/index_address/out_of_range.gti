@@ -1,0 +1,46 @@
+// An address formed from a runtime index keeps the index's bounds check:
+// one past the end, further past it and negative indexes are all refused,
+// as the same indexed read is.
+constexpr int read(int i) {
+  mut int[2] a = {1, 42};
+  return a[i];  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+}
+constexpr int end(int i) {
+  mut int[2] a = {1, 42};
+  unsafe { auto p = &a[i]; }  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+  return 42;
+}
+constexpr int past(int i) {
+  mut int[2] a = {1, 42};
+  unsafe { auto p = &a[i]; }  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+  return 42;
+}
+constexpr int negative(int i) {
+  mut int[2] a = {1, 42};
+  unsafe { auto p = &a[i]; }  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+  return 42;
+}
+constexpr int compare(int i) {
+  mut int[2] a = {1, 42};
+  unsafe { return &a[i] == &a[0] + 2 ? 1 : 0; }  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+}
+constexpr int nested(int i) {
+  mut int[2][2] m = {{1, 2}, {3, 4}};
+  unsafe { auto p = &m[i][0]; }  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+  return 42;
+}
+constexpr int through(mut int[2]& a, uint64 i) {
+  unsafe { auto p = &a[i]; }  //~ ERROR GTI-S2057 The constexpr evaluator cannot apply this operation to these operand types
+  return 42;
+}
+constexpr int parameter(uint64 i) {
+  mut int[2] a = {1, 42};
+  return through(a, i);
+}
+constexpr int a = read(2);
+constexpr int b = end(2);
+constexpr int c = past(3);
+constexpr int d = negative(-1);
+constexpr int e = compare(2);
+constexpr int f = nested(2);
+constexpr int g = parameter(2u64);
