@@ -1,0 +1,11 @@
+//@ run-pass
+// A checked runtime index into constant storage forms an address that a
+// constexpr binding can keep, as a constant index does.
+constexpr int[3] table = {40, 41, 42};
+constexpr const int* at(int i) {
+  unsafe { return &table[i]; }
+}
+constexpr const int* last = at(2);
+int main() {
+  unsafe { return *last - 42 + (last == &table[2] ? 0 : 1); }
+}

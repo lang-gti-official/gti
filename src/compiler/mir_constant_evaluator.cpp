@@ -640,9 +640,10 @@ private:
     std::size_t serial = 0;
   };
 
-  // A frame-local pointer base is usable only while its frame executes.
   // Set while locating the operand of a raw address-of.
   bool formingAddress = false;
+
+  // A frame-local pointer base is usable only while its frame executes.
   bool baseAlive(const PointerBase &base) const {
     return base.frameSerial == 0 || liveFrames.contains(base.frameSerial);
   }
