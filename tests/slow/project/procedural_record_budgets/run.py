@@ -49,6 +49,15 @@ CASES = {
     'rec_heap_take_scope_end': (["import std.vector; export class Tw { public: mut int x = 0; mut int y = 0; constexpr Tw() {} }; export class Vw { public: mut std::vector<int> v{}; mut int y = 0; constexpr Vw() {} };", "mut int r = 0; { mut std::unique_ptr<int> s = std::make_unique<int>(42); unsafe { r = std::take_at(&*s); } } return r;"], (65, 3, 2, 4, 16)),
     'rec_rel_whole_old_src_ptr': (["import std.vector; export class Tw { public: mut int x = 0; mut int y = 0; constexpr Tw() {} }; export class Vw { public: mut std::vector<int> v{}; mut int y = 0; constexpr Vw() {} };", "mut Tw s{}; unsafe { mut Tw d{}; d.x = 42; mut int* p = &d.x; std::destroy_at(&s); std::relocate_at(&s, &d); return *p; }"], (79, 3, 2, 1, 24)),
     'rec_rel_whole_dst_live': (["import std.vector; export class Tw { public: mut int x = 0; mut int y = 0; constexpr Tw() {} }; export class Vw { public: mut std::vector<int> v{}; mut int y = 0; constexpr Vw() {} };", "mut Tw s{}; unsafe { mut Tw d{}; std::relocate_at(&s, &d); } return 42;"], (51, 5, 3, 1, 3)),
+    'rec_ow_arr_destroy_only': (["import std.vector;", "mut std::unique_ptr<int>[2] a = {std::make_unique<int>(5), std::make_unique<int>(7)}; unsafe { std::destroy_at(&a[1]); } return 42;"], (88, 3, 2, 6, 17)),
+    'rec_ow_arr_destroy_write': (["import std.vector;", "mut std::unique_ptr<int>[2] a = {std::make_unique<int>(5), std::make_unique<int>(7)}; unsafe { std::destroy_at(&a[1]); } a[1] = std::make_unique<int>(42); return *a[1];"], (116, 3, 2, 8, 19)),
+    'rec_ow_arr_destroy_read': (["import std.vector;", "mut std::unique_ptr<int>[2] a = {std::make_unique<int>(5), std::make_unique<int>(7)}; unsafe { std::destroy_at(&a[1]); } return *a[0] + 37;"], (85, 3, 2, 6, 16)),
+    'rec_grpb_string_field_scope_exit': (["import std.string;\nexport class R1 { public: mut std::string f{}; constexpr R1() {} };\nconstexpr int kill(mut std::string& x) { unsafe { std::destroy_at(&x); } return 0; }", "mut R1 s{}; auto k = kill(s.f); return 42;"], (690, 1, 2, 4, 10)),
+    'rec_ga_reconstruct': (["import std.string;\nimport std.vector;\nimport std.memory;\nconstexpr int redo(mut std::string& x) { mut std::string n{}; n.push_back('b'); unsafe { std::destroy_at(&x); std::construct_at(&x, std::move(n)); } return 0; }\n", "mut std::vector<std::string> s{}; mut std::string a{}; a.push_back('a'); s.push_back(std::move(a)); auto k = redo(s[0]); return 42;"], (11513, 0, 0, 0, 0)),
+    'rec_ga_destroy_twice': (["import std.string;\nimport std.vector;\nimport std.memory;\nconstexpr int twice(mut std::string& x) { unsafe { std::destroy_at(&x); std::destroy_at(&x); } return 0; }\n", "mut std::vector<std::string> s{}; mut std::string a{}; a.push_back('a'); s.push_back(std::move(a)); auto k = twice(s[0]); return 42;"], (6985, 3, 15, 1, 2)),
+    'rec_ga_int_reconstruct': (["import std.string;\nimport std.vector;\nimport std.memory;\nconstexpr int redoi(mut int& x) { unsafe { std::destroy_at(&x); std::construct_at(&x, 5); } return 0; }\n", "mut std::vector<int> v{}; v.push_back(1); auto k = redoi(v[0]); return v[0] + 37;"], (3620, 0, 0, 0, 0)),
+    'rec_elem_destroy_write_int': (["import std.memory;", "mut int[2] a = {5, 7}; unsafe { std::destroy_at(&a[1]); } a[1] = 42; return a[1];"], (26, 3, 2, 2, 13)),
+    'rec_owner_field_destroy_read': (["import std.memory;\nexport class R2 { public: mut std::unique_ptr<int> f; mut std::unique_ptr<int> g; constexpr R2(std::unique_ptr<int> f, std::unique_ptr<int> g) : f(std::move(f)), g(std::move(g)) {} };", "mut R2 s{std::make_unique<int>(5), std::make_unique<int>(42)}; unsafe { std::destroy_at(&s.f); } return *s.f;"], (110, 3, 2, 6, 16)),
 }
 
 import os
@@ -105,16 +114,23 @@ def parity(name, limit):
 
 
 # The standard library's own constant initializers consume part of
-# --constexpr-steps before the macro runs; measure that once.
-select(next(iter(CASES)))
+# --constexpr-steps before the macro runs, and that part depends on the
+# modules a case imports; measure it once per prelude.
 LARGE = 1000000
-offset = LARGE - run("interpreter", LARGE)[1]
-assert 0 < offset < 1000, offset
+offsets = {}
+
+
+def offset(name):
+    prelude = CASES[name][0][0] if isinstance(CASES[name][0], list) else ""
+    if prelude not in offsets:
+        offsets[prelude] = LARGE - run("interpreter", LARGE)[1]
+        assert 0 < offsets[prelude] < 1000, offsets[prelude]
+    return offsets[prelude]
 
 for name, (_, expected) in CASES.items():
     select(name)
     for budget in (expected[0] - 1, expected[0]):
-        trace = parity(name, offset + budget)[0]
+        trace = parity(name, offset(name) + budget)[0]
         # A failure detected on its last charged step needs exactly that
         # budget; anything less stops at the budget instead.
         if expected[1]:

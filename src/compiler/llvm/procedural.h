@@ -32,6 +32,8 @@ public:
   llvm::Value *replacementPath();
   void pop();
   void failure(MirBlockId, const MirInstruction &, DefinedFailureOutcome);
+  // The size word a service answered (TextSize).
+  llvm::Value *textAnswer();
   // Name the registered root of the next storage service (RootToken).
   ProceduralFrame &root(std::pair<llvm::Value *, llvm::Value *> words) {
     rootWords = words;
@@ -77,6 +79,8 @@ public:
   // and charged, in the evaluator's order (read()). Consumes the mark.
   // Set while read() computes a member's address itself.
   bool memberProbe = false;
+  // An index guard reads the element as a value would.
+  bool guardRead = false;
   bool resolvedPointer() {
     if (!preResolved)
       return false;

@@ -206,6 +206,17 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       invalid();
     result.block = 0;
     result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+  } else if (storage &&
+             req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
+             req[Detail] == DestroyedReceiver) {
+    // A cleanup reaching a destructor receiver whose lifetime ended.
+    if (origin->kind != MirInstructionKind::Drop &&
+        origin->kind != MirInstructionKind::CleanupBeforeAssign)
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.detail = procedural::unavailableDestructor;
   } else if (req[Failure] ==
              static_cast<unsigned>(
                  ConstantEvaluationFailure::UnsupportedExpression)) {
@@ -277,10 +288,14 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         written && written->root == MirPlaceRootKind::Binding &&
         !written->projections.empty() &&
         std::ranges::all_of(written->projections, [](const auto &part) {
-          return part.kind == MirProjectionKind::Field;
+          return part.kind == MirProjectionKind::Field ||
+                 part.kind == MirProjectionKind::Index;
         });
-    // A unique owner's cleanup that finds its object gone.
-    const bool ownerCleanup = origin->kind == MirInstructionKind::Drop;
+    // A cleanup, or an index guard, that finds its local's lifetime ended.
+    const bool ownerCleanup =
+        origin->kind == MirInstructionKind::Drop ||
+        origin->kind == MirInstructionKind::CleanupBeforeAssign ||
+        procedural::indexGuard(*findMirBody(plan.mir(), result.body), *origin);
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
         !fieldWrite && !ownerCleanup && !designator &&
         !plan.localAccess(*origin) && !cast && !offset &&

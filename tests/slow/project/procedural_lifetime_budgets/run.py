@@ -119,16 +119,23 @@ def parity(name, limit):
 
 
 # The standard library's own constant initializers consume part of
-# --constexpr-steps before the macro runs; measure that once.
-select(next(iter(CASES)))
+# --constexpr-steps before the macro runs, and that part depends on the
+# modules a case imports; measure it once per prelude.
 LARGE = 1000000
-offset = LARGE - run("interpreter", LARGE)[1]
-assert 0 < offset < 1000, offset
+offsets = {}
+
+
+def offset(name):
+    prelude = CASES[name][0][0] if isinstance(CASES[name][0], list) else ""
+    if prelude not in offsets:
+        offsets[prelude] = LARGE - run("interpreter", LARGE)[1]
+        assert 0 < offsets[prelude] < 1000, offsets[prelude]
+    return offsets[prelude]
 
 for name, (_, expected) in CASES.items():
     select(name)
     for budget in (expected[0] - 1, expected[0]):
-        trace = parity(name, offset + budget)[0]
+        trace = parity(name, offset(name) + budget)[0]
         # A failure detected on its last charged step needs exactly that
         # budget; anything less stops at the budget instead.
         if expected[1]:

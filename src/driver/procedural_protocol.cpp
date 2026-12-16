@@ -1153,7 +1153,9 @@ struct RequestStorage {
         const auto *selected = element(value);
         if (selected && selected->index >= cell.count)
           return fail(F::InvalidOperands);
-        if (selected && (operation == S::Take || operation == S::BorrowObject))
+        // An element's cleanup runs in place before the whole root retires
+        // (G4); only taking an element out is outside the evaluator.
+        if (selected && operation == S::Take)
           return fail(F::UnsupportedType, IndexedLifetime);
         if (cell.interior && operation == S::Take)
           return fail(F::UnsupportedType, IndexedLifetime);
@@ -1214,6 +1216,9 @@ struct RequestStorage {
               rememberBorrow(base(value), cell.generation, cell.length);
         } else if (cell.immutable)
           return fail(F::NonConstantReference);
+        // A cleanup locates the object through the designator's path.
+        if (operation == S::BorrowObject)
+          p[TextSize] = cell.length;
         // Destroying any part retires the whole root, as in the evaluator.
         if (operation == S::Destroy) {
           root.live = false;
@@ -1306,6 +1311,23 @@ struct RequestStorage {
           return Success;
         }
       }
+      // The address of a slot object destroyed through the reference since
+      // it was borrowed still names that slot, which a construction may
+      // fill again, as in the evaluator.
+      if (operation == S::Local && !subobject)
+        for (auto node = aux / stride; node; node = paths.at(node).first)
+          if (auto held = borrowedPaths.find(node);
+              held != borrowedPaths.end()) {
+            const auto id = held->second.path;
+            auto *r = region(id);
+            if (r && r->element == kind && offset(id) < r->slots.size() &&
+                !r->slots[offset(id)] &&
+                r->epochs[offset(id)] == held->second.epoch + 1) {
+              p[Answer] = id;
+              return Success;
+            }
+            break;
+          }
       require(value && kind && p[Steps] && p[Steps] <= p[StepLimit]);
       if (auto existing = borrowed.find(value); existing != borrowed.end()) {
         const auto id = existing->second.path;
@@ -1428,6 +1450,11 @@ struct RequestStorage {
           return fail(F::NonConstantReference);
         restore(*root, value, type);
       }
+      return Success;
+    case S::CheckReceiver:
+      if (auto *root = token ? named(depth, token) : nullptr;
+          !root || !root->live || movedOver(*root, value, aux))
+        return fail(F::UnsupportedExpression, DestroyedReceiver);
       return Success;
     case S::CheckValue: {
       // A direct read of a registered local, or a read through a loan or

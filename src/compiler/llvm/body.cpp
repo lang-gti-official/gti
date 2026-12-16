@@ -1691,7 +1691,7 @@ private:
               item && item->requiresActiveCleanup) {
             auto *slot =
                 ir.CreateIntToPtr(invoke(S::BorrowObject, type), ir.getPtrTy());
-            destroyProcedural(instruction, *item, slot, ir.getInt64(0));
+            destroyProcedural(instruction, *item, slot, frame.textAnswer());
           }
           invoke(S::Destroy, type);
         } else
@@ -2397,9 +2397,22 @@ private:
     // The place being destroyed, when it is a local or a field of one.
     // Each visited field extends it while the path stays a field path.
     const auto fields = place ? fieldPath(place) : std::optional<FieldPath>{};
+    // A registered local's storage: as in the evaluator, cleanup reads each
+    // owner inside it only while the local holds a value outside any part
+    // moved out of it.
+    const MirPlace *held = nullptr;
+    if (const auto *target = place ? input.findPlace(place) : nullptr;
+        target && target->root == MirPlaceRootKind::Binding &&
+        addressTaken.contains(target->binding) &&
+        std::ranges::all_of(target->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Field ||
+                 part.kind == MirProjectionKind::Index;
+        }))
+      held = target;
     const auto present = [&](auto &visit, const MirDropType &item,
                              llvm::Value *storage, size_t level,
-                             llvm::Value *path, const FieldPath *at) -> void {
+                             llvm::Value *path, const FieldPath *at,
+                             bool local) -> void {
       if (item.fixedArray || item.type.kind == SemanticType::Enum) {
         const auto *payload = plan->mir().findPayloadEnum(item.type);
         if (payload)
@@ -2415,11 +2428,21 @@ private:
                           : item.type.arrayLength;
               auto *selected =
                   frame.project(current->id, instruction.id, path, count);
-              visit(visit, child, field, level + 1, selected, nullptr);
+              visit(visit, child, field, level + 1, selected, nullptr, local);
             });
         return;
       }
       if (item.type.kind == SemanticType::UniqueOwner) {
+        if (held && local) {
+          llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                                     macro_abi::Storage::CheckValue)),
+                                 ir.CreatePtrToInt(storage, ir.getInt64Ty()),
+                                 ir.getInt64(0)};
+          frame.root(rootWords(session, ir, memory, *held))
+              .service(0, args,
+                       ir.getInt64(session.layouts().get(item.type).size),
+                       nullptr, current->id, instruction.id);
+        }
         frame.debit(current->id, instruction.id,
                     ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
                     macro_abi::ValueBudget);
@@ -2432,13 +2455,13 @@ private:
         ir.SetInsertPoint(run);
         if (!item.aggregate.empty())
           visit(visit, item.aggregate.at(0), value, level + 1, ir.getInt64(0),
-                nullptr);
+                nullptr, false);
         else if (item.destructor) {
           const MirDropType leaf{.type = item.type.arguments.at(0),
                                  .classInstance = item.uniquePointeeClass,
                                  .destructor = item.destructor,
                                  .requiresActiveCleanup = true};
-          visit(visit, leaf, value, level + 1, ir.getInt64(0), nullptr);
+          visit(visit, leaf, value, level + 1, ir.getInt64(0), nullptr, false);
         }
         frame.storage(macro_abi::Storage::DestroyOwner, current->id,
                       instruction.id, value);
@@ -2446,6 +2469,18 @@ private:
         ir.CreateBr(done);
         ir.SetInsertPoint(done);
         return;
+      }
+      // As in the evaluator, a destructor receiver inside a registered local
+      // whose lifetime ended has no source body to run.
+      if (item.destructor && held && local) {
+        llvm::Value *check[] = {ir.getInt64(static_cast<uint64_t>(
+                                    macro_abi::Storage::CheckReceiver)),
+                                ir.CreatePtrToInt(storage, ir.getInt64Ty()),
+                                ir.getInt64(0)};
+        frame.root(rootWords(session, ir, memory, *held))
+            .service(0, check,
+                     ir.getInt64(session.layouts().get(item.type).size),
+                     nullptr, current->id, instruction.id);
       }
       if (item.destructor)
         lifetimes.sourceDestructor(
@@ -2479,13 +2514,14 @@ private:
             inner->second.push_back(field.uniqueOwnerField);
           }
           visit(visit, field, lifetimes.childAddress(ir, item, field, storage),
-                level + 1, child, inner ? &*inner : nullptr);
+                level + 1, child, inner ? &*inner : nullptr, local);
         }
       }
     };
     const auto destroy = [&](auto &visit, const MirDropType &item,
                              llvm::Value *storage, size_t level,
-                             llvm::Value *path, const FieldPath *at) -> void {
+                             llvm::Value *path, const FieldPath *at,
+                             bool local) -> void {
       if (!item.requiresActiveCleanup)
         return;
       frame.beginCleanup(current->id, instruction.id, level);
@@ -2501,14 +2537,14 @@ private:
           ir.CreateCondBr(ir.CreateLoad(ir.getInt1Ty(), it->second), skip, run);
           ir.SetInsertPoint(run);
         }
-      present(visit, item, storage, level, path, at);
+      present(visit, item, storage, level, path, at, local);
       if (skip) {
         ir.CreateBr(skip);
         ir.SetInsertPoint(skip);
       }
     };
     destroy(destroy, recipe, storage, 0, sourcePath,
-            fields ? &*fields : nullptr);
+            fields ? &*fields : nullptr, true);
   }
   void drop(const MirInstruction &instruction) {
     const MirDropObligation *obligation = nullptr;
@@ -2819,13 +2855,13 @@ private:
                   ->signedValue;
           auto frame =
               ProceduralFrame(ir, failureDestination, plan->frame(address));
-          auto *base =
-              frame.root(rootWords(session, ir, memory, array))
-                  .storage(source->root == MirPlaceRootKind::Symbol
-                               ? macro_abi::Storage::Static
-                               : macro_abi::Storage::Local,
-                           current->id, instruction.id,
-                           memory.address(array.id), source->type.kind);
+          auto *base = frame.root(rootWords(session, ir, memory, array))
+                           .storage(source->root == MirPlaceRootKind::Symbol
+                                        ? macro_abi::Storage::Static
+                                        : macro_abi::Storage::Local,
+                                    current->id, instruction.id,
+                                    memory.address(array.id),
+                                    plan->elementKey(source->type));
           const auto width = session.layouts().get(source->type).size;
           if (array.type.arrayLength > UINT32_MAX || width > UINT16_MAX ||
               !width)

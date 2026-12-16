@@ -68,7 +68,11 @@ enum class Storage : uint64_t {
   CheckWrite,
   // A member read through a record designator (aux): the member's address
   // and byte size (type word) must not overlap a moved part of the root.
-  CheckMoved
+  CheckMoved,
+  // A destructor's receiver inside a registered local (aux: its byte size):
+  // as in the evaluator, a receiver whose lifetime ended has no source body
+  // to run.
+  CheckReceiver
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 // ConstructObject's size word: the caller runs a constructor first, so a
@@ -148,7 +152,8 @@ enum Limit : std::uint64_t {
   SwapLocateBudget,
   SwapPathBudget,
   CleanupDepthBudget,
-  IndexedLifetime
+  IndexedLifetime,
+  DestroyedReceiver
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
