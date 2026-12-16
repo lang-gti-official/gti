@@ -650,6 +650,20 @@ struct RequestStorage {
     const auto *e = element(id);
     return e ? e->cell : id;
   }
+  // The storage a local designator names while its root is registered:
+  // root, address and type. As in the evaluator, comparing and subtracting
+  // pointers concern storage, not the generation of the object in it, so a
+  // pointer formed before a move or construction designates the same
+  // element as one formed after it; only an access checks the generation.
+  std::optional<std::tuple<Word, Word, Word>> place(Word id) const {
+    const auto *e = element(id);
+    auto it = cells.find(e ? e->cell : id);
+    if (it == cells.end() || !roots.contains(it->second.root))
+      return std::nullopt;
+    const auto &cell = it->second;
+    return std::tuple{cell.root, cell.address + (e ? e->index * cell.width : 0),
+                      cell.type};
+  }
   bool live(Word id) {
     id = base(id);
     if (id < stride) {
@@ -696,11 +710,19 @@ struct RequestStorage {
         return false;
     }
   }
+  // Forgets every designator a root's current object handed out, so the
+  // next address formed in it is a new cell charged by its own path. Each
+  // table keyed by root and current object is cleared here and only here.
+  // Cells already handed out keep their generation and fail as stale.
+  void forget(Word id) {
+    identities.erase(identities.lower_bound({id, 0, 0}),
+                     identities.lower_bound({id + 1, 0, 0}));
+    arrays.erase(id);
+  }
   void renew(Word id) {
     roots.at(id).generation = ++stamp;
     roots.at(id).moved.clear();
-    identities.erase(identities.lower_bound({id, 0, 0}),
-                     identities.lower_bound({id + 1, 0, 0}));
+    forget(id);
   }
   // Identifies a root by registration: a frame's binding, a static's
   // symbol, or, without a token, the address of an unregistered object.
@@ -933,8 +955,7 @@ struct RequestStorage {
       // later allocation can never share an identity with a retired owner.
       entry.units = 0;
       if (auto it = rootIds.find(rootKey(0, 0, value)); it != rootIds.end()) {
-        identities.erase(identities.lower_bound({it->second, 0, 0}),
-                         identities.lower_bound({it->second + 1, 0, 0}));
+        forget(it->second);
         roots.erase(it->second);
         rootIds.erase(it);
       }
@@ -1019,7 +1040,14 @@ struct RequestStorage {
         return fail(F::InvalidOperands);
       const auto *left = element(value), *right = element(type);
       if (left || right) {
-        if (!left || !right || left->cell != right->cell || !live(value))
+        // Elements of one array: the same storage, whatever generation
+        // each pointer was formed in.
+        const auto array = [&](const Element *e) {
+          return e ? place(e->cell) : std::nullopt;
+        };
+        const auto a = array(left), b = array(right);
+        if (!a || a != b ||
+            cells.at(left->cell).width != cells.at(right->cell).width)
           return fail(F::InvalidOperands);
         p[Answer] = left->index - right->index;
       } else if (value / stride != type / stride)
@@ -1465,7 +1493,7 @@ struct RequestStorage {
       // another object, such as a field of another payload variant: as in
       // the evaluator, its designator is charged by its own path.
       if (auto cell = cells.find(it->second);
-          !added && cell != cells.end() && !cell->second.width &&
+          !added && cell != cells.end() &&
           !chargesAlike(cell->second.length, aux)) {
         it->second = serial + 1;
         added = true;
@@ -1543,9 +1571,7 @@ struct RequestStorage {
         root->moved.clear();
       if (auto *root = named(depth, token); root && !root->live) {
         root->live = true;
-        const auto id = rootIds.at(rootKey(depth, token, 0));
-        identities.erase(identities.lower_bound({id, 0, 0}),
-                         identities.lower_bound({id + 1, 0, 0}));
+        forget(rootIds.at(rootKey(depth, token, 0)));
       }
       return Success;
     case S::Vacate:
@@ -1614,11 +1640,18 @@ struct RequestStorage {
       // Comparing against null does not inspect a referent. Two non-null
       // local pointers require live frames even for an equality check.
       const auto right = p[Third];
-      if (value && right && (!live(value) || !live(right))) {
-        p[Failure] =
-            static_cast<Word>(ConstantEvaluationFailure::InvalidOperands);
-        return Failed;
+      p[Answer] = value == right;
+      if (!value || !right)
+        return Success;
+      if (base(value) < stride && base(right) < stride) {
+        const auto a = place(value), b = place(right);
+        if (!a || !b)
+          return fail(F::InvalidOperands);
+        p[Answer] = *a == *b;
+        return Success;
       }
+      if (!live(value) || !live(right))
+        return fail(F::InvalidOperands);
       return Success;
     }
     case S::ResolveWrite:
@@ -1701,9 +1734,7 @@ struct RequestStorage {
     case macro_abi::Storage::Leave:
       for (auto it = roots.begin(); it != roots.end();)
         if (it->second.depth >= depth) {
-          identities.erase(identities.lower_bound({it->first, 0, 0}),
-                           identities.lower_bound({it->first + 1, 0, 0}));
-          arrays.erase(it->first);
+          forget(it->first);
           it = roots.erase(it);
         } else
           ++it;
@@ -1713,9 +1744,14 @@ struct RequestStorage {
         else
           ++it;
       for (auto it = cells.begin(); it != cells.end();)
-        if (it->second.depth >= depth)
+        if (it->second.depth >= depth) {
+          // An element designator keeps its index in `elements`, whose
+          // cell no longer resolves; nothing can designate it again.
+          elementIds.erase(elementIds.lower_bound({it->first, 0}),
+                           elementIds.lower_bound({it->first + 1, 0}));
+          adopted.erase(it->first);
           it = cells.erase(it);
-        else
+        } else
           ++it;
       return Success;
     }

@@ -3075,12 +3075,20 @@ private:
             plan &&
             instruction.operands[0].type.kind == SemanticType::RawPointer &&
             instruction.operands[1].type.kind == SemanticType::RawPointer) {
+          // The host answers: two designators of one element are equal
+          // although formed in different generations of its object.
           llvm::Value *args[] = {
               ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Compare)),
               ir.CreatePtrToInt(left, ir.getInt64Ty()),
               ir.CreatePtrToInt(right, ir.getInt64Ty())};
-          ProceduralFrame(ir, failureDestination, plan->frame(address))
-              .service(0, args, nullptr, nullptr, current->id, instruction.id);
+          auto *same =
+              ProceduralFrame(ir, failureDestination, plan->frame(address))
+                  .service(0, args, nullptr, nullptr, current->id,
+                           instruction.id);
+          result = instruction.operation == MirOperation::Equal
+                       ? ir.CreateICmpNE(same, ir.getInt64(0))
+                       : ir.CreateICmpEQ(same, ir.getInt64(0));
+          break;
         }
         result = instruction.operation == MirOperation::Equal
                      ? ir.CreateICmpEQ(left, right)
