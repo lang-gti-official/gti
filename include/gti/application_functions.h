@@ -76,6 +76,11 @@ struct IndirectTargets {
   std::set<std::string> pointerLambdas;
   // The application functions, by source name, whose bodies define the
   // application ones, with what those lambdas can do (recorded only).
+  // Their storage facts, unordered and without signatures, suffice because
+  // an indirect call may reach every address-taken body whatever its
+  // signature (addressTakenTargets). Narrowing that set by signature would
+  // make this record unsound: it would then have to say which lambda has
+  // which signature.
   std::map<std::string, std::string> lambdaOwners;
   // Their lambdas in this program.
   std::map<std::string, std::vector<HirLambdaId>> ownedLambdas;

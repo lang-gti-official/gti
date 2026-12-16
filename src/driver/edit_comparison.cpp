@@ -230,7 +230,6 @@ void compareAcceptedEdit(const CompilationRequest &request,
               editDiffers("the edit lacks implementation " + type +
                           " of view " + view);
           } else if (same->second != borrowFree)
-
             editDiffers("whether implementation " + type + " of view " + view +
                         " can carry a checked borrow");
         for (const auto &row : entries)
