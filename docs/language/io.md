@@ -580,6 +580,16 @@ integers default to canonical base-10 text; and floating values default to the
 shortest round-tripping decimal representation. String values preserve all
 counted bytes, including embedded zero bytes.
 
+`std::to_chars(text, value)` appends that default spelling of a `float` or
+`double` to a `std::string`: exactly what `std::format("{}", value)` writes.
+The digits are the fewest that read back as the same value, the closest such
+digits to it, and on a remaining tie the even last digit. Decimal exponents
+-4 through 5 use fixed notation (`0.0001`, `123456.7`); others use
+`d.ddde±XX` with at least two exponent digits (`1e-05`, `1.234567e+06`).
+`to_chars` is `constexpr`: constant evaluation computes the digits in GTI
+source and spells every NaN `nan`, because the sign of a NaN is not observable
+there, while run-time calls use the native formatter.
+
 The general prelude concepts `std::integral_enum<T>` and
 `std::enum_underlying<T, U>` classify integral enums and their exact declared
 underlying type. `std::to_underlying<U, E>(value)` extracts that exact integer

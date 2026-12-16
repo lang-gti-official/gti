@@ -1052,6 +1052,15 @@ destination width, preserves signed zero and representable subnormals, accepts
 infinity/NaN spellings, and reports overflow or underflow-to-zero as out of
 range. NaN payload identity is not promised.
 
+The floating `from_chars` overloads are `constexpr`. Constant evaluation runs
+an exact parser written in GTI (`std/detail/float_text.gti`) that returns the
+same value, position and error as the run-time native conversion, so a
+`constexpr` helper that calls `from_chars` can initialize a `constexpr double`
+or answer a `static_assert`. Inputs
+longer than 800 significant digits are rounded from their 800 leading digits
+and whether any later digit is nonzero, which gives the same result because
+no rounding midpoint has that many digits.
+
 `std.string` supplies `stoi`, `stol`, `stoll`, `stoul`, `stoull`, `stof`, and
 `stod` convenience functions accepting either `string_view` or `string&`,
 without copying the input. These return `expected<T, parse_errc>` instead
@@ -1070,8 +1079,9 @@ parser in constant evaluation, so `constexpr int32_t port =
 std::stoi("8080").value();` and `static_assert(std::stoi("x1").error() ==
 std::parse_errc::invalid_argument);` are accepted. Test success there with
 `has_value()`; the contextual `bool` conversion of `expected` is not yet
-constant-evaluable. The `string&` overloads, `from_chars`, and `stof`/`stod`
-are run-time only.
+constant-evaluable. The `string_view` overloads of `stof` and `stod` are
+`constexpr` too and share the source floating parser above. The `string&`
+overloads are run-time only.
 
 ## 7.4 Allocation And Containers
 

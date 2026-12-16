@@ -29,11 +29,11 @@ namespace std {
       size_t offset;
       bool negative;
       chars_format format;
-      float_prefix(size_t start, bool sign, chars_format style)
+      constexpr float_prefix(size_t start, bool sign, chars_format style)
           : offset(start), negative(sign), format(style) {}
     };
 
-    float_prefix string_float_prefix(string_view input) {
+    constexpr float_prefix string_float_prefix(string_view input) {
       mut size_t index = 0;
       while (index < input.size() && numeric_space(input[index])) { index++; }
       mut bool negative = false;
@@ -65,7 +65,7 @@ namespace std {
     }
   }
 
-  export expected<float, parse_errc> stof(string_view input, mut size_t& position) {
+  export constexpr expected<float, parse_errc> stof(string_view input, mut size_t& position) {
     auto prefix = detail::string_float_prefix(input);
     if (prefix.offset < input.size() && (input[prefix.offset] == '-' || input[prefix.offset] == '+')) {
       return unexpected(parse_errc::invalid_argument);
@@ -77,12 +77,12 @@ namespace std {
     if (prefix.negative) { return -value; }
     return value;
   }
-  export expected<float, parse_errc> stof(string_view input) {
+  export constexpr expected<float, parse_errc> stof(string_view input) {
     mut size_t position = 0;
     return std::stof(input, position);
   }
 
-  export expected<double, parse_errc> stod(string_view input, mut size_t& position) {
+  export constexpr expected<double, parse_errc> stod(string_view input, mut size_t& position) {
     auto prefix = detail::string_float_prefix(input);
     if (prefix.offset < input.size() && (input[prefix.offset] == '-' || input[prefix.offset] == '+')) {
       return unexpected(parse_errc::invalid_argument);
@@ -94,7 +94,7 @@ namespace std {
     if (prefix.negative) { return -value; }
     return value;
   }
-  export expected<double, parse_errc> stod(string_view input) {
+  export constexpr expected<double, parse_errc> stod(string_view input) {
     mut size_t position = 0;
     return std::stod(input, position);
   }
