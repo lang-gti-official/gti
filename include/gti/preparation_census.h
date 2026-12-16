@@ -40,6 +40,14 @@ enum class Reason : std::uint8_t {
 
 [[nodiscard]] bool enabled() noexcept;
 
+// GTI_PREPARATION_COMPARE=1 (trace only): each incrementally solved result
+// is also solved whole and compared, aborting on a difference. Unlike
+// GTI_COMPILER_VALIDATION it runs no other self-check. Comparisons are
+// counted in the census when it is enabled, and their total is printed at
+// exit.
+[[nodiscard]] bool compareIncremental() noexcept;
+void noteIncrementalComparison(std::string_view what);
+
 // The current analysis, set by the frontend for its outermost invocation.
 class AnalysisScope {
 public:
@@ -112,9 +120,9 @@ private:
   Scope *parent = nullptr;
 };
 
-// An untimed unit (its time belongs to the enclosing scope).
+// Untimed units (their time belongs to the enclosing scope).
 void count(std::string_view stage, std::string identity,
-           Reason reason = Reason::Auto);
+           Reason reason = Reason::Auto, std::uint64_t units = 1);
 
 // Append and clear this process's records now.
 void flush();

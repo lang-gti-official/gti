@@ -4,13 +4,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cxxabi.h>
+#include <execinfo.h>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
 #include <tuple>
-#include <cxxabi.h>
-#include <execinfo.h>
 #include <unistd.h>
 
 namespace lang::prep {
@@ -80,9 +80,8 @@ struct Census {
                    quote(label).c_str());
     analyses.clear();
     static constexpr const char *names[] = {
-        "auto",          "first",     "repeat",     "key-changed",
-        "eviction",      "other-analysis", "ineligible", "retry",
-        "fallback"};
+        "auto",           "first",      "repeat", "key-changed", "eviction",
+        "other-analysis", "ineligible", "retry",  "fallback"};
     for (const auto &[key, totals] : rows) {
       const auto &[analysis, domain, stage, identity, reason] = key;
       std::fprintf(file,
@@ -110,21 +109,21 @@ thread_local Scope *innermost = nullptr;
 
 Reason resolve(Census &c, std::string_view stage, const std::string &identity,
                Reason reason) {
-  const bool fresh =
-      c.seen.emplace(std::string(stage), identity).second;
+  const bool fresh = c.seen.emplace(std::string(stage), identity).second;
   if (reason != Reason::Auto)
     return reason;
   return fresh ? Reason::First : Reason::Repeat;
 }
 
 void record(std::string_view stage, const std::string &identity, Reason reason,
-            std::uint64_t inclusive, std::uint64_t exclusive) {
+            std::uint64_t inclusive, std::uint64_t exclusive,
+            std::uint64_t units = 1) {
   auto &c = census();
   std::lock_guard lock(c.mutex);
   const auto resolved = resolve(c, stage, identity, reason);
   auto &row = c.rows[{thread.analysis, thread.domain, std::string(stage),
                       identity, static_cast<std::uint8_t>(resolved)}];
-  ++row.units;
+  row.units += units;
   row.inclusive += inclusive;
   row.exclusive += exclusive;
 }
@@ -134,6 +133,26 @@ void record(std::string_view stage, const std::string &identity, Reason reason,
 struct ScopeAccess {};
 
 bool enabled() noexcept { return directory() != nullptr; }
+
+bool compareIncremental() noexcept {
+  static const bool on = [] {
+    const char *value = std::getenv("GTI_PREPARATION_COMPARE");
+    return value != nullptr && *value != '\0' && *value != '0';
+  }();
+  return on;
+}
+
+void noteIncrementalComparison(std::string_view what) {
+  static std::atomic<std::uint64_t> compared{0};
+  if (compared.fetch_add(1, std::memory_order_relaxed) == 0)
+    std::atexit([] {
+      std::fprintf(stderr,
+                   "gti preparation compare: %llu incremental solves equal "
+                   "their whole solves\n",
+                   static_cast<unsigned long long>(compared.load()));
+    });
+  count("incremental-compare", std::string(what));
+}
 
 AnalysisScope::AnalysisScope(std::string_view label) {
   if (!enabled() || analysisDepth++ != 0)
@@ -243,10 +262,11 @@ void Scope::because(Reason why) {
     reason = why;
 }
 
-void count(std::string_view stage, std::string identity, Reason reason) {
-  if (!enabled())
+void count(std::string_view stage, std::string identity, Reason reason,
+           std::uint64_t units) {
+  if (!enabled() || units == 0)
     return;
-  record(stage, identity, reason, 0, 0);
+  record(stage, identity, reason, 0, 0, units);
 }
 
 std::string innermostIdentity() {

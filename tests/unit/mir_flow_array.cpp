@@ -126,3 +126,38 @@ GTI_UNIT_TEST(mir_flow_id_set_agrees_with_set) {
     }
   return 0;
 }
+
+// A grown set holds the same IDs, accepts IDs up to its new limit, and joins
+// with a set constructed at that limit, as a cached flow state brought up to
+// date with a body's new loans must.
+GTI_UNIT_TEST(mir_flow_id_set_grows_to_a_fresh_limit) {
+  const std::size_t limits[] = {0, 1, 63, 64, 65, 1023, 1024, 3000};
+  for (const std::size_t before : limits)
+    for (const std::size_t after : limits) {
+      if (after < before)
+        continue;
+      SharedIdSet<std::size_t> grown(before);
+      std::set<std::size_t> reference;
+      for (std::size_t id = 1; id <= before; id += 7) {
+        grown.insert(id);
+        reference.insert(id);
+      }
+      const SharedIdSet<std::size_t> kept = grown;
+      grown.grow(after);
+      for (std::size_t id = before + 1; id <= after; id += 5) {
+        grown.insert(id);
+        reference.insert(id);
+      }
+      SharedIdSet<std::size_t> fresh(after);
+      fresh.unionWith(grown);
+      for (std::size_t probe = 1; probe <= after + 70; ++probe) {
+        if (fresh.contains(probe) != reference.contains(probe) ||
+            (probe > before && kept.contains(probe))) {
+          std::cerr << "grown set disagrees at " << probe << ", " << before
+                    << " -> " << after << '\n';
+          return 1;
+        }
+      }
+    }
+  return 0;
+}
