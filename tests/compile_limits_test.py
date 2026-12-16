@@ -123,16 +123,17 @@ def test_project(gti, root):
     result = run([gti, "check", "--constexpr-steps=4096"], app, 65)
     assert exhausted(result.stderr, 4096), result.stderr
 
-    # Raising: a request beyond the 1048576-step default needs the setting.
-    write(app / "src/main.gti", program(200000))
+    # Raising: a request beyond the 33554432-step default needs the setting.
+    write(app / "src/main.gti", program(3000000))
     write(app / "gti.toml", manifest("app"))
     result = run([gti, "check"], app, 65)
-    assert exhausted(result.stderr, 1048576), result.stderr
-    write(app / "gti.toml", manifest("app", "constexpr-steps = 4000000\n"))
+    assert exhausted(result.stderr, 33554432), result.stderr
+    write(app / "gti.toml", manifest("app", "constexpr-steps = 67108864\n"))
     run([gti, "check"], app)
 
     # Every limit key is accepted; invalid tables and values are attributed
     # manifest diagnostics.
+    write(app / "src/main.gti", program(200000))
     every = "".join(f"{key} = 64\n" for key in LIMIT_KEYS[1:])
     write(app / "gti.toml",
           manifest("app", "constexpr-steps = 4000000\n" + every))

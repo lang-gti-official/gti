@@ -1220,6 +1220,11 @@ private:
             output << "enum:" << constantValue.enumId << ':'
                    << constantValue.value.negative << ':'
                    << constantValue.value.magnitude;
+          } else if constexpr (std::is_same_v<Value, ConstantText>) {
+            if (const auto *bytes = constantValue.bytes())
+              literal(Literal{std::string(*bytes)});
+            else
+              output << "text:null";
           } else if constexpr (std::is_same_v<Value, ConstantAggregateValue>) {
             if (constantValue.value == nullptr) {
               output << "aggregate:null";

@@ -1,0 +1,8 @@
+manifest-version = 1
+[package]
+name = "framework"
+version = "1.0.0"
+[targets.framework]
+kind = "gti-library"
+root = "src/api.gti"
+library-profile = "package"

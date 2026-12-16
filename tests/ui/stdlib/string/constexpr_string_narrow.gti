@@ -1,0 +1,16 @@
+// Repeatedly narrowing one counted view leaves copies and their embedded zeros intact.
+import std.string;
+
+constexpr bool scan(std::string_view bytes) {
+  mut std::string joined{};
+  for (mut uint64_t i = 0; i < 256; i++) { joined.append(bytes); }
+  mut auto window = joined.view();
+  auto original = window;
+  while (!window.empty()) {
+    if (window[0] != 'x' || window[1] != '\0') { return false; }
+    window.remove_prefix(bytes.size());
+  }
+  return original.size() == bytes.size() * uint64_t(256) && original[1] == '\0';
+}
+static_assert(scan("x\0abcdefghijklmnopqrstuv"));
+int main() { return 0; }

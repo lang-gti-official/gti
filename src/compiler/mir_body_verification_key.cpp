@@ -200,6 +200,12 @@ public:
     write(static_cast<std::underlying_type_t<T>>(value));
   }
   void write(const std::string &value) { write(std::string_view(value)); }
+  void write(const ConstantText &value) {
+    if (const auto *text = value.bytes())
+      write(*text);
+    else
+      complete = false;
+  }
   void write(std::string_view value) {
     write(value.size());
     if (value.size() > maxBytes || bytes.size() > maxBytes - value.size()) {

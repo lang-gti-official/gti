@@ -1283,8 +1283,8 @@ programConstantLiteral(const ConstantValue &constant) {
   if (const auto *character = std::get_if<CharacterLiteral>(&constant)) {
     return Literal{*character};
   }
-  if (const auto *string = std::get_if<std::string>(&constant)) {
-    return Literal{*string};
+  if (const auto *string = constantText(constant)) {
+    return Literal{std::string(*string)};
   }
   if (const auto *boolean = std::get_if<bool>(&constant)) {
     return Literal{*boolean};
@@ -1316,7 +1316,7 @@ programConstantMatchesType(const ConstantValue &constant,
   if (std::holds_alternative<CharacterLiteral>(constant)) {
     return type == SemanticType::Char;
   }
-  if (std::holds_alternative<std::string>(constant)) {
+  if (constantText(constant) != nullptr) {
     return type == SemanticType::StringView;
   }
   if (std::holds_alternative<bool>(constant)) {

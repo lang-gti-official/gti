@@ -3945,6 +3945,9 @@ public:
     }
     // Native code is never constant evaluation: the query lowers to false and
     // evaluator-owned storage operations lower to a trap if ever reached.
+    if (stage.intrinsic == IntrinsicKind::ConstantConstructText ||
+        stage.intrinsic == IntrinsicKind::ConstantDestroyChars)
+      return mir_detail::constantCharacterStorage(program, stage);
     if (stage.intrinsic == IntrinsicKind::ConstantEvaluation ||
         stage.intrinsic == IntrinsicKind::ConstantAllocate ||
         stage.intrinsic == IntrinsicKind::ConstantRelease) {

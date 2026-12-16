@@ -1,0 +1,20 @@
+// Compile-time depth counts nested calls, not data nesting: an owner held
+// four records deep fits the three calls its construction nests (go, a
+// constructor, make_unique); destroying the nested fields adds no call.
+// Counting each record level as a call needed seven.
+//@ run-pass
+//@ constexpr-depth: 3
+import std.memory;
+struct L1 {
+  std::unique_ptr<int> owner;
+  constexpr L1(std::unique_ptr<int> owner) : owner(std::move(owner)) {}
+};
+struct L2 { L1 inner; constexpr L2(L1 inner) : inner(std::move(inner)) {} };
+struct L3 { L2 inner; constexpr L3(L2 inner) : inner(std::move(inner)) {} };
+struct L4 { L3 inner; constexpr L4(L3 inner) : inner(std::move(inner)) {} };
+constexpr int go() {
+  L4 deep{L3(L2(L1(std::make_unique<int>(42))))};
+  return *deep.inner.inner.inner.owner;
+}
+constexpr int v = go();
+int main() { return v - 42; }

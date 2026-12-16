@@ -579,6 +579,13 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     // Reads the thread's failure-cleanup context.
     MirEffectTraits{.readsUnknownMemory = true,
                     .invokesRuntime = true}, // AsyncFailureCleanupActive
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .initializesValue = true}, // ConstantConstructText
+    MirEffectTraits{.writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .dropsValue = true}, // ConstantDestroyChars
 });
 
 constexpr auto synchronizationEffects = std::to_array<MirEffectTraits>({
@@ -961,6 +968,8 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "async-report-begin",
     "async-waker-report",
     "async-failure-cleanup-active",
+    "constant-construct-text",
+    "constant-destroy-chars",
 });
 
 constexpr auto synchronizationNames = std::to_array<std::string_view>({
@@ -3250,7 +3259,8 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
           capturingUnknownWrite |=
               instructionEffects.writesUnknownMemory &&
               !(targets.addresses.empty() && !targets.boundary &&
-                instruction.intrinsic == IntrinsicKind::ConstantRelease);
+                (instruction.intrinsic == IntrinsicKind::ConstantRelease ||
+                 mir_detail::constantCharacterStorage(program, instruction)));
           if (isInvocation(instruction) &&
               (targets.boundary ||
                (targets.addresses.empty() && !bodylessConstruction)) &&

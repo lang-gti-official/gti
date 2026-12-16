@@ -3635,10 +3635,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            (instruction.intrinsic == IntrinsicKind::ConstantRelease &&
             instruction.info.type == SemanticType::Void &&
             instruction.parameterTypes == std::vector<SemanticType>{rawVoid}));
-      bool checkedCallEffects = nonRetainingIntrinsic ||
-                                invocationRetentionContract ||
-                                nonRetainingDestruction || scalarConstruction ||
-                                nonRetainingFailure || constantStorage;
+      bool checkedCallEffects =
+          nonRetainingIntrinsic || invocationRetentionContract ||
+          nonRetainingDestruction || scalarConstruction ||
+          nonRetainingFailure || constantStorage ||
+          // Only char values enter the destination.
+          // The source view itself never escapes.
+          (program &&
+           mir_detail::constantCharacterStorage(*program, instruction));
       const bool ownedInitialization =
           program && mir_detail::objectInitializeOwned(*program, instruction);
       const bool ownedRelocation =

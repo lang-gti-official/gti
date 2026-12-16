@@ -1,0 +1,15 @@
+// A call whose source grammar the loader cannot select keeps its GTI-S2124
+// on the first publication after an edit inside it.
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "library.gti", "text": "export module library;\nimport std.syntax;\nnamespace lib {\n  export #macro(proc) std::syntax::expr view(std::syntax::source input) {\n    auto groups = std::syntax::interpolations(input);\n    return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));\n  }\n}\n"}}
+{"file": {"name": "main.gti", "text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return later::view! { Hello {count} } - 42;\n}\nnamespace later = lib;\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return later::view! { Hello {count} } - 42;\n}\nnamespace later = lib;\n"}}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": [{"code": "GTI-S2124", "message": {"$contains": "must be visible before invocation"}}]}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return later::view! { Hullo {count} } - 42;\n}\nnamespace later = lib;\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": [{"code": "GTI-S2124", "message": {"$contains": "must be visible before invocation"}}]}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "shutdown"}}
+{"expect": {"id": 2, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit"}}
+{"exit": 0}

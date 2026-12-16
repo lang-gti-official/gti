@@ -1,10 +1,10 @@
 // A format pattern with more fields than arguments is rejected at compile time.
+//@ slow
 //@ check-fail
 //@ snapshot: diagnostics
 import std.format;
 import std.panic;
 import std.string;
-
 constexpr int parse_milliseconds(std::string_view text) {
   if (text.size() < 3 || text[text.size() - 2] != 'm' || text[text.size() - 1] != 's') {
     std::panic("Duration must end in ms");

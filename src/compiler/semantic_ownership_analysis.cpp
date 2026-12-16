@@ -8386,6 +8386,10 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
       return IntrinsicKind::ConstantAllocate;
     if (name == "constant_release")
       return IntrinsicKind::ConstantRelease;
+    if (name == "constant_construct_text")
+      return IntrinsicKind::ConstantConstructText;
+    if (name == "constant_destroy_chars")
+      return IntrinsicKind::ConstantDestroyChars;
     if (name == "allocate_unique_owner") {
       return IntrinsicKind::AllocateUniqueOwner;
     }
@@ -14538,8 +14542,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
       ConstexprInterpreter context = fallbackProbe->makeConstexprInterpreter();
       const auto constant = fallbackProbe->evaluateConstexprExpression(
           expr.arguments().back(), context);
-      const auto *text =
-          constant ? std::get_if<std::string>(&*constant.value) : nullptr;
+      const auto *text = constant ? constantText(*constant.value) : nullptr;
       if (fallbackType != SemanticType::StringView || !text) {
         report(expr.paren(),
                "An expression-text fallback must be compile-time "
@@ -15274,6 +15277,37 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
   }
   if (intrinsic == IntrinsicKind::StorageBoundsCheck) {
     analyzeStorageBoundsCheckCall(expr);
+    bindIntrinsicCallDeclaration(expr, declaration);
+    return;
+  }
+  if (intrinsic == IntrinsicKind::ConstantConstructText ||
+      intrinsic == IntrinsicKind::ConstantDestroyChars) {
+    std::vector<SemanticType> arguments;
+    for (const ExprPtr &argument : expr.arguments())
+      arguments.push_back(analyze(argument));
+    for (const TypeRef &argument : expr.typeArguments())
+      validateType(argument);
+    requireUnsafe(
+        expr, UnsafeOperationKind::ObjectLifetime, expr.paren(),
+        "Changing character lifetimes in constant-evaluation storage");
+    const bool construct = intrinsic == IntrinsicKind::ConstantConstructText;
+    if (!expr.typeArguments().empty() ||
+        !constantCharacterStorageParameters(intrinsic, arguments)) {
+      report(expr.paren(),
+             construct
+                 ? "Constant text construction requires a writable char "
+                   "pointer, a counted view and uint64_t offset and count."
+                 : "Constant character destruction requires a writable "
+                   "char pointer and uint64_t count.",
+             "GTI-S2019");
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    currentType = SemanticType::Void;
+    semanticModel.record(
+        expr, ResolvedCallInfo{.returnType = currentType,
+                               .parameterTypes = std::move(arguments),
+                               .intrinsic = intrinsic});
     bindIntrinsicCallDeclaration(expr, declaration);
     return;
   }

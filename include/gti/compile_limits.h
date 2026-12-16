@@ -30,8 +30,10 @@ struct CompileLimits {
   std::size_t errorLimit = 20;
   // Distinct generic instances per discovery request, independent of depth.
   std::size_t genericInstances = 32768;
-  // Constant-evaluation steps per request (Clang -fconstexpr-steps).
-  std::size_t constexprSteps = 1048576;
+  // Constant-evaluation steps per request. A budget of 2^25 leaves room
+  // for procedural macros that read and parse package files. The guaranteed
+  // minimum remains 2^20 steps.
+  std::size_t constexprSteps = 33554432;
   // Nested constant-evaluation calls, including staged evaluation, per
   // request (Clang -fconstexpr-depth; C++ [implimits] recursive constexpr
   // invocations).

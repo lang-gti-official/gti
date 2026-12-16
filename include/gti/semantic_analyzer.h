@@ -233,6 +233,8 @@ private:
   [[nodiscard]] std::optional<std::vector<Diagnostic>>
   diagnoseEditedBody(const EditedFunctionBody &input,
                      const std::atomic<bool> *cancellation) const;
+  // The limits this analysis ran with, which also bounded source loading.
+  [[nodiscard]] const CompileLimits &compileLimits() const;
 
   // A scoped lookup yields one missing name or an observed binding (empty).
   // Missing evidence returns nullopt. Neither result certifies a body.

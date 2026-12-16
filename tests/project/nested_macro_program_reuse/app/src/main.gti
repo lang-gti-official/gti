@@ -1,0 +1,6 @@
+import ui;
+
+int main() {
+  int local = 2;
+  return wrap!({local});
+}

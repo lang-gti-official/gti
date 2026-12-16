@@ -182,6 +182,10 @@ struct SourceUnit {
   // Half-open byte ranges of prose, excluding all GTI interpolation groups.
   // Survives transfer of the unit tokens to the parser.
   std::vector<std::pair<std::size_t, std::size_t>> proceduralText;
+  // Ascending byte offsets of each written invocation brace the loader
+  // scanned as source input. Every other selected brace was scanned as
+  // tokens. An edited copy of this unit replays these choices.
+  std::vector<std::size_t> proceduralSourceGroups;
   // Source-level interfaces only; no backend or binary-module identity.
   std::optional<Token> moduleDeclaration;
   std::optional<SourceSpan> moduleDeclarationSpan;

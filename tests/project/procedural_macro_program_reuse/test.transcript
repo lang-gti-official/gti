@@ -14,6 +14,18 @@ $ python3 edit.py damage
 $ gti run --verbose
 ? 12
 !stderr: compiled procedural macro programs
+$ python3 edit.py occupied
+$ gti run --verbose
+? 14
+!stderr: compiled procedural macro programs
+$ python3 edit.py alternate
+$ gti run --verbose
+? 13
+stderr: compiled procedural macro programs
+$ python3 edit.py damage-alternate
+$ gti run --verbose
+? 15
+!stderr: compiled procedural macro programs
 $ python3 edit.py helper
 $ gti run --verbose
 ? 34

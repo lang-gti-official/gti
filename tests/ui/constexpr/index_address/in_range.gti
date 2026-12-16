@@ -1,0 +1,37 @@
+// A checked runtime index forms an element pointer, as a constant index does.
+//@ run-pass
+class Holder {
+public:
+  mut int[3] xs = {40, 41, 42};
+  constexpr Holder() {}
+};
+constexpr int local(int i) {
+  mut int[2] a = {42, 1};
+  unsafe { auto p = &a[i]; auto q = p - 1; return *q; }
+}
+constexpr int unsigned_index(uint64 i) {
+  mut int[2] a = {42, 1};
+  unsafe { auto p = &a[i]; return *(p - 1); }
+}
+constexpr int through(mut int[2]& a, int i) {
+  unsafe { auto p = &a[i]; return p == &a[0] + 1 ? *(p - 1) : 0; }
+}
+constexpr int parameter(int i) {
+  mut int[2] a = {42, 1};
+  return through(a, i);
+}
+constexpr int field(int i) {
+  mut Holder h{};
+  unsafe { auto p = &h.xs[i]; return *(p + 2); }
+}
+constexpr int nested(int i, int j) {
+  mut int[2][2] m = {{1, 2}, {3, 42}};
+  unsafe { auto p = &m[i][j]; return *(p + 1); }
+}
+constexpr int difference(int i) {
+  mut int[3] a = {0, 0, 0};
+  unsafe { return int(&a[i] - &a[0]); }
+}
+constexpr int value = local(1) + unsigned_index(1u64) + parameter(1) +
+                      field(0) + nested(1, 0) + difference(2);
+int main() { return value - 212; }
