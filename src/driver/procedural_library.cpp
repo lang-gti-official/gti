@@ -386,7 +386,8 @@ void validateProceduralCallers(const ProceduralLowering &plan,
     } else if (callee.kind != MirBodyKind::Constructor ||
                (call->kind != MirInstructionKind::Construct &&
                 !(call->intrinsic == IntrinsicKind::AllocateUniqueOwner &&
-                  call->objectAllocation)) ||
+                  call->objectAllocation) &&
+                call->intrinsic != IntrinsicKind::ObjectConstruct) ||
                call->constructorTarget != callee.owner)
       invalid();
     callee = plan.address(frame[0]);

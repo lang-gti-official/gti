@@ -60,7 +60,7 @@ for name, rows in cases.items():
             assert "macro-replay " not in log and "macro-orc " not in log, (name, limit, engine, log)
             if engine == "aot":
                 assert len(re.findall(r"macro-native request=" + request[0][0], log)) == 1, (name, limit, log)
-                assert "entry=gti_macro_syntax_v12_" + request[0][1] in log, (name, limit, log)
+                assert "entry=gti_macro_syntax_v13_" + request[0][1] in log, (name, limit, log)
                 assert "macro-run " not in log, (name, limit, log)
             else:
                 assert "macro-native " not in log, (name, limit, log)

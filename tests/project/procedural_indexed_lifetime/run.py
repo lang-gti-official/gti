@@ -60,7 +60,7 @@ for name, (body, native_steps, unsupported) in cases.items():
         if engine == "aot":
             assert len(re.findall(r"macro-native request=" + request[0][0], log)) == 1, (name, log)
             assert "macro-run " not in log, (name, log)
-            assert "entry=gti_macro_syntax_v12_" + request[0][1] in log, (name, log)
+            assert "entry=gti_macro_syntax_v13_" + request[0][1] in log, (name, log)
         else:
             assert "macro-native " not in log, (name, log)
         assert f"steps={native_steps} failure={failure}" in log, (name, engine, log)

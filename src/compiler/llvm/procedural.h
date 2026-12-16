@@ -32,8 +32,14 @@ public:
   llvm::Value *replacementPath();
   void pop();
   void failure(MirBlockId, const MirInstruction &, DefinedFailureOutcome);
+  // Name the registered root of the next storage service (RootToken).
+  ProceduralFrame &root(std::pair<llvm::Value *, llvm::Value *> words) {
+    rootWords = words;
+    return *this;
+  }
 
 private:
+  std::pair<llvm::Value *, llvm::Value *> rootWords{};
   llvm::IRBuilder<> &ir;
   llvm::Value *request;
   HirFunctionInstanceId owner;
@@ -45,6 +51,11 @@ private:
   void locate(MirBlockId, MirInstructionId, ConstantEvaluationFailure);
 };
 
+class Places;
+// RootToken and RootBase for a place rooted at a local or static, or
+// {nullptr, nullptr}.
+std::pair<llvm::Value *, llvm::Value *>
+rootWords(Session &, llvm::IRBuilder<> &, Places &, const MirPlace &);
 struct FunctionAbi;
 struct ParameterLane;
 // Side information only: a path counts selections, never an address or
@@ -62,8 +73,17 @@ public:
   void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
   void finish(const MirBlock &);
+  // Whether this instruction's next raw member access was already resolved
+  // and charged, in the evaluator's order (read()). Consumes the mark.
+  bool resolvedPointer() {
+    if (!preResolved)
+      return false;
+    --preResolved;
+    return true;
+  }
 
 private:
+  size_t preResolved = 0;
   Session &session;
   llvm::IRBuilder<> &ir;
   const ProceduralLowering &plan;

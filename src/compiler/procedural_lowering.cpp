@@ -5,6 +5,7 @@
 #include "procedural_services.h"
 #include "verified_macro_unit.h"
 #include <algorithm>
+#include <ranges>
 #include <set>
 
 namespace lang {
@@ -321,7 +322,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.constructorTarget &&
        (!plan.isMacro() ||
         (op.kind != MirInstructionKind::Construct &&
-         !(unique && op.intrinsic == IntrinsicKind::AllocateUniqueOwner)))) ||
+         !(unique && op.intrinsic == IntrinsicKind::AllocateUniqueOwner) &&
+         !(storage && op.intrinsic == IntrinsicKind::ObjectConstruct)))) ||
       op.lambdaTarget || op.functionPointerFunctionTarget ||
       op.functionPointerLambdaTarget || op.nativeCalleeType ||
       (op.callableInvocation &&
@@ -440,9 +442,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
                             : nullptr;
     if (!plan.isMacro() || !place || op.kind != MirInstructionKind::Compute ||
         !op.result || op.operands.front().kind != MirOperandKind::Address ||
-        !(localScalar(place->type) ||
-          (place->root == MirPlaceRootKind::Binding &&
-           place->projections.empty() && plan.elementKey(place->type))) ||
+        !plan.elementKey(place->type) ||
         !((place->root == MirPlaceRootKind::Symbol &&
            place->projections.empty() &&
            place->access == AccessMode::ReadOnly) ||
@@ -654,6 +654,24 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
             place.type != storage->type.arguments.front())) ||
           !constantAddressDependencies(*step->dataConstant).empty())
         reject("requires verified constant storage");
+      continue;
+    }
+    // A record reached through a raw pointer may be projected to its
+    // fields, as through a reference.
+    if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
+        !place.projections.empty() &&
+        place.projections.front().kind == MirProjectionKind::RawDereference &&
+        place.projections.size() > 1 &&
+        std::ranges::all_of(
+            place.projections | std::views::drop(1),
+            [](auto &p) { return p.kind == MirProjectionKind::Field; }) &&
+        local(place.type) && !place.foreignStorage) {
+      auto *source = body.findValue(place.value);
+      if (!source || source->info.type.kind != SemanticType::RawPointer ||
+          source->info.type.arguments.size() != 1 ||
+          !plan.elementKey(source->info.type.arguments[0]) ||
+          source->info.type.arguments[0].kind != SemanticType::Class)
+        reject("unverified pointer designation");
       continue;
     }
     if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
@@ -873,8 +891,9 @@ uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
 }
 bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   if (op.kind != MirInstructionKind::Call || op.receiver || op.functionTarget ||
-      op.constructorTarget || op.rawMemoryAccess ||
-      op.operands.size() != op.parameterTypes.size())
+      (op.constructorTarget &&
+       op.intrinsic != IntrinsicKind::ObjectConstruct) ||
+      op.rawMemoryAccess || op.operands.size() != op.parameterTypes.size())
     return false;
   using enum IntrinsicKind;
   if (op.intrinsic == ConstantAllocate)
@@ -910,6 +929,18 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
     return mir_detail::objectRelocateOwned(mir(), op);
   if (op.intrinsic == ObjectConstruct || op.intrinsic == ObjectConstructOwned) {
     const size_t start = op.intrinsic == ObjectConstruct ? 1 : 2;
+    // A constructor runs natively in the placed slot. A reference
+    // parameter would need the evaluator's origin checks; refuse it.
+    if (op.constructorTarget) {
+      auto *ctor = mir().findConstructorInstance(*op.constructorTarget);
+      return op.intrinsic == ObjectConstruct &&
+             mir_detail::objectConstruct(mir(), op) && ctor &&
+             type.kind == SemanticType::Class &&
+             ctor->parameterTypes.size() + start == op.operands.size() &&
+             std::ranges::none_of(ctor->parameterTypes, [](const auto &p) {
+               return p.kind == SemanticType::Reference;
+             });
+    }
     return mir_detail::objectConstruct(mir(), op) &&
            ((localScalar(type) && op.operands.size() == start) ||
             (op.operands.size() == start + 1 &&
@@ -932,12 +963,16 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   return false;
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
+  // A member read through a record pointer is admitted; a member write
+  // is not yet (its rebuild charges follow the designator's path).
   return op.rawMemoryAccess &&
-         (op.unsafeOperation == UnsafeOperationKind::RawDereference ||
-          op.unsafeOperation == UnsafeOperationKind::RawIndex) &&
-         (op.kind == MirInstructionKind::Load ||
-          (op.kind == MirInstructionKind::Assign &&
-           op.operation == MirOperation::Assign));
+         (((op.unsafeOperation == UnsafeOperationKind::RawDereference ||
+            op.unsafeOperation == UnsafeOperationKind::RawIndex) &&
+           (op.kind == MirInstructionKind::Load ||
+            (op.kind == MirInstructionKind::Assign &&
+             op.operation == MirOperation::Assign))) ||
+          (op.unsafeOperation == UnsafeOperationKind::RawMember &&
+           op.kind == MirInstructionKind::Load));
 }
 bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
   if (!isMacro() || address.kind != MirBodyKind::Constructor)

@@ -177,7 +177,8 @@ llvm::Value *ProceduralWork::captureLocal(const MirPlace &place,
                          ir.CreatePtrToInt(root, ir.getInt64Ty()),
                          ir.getInt64(session.layouts().get(type).size |
                                      (reference ? captureReference : 0))};
-  return budget.service(0, args, base, nullptr, block, op);
+  return budget.root(rootWords(session, ir, memory, place))
+      .service(0, args, base, nullptr, block, op);
 }
 llvm::Value *ProceduralWork::slot(size_t index) {
   if (!scratch || index >= plan.scratchSize())
@@ -498,16 +499,39 @@ void ProceduralWork::read(const MirOperand &arg) {
   if (place &&
       (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
       place->root == MirPlaceRootKind::Binding &&
-      std::ranges::any_of(place->projections,
-                          [](const auto &part) {
-                            return part.kind == MirProjectionKind::Index;
-                          }) &&
+      (std::ranges::any_of(place->projections,
+                           [](const auto &part) {
+                             return part.kind == MirProjectionKind::Index;
+                           }) ||
+       // A field of a local whose lifetime can end: the evaluator finds
+       // the retired root after locating the field, before reading it.
+       (tracked.contains(place->binding) && !place->projections.empty() &&
+        std::ranges::all_of(place->projections,
+                            [](const auto &part) {
+                              return part.kind == MirProjectionKind::Field;
+                            }))) &&
       plan.elementKey(arg.type)) {
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
         ir.CreatePtrToInt(memory.address(arg.place), ir.getInt64Ty()),
         ir.getInt64(plan.elementKey(arg.type))};
+    budget.root(rootWords(session, ir, memory, *place))
+        .service(0, args, nullptr, nullptr, block, op);
+  }
+  // A member of a record reached through a raw pointer: after locating
+  // the member, the evaluator finds a retired or stale object before it
+  // reads the value. The access itself does not charge the path again.
+  if (place && place->root == MirPlaceRootKind::Value &&
+      (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
+      place->projections.size() > 1 &&
+      place->projections.front().kind == MirProjectionKind::RawDereference) {
+    const auto &pointer = body.findValue(place->value)->info.type;
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+        ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+        ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
     budget.service(0, args, nullptr, nullptr, block, op);
+    ++preResolved;
   }
   const bool referent = procedural::readsDesignator(body, arg);
   // The evaluator re-validates a designator when it locates the place,
@@ -575,6 +599,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     throw std::logic_error("missing procedural assignment charge");
   block = id;
   op = row.id;
+  preResolved = 0;
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
@@ -995,6 +1020,11 @@ llvm::Value *ProceduralFrame::service(MirInstructionId site,
   req.write(TextSize, textSize ? textSize : ir.getInt64(0));
   for (unsigned i = 0; i < 3; i++)
     req.write(First + i, i < args.size() ? args[i] : ir.getInt64(0));
+  req.write(RootToken, rootWords.first ? rootWords.first : ir.getInt64(0));
+  req.write(RootBase, rootWords.second
+                          ? ir.CreatePtrToInt(rootWords.second, ir.getInt64Ty())
+                          : ir.getInt64(0));
+  rootWords = {};
   auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
                                        {ir.getPtrTy(), ir.getInt64Ty()}, false);
   auto *status =
@@ -1022,6 +1052,33 @@ llvm::Value *ProceduralFrame::service(MirInstructionId site,
   return answer;
 }
 
+std::pair<llvm::Value *, llvm::Value *> rootWords(Session &session,
+                                                  llvm::IRBuilder<> &ir,
+                                                  Places &memory,
+                                                  const MirPlace &place) {
+  uint64_t id = 0;
+  if (place.root == MirPlaceRootKind::Binding)
+    id = place.binding;
+  else if (place.root == MirPlaceRootKind::Symbol)
+    id = place.symbol;
+  // A parameter pack element is its own object, registered by address as
+  // before; so is a root this body has no exact storage for.
+  if (!id || id > UINT32_MAX || !memory.rootStorage(place) ||
+      (!place.projections.empty() &&
+       place.projections.front().kind == MirProjectionKind::PackElement))
+    return {};
+  auto [base, type] = memory.rootOf(place);
+  if (!base)
+    return {};
+  const uint64_t size = session.layouts().get(type).size;
+  if (size >= (uint64_t{1} << 30))
+    throw BackendUnsupportedError("unsupported procedural local size");
+  return {
+      ir.getInt64(
+          id | size << 32 |
+          (place.root == MirPlaceRootKind::Symbol ? macro_abi::rootSymbol : 0)),
+      base};
+}
 void emitEntry(Session &session) {
   const auto &plan = *session.procedural();
   auto *helper = session.abi().declareFunction(plan.root());

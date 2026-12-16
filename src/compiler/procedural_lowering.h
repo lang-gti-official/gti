@@ -13,7 +13,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 12;
+inline constexpr std::uint64_t syntaxVersion = 13;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
@@ -61,6 +61,10 @@ enum class Storage : uint64_t {
   Capture
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
+// ConstructObject's size word: the caller runs a constructor first, so a
+// stale local designator answers 0 instead of failing (see the host).
+inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
+inline constexpr std::uint64_t rootSymbol = std::uint64_t{1} << 62;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -98,6 +102,14 @@ enum SyntaxWord : unsigned {
   Scratch,
   // One-based checked target layout index, zero if none was observed.
   NativeLayout,
+  // The registered root object a local storage service names, zero if the
+  // place is not rooted at a local or static: its binding or symbol in the
+  // low 32 bits, its byte size above, and rootSymbol for a static. Roots
+  // are identified by registration, never by address: a record and its
+  // first field share one, and empty objects may share one.
+  RootToken,
+  // The root object's native base address.
+  RootBase,
   SyntaxWords
 };
 // Append exactly one triple per permitted caller. The fixed scalar
