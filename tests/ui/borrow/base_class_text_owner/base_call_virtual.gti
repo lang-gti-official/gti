@@ -1,0 +1,33 @@
+// A view an object with a base class holds keeps its owner when a virtual
+// override returns it through a reference to the base class.
+import std.string;
+
+class Shape {
+public:
+  Shape() = default;
+  virtual std::string_view name() { return "shape"; }
+};
+
+class Named : public Shape {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view name() override { return text; }
+};
+
+mut std::string_view saved = "";
+
+void remember(Shape& shape) { saved = shape.name(); }
+
+void build() {
+  std::string local = std::string("a heap string that is long enough");
+  mut Named named{local.view()};
+  mut Shape& shape = named;
+  remember(shape); //~ ERROR GTI-S2045
+}
+
+int main() {
+  build();
+  return int(saved.size());
+}
