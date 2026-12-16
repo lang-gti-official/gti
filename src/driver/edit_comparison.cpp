@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -33,8 +35,9 @@ namespace {
 
 } // namespace
 
-std::string canonicalMirText(std::string text,
-                             const PersistentInstanceIdentities &ids) {
+std::string
+canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
+                 const std::function<std::string(std::size_t)> &lambdaType) {
   static const std::map<std::string, int> instances = {
       {"function", 0},
       {"function-pointer-function", 0},
@@ -105,7 +108,7 @@ std::string canonicalMirText(std::string text,
     // A class instance outside a type; within one, `class` is the
     // declaration, which both programs number alike.
     const bool classInstance =
-        (key == "pointee" ||
+        (key == "pointee" || key == "unique-pointee" ||
          (key == "class" && start > 1 &&
           (text[start - 1] == ' ' ||
            (text[start - 1] == ';' && text[start - 2] == ')')))) &&
@@ -114,7 +117,14 @@ std::string canonicalMirText(std::string text,
     const bool hirValue = value.size() > 1 && value[0] == 'v' &&
                           std::all_of(value.begin() + 1, value.end(),
                                       [](char c) { return std::isdigit(c); });
-    if (hirValue) {
+    // Within a type, `lambda` is the semantic lambda, numbered as analysis
+    // meets it.
+    const bool typeLambda = key == "lambda" && start > 0 &&
+                            text[start - 1] == ';' && number && *number != 0 &&
+                            lambdaType;
+    if (typeLambda) {
+      out += "<" + lambdaType(*number) + ">";
+    } else if (hirValue) {
       auto &order = seen["v"];
       out += "v#" + std::to_string(
                         order.try_emplace(value, order.size()).first->second);
@@ -187,6 +197,12 @@ void compareAcceptedEdit(const CompilationRequest &request,
     for (const auto &[view, hidden] : part.hir.hiddenImplementations())
       for (const auto &row : hidden)
         assumed.emplace(shapes.at(view - 1), row.first);
+    // Every function whose address the whole program takes is one the edit
+    // knew an indirect call may reach: taken in it, or assumed.
+    if (partInventory)
+      for (const auto &function : allInventory->pointerFunctions)
+        if (!partInventory->pointerFunctions.contains(function))
+          editDiffers("the indirect call target " + function);
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);
@@ -205,8 +221,64 @@ void compareAcceptedEdit(const CompilationRequest &request,
   // The verified MIR of each compiled body. Program-wide numbering differs
   // between the two programs: instance references are compared by their
   // persistent identity, and allocation-order ids by first occurrence.
-  const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
-  const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
+  // A lambda's identity counts it among those its creator's body forms,
+  // which an omitted creator does not; name it by its source and parameters.
+  // A lambda checked in an imported package has no record in this model; its
+  // instance still names its source.
+  const auto semanticLambda = [](const FrontendResult &result) {
+    auto sources = std::make_shared<std::map<std::size_t, std::string>>();
+    for (const auto &lambda : result.hir.lambdaInstances())
+      if (lambda.source)
+        sources->emplace(lambda.type.lambdaId,
+                         std::string(lambda.source->bracket().source.text()) +
+                             ":" +
+                             std::to_string(lambda.source->bracket().position));
+    return [&result, sources](std::size_t id) -> std::string {
+      if (const auto *info = result.semantics.findLambda(LambdaId(id));
+          info && info->declaration)
+        return std::string(info->declaration->bracket().source.text()) + ":" +
+               std::to_string(info->declaration->bracket().position);
+      if (const auto found = sources->find(id); found != sources->end())
+        return found->second;
+      return "unknown lambda " + std::to_string(id);
+    };
+  };
+  // One source lambda has an instance per enclosing generic instance: tell
+  // them apart by their type, naming declarations, which both programs number
+  // alike, and lambdas by source.
+  const auto named = [&](const FrontendResult &result) {
+    auto ids = persistentInstanceIdentities(result.semantics, result.hir);
+    const auto lambdaName = semanticLambda(result);
+    const auto typeKey = [&](const auto &self,
+                             const SemanticType &type) -> std::string {
+      std::string key = std::to_string(static_cast<int>(type.kind)) + "." +
+                        std::to_string(type.classId) + "." +
+                        std::to_string(type.enumId) + "." +
+                        std::to_string(type.functionId) + "." +
+                        std::to_string(type.arrayLength) + "." +
+                        std::to_string(static_cast<int>(type.referenceAccess));
+      if (type.lambdaId)
+        key += ".<" + lambdaName(type.lambdaId) + ">";
+      key += "(";
+      for (const auto &argument : type.arguments)
+        key += self(self, argument) + ",";
+      // The enclosing generic instance's arguments.
+      const auto &context = type.lambdaContext.arguments();
+      for (const auto *types : {&context.classTypes, &context.functionTypes}) {
+        key += "[";
+        for (const auto &argument : *types)
+          key += self(self, argument) + ",";
+        key += "]";
+      }
+      return key + ")";
+    };
+    for (const auto &lambda : result.hir.lambdaInstances())
+      if (lambda.source && lambda.id <= ids.lambdas.size())
+        ids.lambdas[lambda.id - 1] = typeKey(typeKey, lambda.type);
+    return ids;
+  };
+  const auto partIds = named(part);
+  const auto allIds = named(all);
   const auto table = [](const PersistentInstanceIdentities &ids,
                         MirBodyKind kind) -> const std::vector<std::string> * {
     switch (kind) {
@@ -242,9 +314,10 @@ void compareAcceptedEdit(const CompilationRequest &request,
         {kind, static_cast<std::size_t>(match - allNames->begin()) + 1});
     if (!partBody || !allBody)
       editDiffers("whether an edited body exists");
-    const auto partText =
-        canonicalMirText(MirPrinter().print(*partBody), partIds);
-    const auto allText = canonicalMirText(MirPrinter().print(*allBody), allIds);
+    const auto partText = canonicalMirText(MirPrinter().print(*partBody),
+                                           partIds, semanticLambda(part));
+    const auto allText = canonicalMirText(MirPrinter().print(*allBody), allIds,
+                                          semanticLambda(all));
     if (partText != allText) {
       if (const char *trace = std::getenv("GTI_EDIT_COMPARE_DUMP")) {
         std::ofstream(std::string(trace) + "/edit-compare-part.mir")
