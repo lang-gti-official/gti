@@ -83,8 +83,10 @@ public:
   void finish(const MirBlock &);
   // Whether this instruction's next raw member access was already resolved
   // and charged, in the evaluator's order (read()). Consumes the mark.
-  // Set while read() computes a member's address itself.
-  bool memberProbe = false;
+  // While read() computes a member's address itself: the parts selected
+  // below the pointer's referent, which the host charges only once the
+  // pointer's allocation resolves.
+  size_t memberProbe = 0;
   // An index guard reads the element as a value would.
   bool guardRead = false;
   bool resolvedPointer() {

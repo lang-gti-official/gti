@@ -554,24 +554,43 @@ struct RequestStorage {
   // byte size): a unique owner's object or an occupied region slot. A part
   // of a heap object belongs to that object, however its address was
   // formed: through a reference, or from a method's receiver.
-  std::optional<std::pair<Word, Word>> heapHolding(Word address) {
+  // The live unique owner's object containing an address: its base and
+  // byte size.
+  std::optional<std::pair<Word, Word>> ownerHolding(Word address) {
     if (auto it = owners.upper_bound(address); it != owners.begin()) {
       --it;
       const Word bytes = it->second.data.size() * sizeof(Word);
       if (it->second.units && address - it->first < bytes)
         return std::pair{it->first, bytes};
     }
-    for (auto &[id, r] : regions)
-      for (auto &slot : r.slots)
-        if (slot) {
-          const Word base = slot->address();
-          const Word bytes = slot->record.empty()
-                                 ? sizeof(Word)
-                                 : slot->record.size() * sizeof(Word);
-          if (address - base < bytes)
-            return std::pair{base, bytes};
-        }
     return std::nullopt;
+  }
+  // Every occupied region slot by its object's native address. A slot is
+  // filled and emptied only through filled() and vacated(), which also
+  // advance its epoch, so the index and the epochs cannot disagree.
+  std::map<Word, Word> slotAt;
+  static Word slotBytes(Slot &slot) {
+    return slot.record.empty() ? sizeof(Word)
+                               : slot.record.size() * sizeof(Word);
+  }
+  void filled(Region &r, Word id) {
+    ++r.epochs[offset(id)];
+    slotAt[r.slots[offset(id)]->address()] = id;
+  }
+  void vacated(Region &r, Word id) {
+    ++r.epochs[offset(id)];
+    slotAt.erase(r.slots[offset(id)]->address());
+  }
+  // The occupied slot whose object contains an address.
+  std::optional<Word> slotHolding(Word address) {
+    auto it = slotAt.upper_bound(address);
+    if (it == slotAt.begin())
+      return std::nullopt;
+    --it;
+    auto &slot = region(it->second)->slots[offset(it->second)];
+    if (address - it->first >= slotBytes(*slot))
+      return std::nullopt;
+    return it->second;
   }
   Region *region(Word id) {
     auto it = regions.find(id / stride);
@@ -589,8 +608,13 @@ struct RequestStorage {
     Word generation = 0;
     // Byte ranges [first, second) moved out in this generation.
     std::vector<std::pair<Word, Word>> moved;
+    // A region slot's object: its designator and the slot epoch the root's
+    // generation follows (follow()).
+    Word slot = 0, epoch = 0;
   };
   std::map<Word, Root> roots;
+  // Each region slot's root, by slot designator.
+  std::map<Word, Word> slotRoots;
   // Whether [address, address + size) overlaps a moved part of the root,
   // or, with `enclosing`, lies strictly inside one.
   bool movedOver(const Root &root, Word address, Word size,
@@ -612,6 +636,11 @@ struct RequestStorage {
   // a token, such as a parameter pack element or an unregistered receiver.
   std::map<std::tuple<Word, Word, Word>, Word> rootIds;
   Word rootSerial = 0;
+  // Region slot roots are numbered from slotRootIds, after every other
+  // root, so scans of registered objects (Storage::CheckValue) stop before
+  // them: a slot's lifetime is checked through its designators.
+  static constexpr Word slotRootIds = stride / 2;
+  Word slotRootSerial = 0;
   struct Cell {
     Word depth, root, address, type, length;
     bool immutable = false;
@@ -619,6 +648,9 @@ struct RequestStorage {
     // Formed inside a larger captured local (an element or a field): the
     // evaluator keeps one lifetime for the whole object.
     bool interior = false;
+    // In a region slot's object: the object's address when formed, so the
+    // designator names its place in the slot, whatever object fills it.
+    Word origin = 0;
   };
   // Fixed arrays retain the full logical index, separately from their
   // cell identity. Only a successful resolve forms a native address.
@@ -684,8 +716,9 @@ struct RequestStorage {
     if (it == cells.end() || !roots.contains(it->second.root))
       return std::nullopt;
     const auto &cell = it->second;
-    return std::tuple{cell.root, cell.address + (e ? e->index * cell.width : 0),
-                      cell.type};
+    return std::tuple{
+        cell.root, cell.address - cell.origin + (e ? e->index * cell.width : 0),
+        cell.type};
   }
   // Whether two local designators name the same object, as the evaluator's
   // pointer equality does: elements of one array at one index, or one part
@@ -722,7 +755,46 @@ struct RequestStorage {
   Word serial = 0;
   Root *rootFor(const Cell &cell) {
     auto it = roots.find(cell.root);
-    return it == roots.end() ? nullptr : &it->second;
+    if (it == roots.end())
+      return nullptr;
+    if (it->second.slot)
+      follow(it->first, it->second);
+    return &it->second;
+  }
+  // A region slot's root takes a new generation whenever its slot's epoch
+  // moves: construction, destruction and relocation out of or into the
+  // slot. A released region ends it for good. Earlier designators are then
+  // stale for every access, while comparisons still concern the slot.
+  void follow(Word id, Root &root) {
+    auto *r = region(root.slot);
+    const Word epoch = r ? r->epochs[offset(root.slot)] : ~Word(0);
+    if (epoch == root.epoch)
+      return;
+    root.epoch = epoch;
+    auto *slot = r && r->slots[offset(root.slot)]
+                     ? &*r->slots[offset(root.slot)]
+                     : nullptr;
+    root.live = slot != nullptr;
+    if (slot) {
+      root.base = slot->address();
+      root.size = slotBytes(*slot);
+    }
+    renew(id);
+  }
+  Word slotRoot(Word slot, Word limit) {
+    auto [it, added] =
+        slotRoots.try_emplace(slot, slotRootIds + slotRootSerial + 1);
+    if (added) {
+      require(slotRootSerial < limit &&
+              slotRootIds + slotRootSerial + 1 < stride);
+      auto &object = *region(slot)->slots[offset(slot)];
+      Root root{0, 0, object.address(), slotBytes(object), true, ++stamp};
+      root.slot = slot;
+      root.epoch = region(slot)->epochs[offset(slot)];
+      roots.emplace(slotRootIds + ++slotRootSerial, std::move(root));
+    } else
+      follow(it->second, roots.at(it->second));
+    return it->second;
   }
   // A designator is current while its root keeps the generation it
   // observed; take, destruction, construction and relocation renew it.
@@ -776,7 +848,7 @@ struct RequestStorage {
     auto [it, added] =
         rootIds.try_emplace(rootKey(depth, token, base), rootSerial + 1);
     if (added) {
-      require(rootSerial < limit && rootSerial + 1 < stride);
+      require(rootSerial < limit && rootSerial + 1 < slotRootIds);
       roots.emplace(++rootSerial, Root{std::get<0>(it->first), token, base,
                                        size, true, ++stamp});
     }
@@ -1029,6 +1101,7 @@ struct RequestStorage {
           if (r->element & liveCleanup)
             return fail(F::InvalidOperands);
           borrowed.erase(slot->address());
+          slotAt.erase(slot->address());
           nativeBytes -= slot->record.size() * sizeof(Word);
         }
       units -= r->slots.size();
@@ -1214,8 +1287,8 @@ struct RequestStorage {
                       reinterpret_cast<const void *>(slot->address()),
                       targetRoot->size);
           nativeBytes -= slot->record.size() * sizeof(Word);
+          vacated(*from, type);
           slot.reset();
-          ++from->epochs[offset(type)];
           targetRoot->live = true;
           renew(target->root);
           return Success;
@@ -1232,7 +1305,7 @@ struct RequestStorage {
           std::memcpy(reinterpret_cast<void *>(slot->address()),
                       reinterpret_cast<const void *>(source->address),
                       sourceRoot->size);
-          ++to->epochs[offset(value)];
+          filled(*to, value);
           sourceRoot->live = false;
           renew(source->root);
           return Success;
@@ -1261,8 +1334,8 @@ struct RequestStorage {
           renew(source->root);
         } else {
           scalar = from->slots[offset(type)]->scalar;
+          vacated(*from, type);
           from->slots[offset(type)].reset();
-          ++from->epochs[offset(type)];
         }
         if (target) {
           std::memcpy(reinterpret_cast<void *>(target->address), &scalar,
@@ -1271,7 +1344,7 @@ struct RequestStorage {
           renew(target->root);
         } else {
           to->slots[offset(value)].emplace().scalar = scalar;
-          ++to->epochs[offset(value)];
+          filled(*to, value);
         }
         return Success;
       }
@@ -1291,10 +1364,10 @@ struct RequestStorage {
              &dst = to->slots[offset(value) + i];
         if (!src || dst)
           return fail(F::InvalidOperands, OccupiedSlot);
-        ++from->epochs[offset(type) + i];
-        ++to->epochs[offset(value) + i];
+        vacated(*from, type + i);
         dst = std::move(src);
         src.reset();
+        filled(*to, value + i);
       }
       return Success;
     }
@@ -1410,7 +1483,6 @@ struct RequestStorage {
         if (operation == S::ConstructDefault && !charge(1))
           return fail(F::ResourceLimit, ValueBudget);
         slot.emplace();
-        ++r->epochs[offset(value)];
         if (operation == S::ConstructObject) {
           require((type & recordTag) && size <= maxBytes);
           const auto words =
@@ -1421,6 +1493,7 @@ struct RequestStorage {
           p[Answer] = slot->address();
         } else
           slot->scalar = aux;
+        filled(*r, value);
       } else {
         if (!slot)
           return fail(F::NonConstantReference,
@@ -1428,7 +1501,7 @@ struct RequestStorage {
                           ? Word(VacantSlot)
                           : Word(0));
         if (operation == S::Destroy) {
-          ++r->epochs[offset(value)];
+          vacated(*r, value);
           nativeBytes -= slot->record.size() * sizeof(Word);
           slot.reset();
         } else {
@@ -1514,15 +1587,16 @@ struct RequestStorage {
       // even through a reference parameter: its lifetime is the owner's
       // object root, which the owner's own uses check.
       const bool owned = ownerObject(value);
-      const auto holder = (borrowedRoot || receiverRoot) && !origin && !owned
-                              ? heapHolding(value)
-                              : std::nullopt;
-      if (borrowedRoot && !origin && !owned && !holder)
+      const bool through = (borrowedRoot || receiverRoot) && !origin && !owned;
+      const auto holder = through ? ownerHolding(value) : std::nullopt;
+      const auto slot = through && !holder ? slotHolding(value) : std::nullopt;
+      if (borrowedRoot && !origin && !owned && !holder && !slot)
         return fail(F::UnsupportedExpression);
       const Word root =
           origin   ? origin->root
           : owned  ? rootId(0, 0, value, size, p[StepLimit])
           : holder ? rootId(0, 0, holder->first, holder->second, p[StepLimit])
+          : slot   ? slotRoot(*slot, p[StepLimit])
           : token  ? rootId(frame, token, p[RootBase],
                             (token >> 32) & 0x3fffffff, p[StepLimit])
           : receiverRoot ? rootId(frame, 0, value, size, p[StepLimit])
@@ -1569,6 +1643,8 @@ struct RequestStorage {
         cells.emplace(++serial, Cell{roots.at(root).depth, root, value, kind,
                                      aux, operation == S::Static, 0, 0,
                                      roots.at(root).generation, interior});
+        if (roots.at(root).slot)
+          cells.at(serial).origin = roots.at(root).base;
       }
       p[Answer] = it->second;
       return Success;
@@ -1698,9 +1774,11 @@ struct RequestStorage {
           return fail(F::NonConstantReference);
         return Success;
       }
-      for (const auto &[id, root] : roots)
-        if (root.size && value >= root.base && value - root.base < root.size &&
-            !root.live)
+      for (auto it = roots.begin(), end = roots.lower_bound(slotRootIds);
+           it != end; ++it)
+        if (const auto &root = it->second; root.size && value >= root.base &&
+                                           value - root.base < root.size &&
+                                           !root.live)
           return fail(F::NonConstantReference);
       return Success;
     }
@@ -1718,16 +1796,29 @@ struct RequestStorage {
         p[Answer] = *same;
         return Success;
       }
-      if (!live(value) || !live(right))
-        return fail(F::InvalidOperands);
+      // A region designator names its allocation and slot for the whole
+      // request, as the evaluator's heap pointers do: comparing one never
+      // inspects its referent, even after the allocation is released.
+      // A local designator still requires its frame.
+      for (const auto id : {value, right})
+        if (base(id) < stride && !place(id))
+          return fail(F::InvalidOperands);
       return Success;
     }
     case S::ResolveWrite:
     case S::ResolveCleanup:
     case macro_abi::Storage::Resolve: {
+      // aux >> 32: the members a raw member read selects below the
+      // referent. The evaluator selects them only after the pointer's
+      // allocation resolves; the read charged them already.
+      const Word members = aux >> 32;
       if (base(value) >= stride) {
         auto *r = region(value);
-        if (!r || !r->element || r->element != type)
+        if (!r) {
+          p[Steps] -= std::min(members, p[Steps]);
+          return fail(F::NonConstantReference);
+        }
+        if (!r->element || r->element != type)
           return fail(F::NonConstantReference);
         if (offset(value) >= r->slots.size())
           return fail(F::InvalidOperands);
@@ -1745,6 +1836,7 @@ struct RequestStorage {
         p[Answer] = slot->address();
         return Success;
       }
+      const Word access = aux & UINT32_MAX;
       auto it = cells.find(base(value));
       // aux 1: an earlier resolve of this access already charged the path.
       if (it == cells.end() || it->second.depth > depth ||
@@ -1760,18 +1852,18 @@ struct RequestStorage {
         return fail(F::InvalidOperands);
       const Word at = it->second.address +
                       (selected ? selected->index * it->second.width : 0);
-      // aux >> 1: the accessed byte size (0: a member access checks its
+      // access >> 1: the accessed byte size (0: a member access checks its
       // own bytes, Storage::CheckMoved). A read overlapping a moved part
       // fails, a write only inside one, before the value's path is charged.
       auto &root = *rootFor(it->second);
-      if ((aux >> 1) &&
-          movedOver(root, at, aux >> 1, operation == S::ResolveWrite))
+      if ((access >> 1) &&
+          movedOver(root, at, access >> 1, operation == S::ResolveWrite))
         return fail(F::NonConstantReference);
       // The evaluator projects a replaced object's path when its cleanup
       // reads the tag, which fails for an ended object (Storage::CheckTag):
       // the cleanup charges that path, not the resolve.
       const bool ended = operation == S::ResolveCleanup && !held(it->second);
-      if (!(aux & 1) && operation != S::ResolveCleanup &&
+      if (!(access & 1) && operation != S::ResolveCleanup &&
           !charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
         return fail(F::ResourceLimit, ValueBudget);
@@ -1786,7 +1878,7 @@ struct RequestStorage {
       }
       if (operation == S::ResolveWrite) {
         // The write restores the moved parts it covers.
-        restore(root, at, aux >> 1);
+        restore(root, at, access >> 1);
         return rebuild(it->second.length);
       }
       return Success;
@@ -1800,12 +1892,18 @@ struct RequestStorage {
       return Success;
     }
     case macro_abi::Storage::Leave:
-      for (auto it = roots.begin(); it != roots.end();)
+      // Slot roots have no frame (depth 0): only leaving every frame ends
+      // them.
+      for (auto it = roots.begin(),
+                end = depth ? roots.lower_bound(slotRootIds) : roots.end();
+           it != end;)
         if (it->second.depth >= depth) {
           forget(it->first);
           it = roots.erase(it);
         } else
           ++it;
+      if (!depth)
+        slotRoots.clear();
       for (auto it = rootIds.begin(); it != rootIds.end();)
         if (!roots.contains(it->second))
           it = rootIds.erase(it);

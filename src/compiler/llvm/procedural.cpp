@@ -671,9 +671,9 @@ void ProceduralWork::read(const MirOperand &arg) {
       place->projections.front().kind == MirProjectionKind::RawDereference) {
     // Resolve the record (charging its path) and select the member, then
     // check the member's own bytes against moved parts of the root.
-    memberProbe = true;
+    memberProbe = place->projections.size() - 1;
     auto *member = memory.address(place->id);
-    memberProbe = false;
+    memberProbe = 0;
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
         ir.CreatePtrToInt(member, ir.getInt64Ty()),
