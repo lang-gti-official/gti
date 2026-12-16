@@ -1,0 +1,10 @@
+// The call limit still applies to calls: one helper call does not fit a
+// one-call limit, whatever the data.
+//@ constexpr-depth: 1
+constexpr int helper(int[1][1] a) { return a[0][0]; }
+constexpr int go() {
+  int[1][1] a = {{42}};
+  return helper(a);
+}
+constexpr int v = go(); //~ ERROR GTI-S2057
+int main() { return v; }
