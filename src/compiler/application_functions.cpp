@@ -164,7 +164,17 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
                                     const ApplicationBodyIds *only,
                                     const PersistentInstanceIdentities *ids) {
   PackageInstanceKeys keys(model, hir);
-  auto summaries = packageStorageSummaries(mir);
+  // An edit reads whether the inventory is required only for its own bodies.
+  std::vector<MirBodyAddress> wanted;
+  if (only) {
+    for (const auto id : only->functions)
+      wanted.push_back({MirBodyKind::Function, id});
+    for (const auto id : only->constructors)
+      wanted.push_back({MirBodyKind::Constructor, id});
+    for (const auto id : only->destructors)
+      wanted.push_back({MirBodyKind::Destructor, id});
+  }
+  auto summaries = packageStorageSummaries(mir, only ? &wanted : nullptr);
   // Nothing changes what a file held when it was embedded.
   std::set<SymbolId> embedded;
   for (const auto &symbol : model.database().symbols())
