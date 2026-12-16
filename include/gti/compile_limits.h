@@ -28,6 +28,8 @@ struct CompileLimits {
   // Errors per frontend analysis, unlike the per-evaluation budgets below.
   // Zero disables this limit. Warnings and notes do not count.
   std::size_t errorLimit = 20;
+  // Distinct generic instances per discovery request, independent of depth.
+  std::size_t genericInstances = 32768;
   // Constant-evaluation steps per request (Clang -fconstexpr-steps).
   std::size_t constexprSteps = 1048576;
   // Nested constant-evaluation calls, including staged evaluation, per

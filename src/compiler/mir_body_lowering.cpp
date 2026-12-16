@@ -1784,7 +1784,7 @@ private:
   // actual incoming value and reject expired or unavailable owners.
   [[nodiscard]] bool joinSharedBindingLoans(const BindingLoanState &left,
                                             const BindingLoanState &right,
-                                            BindingLoanState &joined) const {
+                                            BindingLoanState &joined) {
     joined = left;
     const auto joinable = [this](auto id) {
       return joinableSharedDependency(id);
@@ -2025,7 +2025,7 @@ private:
 
   // Recover a completed loop's value dependencies from the same forward
   // flow used by verification. A traversal snapshot predates backedge stores.
-  // Seal only the analysis copy's unfinished frontiers; these prefix facts
+  // Temporarily seal the unfinished frontiers. These prefix facts
   // do not replace final whole-body origin, activity, or availability checks.
   void refreshRetainedBindingsAtLoopExit(MirBlockId firstLoopBlock) {
     if (conditionalRetainedLoans.empty())
@@ -3503,12 +3503,42 @@ private:
 
   // Destructors managing out-of-line storage can destroy their element
   // type even when the representation contains only a pointer.
+  // A carrier's cleanup reads what it holds when its own cleanup is bound,
+  // or when it destroys a value whose cleanup does: one of its type
+  // arguments, or a field or base it owns.
   bool observingCarrier(const SemanticType &type) const {
-    return lifecycleBoundCarrier(type) ||
-           std::any_of(type.arguments.begin(), type.arguments.end(),
-                       [&](const auto &argument) {
-                         return observingCarrier(argument);
-                       });
+    std::vector<SemanticType> visiting;
+    return observingCarrier(type, visiting);
+  }
+  bool observingCarrier(const SemanticType &type,
+                        std::vector<SemanticType> &visiting) const {
+    if (lifecycleBoundCarrier(type))
+      return true;
+    if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
+      return false;
+    visiting.push_back(type);
+    bool observes = std::any_of(type.arguments.begin(), type.arguments.end(),
+                                [&](const auto &argument) {
+                                  return observingCarrier(argument, visiting);
+                                });
+    if (!observes)
+      for (const auto &owner : program.classInstances()) {
+        if (owner.type != type)
+          continue;
+        // Generated cleanup destroys owned fields and bases, not what a
+        // reference or raw pointer field reaches.
+        for (const auto &field : owner.fields)
+          observes =
+              observes || (field.info.type.kind != SemanticType::Reference &&
+                           field.info.type.kind != SemanticType::RawPointer &&
+                           observingCarrier(field.info.type, visiting));
+        for (const auto &base : owner.bases)
+          observes = observes ||
+                     (!base.interface && observingCarrier(base.type, visiting));
+        break;
+      }
+    visiting.pop_back();
+    return observes;
   }
 
   // A stored group can be shared by several carriers. Its last observing
@@ -16685,21 +16715,36 @@ private:
       return std::nullopt;
     auto projections = place.projections.begin();
     HirBindingId target = place.binding;
+    bool referencedPart = false;
     if (binding->info.type.kind == SemanticType::Reference) {
       std::optional<HirBindingId> referenced;
       for (const auto &loan : output.loans) {
         if (std::find(loan.carriers.begin(), loan.carriers.end(),
                       place.binding) == loan.carriers.end())
           continue;
-        const auto *source = output.findPlace(loan.source);
+        // A reference to a field refers into the record that holds it, and
+        // one a checked accessor returned refers into the accessor's owner.
+        const MirPlace *source = nullptr;
+        if (loan.kind == MirLoanKind::Local && !loan.parent) {
+          source = output.findPlace(loan.source);
+        } else if (loan.kind == MirLoanKind::CallResult) {
+          MirPlace lent;
+          lent.loan = loan.id;
+          source = accessorOwner(lent);
+        }
         const auto *owner = source && source->root == MirPlaceRootKind::Binding
                                 ? findBinding(source->binding)
                                 : nullptr;
-        if (referenced || loan.kind != MirLoanKind::Local || loan.parent ||
-            loan.escapes || !owner || !source->projections.empty() ||
-            owner->info.type.kind == SemanticType::Reference)
+        if (referenced || loan.escapes || !owner ||
+            owner->info.type.kind == SemanticType::Reference ||
+            !std::all_of(source->projections.begin(), source->projections.end(),
+                         [](const auto &step) {
+                           return step.kind == MirProjectionKind::Field;
+                         }))
           return std::nullopt;
         referenced = source->binding;
+        referencedPart = loan.kind == MirLoanKind::CallResult ||
+                         !source->projections.empty();
       }
       if (!referenced)
         return std::nullopt;
@@ -16723,7 +16768,8 @@ private:
     };
     if (!std::all_of(projections, place.projections.end(), allowed))
       return std::nullopt;
-    return StoredLocal{target, projections != place.projections.end()};
+    return StoredLocal{target, referencedPart ||
+                                   projections != place.projections.end()};
   }
 
   // A committed whole-local store retains a shared value's external group,
@@ -16905,8 +16951,12 @@ private:
       return nullptr;
     const auto *owner = output.findPlace(access->source);
     // What a guard lends belongs to the owner it borrows, not to the guard.
-    return owner && isLifecycleBoundBorrowCarrier(owner->type) ? nullptr
-                                                               : owner;
+    // An object that owns what its accessor lends keeps the store itself,
+    // even when its own cleanup reads it.
+    return owner && isLifecycleBoundBorrowCarrier(owner->type) &&
+                   resolvedTraits(owner->type).containsBorrowedState
+               ? nullptr
+               : owner;
   }
 
   void retainAssignedBorrow(MirPlaceId destination, HirValueId sourceValue,

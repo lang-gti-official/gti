@@ -231,6 +231,13 @@ freshObjectStorage(const MirProgram &program, MirBodyAddress address,
                    const MirBody &body, const Placement &placement,
                    const MirInstruction &producer);
 
+// When a Loan operand supplies only carrier provenance, the child loan's
+// source is the exact place to check and address in both admission and
+// emission.
+[[nodiscard]] const MirPlace *carrierBorrowSource(const MirBody &body,
+                                                  const MirOperand &operand,
+                                                  const MirLoan &produced);
+
 // A borrow of a carrier, such as an interface or base view of it, depends on
 // the carrier's own stored loans: provenance for the external owners the
 // carrier borrows, with no representation of its own. Either a non-escaping

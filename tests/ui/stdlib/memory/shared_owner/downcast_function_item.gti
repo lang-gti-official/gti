@@ -1,0 +1,13 @@
+// A function item still lacks a portable object identity, even as a phantom argument.
+import std.memory;
+interface Entry {};
+struct Output<F> : public Entry { Output() = default; };
+bool matches<F>(F render, std::shared_ptr<Entry>& stored) {
+    return stored.downcast<Output<F>>() != nullptr;  //~ ERROR GTI-S2079 exact type identity
+}
+int target() { return 1; }
+int main() {
+    std::shared_ptr<Entry> entry{};
+    if (matches(target, entry)) return 1;
+    return 0;
+}

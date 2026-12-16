@@ -23795,12 +23795,18 @@ verifyMirProgramContracts(const MirProgram &program,
           current.kind == SemanticType::StringView ||
           current.kind == SemanticType::CString)
         return true;
+      // A repeat of a type being examined adds no capacity of its own.
       if (std::find(capacityVisiting.begin(), capacityVisiting.end(),
                     current) != capacityVisiting.end())
-        return true;
+        return false;
       capacityVisiting.push_back(current);
       bool carries = false;
-      if (current.kind == SemanticType::Array &&
+      // An array, or storage reached through an owning or raw pointer,
+      // holds values of its element type.
+      if ((current.kind == SemanticType::Array ||
+           current.kind == SemanticType::RawPointer ||
+           current.kind == SemanticType::UniqueOwner ||
+           current.kind == SemanticType::SharedPointer) &&
           current.arguments.size() == 1) {
         carries = self(self, current.arguments.front());
       } else if (current.kind == SemanticType::Lambda &&
@@ -23825,6 +23831,10 @@ verifyMirProgramContracts(const MirProgram &program,
     std::vector<SemanticType> visiting;
     const auto visit = [&](const auto &self,
                            const SemanticType &current) -> bool {
+      // A repeat of a type being examined adds nothing of its own.
+      if (std::find(visiting.begin(), visiting.end(), current) !=
+          visiting.end())
+        return false;
       const auto *owner = uniqueMirClassInstanceForType(program, current);
       if (current.kind == SemanticType::Class && owner == nullptr)
         return true;
@@ -23868,11 +23878,15 @@ verifyMirProgramContracts(const MirProgram &program,
         visiting.pop_back();
         return bound;
       }
+      // An owning pointer's cleanup destroys only its pointee.
+      if ((current.kind == SemanticType::UniqueOwner ||
+           current.kind == SemanticType::SharedPointer) &&
+          current.arguments.size() == 1 && active)
+        return self(self, current.arguments.front());
       if (owner == nullptr || !active ||
-          std::find(visiting.begin(), visiting.end(), current) !=
-              visiting.end() ||
           owner->compilerCapability != CompilerCapabilityTypeKind::None ||
-          owner->mutexGuardBorrowCarrier || owner->destructor)
+          owner->mutexGuardBorrowCarrier ||
+          (owner->destructor && !owner->unobservedDrop))
         return true;
       visiting.push_back(current);
       bool bound = false;

@@ -1,0 +1,15 @@
+// Reading a file that does not exist returns an empty optional.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return has_file!({}) ? 1 : 0; }
+// --- library.gti
+export module file_input_library;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr has_file(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, uint64_t(0), uint64_t(1));
+  auto found = std::macro::caller().read("missing.txt");
+  return std::syntax::parse(std::syntax::keyword(found ? "true" : "false", at));
+}

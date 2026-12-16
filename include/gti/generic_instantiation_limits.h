@@ -9,7 +9,6 @@ namespace lang {
 // discovery step; these are not a termination proof or a cache capacity.
 struct GenericInstantiationLimits {
   static constexpr std::size_t maximumDepth = 64;
-  static constexpr std::size_t maximumDistinctInstances = 16384;
 };
 
 } // namespace lang

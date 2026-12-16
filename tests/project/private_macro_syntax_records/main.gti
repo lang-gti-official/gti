@@ -1,0 +1,3 @@
+import api;
+import std.string;
+int main() { std::print(read()); return 0; }

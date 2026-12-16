@@ -1,0 +1,2 @@
+export module main;
+export namespace ui { export constexpr int32_t version() { return 1; } }

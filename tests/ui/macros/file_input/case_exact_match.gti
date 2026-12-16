@@ -1,0 +1,20 @@
+// File matching is case-exact on every platform: a differently cased name is
+// absent even on a case-insensitive file system.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return cased!({}); }
+// --- library.gti
+export module file_input_library;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr cased(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, uint64_t(0), uint64_t(1));
+  auto root = std::macro::caller();
+  bool exact = bool(root.read("theme.css"));
+  bool folded = bool(root.read("Theme.css"));
+  return std::syntax::parse(std::syntax::literal(exact && !folded ? "0" : "1", at));
+}
+// --- theme.css
+:root {}

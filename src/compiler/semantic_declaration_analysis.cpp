@@ -2608,6 +2608,7 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                   : "Classes and structs may use [[no_transfer]], "
                     "[[no_share]], "
                     "[[unsafe_owned]], [[unsafe_disjoint]], "
+                    "[[unsafe_drop_unobserved]], "
                     "[[unsafe_transfer]], and "
                     "[[unsafe_share]], optionally "
                     "conditioning an unsafe assertion on a type parameter "
@@ -2865,6 +2866,21 @@ auto SemanticVisitor::Impl::registerClassAttributes(
         diagnostics.emplace_back(std::move(diagnostic));
       } else {
         source = attribute;
+      }
+    } else if (attribute.lexeme == "unsafe_drop_unobserved") {
+      if (interface) {
+        reportInvalid(attribute,
+                      "An unsafe unobserved-drop assertion belongs on a class "
+                      "or struct with a destructor.");
+      } else if (result.unobservedDropSource) {
+        Diagnostic diagnostic =
+            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
+                           "An unobserved drop is declared more than once.");
+        diagnostic.related.push_back({tokenSpan(*result.unobservedDropSource),
+                                      "The first assertion is here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+      } else {
+        result.unobservedDropSource = attribute;
       }
     } else if (attribute.lexeme == "unsafe_transfer") {
       if (interface) {
@@ -3418,6 +3434,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
           .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
           .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
+          .unobservedDrop = capabilityPolicies.unobservedDropSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
           .compilerCapability = compilerCapability,
@@ -3432,9 +3449,13 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
         const SourceUnit *unit =
             sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
         const bool syntaxKind = kind && *kind >= CompilerTypeKind::SyntaxTokens;
+        // Syntax handles belong to std.syntax and file-input handles to
+        // std.macro; each is trusted only in its own library unit.
+        const bool macroKind = kind && *kind >= CompilerTypeKind::MacroPackage;
         const bool trustedSyntax =
             unit && unit->role == SourceUnitRole::StandardLibrary &&
-            unit->standardLibraryName == "std/syntax";
+            unit->standardLibraryName ==
+                (macroKind ? "std/macro" : "std/syntax");
         if (!kind || (syntaxKind ? !trustedSyntax
                                  : !isMetaLibraryUnit(currentSourceUnit))) {
           report(binding->attribute,
@@ -3623,6 +3644,10 @@ auto SemanticVisitor::Impl::compilerTypeKind(std::string_view binding)
     return CompilerTypeKind::SyntaxSource;
   if (binding == "syntax_decoded_string")
     return CompilerTypeKind::SyntaxDecodedString;
+  if (binding == "macro_package")
+    return CompilerTypeKind::MacroPackage;
+  if (binding == "macro_file")
+    return CompilerTypeKind::MacroFile;
   if (binding == "meta_list") {
     return CompilerTypeKind::MetaList;
   }
@@ -5098,7 +5123,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
         .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
-        .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value()});
+        .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
+        .unobservedDrop = capabilityPolicies.unobservedDropSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
         {.primary = *primaryId,
@@ -11486,6 +11512,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .lifecycleBoundBorrowCarrier =
                 lifecycleBoundBorrowCarrierFor(openClassType(owner.id)),
             .mutexGuardBorrowCarrier = isDefaultLibraryMutexGuardCarrier(owner),
+            .unobservedDrop = owner.unobservedDrop,
             .kind = owner.kind,
             .bases = owner.bases,
             .virtualDispatch = std::move(virtualDispatch),

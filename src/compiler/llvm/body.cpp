@@ -689,44 +689,6 @@ private:
     }
     return false;
   }
-  // A Loan operand carries provenance; its place is the optional exact
-  // runtime address source. Some loans protect a carrier object rather than
-  // the referent a borrow designates -- an entry Stored loan self-sourced at
-  // a by-value borrowed-state parameter's carrier, and a cursor loan whose
-  // source place is the cursor itself -- and no physical address is published
-  // for the designated referent under that loan. Such an operand supplies
-  // provenance only, and this borrow's own loan already names the exact
-  // source place of the referent. Every fact below is sealed MIR: the
-  // produced loan must be a direct child of the operand's provenance loan,
-  // its source place must carry exactly the operand type, and the provenance
-  // loan must protect a differently typed carrier. Anything else keeps the
-  // ordinary selection path, which fails closed on its own.
-  [[nodiscard]] bool
-  provenanceOnlyCarrierBorrow(const MirOperand &operand,
-                              const MirLoan &produced) const {
-    const auto *provenance = input.findLoan(operand.loan);
-    if (!provenance || provenance->source == 0 || produced.source == 0 ||
-        produced.parent != provenance->id)
-      return false;
-    const auto *carrier = input.findPlace(provenance->source);
-    const auto *referent = input.findPlace(produced.source);
-    if (!carrier || !referent || referent->type != operand.type)
-      return false;
-    if (carrier->type != operand.type)
-      return true;
-    // A construction or call that produces the provenance loan publishes its
-    // own result under it -- the carrier -- whatever referent the loan names
-    // as its source.
-    for (const auto &block : input.blocks)
-      for (const auto &stage : block.instructions)
-        if (!stage.tombstone && stage.loan == provenance->id &&
-            (stage.kind == MirInstructionKind::Construct ||
-             stage.kind == MirInstructionKind::Call ||
-             stage.kind == MirInstructionKind::CallBody) &&
-            stage.info.type != operand.type)
-          return true;
-    return false;
-  }
   [[nodiscard]] UnstagedConstructorFieldPublicationPlan
   recordPublication(const MirInstruction &instruction) const {
     if (address.kind != MirBodyKind::Constructor || !owner)
@@ -2709,13 +2671,9 @@ private:
         // passes on, such as a returned view or a payload holding one. There
         // is no runtime address to publish.
         break;
-      } else if (borrowed.kind == MirOperandKind::Loan && borrowed.place == 0 &&
-                 provenanceOnlyCarrierBorrow(borrowed, loan)) {
-        // The operand names an opaque stored entry loan, which is
-        // self-sourced at its carrier binding and carries provenance only.
-        // This borrow's own loan already names the exact source place of the
-        // designated referent, so that place is the runtime address.
-        result = memory.address(loan.source);
+      } else if (const auto *referent =
+                     carrierBorrowSource(input, borrowed, loan)) {
+        result = memory.address(referent->id);
       } else {
         result = memory.selected(instruction.operands.at(0));
       }

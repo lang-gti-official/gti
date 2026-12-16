@@ -1,0 +1,46 @@
+// A procedural macro that reads files through std.macro (RFC 0018).
+// `theme_color!({"name"})` checks a color name against the invoking package's
+// theme and this package's defaults, and expands to the CSS variable for it.
+export module procedural_file_input;
+import std.macro;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.syntax;
+
+// Whether `css` declares the custom property `--color-<name>`.
+constexpr bool declares(std::string_view css, std::string_view name) {
+  mut std::string wanted = std::string("--color-");
+  wanted += name;
+  wanted += ":";
+  mut uint64_t at = 0u64;
+  while (at + wanted.size() <= css.size()) {
+    if (css.substr(at, wanted.size()) == wanted) return true;
+    at++;
+  }
+  return false;
+}
+
+export #macro(proc) std::syntax::expr theme_color(std::syntax::tokens input) {
+  auto inner = std::syntax::slice(input, uint64_t(1), uint64_t(2));
+  auto name = std::syntax::string_value(std::syntax::read_string_literal(inner, uint64_t(0)));
+  auto at = std::syntax::location(inner, uint64_t(0), uint64_t(1));
+  // Paths are relative to a package root: the invoking package's theme, then
+  // the defaults shipped beside this library. A missing file is an empty
+  // optional, not an error.
+  auto theme = std::macro::caller().read("procedural-file-input/theme.css");
+  auto defaults = std::macro::definition().read("defaults.css");
+  bool known = (theme && declares(theme->contents(), name)) ||
+               (defaults && declares(defaults->contents(), name));
+  if (!known) {
+    // The error points at the written name, with a note in the theme file.
+    if (theme)
+      return std::syntax::fail_related(at, "The theme defines no such color.",
+                                       theme->span(uint64_t(0), uint64_t(1)));
+    return std::syntax::fail(at, "The theme defines no such color.");
+  }
+  mut std::string variable = std::string("var(--color-");
+  variable += name;
+  variable += ")";
+  return std::syntax::parse(std::syntax::string_literal(variable.view(), at));
+}

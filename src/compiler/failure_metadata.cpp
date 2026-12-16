@@ -231,7 +231,33 @@ selectRoutes(const SourceGraph &graph) {
   queue.push({.unit = graph.entryUnit(), .route = root});
 
   std::unordered_map<SourceUnitId, SourceRoute> selected;
-  while (!queue.empty()) {
+  bool consideredSiblings = false;
+  while (!queue.empty() || !consideredSiblings) {
+    if (queue.empty()) {
+      // A package build also loads public interfaces that the root does
+      // not import. Give their external dependencies a stable route only
+      // after exhausting ordinary paths, without adding visibility edges.
+      consideredSiblings = true;
+      const auto *entry = graph.findUnit(graph.entryUnit());
+      if (!entry || !entry->packageIdentity)
+        break;
+      for (const auto &module : graph.sourceModules()) {
+        if (selected.contains(module.interfaceUnit))
+          continue;
+        const auto *unit = graph.findUnit(module.interfaceUnit);
+        if (!unit || unit->packageIdentity != entry->packageIdentity ||
+            !unit->packageRelativePath)
+          continue;
+        if (auto path =
+                canonicalLogicalRelativePath(*unit->packageRelativePath)) {
+          SourceRoute route;
+          route.edges.push_back({.spelling = "<package-interface>/" + *path});
+          route.orderingBytes = encodeRoute(route.edges);
+          queue.push({.unit = unit->id, .route = std::move(route)});
+        }
+      }
+      continue;
+    }
     Candidate candidate = queue.top();
     queue.pop();
     const auto existing = selected.find(candidate.unit);

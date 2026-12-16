@@ -1,0 +1,16 @@
+// Moving observers into a callback cannot invalidate a live reference to one of them.
+import std.memory;
+import std.ref_cell;
+import std.utility;
+import std.vector;
+
+F retain<F>(F callback) { return std::move(callback); }
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<int>>(42);
+  mut std::vector<std::weak_ptr<std::ref_cell<int>>> observers{};
+  observers.push_back(cell.downgrade());
+  auto& first = observers[0];
+  auto callback = retain([list = std::move(observers)]() { return list.size(); });  //~ ERROR GTI-S2017
+  return first.expired() ? 1 : 0;
+}

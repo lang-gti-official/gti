@@ -8,6 +8,14 @@
 
 namespace lang {
 
+bool validTestCaseLabel(std::string_view label) {
+  return !label.empty() && label.size() <= 256 &&
+         !source_text::firstInvalidUtf8(label) &&
+         std::none_of(label.begin(), label.end(), [](unsigned char c) {
+           return c < 32 || c == 127 || c == '/';
+         });
+}
+
 namespace {
 struct SyntaxTypeScope {
   bool &flag;
@@ -254,6 +262,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
   requestSession.cThreadCallUses.clear();
@@ -1432,7 +1441,12 @@ auto SemanticVisitor::Impl::visitConstexprForStmt(const ConstexprForStmt &stmt)
     }
     const std::size_t diagnosticsBefore = diagnostics.size();
     constexprForFrames.push_back(
-        {.initializer = initializerCopy, .element = element});
+        {.expansion = expansion,
+         .origin = {{LambdaSite::Iteration, sourceUnitFor(anchor),
+                     anchor.position, index + 1},
+                    anchor.expansion},
+         .initializer = initializerCopy,
+         .element = element});
     analyze(block);
     constexprForFrames.pop_back();
     // Name the element in every diagnostic the copy produced, and drop the
@@ -3884,11 +3898,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     if (attribute.lexeme == "test") {
       if (contract.argument) {
         const auto &label = std::get<std::string>(contract.argument->literal);
-        if (label.empty() || label.size() > 256 ||
-            source_text::firstInvalidUtf8(label) ||
-            std::any_of(label.begin(), label.end(), [](unsigned char c) {
-              return c < 32 || c == 127 || c == '/';
-            }))
+        if (!validTestCaseLabel(label))
           reportContract(*contract.argument,
                          "A test case name requires 1–256 UTF-8 bytes without "
                          "'/' or control characters.");
@@ -3991,6 +4001,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   }
   validateRuntimeBinding(stmt);
   const bool enclosingPackTypeReference = allowPackTypeReference;
+  const bool enclosingProceduralSyntaxType = allowProceduralSyntaxType;
   allowPackTypeReference = true;
   allowProceduralSyntaxType =
       stmt.isProceduralMacro() || stmt.isConstexpr() ||
@@ -3998,7 +4009,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const bool checked = declarationChecked(stmt.name());
   if (!checked)
     validateType(stmt.returnType());
-  allowProceduralSyntaxType = false;
+  allowProceduralSyntaxType = enclosingProceduralSyntaxType;
   allowPackTypeReference = enclosingPackTypeReference;
   const bool methodDeclaration = currentClass && functionDepth == 0;
   const bool polymorphic =
@@ -4133,13 +4144,15 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   }
   for (const Parameter &parameter : stmt.parameters()) {
     const bool enclosingParameterPackTypeReference = allowPackTypeReference;
+    const bool enclosingParameterProceduralSyntaxType =
+        allowProceduralSyntaxType;
     allowPackTypeReference = true;
     allowProceduralSyntaxType =
         stmt.isProceduralMacro() || stmt.isConstexpr() ||
         (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
     if (!checked)
       validateType(parameter.type);
-    allowProceduralSyntaxType = false;
+    allowProceduralSyntaxType = enclosingParameterProceduralSyntaxType;
     allowPackTypeReference = enclosingParameterPackTypeReference;
     if (!intrinsicDeclaration && !checked) {
       validateReferencePlacement(parameter.type, true, "function parameter");
@@ -5237,6 +5250,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
       .analyzingCallCallee = analyzingCallCallee,
       .currentStaticMemberFunction = currentStaticMemberFunction,
       .allowPackTypeReference = allowPackTypeReference,
+      .allowProceduralSyntaxType = allowProceduralSyntaxType,
       .loanFlow = std::move(loanFlow),
       .bodyFlow = std::move(bodyFlow),
       .fullExpressionStates = std::move(requestSession.fullExpressionStates),
@@ -5292,6 +5306,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
   analyzingCallCallee = false;
   currentStaticMemberFunction = false;
   allowPackTypeReference = false;
+  allowProceduralSyntaxType = false;
   loanFlow = {};
   bodyFlow = {};
   requestSession.fullExpressionStates.clear();
@@ -5347,6 +5362,7 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
   analyzingCallCallee = state.analyzingCallCallee;
   currentStaticMemberFunction = state.currentStaticMemberFunction;
   allowPackTypeReference = state.allowPackTypeReference;
+  allowProceduralSyntaxType = state.allowProceduralSyntaxType;
   loanFlow = std::move(state.loanFlow);
   bodyFlow = std::move(state.bodyFlow);
   requestSession.fullExpressionStates = std::move(state.fullExpressionStates);
@@ -12464,6 +12480,35 @@ auto SemanticVisitor::Impl::specializeLambda(
   return std::nullopt;
 }
 
+auto SemanticVisitor::Impl::lambdaSites(const Token &bracket,
+                                        std::uint32_t expansion) const
+    -> std::vector<LambdaSite> {
+  std::vector<LambdaSite> sites{
+      {LambdaSite::Bracket, sourceUnitFor(bracket), bracket.position}};
+  // Expansion numbers are request-local. Follow their lexical parents now,
+  // before the expansion scopes and AST are released.
+  while (expansion) {
+    Token domain;
+    domain.expansion = expansion;
+    const ExpansionSite *origin = nullptr;
+    if (const auto *context = macroContext(domain)) {
+      if (context->origin)
+        origin = &*context->origin;
+    } else {
+      for (const auto &frame : constexprForFrames)
+        if (frame.expansion == expansion) {
+          origin = &frame.origin;
+          break;
+        }
+    }
+    if (!origin || origin->parent >= expansion)
+      return {};
+    sites.push_back(origin->site);
+    expansion = origin->parent;
+  }
+  return sites;
+}
+
 auto SemanticVisitor::Impl::checkLambda(
     const Lambda &expr, const LambdaInfo *environment,
     std::shared_ptr<const ExpressionStmt> specialization,
@@ -13287,6 +13332,7 @@ auto SemanticVisitor::Impl::checkLambda(
       expr,
       LambdaInfo{
           .id = id,
+          .sites = lambdaSites(expr.bracket(), sourceExpansion),
           .specialization = std::move(specialization),
           .inferredParameters = std::move(inferredParameters),
           .environmentType =
@@ -16923,11 +16969,18 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
             "A constexpr enumerator lost its exact scoped-enum identity.");
       }
       const EnumTypeInfo *owner = semanticModel.findEnumType(enumerator->owner);
-      if (owner == nullptr || owner->payload) {
+      if (owner != nullptr && owner->payload) {
+        // A payload enum's case without fields, as for a constructed case:
+        // stage the whole request on verified MIR.
+        context.expressionNeedsMir = true;
         return constexprFailure(
             expressionToken(source), ConstantEvaluationFailure::UnsupportedType,
-            "Payload enumerators are outside the bounded constexpr "
-            "subset.");
+            "Payload enumerators need verified constexpr execution.");
+      }
+      if (owner == nullptr) {
+        return constexprFailure(
+            expressionToken(source), ConstantEvaluationFailure::UnsupportedType,
+            "A constexpr enumerator lost its enum declaration.");
       }
       const std::optional<CheckedIntegerDomain> domain =
           constantIntegerDomain(owner->underlyingType);
@@ -17282,6 +17335,20 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
     }
     const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
     if (resolved == nullptr) {
+      if (const EnumTypeInfo *owner =
+              sourceType.kind == SemanticType::Enum
+                  ? semanticModel.findEnumType(sourceType.enumId)
+                  : nullptr;
+          owner != nullptr && owner->payload) {
+        // Payload enums execute in constant contexts only on verified MIR.
+        // Stage the whole request there, so a binding or static_assert that
+        // constructs one directly gets the value a constexpr function
+        // returning it would.
+        context.expressionNeedsMir = true;
+        return constexprFailure(
+            call->paren(), ConstantEvaluationFailure::UnsupportedExpression,
+            "Constructing a payload enum needs verified constexpr execution.");
+      }
       return constexprFailure(call->paren(),
                               ConstantEvaluationFailure::UnsupportedExpression);
     }

@@ -14,7 +14,11 @@ declaration profile errors use the existing function-contract diagnostic.
 The invocation carries the primary location and the selected definition is a
 related location. Library failures use a validated input span as primary and
 retain invocation/definition traces. Resource exhaustion names the limit and its
-configuration hint. Opaque embedded names are checked only if the macro emits
+configuration hint. Arithmetic and conversion failures (integer overflow,
+division or modulo by zero, invalid shift counts, out-of-range conversions)
+name the failure and the macro, overflow adds the wider-type help, and a panic
+quotes its message as other compile-time contexts do, so the message is never
+empty. Opaque embedded names are checked only if the macro emits
 them into its result; resulting ordinary diagnostics retain expansion traces.
 The source HTML library uses `fail_related` for mismatched tags and invalid
 markup; it owns those messages. Normal unknown-name, private-access, type, move
@@ -415,7 +419,8 @@ uses ordinary discovery's budget diagnostic when available, otherwise its exact
 retained limit error; failed required constants are not runtime effect roots.
 
 `GTI-S2105` reports deterministic concrete-instance discovery exhaustion (64
-new-instance levels or 16,384 distinct generic instances in one HIR request). It anchors
+new-instance levels or the configured `generic-instances` budget, which defaults
+to 32,768 per HIR request). Only count exhaustion suggests a budget override. It anchors
 the requesting source, relates the declaration and explains that runtime
 branches do not bound generic instantiation. There is no safe automatic edit.
 An invalid HIR result with no earlier error always produces a located
@@ -431,8 +436,8 @@ adapters validate names against the typed registry before constructing a
 and frontend diagnostics. Suppression tests both severity and group, so an
 error cannot be hidden merely because it has a group. The currently
 disableable groups are `configuration`, `unreachable-code`, `unused-mut`,
-`unused-unsafe`, `raw-pointer-violation`, `raw-pointer-potential`, and
-`raw-pointer-incomplete`. Raw-pointer findings require explicit audit enablement
+`unused-unsafe`, `macro-build-output`, `raw-pointer-violation`,
+`raw-pointer-potential`, and `raw-pointer-incomplete`. Raw-pointer findings require explicit audit enablement
 and distinguish contradictory evidence, possible violations and incomplete
 analysis. `--raw-pointer-audit=strict` promotes only those findings at the
 frontend boundary after inference; promoted errors cannot be suppressed by

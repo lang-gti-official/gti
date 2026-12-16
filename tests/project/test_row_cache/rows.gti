@@ -1,0 +1,7 @@
+namespace widgets {
+  [[test("replace", 1)]]
+  [[test("café with milk", 2)]]
+  [[test(" padded ", 3)]]
+  void operation(int value) {}
+  [[test]] void plain() {}
+}

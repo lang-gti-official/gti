@@ -400,6 +400,51 @@ driver. Remaining construction schedules, mutable references,
 and returned-view loans remain migration work rather than new exclusions from
 the source language.
 
+### Native procedural execution
+
+The CLI, language server and test hosts can install an LLVM execution
+service at startup. The ordinary interpreter is the default.
+`GTI_NATIVE_MACROS=force` requires a native image for each procedural
+execution. `GTI_NATIVE_MACROS=prefer` permits interpretation if compilation
+fails before execution starts. Once a native body starts, failure propagates
+without a retry. Existing expansion hits still skip execution. To see which
+engine ran, set `GTI_NATIVE_MACRO_TRACE=1`. Each completed evaluation reports
+the engine, compiled body count, native entries, charged steps, native
+arithmetic count and separate compilation and execution times in microseconds.
+Those timings exclude staging, result sealing, caller checking and image
+teardown. Ordinary constant requests stay on their existing path.
+
+The native profile consumes the same verified, unoptimized MIR as the
+interpreter. A restored program needs current failure metadata and verification.
+The native path skips the fixed-dependency shortcut without that metadata.
+Normal staging can still rerun an authenticated dependency program after
+reverification. Only a restored program with the same input key and root
+counts as a replay. The application backend's admission rules
+are unchanged. This implements the execution part of
+[draft RFC 0019](https://github.com/lang-gti-official/rfcs/pull/21) with an
+invocation-local ORC JIT in the host process. It does not implement the
+proposed worker process, persistent images or image reuse. The image and its
+bound addresses die with the evaluation. Each fresh expansion pays the full
+cost of native generation, even for a repeated macro.
+
+LLVM emits a host function for each nonempty body, with direct control-flow
+edges, checked exits and calls to statically selected operation services.
+Calls, constructors, destruction and storage initialization enter the
+corresponding native functions through the same checked frame setup. Exact
+integer addition, subtraction and multiplication use LLVM overflow intrinsics
+at the GTI width. Other numeric and text operations use the existing constant
+kernels. Target layout queries, invocation-local syntax handles, ownership,
+memory, diagnostics, cancellation and work limits remain in the compiler
+services. A failed operation stops the generated frame before its next edge.
+Exceptions are captured at the service boundary and rethrown in the host.
+
+The generated module cannot name arbitrary symbols or receive GTI pointers
+as host pointers. Its only calls are to generated arithmetic and compiler
+operations bound at lowering. Process-symbol lookup is disabled. This keeps
+the language's operation restrictions in force but does not isolate the
+compiler from bugs in generated code or LLVM. The in-process engine is
+experimental and opt-in.
+
 ### Runtime representation
 
 A source `return expression;` in a void body evaluates the exact void-typed
@@ -4621,8 +4666,12 @@ Carrier analysis may reuse converged helper-call summaries within one
 `MirCarrierAnalysis` session over an immutable program. Lowering uses a session
 for the previous immutable program snapshot across its body-construction and
 loan-end passes. The new output program is separate. Detached bodies are
-analysed afresh on every query, including partially lowered join prefixes;
-only the immutable snapshot's callee summaries are reused. Each newly reached
+analysed afresh on every query, including partially lowered join prefixes.
+During a prefix query the lowerer has exclusive access to the unfinished body.
+It temporarily seals open blocks as unreachable and rebuilds the use index
+for liveness, then restores the open blocks and the previous index on exit.
+This avoids copying the entire body for each join. Only the immutable
+snapshot's callee summaries are reused. Each newly reached
 helper graph reaches its fixed point before publication; cached unknown facts
 remain unknown. The session ends with its lowering or verification pass and must
 be rebuilt after any mutation to that immutable program snapshot. Standalone

@@ -15,7 +15,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-3\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-4\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -90,6 +90,7 @@ public:
     return source;
   }
 
+  TokenSourceName lastSource;
   template <class... T> void fields(T &&...values) { (field(values), ...); }
   // A symbol, with its number in `locals` if it is one of them.
   template <class V> struct Symbols {
@@ -224,12 +225,27 @@ public:
           value = readSource();
         else
           writeSource(value.text());
-      } else if constexpr (Read) {
-        std::string s;
-        field(s);
-        value = TokenSourceName(std::move(s));
-      } else
+        return;
+      }
+      // A run of tokens commonly shares a long package source path.
+      // Preserve that sharing on disk and when decoding the token stream.
+      if constexpr (Read) {
+        const auto changed = number();
+        if (changed > 1)
+          throw BadArchive{};
+        if (changed) {
+          std::string name;
+          field(name);
+          lastSource = TokenSourceName(std::move(name));
+        }
+        value = lastSource;
+      } else if (value == lastSource)
+        number(0);
+      else {
+        number(1);
         field(value.text());
+        lastSource = value;
+      }
     } else if constexpr (std::same_as<T, SourceSpan>) {
       if (!sources)
         return record(value);
@@ -554,7 +570,7 @@ StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
 
 namespace lang {
 namespace {
-constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-2\n";
+constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-3\n";
 constexpr std::size_t maxResultBytes = 8 * 1024 * 1024;
 constexpr std::size_t maxResultRows = 8192;
 } // namespace

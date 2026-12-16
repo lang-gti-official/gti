@@ -1,0 +1,16 @@
+// read() of a directory is an error, not an absence.
+// --- main.gti
+import "library.gti";
+int main() { return folder!({}); } //~ ERROR GTI-S2124
+// --- library.gti
+export module file_input_library;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr folder(std::syntax::tokens input) {
+  auto found = std::macro::caller().read("assets");
+  return std::syntax::parse(std::syntax::literal(found ? "1" : "0",
+      std::syntax::location(input, uint64_t(0), uint64_t(1))));
+}
+// --- assets/readme.txt
+inside a directory

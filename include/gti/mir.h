@@ -1484,6 +1484,8 @@ struct MirClassInstance {
   CompileTimeSyntaxKind syntaxKind = CompileTimeSyntaxKind::None;
   bool lifecycleBoundBorrowCarrier = false;
   bool mutexGuardBorrowCarrier = false;
+  // The source destructor is declared [[unsafe_drop_unobserved]].
+  bool unobservedDrop = false;
   ClassKind kind = ClassKind::Class;
   std::vector<HirBaseInstance> bases;
   std::vector<HirBaseInstance> structuralBases;

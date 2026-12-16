@@ -36,6 +36,7 @@
     "json": "std/json.gti",
     "list": "std/list.gti",
     "map": "std/map.gti",
+    "macro": "std/macro.gti",
     "memory": "std/memory.gti",
     "meta": "std/meta.gti",
     "mutex": "std/mutex.gti",
