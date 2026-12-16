@@ -337,6 +337,15 @@ different verified root transfers ownership to that root. Dependency and
 project changes invalidate the baseline. Newer edits cancel earlier queries,
 and publication checks the document generation.
 
+The source loader chooses each written procedural invocation's input grammar
+(source or tokens) from the import prefix before its brace, and semantic
+analysis rejects a choice that disagrees with the resolved signature. The
+query keeps no prefix index, so it rescans the document with the loader's
+recorded choices (`SourceUnit::proceduralSourceGroups`). A brace before the
+first changed byte has the same prefix and keeps its choice. A brace the edit
+inserted or moved within the edited body could select differently, so the
+query declines and the complete frontend reports the call.
+
 A completed type environment can also serve local type queries if MIR
 rejected only imported code. Every error, related location and repair must
 be in a known source outside the edited file. In this case the query cannot

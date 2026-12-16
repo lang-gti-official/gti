@@ -3256,10 +3256,32 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
   if (span.end > original->size())
     return std::nullopt;
   const auto bodyEnd = source.size() - (original->size() - span.end);
+  // The loader chose each marked group's input grammar from the import
+  // prefix before its brace; semantic analysis checks that choice against
+  // the resolved signature. Replay the baseline's choices: a brace before the
+  // first changed byte has an identical prefix, and one past the body only
+  // shapes tokens this check discards. A brace the edit may have reselected
+  // belongs to the full analysis.
+  const auto &sourceGroups = unit->proceduralSourceGroups;
+  bool reselected = false;
   Lexer lexer;
   lexer.setErrorLimit(1);
+  lexer.selectProceduralSource(
+      [&](const std::vector<Token> &, std::size_t) {
+        auto brace = lexer.scanOffset();
+        if (brace >= first) {
+          if (brace < bodyEnd) {
+            reselected = true;
+            return false;
+          }
+          brace = brace - bodyEnd + span.end;
+        }
+        return std::ranges::binary_search(sourceGroups, brace);
+      },
+      context->compileLimits(),
+      [cancel] { return cancel && cancel->load(std::memory_order_relaxed); });
   const auto scanned = lexer.scan(source, path);
-  if (lexer.hadError() || scanned.empty())
+  if (reselected || lexer.hadError() || scanned.empty())
     return std::nullopt;
   std::vector<Diagnostic> recovery;
   auto parse = [&](std::size_t start, std::size_t end,

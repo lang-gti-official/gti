@@ -172,6 +172,10 @@ std::optional<std::vector<Diagnostic>> SemanticVisitor::diagnoseEditedBody(
   return impl->diagnoseEditedBody(input, cancellation);
 }
 
+const CompileLimits &SemanticVisitor::compileLimits() const {
+  return impl->limits();
+}
+
 std::optional<std::vector<Diagnostic>>
 SemanticVisitor::diagnoseRegisteredLookup(
     const Program &program, const SourceManager &sources, const Token &token,
