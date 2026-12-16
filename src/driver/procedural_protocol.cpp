@@ -874,7 +874,9 @@ struct RequestStorage {
     case S::ArrayElement: {
       const auto count = offset(aux), width = (aux / stride) & 0xffff;
       const bool signedIndex = aux >> 48;
-      if (signedIndex && type > INT64_MAX)
+      // Forming an element address keeps the index's bounds check; only
+      // pointer arithmetic reaches the one-past endpoint.
+      if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
       auto &cell = cells.at(value);
       require(width &&
@@ -926,8 +928,6 @@ struct RequestStorage {
       return Success;
     }
     case S::Relocate: {
-      if ((base(value) < stride || base(type) < stride) && aux != 1)
-        return fail(F::InvalidOperands);
       if (aux > INT64_MAX)
         return fail(F::InvalidOperands);
       if (!charge(aux))
@@ -935,13 +935,15 @@ struct RequestStorage {
       if (!aux)
         return Success;
       if (base(value) < stride || base(type) < stride) {
+        // Resolution only needs the local's frame to still be active.
         auto check = [&](Word id) {
           if (base(id) < stride) {
-            if (!live(id))
+            auto found = cells.find(base(id));
+            if (found == cells.end())
               return F::NonConstantReference;
             auto *e = element(id);
-            return e && e->index >= cells.at(e->cell).count ? F::InvalidOperands
-                                                            : F::None;
+            return e && e->index >= found->second.count ? F::InvalidOperands
+                                                        : F::None;
           }
           auto *r = region(id);
           if (!r || !r->element)
@@ -951,28 +953,61 @@ struct RequestStorage {
         for (auto id : {value, type})
           if (auto error = check(id); error != F::None)
             return fail(error);
-        // A live local cannot be a vacant destination.
-        if (base(value) < stride || region(value)->slots[offset(value)])
-          return fail(F::InvalidOperands, OccupiedSlot);
-        if (element(value) || element(type))
+        // The evaluator refuses an element or field as either end once both
+        // resolve, before it looks at either object.
+        auto subobject = [&](Word id) {
+          return base(id) < stride &&
+                 (element(id) || cells.at(base(id)).interior);
+        };
+        if (subobject(value) || subobject(type))
           return fail(F::UnsupportedType, IndexedLifetime);
-        auto &cell = cells.at(base(type));
-        auto &dst = *region(value);
-        if (!cell.live || !current(cell) || cell.immutable ||
-            cell.type != dst.element || (cell.type & recordTag))
+        // Past its first element a whole local has nothing to relocate.
+        if (aux != 1)
+          return fail(F::InvalidOperands);
+        // Each end is a whole scalar local or a heap slot.
+        Cell *source = base(type) < stride ? &cells.at(base(type)) : nullptr;
+        Cell *target = base(value) < stride ? &cells.at(base(value)) : nullptr;
+        for (Cell *cell : {source, target})
+          if (cell && (!current(*cell) || (cell->type & recordTag)))
+            return fail(F::NonConstantReference);
+        if (target && target->immutable)
           return fail(F::NonConstantReference);
-        auto *e = element(type);
-        auto addr = cell.address + (e ? e->index * cell.width : 0);
-        auto &target = dst.slots[offset(value)].emplace();
+        auto *from = source ? nullptr : region(type);
+        auto *to = target ? nullptr : region(value);
+        const Word kind = source ? source->type : from->element;
+        require(kind == (target ? target->type : to->element));
+        const bool held =
+            source ? source->live : bool(from->slots[offset(type)]);
+        const bool occupied =
+            target ? target->live : bool(to->slots[offset(value)]);
+        if (!held || occupied)
+          return fail(F::InvalidOperands, OccupiedSlot);
         auto domain = constantIntegerDomain(
-            SemanticType(static_cast<SemanticType::Kind>(cell.type)));
+            SemanticType(static_cast<SemanticType::Kind>(kind)));
         const size_t width = domain ? domain->width / 8 : 1;
         require(width && width <= sizeof(Word));
-        std::memcpy(&target.scalar, reinterpret_cast<const void *>(addr),
-                    width);
-        cell.live = cell.current = false;
-        vacant[{cell.depth, cell.address}] = cell.type;
-        advance(cell);
+        Word scalar = 0;
+        if (source) {
+          std::memcpy(&scalar, reinterpret_cast<const void *>(source->address),
+                      width);
+          source->live = source->current = false;
+          vacant[{source->depth, source->address}] = source->type;
+          advance(*source);
+        } else {
+          scalar = from->slots[offset(type)]->scalar;
+          from->slots[offset(type)].reset();
+          ++from->epochs[offset(type)];
+        }
+        if (target) {
+          std::memcpy(reinterpret_cast<void *>(target->address), &scalar,
+                      width);
+          target->live = true;
+          vacant.erase({target->depth, target->address});
+          advance(*target);
+        } else {
+          to->slots[offset(value)].emplace().scalar = scalar;
+          ++to->epochs[offset(value)];
+        }
         return Success;
       }
       auto *to = region(value), *from = region(type);

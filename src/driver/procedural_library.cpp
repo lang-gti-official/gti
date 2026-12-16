@@ -230,14 +230,20 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
               origin->intrinsic == IntrinsicKind::ObjectRelocateRange ||
               origin->intrinsic == IntrinsicKind::ObjectDestroy)) {
     result.failure = ConstantEvaluationFailure::UnsupportedType;
-    // A take matches the evaluator's own refusal; the other forms are
-    // still narrower than the evaluator (findings G4).
+    // Take and relocation match the evaluator's own refusals; the other
+    // forms are still narrower than the evaluator (findings G4).
+    const bool relocate =
+        origin->intrinsic == IntrinsicKind::ObjectRelocate ||
+        origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
+        origin->intrinsic == IntrinsicKind::ObjectRelocateRange;
     result.detail =
         origin->intrinsic == IntrinsicKind::ObjectTake
             ? "Constant evaluation cannot take an element or field out of "
               "its enclosing object."
-            : "Indexed object lifetime is outside the native procedural "
-              "profile.";
+        : relocate ? "Constant evaluation cannot relocate an element or field "
+                     "on its own."
+                   : "Indexed object lifetime is outside the native procedural "
+                     "profile.";
   } else if (storage &&
              req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&

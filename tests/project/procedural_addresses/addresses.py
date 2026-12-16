@@ -58,6 +58,12 @@ compare("different", "mut int xs[2]={1,2}; mut int ys[2]={1,2}; unsafe { return 
 compare("read-through", "mut int xs[3]={20,21,42}; unsafe { return read(&xs[1]+1)==42; }", 73)
 compare("negative", "mut int xs[3]={20,21,42}; int n=-1; unsafe { auto p=&xs[n]; return p!=nullptr; }", 29, 5)
 compare("past", "mut int xs[3]={20,21,42}; unsafe { auto p=&xs[0]; return (p+4)!=nullptr; }", 31, 5)
+# A runtime index forms an element address only within the array, as a
+# constant index does; only pointer arithmetic reaches the endpoint.
+compare("index-back", "mut int xs[3]={20,42,7}; int i=2; unsafe { auto p=&xs[i]; return *(p-1)==42; }", 74)
+compare("index-compare", "mut int xs[3]={20,21,42}; int i=2; unsafe { return &xs[i]==&xs[0]+2 && &xs[i]-&xs[0]==2; }", 88)
+compare("index-end", "mut int xs[3]={20,21,42}; int i=3; unsafe { auto p=&xs[i]; return p!=nullptr; }", 27, 5)
+compare("index-unsigned-end", "mut int xs[3]={20,21,42}; uint64 i=3u64; unsafe { auto p=&xs[i]; return p!=nullptr; }", 27, 5)
 # Only the nested helper takes an address. Static backing must survive
 # that frame and be retired by the request root.
 original = original.replace("constexpr int* stale", "constexpr int values[3]={20,21,42};\nconstexpr int* stale")

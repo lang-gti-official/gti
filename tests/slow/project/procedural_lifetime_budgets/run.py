@@ -48,6 +48,13 @@ CASES = {
     'one_field_recv': (["class One { public: mut int x = 0; constexpr One() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } };", "mut One p{}; p.x=42; return p.grab();"], (31, 2, 4, 1, 2)),
     'one_field_nested': (["class In { public: mut int x = 0; constexpr In() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } }; class Out { public: mut In i{}; constexpr Out() {} constexpr int grab() mut { return this.i.grab(); } };", "mut Out p{}; p.i.x=42; return p.grab();"], (56, 2, 5, 1, 2)),
     'one_field_ref': (["class One { public: mut int x = 0; constexpr One() {} constexpr int grab() mut { unsafe { auto n=std::take_at(&this.x); return n; } } };\nconstexpr int pull(mut int& r) { unsafe { auto n=std::take_at(&r); return n; } }", "mut One p{}; p.x=42; return pull(p.x);"], (38, 2, 4, 1, 2)),
+    'rel_whole': ("mut int a=0; mut int b=42; unsafe { std::destroy_at(&a); std::relocate_at(&a, &b); std::construct_at(&b, 1); } return a;", (87, 0, 0, 0, 0)),
+    'rel_occupied': ("mut int a=1; mut int b=42; unsafe { std::relocate_at(&a, &b); } return a;", (21, 5, 3, 1, 3)),
+    'rel_vacant_src': ("mut int a=0; mut int b=42; unsafe { std::destroy_at(&a); std::destroy_at(&b); std::relocate_at(&a, &b); } return a;", (41, 5, 4, 1, 3)),
+    'rel_same': ("mut int a=42; unsafe { std::destroy_at(&a); std::relocate_at(&a, &a); std::construct_at(&a, 42); } return a;", (28, 5, 4, 1, 3)),
+    'rel_element': ("mut int[2] xs={1,42}; mut int b=0; unsafe { std::destroy_at(&b); std::relocate_at(&b, &xs[1]); } return b;", (38, 2, 4, 1, 3)),
+    'rel_range_element': ("mut int[2] a = {1, 2}; mut int[2] b = {10, 40}; unsafe { std::destroy_at(&a[0]); std::relocate_range_at(&a[0], &b[0], 2u64); } return a[0];", (53, 2, 4, 1, 4)),
+    'rel_same_live': ("mut int a=42; unsafe { std::relocate_at(&a, &a); } return a;", (18, 5, 3, 1, 3)),
 }
 
 import os

@@ -1,5 +1,6 @@
-"""Check indexed identity, and that both engines refuse taking a fixed-array
-element (one lifetime per root object) with the same failure and charge."""
+"""Check indexed identity, and that both engines refuse taking or relocating
+a fixed-array element (one lifetime per root object) with the same failure
+and charge."""
 import os
 from pathlib import Path
 import re
@@ -34,7 +35,7 @@ compatible_failures = {
     "destroy_reinit": (3, 4, 1, 5),
     "destroy_relocate": (3, 2, 4, 19),
     "construct_live": (5, 3, 1, 5),
-    "relocate_occupied": (5, 3, 1, 3),
+    "relocate_occupied": (2, 3, 1, 3),
 }
 for name, (body, native_steps, unsupported) in cases.items():
     failure, function, block, instruction = (
@@ -72,6 +73,9 @@ for name, (body, native_steps, unsupported) in cases.items():
             if unsupported:
                 assert ("Constant evaluation cannot take an element or field "
                         "out of its enclosing object.") in log, (name, engine, log)
+            if name == "relocate_occupied":
+                assert ("Constant evaluation cannot relocate an element or "
+                        "field on its own.") in log, (name, engine, log)
         else:
             assert result.returncode == 0 and outcome[0][3:] == ("0", "1"), (name, engine, log)
             assert subprocess.run([str(executable)], timeout=5).returncode == 42, (name, engine, log)
