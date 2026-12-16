@@ -421,6 +421,12 @@ private:
   llvm::Value *callerSite = nullptr, *callerArtifact = nullptr;
   llvm::Value *nativeArgumentCount = nullptr, *nativeArguments = nullptr;
   std::set<HirBindingId> addressTaken;
+  // Each producer of a fresh value that ends up in a tracked local, keyed by
+  // instruction: the outermost value placed in the local. An aggregate's
+  // elements are built in the local's storage before the aggregate itself,
+  // so the local's new lifetime begins at the first of them emitted.
+  std::map<MirInstructionId, MirValueId> lifetimeStart;
+  std::set<MirValueId> lifetimeBegun;
   // A field moved out of a local stays retired, as in the evaluator, until a
   // write to it or to an enclosing place: cleanup of the local skips it.
   using FieldPath = std::pair<HirBindingId, std::vector<SymbolId>>;
@@ -2685,12 +2691,10 @@ private:
     const bool receiver = place->root == MirPlaceRootKind::This &&
                           place->projections.empty() &&
                           plan->movedWhole(place->type);
-    // An array element moved out is retired by its path, as in the
-    // evaluator: its cleanup is charged once and skipped.
+    // An array element, or a part of one, moved out is retired by its
+    // path, as in the evaluator: its cleanup is charged once and skipped.
     const bool element =
-        !place->projections.empty() &&
-        place->projections.back().kind == MirProjectionKind::Index &&
-        plan->movedElement(place->type);
+        procedural::elementPart(*place) && plan->movedElement(place->type);
     if (!receiver && !element)
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
@@ -2720,11 +2724,12 @@ private:
       return;
     // A fresh object produced directly in a tracked local begins the local's
     // new lifetime before its producer runs, since the producer (a callee
-    // constructing its result there) can form addresses into it.
-    if (instruction.result)
-      if (const auto *place = placedIn(*instruction.result);
-          place && trackedWhole(*place))
-        retire(*place, instruction);
+    // constructing its result there) can form addresses into it. So does
+    // the first element of a fresh aggregate built in the local's storage.
+    if (auto start = lifetimeStart.find(instruction.id);
+        start != lifetimeStart.end() &&
+        lifetimeBegun.insert(start->second).second)
+      retire(*placedIn(start->second), instruction);
     const auto published = recordPublication(instruction);
     llvm::Value *publishedAddress =
         published.matched() ? publicationAddress(*published.initializer)
@@ -4622,6 +4627,20 @@ private:
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
       addressTaken = session.procedural()->trackedLocals(input);
+      for (const auto &b : input.blocks)
+        for (const auto &op : b.instructions) {
+          if (!op.result)
+            continue;
+          auto outer = *op.result;
+          const auto *target = placement.target(outer);
+          while (target && target->aggregate) {
+            outer = target->aggregate;
+            target = placement.target(outer);
+          }
+          if (const auto *place = placedIn(outer);
+              place && trackedWhole(*place))
+            lifetimeStart.emplace(op.id, outer);
+        }
       if (session.procedural()->isMacro())
         for (const auto &b : input.blocks)
           for (const auto &op : b.instructions)

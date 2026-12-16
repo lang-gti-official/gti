@@ -1,2 +1,3 @@
 // Native procedural execution matches the interpreter on ordinary code.
+slow
 $ python3 run.py "$GTI"

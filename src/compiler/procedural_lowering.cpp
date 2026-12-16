@@ -1119,8 +1119,7 @@ ProceduralLowering::ProceduralLowering(
                                   place->type.kind == SemanticType::Class
                               ? &movedWhole_
                               : nullptr;
-            if (!place->projections.empty() &&
-                place->projections.back().kind == MirProjectionKind::Index)
+            if (procedural::elementPart(*place))
               moved = &movedElements_;
             if (moved && std::ranges::find(*moved, place->type) == moved->end())
               moved->push_back(place->type);

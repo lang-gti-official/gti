@@ -139,6 +139,14 @@ inline const MirPlace *addressedArray(const MirBody &body,
   });
   return base == body.places.end() ? nullptr : &*base;
 }
+// An array element, or a part of one: a place a move retires by its
+// path, whose cleanup the evaluator charges once and skips. A field path
+// without an element is tracked by the emitter's moved-field flags.
+inline bool elementPart(const MirPlace &place) {
+  return std::ranges::any_of(place.projections, [](const auto &part) {
+    return part.kind == MirProjectionKind::Index;
+  });
+}
 // Canonical MIR uses an unconsumed address to check an index before
 // evaluating the next index or argument. It never escapes as a pointer.
 inline const MirPlace *indexGuard(const MirBody &body,
