@@ -2235,6 +2235,16 @@ public:
   [[nodiscard]] bool checkedPackageDefinition(HirFunctionInstanceId id) const {
     return checkedPackageDefinitions_.contains(id);
   }
+  // Whether bodies of the application's previous build stand in for some of
+  // its functions: the program is then not closed over the application.
+  [[nodiscard]] bool omitsApplicationDefinitions() const {
+    return omitsApplicationDefinitions_;
+  }
+  // See HirProgram::hiddenImplementations.
+  [[nodiscard]] const HirProgram::HiddenImplementations &
+  hiddenImplementations() const {
+    return hiddenImplementations_;
+  }
   // Whether a GTI body exists, in this program or in a checked package.
   [[nodiscard]] bool
   definedFunction(const MirFunctionInstance &function) const {
@@ -2500,6 +2510,8 @@ private:
   // the producer. A no-storage proof alone is not a lifetime contract.
   std::map<HirFunctionInstanceId, std::map<SymbolId, AccessMode>>
       checkedPackageDefinitions_;
+  bool omitsApplicationDefinitions_ = false;
+  HirProgram::HiddenImplementations hiddenImplementations_;
   std::map<HirFunctionInstanceId, std::string> packageRetentions_;
   std::map<HirConstructorInstanceId, std::string> packageConstructors_;
   std::map<HirDestructorInstanceId, std::string> packageDestructors_;

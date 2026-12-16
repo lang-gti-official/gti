@@ -1028,6 +1028,17 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // Implementations of a dynamic view that an edited application's omitted
+  // code may create although this program has no instance of them: per view,
+  // persistent class shape and whether it cannot carry a checked borrow.
+  using HiddenImplementations =
+      std::map<HirClassInstanceId, std::map<std::string, bool>>;
+  [[nodiscard]] const HiddenImplementations &hiddenImplementations() const {
+    return hiddenImplementations_;
+  }
+  void setHiddenImplementations(HiddenImplementations hidden) {
+    hiddenImplementations_ = std::move(hidden);
+  }
 
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
     return sourceDebugProfile_;
@@ -1174,6 +1185,7 @@ private:
       packageConstructors_;
   std::unordered_map<HirDestructorInstanceId, HirPackageEntry>
       packageDestructors_;
+  HiddenImplementations hiddenImplementations_;
   std::vector<HirFunctionInstance> functions;
   std::vector<HirNativeCallbackAdapter> nativeCallbacks;
   std::vector<HirThreadTaskAdapter> threadTasks;
