@@ -3541,6 +3541,7 @@ void dropUnusedPackageCode(NativeInputs &inputs, const TargetInfo &target) {
       target.os == "macos"
           ? std::vector<std::string>{"-Wl,-dead_strip", "-Wl,-export_dynamic"}
           : std::vector<std::string>{"-Wl,--gc-sections",
+                                     "-Wl,--export-dynamic",
                                      "-Wl,-z,nostart-stop-gc"};
   inputs.linkerArguments.insert(inputs.linkerArguments.begin(),
                                 arguments.begin(), arguments.end());
