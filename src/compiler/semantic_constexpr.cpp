@@ -195,6 +195,17 @@ std::string censusInstance(std::string_view kind, std::size_t id,
          prep::hex(prep::typesHash(all));
 }
 
+// Closures each results object evicted (trace only), so a preparation of an
+// equal key tells an eviction from a closure that was never recorded.
+std::mutex censusEvictionMutex;
+std::set<std::pair<const void *, std::size_t>> censusEvicted;
+void censusClosureEvicted(const void *results, std::size_t key) {
+  if (!prep::enabled())
+    return;
+  std::lock_guard lock(censusEvictionMutex);
+  censusEvicted.emplace(results, key);
+}
+
 // Why a staged closure is prepared (trace only): see prep::Reason.
 prep::Reason censusPreparationReason(const void *results,
                                      const std::string &root,
@@ -214,8 +225,11 @@ prep::Reason censusPreparationReason(const void *results,
   }
   const bool sameKey = found->second.contains(*key);
   found->second.insert(*key);
-  if (sameKey)
-    return prep::Reason::Eviction;
+  if (sameKey) {
+    std::lock_guard evictions(censusEvictionMutex);
+    return censusEvicted.contains({results, *key}) ? prep::Reason::Eviction
+                                                   : prep::Reason::Retry;
+  }
   if (!fresh)
     return prep::Reason::KeyChanged;
   return elsewhere ? prep::Reason::OtherAnalysis : prep::Reason::First;
@@ -1017,6 +1031,10 @@ auto SemanticVisitor::Impl::StagedConstantResults::reserveClosure(
           return a.second.priority < b.second.priority;
         });
     evictionAge = victim->second.priority;
+    prep::count("staged-closure-evict",
+                closures.size() > pendingClosures.remainingCount() ? "count"
+                                                                   : "bytes");
+    censusClosureEvicted(this, victim->first);
     closureBytes -= victim->second.closure->estimatedBytes;
     closures.erase(victim);
   }
