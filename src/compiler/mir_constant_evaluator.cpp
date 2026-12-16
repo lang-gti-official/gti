@@ -641,6 +641,8 @@ private:
   };
 
   // A frame-local pointer base is usable only while its frame executes.
+  // Set while locating the operand of a raw address-of.
+  bool formingAddress = false;
   bool baseAlive(const PointerBase &base) const {
     return base.frameSerial == 0 || liveFrames.contains(base.frameSerial);
   }
@@ -957,6 +959,7 @@ private:
         if (!projectedType || projectedType->kind != SemanticType::Array ||
             projectedType->arguments.size() != 1)
           return {.failure = ConstantEvaluationFailure::UnsupportedType};
+        const std::uint64_t length = projectedType->arrayLength;
         projectedType = &projectedType->arguments.front();
         if (projection.index != 0) {
           if (projection.index >= frame.values.size() ||
@@ -965,6 +968,12 @@ private:
           projection.constantIndex =
               constantUnsignedMagnitude(*frame.values[projection.index]);
           projection.index = 0;
+          // Forming an address keeps the index's bounds check (a read
+          // finds a missing element where it reads).
+          if (formingAddress && projection.constantIndex &&
+              *projection.constantIndex >= length)
+            return {.failure = ConstantEvaluationFailure::InvalidOperands};
+          projection.selection = 0;
         }
         if (!projection.constantIndex)
           return {.failure = ConstantEvaluationFailure::InvalidOperands};
@@ -2663,8 +2672,10 @@ private:
         instruction.operands.front().kind == MirOperandKind::Address &&
         instruction.info.type.kind == SemanticType::RawPointer) {
       Location location;
+      formingAddress = true;
       const auto located =
           locate(frame, instruction.operands.front().place, location);
+      formingAddress = false;
       if (located.failure != ConstantEvaluationFailure::None)
         return fail(frame, located.failure);
       if (location.erased)
