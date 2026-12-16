@@ -1107,17 +1107,24 @@ ProceduralLowering::ProceduralLowering(
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
           owners_ = true;
         if (macro)
-          for (const auto &arg : op.operands)
-            if (const auto *place =
-                    arg.kind == MirOperandKind::Move && arg.place
-                        ? findMirBody(mir(), address)->findPlace(arg.place)
-                        : nullptr;
-                place && place->root == MirPlaceRootKind::This &&
-                place->projections.empty() &&
-                place->type.kind == SemanticType::Class &&
-                std::ranges::find(movedWhole_, place->type) ==
-                    movedWhole_.end())
-              movedWhole_.push_back(place->type);
+          for (const auto &arg : op.operands) {
+            const auto *place =
+                arg.kind == MirOperandKind::Move && arg.place
+                    ? findMirBody(mir(), address)->findPlace(arg.place)
+                    : nullptr;
+            if (!place)
+              continue;
+            auto *moved = place->root == MirPlaceRootKind::This &&
+                                  place->projections.empty() &&
+                                  place->type.kind == SemanticType::Class
+                              ? &movedWhole_
+                              : nullptr;
+            if (!place->projections.empty() &&
+                place->projections.back().kind == MirProjectionKind::Index)
+              moved = &movedElements_;
+            if (moved && std::ranges::find(*moved, place->type) == moved->end())
+              moved->push_back(place->type);
+          }
         if ((op.intrinsic == IntrinsicKind::EraseReference ||
              op.intrinsic == IntrinsicKind::RestoreReference) &&
             std::ranges::find(referents_, referent(op)) == referents_.end())

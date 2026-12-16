@@ -59,8 +59,9 @@ enum class Storage : uint64_t {
   // so a reference formed from it is re-validated when it is used. The
   // size word's top bit marks a reference, which a vacant local refuses.
   Capture,
-  // A registered local's place was moved out (type word: its byte size).
-  // The whole local ends its lifetime; a part is recorded as moved.
+  // A registered local's place was moved out (type word: its byte size,
+  // with vacatedPart set for a field). The whole local ends its lifetime;
+  // a part is recorded as moved.
   Vacate,
   // A named write into a registered local (type word: its byte size): the
   // local must hold a value outside any moved enclosing part; the write
@@ -82,6 +83,8 @@ enum class Storage : uint64_t {
   CheckWhole
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
+// Marks Storage::Vacate's size word when the vacated place is a field.
+inline constexpr std::uint64_t vacatedPart = std::uint64_t{1} << 63;
 // ConstructObject's size word: the caller runs a constructor first, so a
 // stale local designator answers 0 instead of failing (see the host).
 inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
@@ -216,6 +219,11 @@ public:
   bool movedWhole(const SemanticType &type) const {
     return std::ranges::find(movedWhole_, type) != movedWhole_.end();
   }
+  // Whether a body of the unit moves an array element of this type out
+  // (Storage::RetireWhole): the evaluator retires the element's path.
+  bool movedElement(const SemanticType &type) const {
+    return std::ranges::find(movedElements_, type) != movedElements_.end();
+  }
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;
@@ -254,6 +262,7 @@ private:
   std::set<SemanticType::Kind> cellTypes_;
   std::vector<SemanticType> referents_;
   std::vector<SemanticType> movedWhole_;
+  std::vector<SemanticType> movedElements_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;

@@ -1474,11 +1474,14 @@ struct RequestStorage {
       return Success;
     case S::Vacate:
       if (auto *root = named(depth, token)) {
-        if (value == root->base && type >= root->size) {
+        // A field stays a part of its record even where it spans all of it.
+        const Word size = type & ~macro_abi::vacatedPart;
+        if (!(type & macro_abi::vacatedPart) && value == root->base &&
+            size >= root->size) {
           root->live = false;
           renew(rootIds.at(rootKey(depth, token, 0)));
         } else
-          root->moved.push_back({value, value + std::max<Word>(type, 1)});
+          root->moved.push_back({value, value + std::max<Word>(size, 1)});
       }
       return Success;
     case S::CheckMoved:

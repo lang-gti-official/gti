@@ -447,6 +447,12 @@ private:
       return;
     vacatePlace(row, *input.findPlace(*row.destination));
   }
+  // Vacate's type word: the place's byte size, marked when the place is a
+  // field, which stays a part even where it spans its whole record.
+  uint64_t vacated(const MirPlace &place) {
+    return session.layouts().get(place.type).size |
+           (place.projections.empty() ? 0 : macro_abi::vacatedPart);
+  }
   void vacatePlace(const MirInstruction &row, const MirPlace &place) {
     if (place.root != MirPlaceRootKind::Binding ||
         !addressTaken.contains(place.binding) ||
@@ -458,8 +464,7 @@ private:
                     session.procedural()->frame(address))
         .root(rootWords(session, ir, memory, place))
         .storage(macro_abi::Storage::Vacate, current->id, row.id,
-                 memory.address(place.id),
-                 session.layouts().get(place.type).size);
+                 memory.address(place.id), vacated(place));
   }
   void vacateMoved(const MirInstruction &row) {
     if (addressTaken.empty() || !session.procedural() ||
@@ -479,8 +484,7 @@ private:
                       session.procedural()->frame(address))
           .root(rootWords(session, ir, memory, *place))
           .storage(macro_abi::Storage::Vacate, current->id, row.id,
-                   memory.address(place->id),
-                   session.layouts().get(place->type).size);
+                   memory.address(place->id), vacated(*place));
     }
   }
   void trackMovedFields(const MirInstruction &row) {
@@ -2543,8 +2547,9 @@ private:
       if (at)
         if (auto it = movedFields.find(*at); it != movedFields.end())
           skipIf(ir.CreateLoad(ir.getInt1Ty(), it->second), "cleanup.present");
-      if (item.type.kind == SemanticType::Class && !item.destructor &&
-          plan->movedWhole(item.type))
+      if ((item.type.kind == SemanticType::Class && !item.destructor &&
+           plan->movedWhole(item.type)) ||
+          plan->movedElement(item.type))
         skipIf(ir.CreateIsNotNull(frame.storage(
                    macro_abi::Storage::CheckWhole, current->id, instruction.id,
                    storage, session.layouts().get(item.type).size)),
@@ -2675,9 +2680,18 @@ private:
   void retireWhole(const MirOperand &operand, llvm::Value *source) {
     auto *plan = session.procedural();
     const auto *place = input.findPlace(operand.place);
-    if (!plan || !plan->isMacro() || !stage || !place ||
-        place->root != MirPlaceRootKind::This || !place->projections.empty() ||
-        !plan->movedWhole(place->type))
+    if (!plan || !plan->isMacro() || !stage || !place)
+      return;
+    const bool receiver = place->root == MirPlaceRootKind::This &&
+                          place->projections.empty() &&
+                          plan->movedWhole(place->type);
+    // An array element moved out is retired by its path, as in the
+    // evaluator: its cleanup is charged once and skipped.
+    const bool element =
+        !place->projections.empty() &&
+        place->projections.back().kind == MirProjectionKind::Index &&
+        plan->movedElement(place->type);
+    if (!receiver && !element)
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
         .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,
