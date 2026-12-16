@@ -991,8 +991,10 @@ private:
         if (!target)
           target = memory.temporary(operand.type);
         store(value, target, operand.type);
-        if (operand.kind == MirOperandKind::Move)
+        if (operand.kind == MirOperandKind::Move) {
           lifetimes.moved(ir, source, operand.type);
+          retireWhole(operand, source);
+        }
         return target;
       }
       if (operand.kind == MirOperandKind::Move &&
@@ -2525,18 +2527,28 @@ private:
       if (!item.requiresActiveCleanup)
         return;
       frame.beginCleanup(current->id, instruction.id, level);
-      // Like the evaluator, a field moved out of the local is charged
-      // and then skipped.
+      // Like the evaluator, a field moved out of the local, or an object
+      // moved out whole through its rvalue receiver, is charged and then
+      // skipped.
       llvm::BasicBlock *skip = nullptr;
-      if (at)
-        if (auto it = movedFields.find(*at); it != movedFields.end()) {
-          auto *run = llvm::BasicBlock::Create(session.context(),
-                                               "cleanup.present", &function);
+      const auto skipIf = [&](llvm::Value *moved, const char *name) {
+        auto *run =
+            llvm::BasicBlock::Create(session.context(), name, &function);
+        if (!skip)
           skip = llvm::BasicBlock::Create(session.context(), "cleanup.moved",
                                           &function);
-          ir.CreateCondBr(ir.CreateLoad(ir.getInt1Ty(), it->second), skip, run);
-          ir.SetInsertPoint(run);
-        }
+        ir.CreateCondBr(moved, skip, run);
+        ir.SetInsertPoint(run);
+      };
+      if (at)
+        if (auto it = movedFields.find(*at); it != movedFields.end())
+          skipIf(ir.CreateLoad(ir.getInt1Ty(), it->second), "cleanup.present");
+      if (item.type.kind == SemanticType::Class && !item.destructor &&
+          plan->movedWhole(item.type))
+        skipIf(ir.CreateIsNotNull(frame.storage(
+                   macro_abi::Storage::CheckWhole, current->id, instruction.id,
+                   storage, session.layouts().get(item.type).size)),
+               "cleanup.whole");
       present(visit, item, storage, level, path, at, local);
       if (skip) {
         ir.CreateBr(skip);
@@ -2657,6 +2669,19 @@ private:
       ir.CreateBr(done);
     }
     ir.SetInsertPoint(done);
+  }
+  // Moving a whole object out through its rvalue receiver retires the
+  // receiver's whole designator in the evaluator (Storage::RetireWhole).
+  void retireWhole(const MirOperand &operand, llvm::Value *source) {
+    auto *plan = session.procedural();
+    const auto *place = input.findPlace(operand.place);
+    if (!plan || !plan->isMacro() || !stage || !place ||
+        place->root != MirPlaceRootKind::This || !place->projections.empty() ||
+        !plan->movedWhole(place->type))
+      return;
+    ProceduralFrame(ir, failureDestination, plan->frame(address))
+        .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,
+                 source, session.layouts().get(place->type).size);
   }
   bool trackedWhole(const MirPlace &place) const {
     return !addressTaken.empty() && place.root == MirPlaceRootKind::Binding &&

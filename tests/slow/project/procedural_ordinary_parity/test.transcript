@@ -1,0 +1,2 @@
+// Native procedural execution matches the interpreter on ordinary code.
+$ python3 run.py "$GTI"

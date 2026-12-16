@@ -685,6 +685,9 @@ struct RequestStorage {
   };
   std::map<Word, Captured> captures;
   std::map<std::tuple<Word, Word, Word>, Word> captureNodes;
+  // Objects moved out whole through their rvalue receiver, by address and
+  // byte size, until their cleanup consumes the record (Storage::CheckWhole).
+  std::set<std::pair<Word, Word>> wholes;
 
   ConstantEvaluationFailure characters(Word pointer, Word count,
                                        std::string &output) {
@@ -841,7 +844,11 @@ struct RequestStorage {
       auto &entry = it->second;
       if (value - it->first >= entry.data.size() * sizeof(Word))
         return Success;
-      require(entry.units && entry.nodes);
+      require(entry.units);
+      // An object still under construction is measured whole when its
+      // owner commits it, so a write into it updates nothing yet.
+      if (!entry.nodes)
+        return Success;
       if (operation == S::FindOwner) {
         p[Answer] = it->first;
         return Success;
@@ -1045,7 +1052,7 @@ struct RequestStorage {
         // record holding them, and the source's lifetime ends.
         const bool record = (source && (source->type & recordTag)) ||
                             (target && (target->type & recordTag));
-        if (record && (!source || !target || source->type != target->type))
+        if (record && source && target && source->type != target->type)
           return fail(F::NonConstantReference);
         if (target && target->immutable)
           return fail(F::NonConstantReference);
@@ -1060,14 +1067,48 @@ struct RequestStorage {
             source ? sourceRoot->live : bool(from->slots[offset(type)]);
         const bool occupied =
             target ? targetRoot->live : bool(to->slots[offset(value)]);
-        if (record) {
-          require(!source->interior && !target->interior &&
-                  sourceRoot->base == source->address &&
-                  targetRoot->base == target->address && sourceRoot->size &&
-                  sourceRoot->size == targetRoot->size);
-        }
+        // A whole local's record bytes, the size a heap slot's record of
+        // the same element kind holds.
+        const auto whole = [](const Cell *cell, const Root *root) {
+          return !cell || (!cell->interior && root->base == cell->address &&
+                           root->size && root->size <= maxBytes);
+        };
+        if (record)
+          require(whole(source, sourceRoot) && whole(target, targetRoot) &&
+                  (!source || !target || sourceRoot->size == targetRoot->size));
         if (!held || occupied)
           return fail(F::InvalidOperands, OccupiedSlot);
+        if (record && !source) {
+          // From a heap slot into a whole local.
+          auto &slot = from->slots[offset(type)];
+          require(slot->record.size() * sizeof(Word) >= targetRoot->size);
+          std::memcpy(reinterpret_cast<void *>(target->address),
+                      reinterpret_cast<const void *>(slot->address()),
+                      targetRoot->size);
+          nativeBytes -= slot->record.size() * sizeof(Word);
+          slot.reset();
+          ++from->epochs[offset(type)];
+          targetRoot->live = true;
+          renew(target->root);
+          return Success;
+        }
+        if (record && !target) {
+          // From a whole local into a heap slot.
+          const auto words = std::max<Word>(
+              1, (sourceRoot->size + sizeof(Word) - 1) / sizeof(Word));
+          require(words <= (maxBytes - nativeBytes) / sizeof(Word));
+          nativeBytes += words * sizeof(Word);
+          auto &slot = to->slots[offset(value)];
+          slot.emplace();
+          slot->record.resize(words);
+          std::memcpy(reinterpret_cast<void *>(slot->address()),
+                      reinterpret_cast<const void *>(source->address),
+                      sourceRoot->size);
+          ++to->epochs[offset(value)];
+          sourceRoot->live = false;
+          renew(source->root);
+          return Success;
+        }
         if (record) {
           std::memcpy(reinterpret_cast<void *>(target->address),
                       reinterpret_cast<const void *>(source->address),
@@ -1453,6 +1494,12 @@ struct RequestStorage {
           return fail(F::NonConstantReference);
         restore(*root, value, type);
       }
+      return Success;
+    case S::RetireWhole:
+      wholes.insert({value, type});
+      return Success;
+    case S::CheckWhole:
+      p[Answer] = wholes.erase({value, type});
       return Success;
     case S::CheckReceiver:
       if (auto *root = token ? named(depth, token) : nullptr;

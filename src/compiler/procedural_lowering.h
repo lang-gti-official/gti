@@ -72,7 +72,14 @@ enum class Storage : uint64_t {
   // A destructor's receiver inside a registered local (aux: its byte size):
   // as in the evaluator, a receiver whose lifetime ended has no source body
   // to run.
-  CheckReceiver
+  CheckReceiver,
+  // A whole object moved out through its rvalue receiver (type word: its
+  // byte size). The evaluator retires the receiver's whole designator, so
+  // its later cleanup is charged once and visits none of its parts.
+  RetireWhole,
+  // Whether the object a cleanup reaches (type word: its byte size) was
+  // retired whole: answers 1 once, and the cleanup skips its parts.
+  CheckWhole
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 // ConstructObject's size word: the caller runs a constructor first, so a
@@ -204,6 +211,11 @@ public:
   // and those borrowed in it whose type may hold an addressed cell (a
   // callee can take, construct or destroy them through the reference).
   std::set<HirBindingId> trackedLocals(const MirBody &) const;
+  // Whether a body of the unit moves a whole object of this class type out
+  // through an rvalue receiver (Storage::RetireWhole).
+  bool movedWhole(const SemanticType &type) const {
+    return std::ranges::find(movedWhole_, type) != movedWhole_.end();
+  }
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;
@@ -241,6 +253,7 @@ private:
   bool owners_ = false;
   std::set<SemanticType::Kind> cellTypes_;
   std::vector<SemanticType> referents_;
+  std::vector<SemanticType> movedWhole_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;
