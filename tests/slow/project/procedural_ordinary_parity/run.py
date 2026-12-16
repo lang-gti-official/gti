@@ -308,6 +308,10 @@ CASES = {
     'ss2': (["import std.vector;", "mut int r = 0; for (mut int i = 0; i < 4; i++) { { mut int a = i; unsafe { mut int* p = &a; r = r + *p; } } { mut int b = 10; unsafe { mut int* q = &b; *q = *q + i; r = r + *q; } } } return r - 10;"], (259, 0, 0, 0, 0)),
     'ss3': (["import std.vector;\nconstexpr int peek(int v) { mut int x = v; unsafe { mut int* p = &x; return *p; } }", "mut int r = 0; { mut int a = 20; unsafe { mut int* p = &a; r = r + *p + peek(1); } } { mut int b = 20; unsafe { mut int* q = &b; r = r + *q + peek(1); } } return r;"], (104, 0, 0, 0, 0)),
     'ss4': (["import std.vector;", "mut int r = 0; unsafe { mut int* keep = nullptr; { mut int a = 40; keep = &a; r = r + *keep; } { mut int b = 2; mut int* q = &b; r = r + *q; } } return r;"], (71, 0, 0, 0, 0)),
+    # Not a language rule: *keep reads a block local after its block ended,
+    # which dangles in an ordinary program. Both engines accept it today
+    # because the evaluator keeps a block local's storage until the function
+    # returns; once that is fixed, both must fail here.
     'ss5': (["import std.vector;", "mut int r = 0; unsafe { mut int* keep = nullptr; { mut int a = 40; keep = &a; } { mut int b = 2; mut int* q = &b; r = r + *q; } return r + *keep; }"], (68, 0, 0, 0, 0)),
     'ss6': (["import std.vector;\nexport class P2 { public: mut int x = 1; mut int y = 2; constexpr P2() {} };", "mut int r = 0; for (mut int i = 0; i < 3; i++) { if (i % 2 == 0) { mut P2 a{}; unsafe { mut int* p = &a.y; r = r + *p; } } else { mut P2 b{}; unsafe { mut int* q = &b.x; *q = 30; r = r + *q; } } } return r + 8;"], (224, 0, 0, 0, 0)),
     'ss7': (["import std.vector;\nconstexpr int peek(int v) { mut int x = v; unsafe { mut int* p = &x; return *p; } }", "mut int r = 0; for (mut int i = 0; i < 3; i++) { { mut int a = 10; unsafe { mut int* p = &a; r = r + *p + peek(i); } } { mut int b = 3; unsafe { mut int* q = &b; r = r + *q - peek(i); } } } return r + 3;"], (285, 0, 0, 0, 0)),
