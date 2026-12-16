@@ -1821,6 +1821,34 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                                      : "refused-steps";
     prep::count("staged-closure-miss", detail);
   }
+  // A procedural closure can reach deferred definitions of a library
+  // through concrete instances. Resolve this frontier together before
+  // lowering an incomplete program. The owning attempt restores its charges
+  // and rebuilds HIR with the normal body checks. A worker, a held-back
+  // preamble or the final attempt must still produce an ordinary result.
+  // A reused closure faces the same frontier: which definitions are pending
+  // is not among its reads.
+  const auto requestPendingDefinitions = [&](const HirProgram &program) {
+    const auto &bodies = requestSession.bodyContext;
+    if (pendingMacroDefinitions.empty() || !bodies || !bodies->ownedBy(this) ||
+        !bodies->canRescheduleAttempt())
+      return false;
+    bool requested = false;
+    for (const auto &instance : program.functionInstances()) {
+      auto found = pendingMacroDefinitions.find(instance.declaration);
+      if (found == pendingMacroDefinitions.end() ||
+          bodies->state(found->second) != BodyState::Deferred ||
+          !deferredBodyIndex.contains(found->second))
+        continue;
+      noteBodyNeed(found->second);
+      requested = true;
+    }
+    return requested;
+  };
+  if (closure != nullptr && requestPendingDefinitions(closure->hir)) {
+    prep::count("staged-closure-hit-pending", stagedDetail);
+    return std::nullopt;
+  }
   if (closure != nullptr) {
     prep::count("staged-closure-hit", stagedDetail);
     inheritReads(closure->reads);
@@ -1975,28 +2003,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       return std::nullopt;
     }
-    // A procedural closure can reach deferred definitions of a library
-    // through concrete instances. Resolve this frontier together before
-    // lowering an incomplete program. The owning attempt restores its charges
-    // and rebuilds HIR with the normal body checks. A worker, a held-back
-    // preamble or the final attempt must still produce an ordinary result.
-    if (const auto &bodies = requestSession.bodyContext;
-        !pendingMacroDefinitions.empty() && bodies && bodies->ownedBy(this) &&
-        bodies->canRescheduleAttempt()) {
-      bool requested = false;
-      for (const auto &instance : hir.program.functionInstances()) {
-        auto found = pendingMacroDefinitions.find(instance.declaration);
-        if (found == pendingMacroDefinitions.end() ||
-            bodies->state(found->second) != BodyState::Deferred ||
-            !deferredBodyIndex.contains(found->second))
-          continue;
-        noteBodyNeed(found->second);
-        requested = true;
-      }
-      if (requested) {
-        censusOutcome.outcome = "pending-definitions";
-        return std::nullopt;
-      }
+    if (requestPendingDefinitions(hir.program)) {
+      censusOutcome.outcome = "pending-definitions";
+      return std::nullopt;
     }
     appendStagedWarnings(hir.diagnostics);
     if (hir.program.requiresNativeObjectLayout())
