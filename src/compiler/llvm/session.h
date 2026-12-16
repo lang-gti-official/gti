@@ -19,6 +19,8 @@
 
 namespace lang::native_llvm {
 
+void initializeHostTarget();
+
 class Layouts;
 class Abi;
 class DebugInfo;

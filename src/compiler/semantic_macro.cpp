@@ -1,6 +1,7 @@
 #include "gti/mir_verification_cache.h"
 #include "gti/parser.h"
 #include "gti/staged_dependency_cache.h"
+#include "mir_staged_program_codec.h"
 #include "semantic_analyzer_impl.h"
 #include "staged_dependency_results.h"
 #include "staged_mir_program.h"
@@ -735,7 +736,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       context.procedural = &request;
       if (workMetrics)
         ++workMetrics->proceduralExecutions;
-      if (!programKey.empty() && !cache->find(programKey).empty()) {
+      const auto previous =
+          programKey.empty() ? std::string_view{} : cache->find(programKey);
+      if (!previous.empty() && StagedMirProgram::canReplayWithoutStaging()) {
         // A failed attempt can consume syntax handles and create hygiene
         // contexts. Keep its arena separate from the ordinary staging path.
         const auto expansionBefore = nextExpansion;
@@ -817,6 +820,17 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           currentType = SemanticType::Unknown;
           return true;
         }
+      }
+      // Full staging can also execute the exact dependency program with
+      // new input. Count only a verified store hit and a successful run
+      // of the same entry, never a fresh lowering after a damaged record.
+      if (context.restoredProceduralProgram && !previous.empty()) {
+        using Codec = mir_detail::StagedProgramCodec;
+        const auto before = Codec::invocation(previous);
+        const auto after = Codec::invocation(request.programReference);
+        if (before && after && before->key == after->key &&
+            before->root == after->root)
+          ++cache->programs;
       }
       sealed = std::move(context.proceduralResult);
       // RFC 0018: reading the build output tree is allowed, but such an
