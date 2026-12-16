@@ -7404,6 +7404,10 @@ private:
 
   void reinitializePlace(const SemanticPlace &place);
 
+  [[nodiscard]] std::string
+  projectedPlaceSpelling(std::string root,
+                         const std::vector<PlaceProjection> &projections) const;
+
   void reportUnavailablePlace(const Token &use,
                               const ProjectedValueState &state,
                               const SemanticPlace *place = nullptr);

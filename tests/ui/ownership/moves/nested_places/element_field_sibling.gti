@@ -1,0 +1,17 @@
+// Moving one field of a fixed-array element leaves its sibling field
+// readable (issue 1087).
+//@ run-pass
+import std.string;
+
+class Two {
+public:
+  mut std::string s = std::string("ab");
+  mut std::string t = std::string("cde");
+  Two() = default;
+};
+
+int main() {
+  mut Two[2] a = {Two(), Two()};
+  auto moved = std::move(a[1].t);
+  return (int(moved.size()) * 10 + int(a[1].s.size())) == 32 ? 0 : 1;
+}

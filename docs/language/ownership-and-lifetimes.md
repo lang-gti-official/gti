@@ -1992,11 +1992,15 @@ Fixed-array ownership state is tracked per constant element. Moving element
 `i` leaves a different constant element `j` available, but makes the containing
 array partially unavailable. Plain assignment to the same element restores it;
 the whole array becomes available again only when every moved element is
-restored. Branch joins and loop backedges preserve `available`, `moved`, or
-`maybe moved` state for each tracked element. A dynamic index may select any
-element, so it cannot be a move source and cannot read or mutate through a
-possibly moved constant element. This is a safety fallback, not a backend
-array limitation.
+restored. The same holds along any path of constant indices and fields, such
+as `grid[1][0]`, `rows[1].name` or `owner.cells[1][0]`: siblings at every
+level stay usable, and each containing element or record is partially
+unavailable until the moved part is reassigned. Branch joins and loop
+backedges preserve `available`, `moved`, or `maybe moved` state for each
+tracked element. A dynamic index may select any element, so a path with a
+dynamic index anywhere on it cannot be a move source, and it cannot read or
+mutate through a possibly moved constant element. This is a safety fallback,
+not a backend array limitation.
 
 References are borrows and cannot be consumed. Globals require interprocedural
 state and dynamic indexes lack an exact element identity, so those places

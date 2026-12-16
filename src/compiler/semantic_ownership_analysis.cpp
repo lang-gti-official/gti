@@ -15581,12 +15581,19 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
     const PlaceProjectionKind projectionKind =
         place.projections.empty() ? PlaceProjectionKind::Field
                                   : place.projections.back().kind;
+    // A dynamic index anywhere on the path may select any element, so a
+    // field or element below it has no exact identity either.
+    const bool dynamicSelection = std::any_of(
+        place.projections.begin(), place.projections.end(),
+        [](const auto &projection) {
+          return projection.kind == PlaceProjectionKind::DynamicIndex;
+        });
     if (info == nullptr || info->category != ValueCategory::Place ||
-        info->access != AccessMode::Mutable ||
+        info->access != AccessMode::Mutable || dynamicSelection ||
         (projectionKind != PlaceProjectionKind::Field &&
          projectionKind != PlaceProjectionKind::ConstantIndex)) {
       report(expressionToken(argument),
-             projectionKind == PlaceProjectionKind::DynamicIndex
+             dynamicSelection
                  ? "std::move requires an in-range constant fixed-array "
                    "index; a dynamic index may alias another element."
                  : "std::move requires a writable field or constant-index "
