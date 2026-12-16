@@ -1,0 +1,14 @@
+// A nested element moved in a loop body and not reassigned is unavailable at
+// the backedge, and the diagnostic names that exact element.
+import std.string;
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("bb")},
+                             {std::string("ccc"), std::string("dddd")}};
+  mut int total = 0;
+  for (mut int i = 0; i < 2; i = i + 1) { //~ ERROR GTI-S2018 Place 'a[1][0]' is not available at a reachable loop backedge
+    auto moved = std::move(a[1][0]);
+    total = total + int(moved.size());
+  }
+  return total;
+}

@@ -1,0 +1,15 @@
+// A nested element moved and reassigned on one branch is available after the
+// join; one moved and not reassigned is maybe moved.
+import std.string;
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("bb")},
+                             {std::string("ccc"), std::string("dddd")}};
+  if (a[0][0].size() == 1u64) {
+    auto first = std::move(a[1][0]);
+    a[1][0] = std::string("k");
+    auto second = std::move(a[0][1]);
+  }
+  int restored = int(a[1][0].size());
+  return restored + int(a[0][1].size()); //~ ERROR GTI-S2018 Place 'a[0][1]' may have been moved
+}
