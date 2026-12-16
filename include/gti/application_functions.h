@@ -2,10 +2,12 @@
 
 #include "gti/hir.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace lang {
 
@@ -55,12 +57,6 @@ applicationStorage(const SemanticModel &, const SourceGraph &);
 struct ApplicationInventory {
   std::map<std::string, std::map<std::string, bool>> implementations;
   std::set<std::string> pointerTargets;
-  // Functions by persistent identity: those whose address the program
-  // takes, which an indirect call may reach, and those that a native
-  // callback or thread task adapter runs. Callers that reach them reach
-  // them without naming them.
-  std::set<std::string> pointerFunctions;
-  std::set<std::string> adapterFunctions;
   [[nodiscard]] bool covers(const ApplicationInventory &edited) const;
 };
 [[nodiscard]] std::optional<ApplicationInventory>
@@ -68,12 +64,42 @@ applicationInventory(const SemanticModel &, const SourceGraph &,
                      const HirProgram &, const MirProgram &,
                      const PersistentInstanceIdentities &, bool partial);
 
+// What indirect calls and adapters reach without naming it. Callers reach
+// these through a pointer, a native callback or a thread task.
+struct IndirectTargets {
+  // Functions by persistent identity: those whose address the program
+  // takes, and those that a native callback or thread task adapter runs.
+  std::set<std::string> pointerFunctions;
+  std::set<std::string> adapterFunctions;
+  // Dependency lambdas by persistent identity.
+  std::set<std::string> pointerLambdas;
+  // The application functions, by source name, whose bodies define the
+  // application ones, with what those lambdas can do (recorded only).
+  std::map<std::string, std::string> lambdaOwners;
+  // Their lambdas in this program.
+  std::map<std::string, std::vector<HirLambdaId>> ownedLambdas;
+  [[nodiscard]] bool covers(const IndirectTargets &edited) const {
+    return std::ranges::includes(pointerFunctions, edited.pointerFunctions) &&
+           std::ranges::includes(adapterFunctions, edited.adapterFunctions) &&
+           std::ranges::includes(pointerLambdas, edited.pointerLambdas) &&
+           std::ranges::all_of(edited.lambdaOwners, [&](const auto &row) {
+             return lambdaOwners.contains(row.first);
+           });
+  }
+};
+// Nothing if one of them has no name.
+[[nodiscard]] std::optional<IndirectTargets>
+indirectTargets(const SourceGraph &, const HirProgram &, const MirProgram &,
+                const PersistentInstanceIdentities &);
+
 struct ApplicationBodies {
   std::optional<ApplicationInventory> inventory;
   std::map<HirFunctionInstanceId, ApplicationFunction> functions;
   // The facts of those whose users need not see the body.
   std::map<HirConstructorInstanceId, std::string> constructors;
   std::map<HirDestructorInstanceId, std::string> destructors;
+  // The storage each lambda can use; empty if some of it has no name.
+  std::map<HirLambdaId, std::string> lambdas;
 };
 
 // What a verified program defines, or just `only`.

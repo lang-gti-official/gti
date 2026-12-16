@@ -154,10 +154,7 @@ bool ApplicationInventory::covers(const ApplicationInventory &edited) const {
       if (!empty && !current.contains(type))
         return false;
   }
-  // Omitted indirect calls were proved against the recorded targets.
-  return std::ranges::includes(pointerTargets, edited.pointerTargets) &&
-         std::ranges::includes(pointerFunctions, edited.pointerFunctions) &&
-         std::ranges::includes(adapterFunctions, edited.adapterFunctions);
+  return std::ranges::includes(pointerTargets, edited.pointerTargets);
 }
 
 ApplicationBodies applicationBodies(const SemanticModel &model,
@@ -293,6 +290,14 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
         c.id, key + "\n" + *retention + "\n" +
                   (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
                   joined(storageFacts(storage, names)));
+  }
+  for (std::size_t index = 0; index < summaries.lambdas.size(); ++index) {
+    const auto &row = summaries.lambdas[index];
+    auto &facts = result.lambdas[index + 1];
+    if (std::ranges::all_of(row.accesses, [&](const auto &access) {
+          return names.contains(access.symbol);
+        }))
+      facts = "lambda\n" + joined(storageFacts(&row, names));
   }
   for (const auto &d : hir.destructorInstances()) {
     const auto *destructor = mir.findDestructorInstance(d.id);

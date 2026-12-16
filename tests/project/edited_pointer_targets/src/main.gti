@@ -4,7 +4,7 @@ import std.string;
 import std.vector;
 
 // A view with a borrow-carrying implementation makes the entry depend on
-// the class inventory, so the build records it.
+// the class inventory, so the build records that as well.
 interface Slot { int kind(); };
 struct Names : public Slot {
   mut std::vector<std::string_view> views{};

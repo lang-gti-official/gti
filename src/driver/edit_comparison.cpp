@@ -199,10 +199,16 @@ void compareAcceptedEdit(const CompilationRequest &request,
         assumed.emplace(shapes.at(view - 1), row.first);
     // Every function whose address the whole program takes is one the edit
     // knew an indirect call may reach: taken in it, or assumed.
-    if (partInventory)
-      for (const auto &function : allInventory->pointerFunctions)
-        if (!partInventory->pointerFunctions.contains(function))
-          editDiffers("the indirect call target " + function);
+    const auto partTargets =
+        indirectTargets(part.sourceGraph, part.hir, part.mir, partIds);
+    const auto allTargets =
+        indirectTargets(all.sourceGraph, all.hir, all.mir, allIds);
+    if (!partTargets || !allTargets)
+      editDiffers("whether indirect call targets can be named");
+    for (const auto &function : allTargets->pointerFunctions)
+      if (!partTargets->pointerFunctions.contains(function) &&
+          !part.hir.assumedPointerTargets().recorded.contains(function))
+        editDiffers("the indirect call target " + function);
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);

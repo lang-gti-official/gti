@@ -90,4 +90,4 @@ $ gti run
 $ python3 edit.py "helper(90);" "call_through(Fn(helper)) - 1 + helper(90);"
 $ gti run --verbose
 ? 93
-stderr: compiled every function, because the dynamic call targets could not be proved unchanged
+stderr: compiled every function, because the indirect call targets could not be proved unchanged

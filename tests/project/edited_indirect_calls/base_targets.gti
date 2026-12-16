@@ -1,0 +1,17 @@
+export module app.targets;
+import std.functional;
+import app.state;
+export namespace targets {
+int bump(int value) {
+  state::counter = state::counter + 1;
+  return value;
+}
+int plain(int value) { return value; }
+int bump_long(int64_t value) {
+  state::fourth = state::fourth + 1;
+  return int(value);
+}
+state::Fn make_bump() { return state::Fn(bump); }
+state::Fn make_plain() { return state::Fn(plain); }
+state::FnL make_long() { return state::FnL(bump_long); }
+}

@@ -1279,25 +1279,33 @@ implementations, so it covers the recorded one. A removed last
 implementation is indistinguishable from a hidden one and stays assumed. An
 edited fragment still cannot introduce a new implementation. A hidden
 borrow-free implementation can still have an active destructor, so a partial
-program treats dynamic cleanup as unknown. The record also lists, by
-persistent identity, every function whose address the program takes and
-every function a native callback or thread task adapter runs. An edited
-program assumes an indirect call may reach each recorded address-taken
-function, as well as those it takes itself; it falls back when one of them
-has no instance in it and it still analyses an indirect call. An edit that
-takes the address of a function the record does not list falls back,
-because omitted indirect calls were proved without it. An edit that stops
-taking an address keeps the function assumed. Omitted indirect calls and
-adapters do not name their targets, so no caller can be compiled again:
-an edit that changes what a recorded target can do (its checked facts,
-storage, retention or failures) falls back. A static or a default argument
-takes an address inside a function item's constructor, which these rules
-see like any other body.
+program treats dynamic cleanup as unknown. Every complete build also records, whatever its entry depends on, what
+indirect calls and adapters reach without naming it: by persistent identity,
+each function whose address the program takes, each function a native
+callback or thread task adapter runs and each dependency lambda a pointer or
+task runs, and by source name each application function whose body defines
+such a lambda. The program is the reachable one. A body the previous build
+did not reach is compiled again from source, so its addresses are seen
+directly. An omitted indirect call keeps the storage effects its previous
+build proved against the recorded targets. An indirect call in a body that
+is compiled again, such as a new instance of a function pointer type's call,
+assumes each recorded address-taken function as well as those it takes
+itself, and the edit falls back when one of them has no instance in the
+edited program. An edit that takes an address, or forms an adapter or a
+lambda pointer, that the record does not list falls back. An edit that stops
+taking an address keeps the function assumed. No caller of a target can be
+compiled again, so an edit that changes what a recorded target can do (its
+checked facts, storage, retention or failures) falls back. The record keeps
+the storage that the lambdas each recorded function defines can use, and an
+edit to that function falls back when they can use different storage. A static or a default argument takes an address inside a function
+item's constructor, which these rules see like any other body. A target
+cannot keep a borrowed argument: forming its pointer is rejected
+(GTI-S2017).
 `GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
 whole program. It aborts unless the diagnostics, the inventory and the
 verified MIR of every compiled body are equal. The inventory may differ only
 by assumed implementations, and every function whose address the whole
-program takes must be one the edit assumed. Bodies are matched by persistent
+program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there. A previously
 known dependency lambda adapter must be proved free of persistent storage
