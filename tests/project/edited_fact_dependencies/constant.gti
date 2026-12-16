@@ -1,3 +1,4 @@
 constexpr int seven() { return 7; }
 int user() { return seven(); }
+int spare() { return 1; }
 int main() { return user(); }

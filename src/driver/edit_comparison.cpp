@@ -216,19 +216,35 @@ void compareAcceptedEdit(const CompilationRequest &request,
       if (!partTargets->pointerFunctions.contains(function) &&
           !part.hir.assumedPointerTargets().recorded.contains(function))
         editDiffers("the indirect call target " + function);
+    // What the last complete build recorded of each view. Without a record
+    // the edit cannot use a view's implementations: a function whose check
+    // depends on them has no facts and is compiled with its users.
+    const std::map<std::string, std::map<std::string, bool>> *recorded =
+        nullptr;
+    for (const auto &unit : part.sourceGraph.sourceUnits())
+      for (const auto &entries : unit.packageEntries)
+        if (entries && entries->application)
+          recorded = &entries->implementations;
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);
         if (found == allInventory->implementations.end())
           editDiffers("the presence of view " + view);
+        const bool known = recorded && recorded->contains(view);
         for (const auto &[type, borrowFree] : found->second)
-          if (const auto same = entries.find(type);
-              same == entries.end() || same->second != borrowFree)
-            editDiffers("implementation " + type + " of view " + view);
+          if (const auto same = entries.find(type); same == entries.end()) {
+            if (known)
+              editDiffers("the edit lacks implementation " + type +
+                          " of view " + view);
+          } else if (same->second != borrowFree)
+
+            editDiffers("whether implementation " + type + " of view " + view +
+                        " can carry a checked borrow");
         for (const auto &row : entries)
           if (!found->second.contains(row.first) &&
               !assumed.contains({view, row.first}))
-            editDiffers("implementation " + row.first + " of view " + view);
+            editDiffers("the edit adds implementation " + row.first +
+                        " of view " + view);
       }
   }
   // The verified MIR of each compiled body. Program-wide numbering differs
@@ -312,15 +328,20 @@ void compareAcceptedEdit(const CompilationRequest &request,
     }
   };
   std::size_t compared = 0;
+  std::size_t unreached = 0;
   for (const auto &[kind, owner] : replacement.bodies) {
     const auto *partNames = table(partIds, kind);
     const auto *allNames = table(allIds, kind);
     if (!partNames || !owner || owner > partNames->size() ||
         (*partNames)[owner - 1].empty())
       editDiffers("an edited body without a persistent identity");
+    // A whole build does not lower a body its program does not reach; the
+    // diagnostics above still cover it.
     const auto match = std::ranges::find(*allNames, (*partNames)[owner - 1]);
-    if (match == allNames->end())
-      editDiffers("an edited body's identity");
+    if (match == allNames->end()) {
+      ++unreached;
+      continue;
+    }
     const auto *partBody = findMirBody(part.mir, {kind, owner});
     const auto *allBody = findMirBody(
         all.mir,
@@ -346,6 +367,11 @@ void compareAcceptedEdit(const CompilationRequest &request,
                "gti edit compare: %zu edited bodies, diagnostics and "
                "inventory equal a whole build\n",
                compared);
+  if (unreached != 0)
+    std::fprintf(stderr,
+                 "gti edit compare: %zu edited bodies a whole build does not "
+                 "reach\n",
+                 unreached);
 }
 
 } // namespace lang::driver::detail

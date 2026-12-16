@@ -50,3 +50,9 @@ $ python3 edit.py "constexpr int seven() { return 7; }" "constexpr int seven() {
 $ gti run --verbose
 ? 8
 stderr: compiled only
+// A function the program does not reach has no whole-build body to compare.
+$ python3 edit.py "int spare() { return 1; }" "int spare() { return 2; }"
+$ gti run --verbose
+? 8
+stderr: compiled only 3 edited functions
+stderr: gti edit compare: 1 edited bodies a whole build does not reach
