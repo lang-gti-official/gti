@@ -48,15 +48,68 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
       {"function-pointer-lambda", 3},
       {"instance", 4},
       {"dispatch-class", 4}};
-  static const std::set<std::string> renumbered = {
-      "hir-value",    "hir-statement", "call-site",
-      "caller-site",  "symbol",        "source",
-      "statement",    "hir",           "domain",
-      "site",         "binding",       "full-expression",
-      "failure-site", "failure-sites", "root",
-      "roots",        "carriers",      "constructor-initializer",
-      "core"};
+  // HIR values, statements and bindings are numbered across the program, so
+  // an edited program, which omits bodies, numbers them differently. Each is
+  // renumbered in the order the text meets it, one numbering per kind, so
+  // that two mentions of one id stay one. These are every place the MIR
+  // printer writes one:
+  // - with a prefix, anywhere: `v<N>` a value (and MirValueId provenance,
+  //   numbered alike in both programs), `s<N>` a statement, `b<N>` a binding;
+  // - a bare number or list after these keys;
+  // - `;arguments=[...]`, a constructor initializer's values.
+  static const std::map<std::string, char> hirIds = {
+      {"hir-value", 'v'}, {"call-site", 'v'}, {"end-hir", 'v'},
+      {"roots", 'v'},     {"statement", 's'}, {"hir-statement", 's'},
+      {"core", 's'},      {"binding", 'b'},   {"carriers", 'b'},
+      {"field", 'b'}};
+  // Other ids that the two programs number differently.
+  static const std::set<std::string> renumbered = {"caller-site",
+                                                   "symbol",
+                                                   "source",
+                                                   "hir",
+                                                   "domain",
+                                                   "site",
+                                                   "full-expression",
+                                                   "failure-site",
+                                                   "failure-sites",
+                                                   "root",
+                                                   "constructor-initializer"};
   std::map<std::string, std::map<std::string, std::size_t>> seen;
+  const auto hirId = [&](char kind, const std::string &digits) {
+    auto &order = seen[std::string(1, kind)];
+    return std::string(1, kind) + "#" +
+           std::to_string(
+               order.try_emplace(digits, order.size()).first->second);
+  };
+  {
+    std::string prefixed;
+    for (std::size_t index = 0; index < text.size();) {
+      const char c = text[index];
+      const bool boundary =
+          index == 0 ||
+          !(std::isalnum(static_cast<unsigned char>(text[index - 1])) ||
+            text[index - 1] == '-' || text[index - 1] == '_' ||
+            text[index - 1] == '#' || text[index - 1] == '%' ||
+            text[index - 1] == '"');
+      auto digits = index + 1;
+      while (digits < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[digits])))
+        ++digits;
+      if ((c == 'v' || c == 's' || c == 'b') && boundary &&
+          digits > index + 1 &&
+          (digits == text.size() ||
+           !(std::isalpha(static_cast<unsigned char>(text[digits])) ||
+             text[digits] == '_'))) {
+        const auto number = text.substr(index + 1, digits - index - 1);
+        prefixed += number == "0" ? std::string(1, c) + "0" : hirId(c, number);
+        index = digits;
+        continue;
+      }
+      prefixed += c;
+      ++index;
+    }
+    text = std::move(prefixed);
+  }
   std::string out;
   std::size_t at = 0;
   while (at < text.size()) {
@@ -77,9 +130,13 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
       ++end;
     out.append(text, at, equals + 1 - at);
     const std::string key = text.substr(start, equals - start);
+    const auto kind = hirIds.find(key);
+    const bool initializerArguments =
+        key == "arguments" && start > 0 && text[start - 1] == ';';
     // A list of allocation-order ids.
-    if (renumbered.contains(key) && equals + 1 < text.size() &&
-        text[equals + 1] == '[') {
+    if ((renumbered.contains(key) || kind != hirIds.end() ||
+         initializerArguments) &&
+        equals + 1 < text.size() && text[equals + 1] == '[') {
       const auto close = text.find(']', equals);
       auto &order = seen[key];
       std::string item;
@@ -91,8 +148,12 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
           continue;
         }
         if (!item.empty())
-          out += "#" + std::to_string(
-                           order.try_emplace(item, order.size()).first->second);
+          out +=
+              kind != hirIds.end() ? hirId(kind->second, item)
+              : initializerArguments
+                  ? hirId('v', item)
+                  : "#" + std::to_string(order.try_emplace(item, order.size())
+                                             .first->second);
         item.clear();
         out += text[index];
       }
@@ -114,15 +175,7 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
           (text[start - 1] == ' ' ||
            (text[start - 1] == ';' && text[start - 2] == ')')))) &&
         number && *number != 0;
-    // HIR values and statements are numbered across the program.
-    const auto prefixed = [&](char prefix) {
-      return value.size() > 1 && value[0] == prefix &&
-             std::all_of(value.begin() + 1, value.end(),
-                         [](char c) { return std::isdigit(c); });
-    };
-    const bool hirValue = prefixed('v');
-    const bool hirStatement =
-        key == "element-owner-statement" && prefixed('s') && value != "s0";
+
     // Within a type, `lambda` is the semantic lambda, numbered as analysis
     // meets it.
     const bool typeLambda = key == "lambda" && start > 0 &&
@@ -130,14 +183,8 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
                             lambdaType;
     if (typeLambda) {
       out += "<" + lambdaType(*number) + ">";
-    } else if (hirValue) {
-      auto &order = seen["v"];
-      out += "v#" + std::to_string(
-                        order.try_emplace(value, order.size()).first->second);
-    } else if (hirStatement) {
-      auto &order = seen[key];
-      out += "s#" + std::to_string(
-                        order.try_emplace(value, order.size()).first->second);
+    } else if (kind != hirIds.end() && number && *number != 0) {
+      out += hirId(kind->second, value);
     } else if (classInstance) {
       out += *number <= ids.classes.size()
                  ? "<" + ids.classes[*number - 1] + ">"
