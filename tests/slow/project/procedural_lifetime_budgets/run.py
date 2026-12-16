@@ -59,6 +59,10 @@ CASES = {
     'record_take': (["struct P { mut int x; mut int y; constexpr P(int a, int b) : x(a), y(b) {} };", "mut P s{1,41}; unsafe { auto n=std::take_at(&s); std::construct_at(&s,n); return s.x+s.y; }"], (108, 0, 0, 0, 0)),
     'field_rw': (["class Pair { public: mut int x = 0; mut int y = 0; constexpr Pair() {} };", "mut Pair s{}; s.y=2; unsafe { auto p=&s.x; *p=40; return *p + s.y; }"], (83, 0, 0, 0, 0)),
     'rel_field': (["class Pair { public: mut int x = 0; mut int y = 0; constexpr Pair() {} };", "mut Pair a{}; mut Pair b{}; a.y=2; b.x=10; b.y=40; unsafe { std::destroy_at(&a.x); std::relocate_at(&a.x, &b.x); } return a.x*100+a.y;"], (85, 2, 4, 1, 3)),
+    'rel_stale_src': ("mut int a = 42; mut int b = 1; unsafe { mut int* p = &a; std::destroy_at(&a); std::construct_at(&a, 40); std::destroy_at(&b); std::relocate_at(&b, p); std::construct_at(&a, 2); } return a + b;", (125, 0, 0, 0, 0)),
+    'rel_stale_dst': ("mut int a = 42; mut int b = 1; unsafe { mut int* q = &b; std::destroy_at(&b); std::construct_at(&b, 3); std::destroy_at(&b); std::relocate_at(q, &a); std::construct_at(&a, 0); } return a + b;", (125, 0, 0, 0, 0)),
+    'rel_stale_dst_read': ("mut int a = 42; mut int b = 1; unsafe { mut int* q = &b; std::destroy_at(q); std::relocate_at(q, &a); std::construct_at(&a, 0); return *q + a; }", (60, 3, 2, 1, 27)),
+    'rel_heap_to_local': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(42); v.push_back(7); mut int b = 0; unsafe { mut int* p = &v[0]; std::destroy_at(&b); std::relocate_at(&b, p); std::construct_at(p, 1); return b + v[0] - 1; }"], (6262, 0, 0, 0, 0)),
 }
 
 import os

@@ -964,11 +964,13 @@ struct RequestStorage {
         // Past its first element a whole local has nothing to relocate.
         if (aux != 1)
           return fail(F::InvalidOperands);
-        // Each end is a whole scalar local or a heap slot.
+        // Each end is a whole scalar local or a heap slot. Like the
+        // evaluator, relocation asks only whether the object is live now,
+        // not whether the pointer to it was formed in its current lifetime.
         Cell *source = base(type) < stride ? &cells.at(base(type)) : nullptr;
         Cell *target = base(value) < stride ? &cells.at(base(value)) : nullptr;
         for (Cell *cell : {source, target})
-          if (cell && (!current(*cell) || (cell->type & recordTag)))
+          if (cell && (cell->type & recordTag))
             return fail(F::NonConstantReference);
         if (target && target->immutable)
           return fail(F::NonConstantReference);
@@ -976,10 +978,13 @@ struct RequestStorage {
         auto *to = target ? nullptr : region(value);
         const Word kind = source ? source->type : from->element;
         require(kind == (target ? target->type : to->element));
-        const bool held =
-            source ? source->live : bool(from->slots[offset(type)]);
-        const bool occupied =
-            target ? target->live : bool(to->slots[offset(value)]);
+        auto key = [](const Cell &cell) {
+          return std::pair{cell.depth, cell.address};
+        };
+        const bool held = source ? !vacant.contains(key(*source))
+                                 : bool(from->slots[offset(type)]);
+        const bool occupied = target ? !vacant.contains(key(*target))
+                                     : bool(to->slots[offset(value)]);
         if (!held || occupied)
           return fail(F::InvalidOperands, OccupiedSlot);
         auto domain = constantIntegerDomain(
@@ -987,12 +992,15 @@ struct RequestStorage {
         const size_t width = domain ? domain->width / 8 : 1;
         require(width && width <= sizeof(Word));
         Word scalar = 0;
+        // Both objects begin new lifetimes: every earlier designator of
+        // either is stale for later reads, writes and construction.
         if (source) {
           std::memcpy(&scalar, reinterpret_cast<const void *>(source->address),
                       width);
-          source->live = source->current = false;
-          vacant[{source->depth, source->address}] = source->type;
-          advance(*source);
+          if (current(*source))
+            source->live = source->current = false;
+          vacant[key(*source)] = source->type;
+          renew(key(*source));
         } else {
           scalar = from->slots[offset(type)]->scalar;
           from->slots[offset(type)].reset();
@@ -1001,9 +1009,8 @@ struct RequestStorage {
         if (target) {
           std::memcpy(reinterpret_cast<void *>(target->address), &scalar,
                       width);
-          target->live = true;
-          vacant.erase({target->depth, target->address});
-          advance(*target);
+          vacant.erase(key(*target));
+          renew(key(*target));
         } else {
           to->slots[offset(value)].emplace().scalar = scalar;
           ++to->epochs[offset(value)];
