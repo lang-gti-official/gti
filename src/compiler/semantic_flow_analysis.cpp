@@ -10276,6 +10276,26 @@ auto SemanticVisitor::Impl::reinitializePlace(const SemanticPlace &place)
                 });
 }
 
+// Spells a projected place as source does, such as `rows[1].items[0]`, so a
+// diagnostic names the exact element or field.
+auto SemanticVisitor::Impl::projectedPlaceSpelling(
+    std::string root, const std::vector<PlaceProjection> &projections) const
+    -> std::string {
+  for (const PlaceProjection &projection : projections) {
+    if (projection.kind == PlaceProjectionKind::Field &&
+        projection.field != 0) {
+      if (const SymbolRecord *field =
+              semanticModel.database().findSymbol(projection.field))
+        root += "." + field->name;
+    } else if (projection.kind == PlaceProjectionKind::ConstantIndex) {
+      root += "[" + std::to_string(projection.index) + "]";
+    } else if (projection.kind == PlaceProjectionKind::DynamicIndex) {
+      root += "[dynamic index]";
+    }
+  }
+  return root;
+}
+
 auto SemanticVisitor::Impl::reportUnavailablePlace(
     const Token &use, const ProjectedValueState &state,
     const SemanticPlace *place) -> void {
@@ -10287,19 +10307,7 @@ auto SemanticVisitor::Impl::reportUnavailablePlace(
                              !place->root->declaration.lexeme.empty()
                          ? place->root->declaration.lexeme
                          : use.lexeme;
-  for (const PlaceProjection &projection : state.projections) {
-    if (projection.kind == PlaceProjectionKind::Field &&
-        projection.field != 0) {
-      if (const SymbolRecord *field =
-              semanticModel.database().findSymbol(projection.field)) {
-        name = name == "this" ? name + "." + field->name : field->name;
-      }
-    } else if (projection.kind == PlaceProjectionKind::ConstantIndex) {
-      name += "[" + std::to_string(projection.index) + "]";
-    } else if (projection.kind == PlaceProjectionKind::DynamicIndex) {
-      name += "[dynamic index]";
-    }
-  }
+  name = projectedPlaceSpelling(std::move(name), state.projections);
   report(use,
          state.state == ValueState::Moved
              ? "Place '" + name + "' has already been moved."
@@ -10715,19 +10723,12 @@ auto SemanticVisitor::Impl::validateLoopBackedge(const ScopeStack &beforeLoop,
           continue;
         }
         const SymbolRecord *field = nullptr;
-        std::optional<std::uint64_t> element;
-        for (const PlaceProjection &projection : state.projections) {
+        for (const PlaceProjection &projection : state.projections)
           if (projection.kind == PlaceProjectionKind::Field &&
-              projection.field != 0) {
+              projection.field != 0)
             field = semanticModel.database().findSymbol(projection.field);
-          } else if (projection.kind == PlaceProjectionKind::ConstantIndex) {
-            element = projection.index;
-          }
-        }
-        std::string placeName = field == nullptr ? name : field->name;
-        if (element) {
-          placeName += "[" + std::to_string(*element) + "]";
-        }
+        const std::string placeName =
+            projectedPlaceSpelling(name, state.projections);
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2018", DiagnosticPhase::Semantics, location,
             "Place '" + placeName +

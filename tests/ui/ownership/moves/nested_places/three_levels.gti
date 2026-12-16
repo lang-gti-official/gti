@@ -1,0 +1,14 @@
+// Three-level constant element paths track each element: siblings at every
+// level stay readable, and a plain assignment restores the moved element.
+//@ run-pass
+import std.string;
+
+int main() {
+  mut std::string[2][2][2] a = {
+      {{std::string("a"), std::string("b")}, {std::string("c"), std::string("d")}},
+      {{std::string("e"), std::string("f")}, {std::string("gh"), std::string("i")}}};
+  auto moved = std::move(a[1][1][0]);
+  int siblings = int(a[1][1][1].size() + a[1][0][0].size());
+  a[1][1][0] = std::string("xyz");
+  return (int(moved.size()) * 10 + siblings + int(a[1][1][0].size() + a[0][0][0].size())) == 26 ? 0 : 1;
+}
