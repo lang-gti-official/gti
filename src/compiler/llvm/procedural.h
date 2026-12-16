@@ -109,7 +109,11 @@ private:
   MirInstructionId op = 0;
   llvm::Value *slot(size_t);
   llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
-  // Whether exact counts nodes as the evaluator measures an allocation.
+  // Whether exact counts nodes as the evaluator measures an allocation's
+  // contents (mir_constant_evaluator.cpp measureValue, called only from
+  // allocate and storeAllocation). measureValue walks every aggregate's
+  // elements, so a raw pointer, whose node holds its offset as an element,
+  // is two nodes there; every other node charge counts it as one value.
   bool measuring = false;
   // `capture` marks a path that forms a reference or address: a local that
   // may change generation is recorded on the path so later uses re-check it.
