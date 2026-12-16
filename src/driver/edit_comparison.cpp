@@ -184,17 +184,10 @@ void compareAcceptedEdit(const CompilationRequest &request,
   {
     const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
     const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
-    // An edit that recompiles every body it reaches omits nothing.
-    const bool omits =
-        part.mir.omitsApplicationDefinitions() ||
-        std::ranges::any_of(part.mir.functionInstances(), [&](const auto &f) {
-          return f.entryKind != ProgramEntryKind::None &&
-                 part.mir.checkedPackageDefinition(f.id);
-        });
     const auto partInventory = applicationInventory(
-        part.semantics, part.sourceGraph, part.hir, part.mir, partIds, omits);
+        part.semantics, part.sourceGraph, part.hir, part.mir, partIds);
     const auto allInventory = applicationInventory(
-        all.semantics, all.sourceGraph, all.hir, all.mir, allIds, false);
+        all.semantics, all.sourceGraph, all.hir, all.mir, allIds);
     if (partInventory.has_value() != allInventory.has_value())
       editDiffers("whether a dynamic call inventory forms");
     // The edited program also assumes what omitted code may still create;

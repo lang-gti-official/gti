@@ -54,6 +54,7 @@ applicationStorage(const SemanticModel &, const SourceGraph &);
 
 // Every dynamic view, including one with no concrete implementation.
 // A true entry means that the concrete type cannot carry a checked borrow.
+// An edited program that omits no application body is a whole one.
 struct ApplicationInventory {
   std::map<std::string, std::map<std::string, bool>> implementations;
   std::set<std::string> pointerTargets;
@@ -62,7 +63,7 @@ struct ApplicationInventory {
 [[nodiscard]] std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &, const SourceGraph &,
                      const HirProgram &, const MirProgram &,
-                     const PersistentInstanceIdentities &, bool partial);
+                     const PersistentInstanceIdentities &);
 
 // What indirect calls and adapters reach without naming it. Callers reach
 // these through a pointer, a native callback or a thread task.

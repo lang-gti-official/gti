@@ -7029,9 +7029,8 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
 std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                      const HirProgram &hir, const MirProgram &program,
-                     const PersistentInstanceIdentities &ids, bool partial) {
-  if (partial != omittedEntry(program))
-    return std::nullopt;
+                     const PersistentInstanceIdentities &ids) {
+  const bool partial = omittedEntry(program);
   AnalysisContext context{.program = &program};
   const auto &choices = context.selections();
   if (!choices.complete)

@@ -186,8 +186,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
                 f.id <= summaries.functions.size() &&
                 summaries.functions[f.id - 1].requiresClassInventory;
        }))) {
-    result.inventory =
-        applicationInventory(model, graph, hir, mir, *ids, only != nullptr);
+    result.inventory = applicationInventory(model, graph, hir, mir, *ids);
     // A generic adapter can keep its identity while a nested call changes.
     // Omitted indirect calls must never gain new persistent storage effects.
     if (only && result.inventory && !result.inventory->pointerTargets.empty()) {
