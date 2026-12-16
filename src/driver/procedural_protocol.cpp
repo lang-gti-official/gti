@@ -1039,12 +1039,13 @@ struct RequestStorage {
         // not whether the pointer to it was formed in its current lifetime.
         Cell *source = base(type) < stride ? &cells.at(base(type)) : nullptr;
         Cell *target = base(value) < stride ? &cells.at(base(value)) : nullptr;
-        // A cleanup-free record relocates between two whole registered
-        // locals of one size.
+        // A record relocates between two whole registered locals of one
+        // size. Its bytes carry any owned storage and active state: the
+        // host's owners and regions are keyed by their data, not by the
+        // record holding them, and the source's lifetime ends.
         const bool record = (source && (source->type & recordTag)) ||
                             (target && (target->type & recordTag));
-        if (record && (!source || !target || source->type != target->type ||
-                       (source->type & liveCleanup)))
+        if (record && (!source || !target || source->type != target->type))
           return fail(F::NonConstantReference);
         if (target && target->immutable)
           return fail(F::NonConstantReference);
@@ -1340,14 +1341,16 @@ struct RequestStorage {
         }
         borrowed.erase(existing);
       }
-      const Word root = origin ? origin->root
+      // A unique owner's object outlives the frame that formed its address,
+      // even through a reference parameter: its lifetime is the owner's
+      // object root, which the owner's own uses check.
+      const bool owned = ownerObject(value);
+      const Word root = origin  ? origin->root
+                        : owned ? rootId(0, 0, value, size, p[StepLimit])
                         : token
                             ? rootId(frame, token, p[RootBase],
                                      (token >> 32) & 0x3fffffff, p[StepLimit])
-                            // A unique owner's object outlives the frame
-                            // that formed its address.
-                            : rootId(ownerObject(value) ? Word(0) : frame, 0,
-                                     value, size, p[StepLimit]);
+                            : rootId(frame, 0, value, size, p[StepLimit]);
       const auto [it, added] =
           identities.try_emplace(std::tuple{root, value, kind}, serial + 1);
       if (added) {

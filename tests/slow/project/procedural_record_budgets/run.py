@@ -58,6 +58,9 @@ CASES = {
     'rec_ga_int_reconstruct': (["import std.string;\nimport std.vector;\nimport std.memory;\nconstexpr int redoi(mut int& x) { unsafe { std::destroy_at(&x); std::construct_at(&x, 5); } return 0; }\n", "mut std::vector<int> v{}; v.push_back(1); auto k = redoi(v[0]); return v[0] + 37;"], (3620, 0, 0, 0, 0)),
     'rec_elem_destroy_write_int': (["import std.memory;", "mut int[2] a = {5, 7}; unsafe { std::destroy_at(&a[1]); } a[1] = 42; return a[1];"], (26, 3, 2, 2, 13)),
     'rec_owner_field_destroy_read': (["import std.memory;\nexport class R2 { public: mut std::unique_ptr<int> f; mut std::unique_ptr<int> g; constexpr R2(std::unique_ptr<int> f, std::unique_ptr<int> g) : f(std::move(f)), g(std::move(g)) {} };", "mut R2 s{std::make_unique<int>(5), std::make_unique<int>(42)}; unsafe { std::destroy_at(&s.f); } return *s.f;"], (110, 3, 2, 6, 16)),
+    'rec_owner_binding_relocate': (["import std.memory;\nimport std.vector;", "mut std::unique_ptr<int> s = std::make_unique<int>(5); unsafe { mut std::unique_ptr<int> d = std::make_unique<int>(42); std::destroy_at(&s); std::relocate_at(&s, &d); std::construct_at(&d, std::make_unique<int>(1)); } return *s;"], (205, 0, 0, 0, 0)),
+    'rec_heap_ref_relocate_write': (["import std.memory;\nimport std.vector;\nconstexpr int out(mut int& x) { mut int d = 0; unsafe { std::destroy_at(&d); std::relocate_at(&d, &x); } return d; }", "mut std::unique_ptr<int> s = std::make_unique<int>(5); auto k = out(*s); *s = 42; return *s;"], (93, 3, 4, 1, 2)),
+    'rec_vector_record_field_destroy_scope': (["import std.memory;\nimport std.vector;\nexport class Vr { public: mut std::vector<int> a{}; mut int b = 42; constexpr Vr() {} };", "{ mut Vr s{}; unsafe { std::destroy_at(&s.b); } } return 42;"], (242, 1, 2, 2, 8)),
 }
 
 import os
