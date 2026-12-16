@@ -647,6 +647,25 @@ struct RequestStorage {
     return root && root->generation == cell.generation;
   }
   bool held(const Cell &cell) { return current(cell) && rootFor(cell)->live; }
+  // Whether two paths charge alike: the same selected count, and the same
+  // widths up the chain. Capture and borrow nodes have no width and record
+  // only how the designator was formed.
+  bool chargesAlike(Word left, Word right) const {
+    if (offset(left) != offset(right))
+      return false;
+    auto next = [&](Word node) {
+      while (node && !paths.at(node).second)
+        node = paths.at(node).first;
+      return node;
+    };
+    for (auto a = next(left / stride), b = next(right / stride);;
+         a = next(paths.at(a).first), b = next(paths.at(b).first)) {
+      if (!a || !b)
+        return a == b;
+      if (a != b && paths.at(a).second != paths.at(b).second)
+        return false;
+    }
+  }
   void renew(Word id) {
     roots.at(id).generation = ++stamp;
     roots.at(id).moved.clear();
@@ -1395,8 +1414,17 @@ struct RequestStorage {
                             ? rootId(frame, token, p[RootBase],
                                      (token >> 32) & 0x3fffffff, p[StepLimit])
                             : rootId(frame, 0, value, size, p[StepLimit]);
-      const auto [it, added] =
+      auto [it, added] =
           identities.try_emplace(std::tuple{root, value, kind}, serial + 1);
+      // The same bytes reached by a path that charges differently hold
+      // another object, such as a field of another payload variant: as in
+      // the evaluator, its designator is charged by its own path.
+      if (auto cell = cells.find(it->second);
+          !added && cell != cells.end() &&
+          !chargesAlike(cell->second.length, aux)) {
+        it->second = serial + 1;
+        added = true;
+      }
       if (added) {
         require(serial < p[StepLimit] && serial + 1 < stride);
         cells.emplace(++serial, Cell{roots.at(root).depth, root, value, kind,
