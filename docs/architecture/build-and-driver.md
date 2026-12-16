@@ -1073,19 +1073,25 @@ Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
 the checked HIR, admitted source bytes and parser tokens of its source
-dependencies, type and borrow contracts, target and failure metadata. The
-driver binds the artifact digest and its input key to a separate private
+dependencies, type and borrow contracts, target and failure metadata.
+For a `defined` condition the key includes the flag token and the value
+resolved at its source position. Unresolved conditions cannot provide a
+key. This does not enable restoring flags from compiled templates.
+The driver binds the artifact digest and its input key to a separate private
 per-user stamp for this compiler, entry and configuration. The interpreter
 restores a bounded MIR representation and rebinds snapshot-scoped contracts
-against the current semantic model. It checks the reconstructed program digest
-and reruns whole-program and borrow verification before interpretation. Edited
+against the current semantic model. Seal-validation builds also rerun
+failure metadata and whole-program MIR verification before interpretation. Edited
 helpers, unsupported inputs, damaged artifacts and missing attestations take
 the ordinary lowering path. If an incomplete closure previously failed to
 lower, an authenticated retry hint can reschedule it while one of its actual
 constexpr helpers is still pending. Checking resumes with current definitions.
 Every invocation supplies its own token arena,
 source locations, hygiene and execution limits. Verbose builds report
-restored macro programs separately from body proofs.
+restored macro programs separately from body proofs. Each program has
+four possible locations in the same 256-slot project store so unrelated
+macros with the same initial bucket can coexist. Every location requires
+a private stamp for the exact producer, input identity and payload.
 
 For a body-only edit the driver can reuse the output of an imported procedural
 macro before staging its program. It authenticates a bounded table of results
@@ -1097,9 +1103,15 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
-When the invocation tokens change, that same table can link a top-level
-macro in a fixed dependency to its authenticated, verified interpreter
-program. The record binds the definition, input grammar, limits, local
+When the invocation tokens change, that same table can link a macro in
+a fixed dependency to its authenticated, verified interpreter program.
+An imported local module also qualifies for program reuse when the
+authenticated outline covers its full source and every transitive import,
+including implementation peers. The entry unit and units with omitted
+bodies cannot participate. This authority is limited to interpreter programs.
+Only portable top-level calls to fixed dependencies can import a saved
+expansion. A generated or nested call can run the program with its own
+tokens. The record binds the definition, input grammar, limits, local
 symbols and staging cost. Both records must authenticate.
 The interpreter checks declaration ownership and reissues intrinsic
 contracts against the current model. Its private copy has no current
@@ -1110,6 +1122,22 @@ including queries reached only by the new input. A diagnostic or failed
 execution discards the attempt and stages normally with the original
 budget and arena. Seal-validation mode always uses the ordinary path.
 
+One frontend analysis keeps recently restored programs for repeated and
+alternating calls. It evicts the least recently used programs to stay
+within 16 entries and 128 MiB of estimated decoder allocations and
+reference bytes. Larger programs run without retention. Each use matches the exact
+authenticated invocation record, semantic snapshot and target, rechecks the
+root and fixed declarations, and runs a new interpreter. Verbose output
+counts actual restorations separately from invocations. When an edited
+build widens its set of callers or retries the whole program, each frontend
+pass starts again from the previous build's authenticated records. An
+abandoned pass cannot contribute results to its successor. The persisted
+program reference stays eligible even if the analysis has already filled
+its local syntax cache. When an edit temporarily removes a macro call,
+the compiler carries forward the authenticated program link if space
+remains after this build's entries. Reuse still requires a matching
+outline, an authenticated program and the same declaration checks.
+
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first
 selects the current overload and checks its availability. It keys each result
@@ -1118,7 +1146,13 @@ availability and execution limits. Storage addresses, interpreter allocations,
 unresolved arguments and nested staging stay on the fresh path. A changed
 argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
-current build. It contains no borrow proofs for the caller.
+current build and retained program links. Each saved expansion records
+its first eight distinct source names once and uses local indices for
+repetitions in tokens and origin spans. Other paths remain literal.
+Decoding rejects unknown indices and charges each copied origin against
+the allocation budget. Only the evaluation table format changes. Verified
+MIR and package archives keep their existing encoding. The table contains
+no borrow proofs for the caller.
 
 GTI generates initial LLVM IR on a target miss, except for the functions that
 [an edit leaves alone](#rebuilding-edited-functions). Debug information and

@@ -130,6 +130,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   macroExpandedBodies = 0;
   macroActiveBodies.clear();
   proceduralNameKinds.clear();
+  proceduralReplays.reset();
   proceduralExpansions.clear();
   proceduralPortableExpansions.clear();
   proceduralCacheBytes = 0;

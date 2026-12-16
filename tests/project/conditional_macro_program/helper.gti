@@ -1,0 +1,7 @@
+export module helper;
+import std.syntax;
+
+export constexpr std::syntax::expr replacement(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  return std::syntax::parse(std::syntax::literal("17", origin));
+}

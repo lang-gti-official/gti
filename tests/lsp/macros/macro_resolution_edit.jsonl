@@ -1,0 +1,25 @@
+// A body edit that makes a moved call resolve to a macro with the other input
+// grammar (source-input ui::pick to token-input tk::pick) publishes no
+// grammar mismatch: the early body check's replayed choice disagrees with the
+// new signature, so it defers to the full analysis, which scans the call as
+// tokens. Version 2 gives the early check an error of its own to retract.
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "library.gti", "text": "export module library;\nimport std.syntax;\nnamespace ui {\n  export #macro(proc) std::syntax::expr pick(std::syntax::source input) {\n    auto groups = std::syntax::interpolations(input);\n    return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));\n  }\n}\nnamespace tk {\n  export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {\n    return std::syntax::parse(std::syntax::slice(input, 2u64, std::syntax::size(input) - 2u64));\n  }\n}\n"}}
+{"file": {"name": "main.gti", "text": "import \"library.gti\";\nint compute() {\n  using namespace ui;\n  int count = 42;\n  return pick! { {count} } - 42;\n}\nint main() { return compute(); }\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "import \"library.gti\";\nint compute() {\n  using namespace ui;\n  int count = 42;\n  return pick! { {count} } - 42;\n}\nint main() { return compute(); }\n"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 3}}
+{"expect": {"id": 3, "result": {}}}
+{"analysisTrace": {"generation": 1, "mirVerified": true}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "import \"library.gti\";\nint compute() {\n  using namespace ui;\n  int count = missing;\n  return pick! { {count} } - 42;\n}\nint main() { return compute(); }\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": [{"code": "GTI-S2001"}], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 4}}
+{"expect": {"id": 4, "result": {}}}
+{"analysisTrace": {"generation": 2, "mirVerified": false}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "import \"library.gti\";\nint compute() {\n  using namespace tk;\n  int count = 42;\n  return pick! { {count} } - 42;\n}\nint main() { return compute(); }\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "shutdown"}}
+{"expect": {"id": 2, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit"}}
+{"exit": 0}

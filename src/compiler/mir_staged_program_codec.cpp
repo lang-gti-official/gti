@@ -56,6 +56,40 @@ public:
   const StagedLocals *locals = nullptr;
   std::size_t budget = 320 * 1024 * 1024;
   unsigned depth = 0;
+
+  // Expansion tokens and their corresponding origin spans repeatedly name
+  // the same few sources. Keep the names local to this expansion. Overflow
+  // is literal, and copied origins still pay the full allocation charge.
+  struct Sources {
+    std::array<TokenSourceName, 8> names;
+    std::size_t count = 0;
+  };
+  Sources *sources = nullptr;
+  void writeSource(const std::string &name) {
+    for (std::size_t i = 0; i < sources->count; ++i)
+      if (sources->names[i].text() == name) {
+        number(i + 1);
+        return;
+      }
+    number(0);
+    field(name);
+    if (sources->count < sources->names.size())
+      sources->names[sources->count++] = TokenSourceName(name);
+  }
+  TokenSourceName readSource() {
+    const auto index = number();
+    if (index > sources->count)
+      throw BadArchive{};
+    if (index)
+      return sources->names[index - 1];
+    std::string name;
+    field(name);
+    TokenSourceName source(std::move(name));
+    if (sources->count < sources->names.size())
+      sources->names[sources->count++] = source;
+    return source;
+  }
+
   TokenSourceName lastSource;
   template <class... T> void fields(T &&...values) { (field(values), ...); }
   // A symbol, with its number in `locals` if it is one of them.
@@ -201,6 +235,13 @@ public:
                          std::same_as<T, std::nullptr_t> ||
                          std::same_as<T, NullConstant>) {
     } else if constexpr (std::same_as<T, TokenSourceName>) {
+      if (sources) {
+        if constexpr (Read)
+          value = readSource();
+        else
+          writeSource(value.text());
+        return;
+      }
       // A run of tokens commonly shares a long package source path.
       // Preserve that sharing on disk and when decoding the token stream.
       if constexpr (Read) {
@@ -220,6 +261,17 @@ public:
         field(value.text());
         lastSource = value;
       }
+    } else if constexpr (std::same_as<T, SourceSpan>) {
+      if (!sources)
+        return record(value);
+      auto &[source, start, end, line] = value;
+      if constexpr (Read) {
+        const auto name = readSource();
+        charge(name.text().size(), 1);
+        source = name.text();
+      } else
+        writeSource(source);
+      fields(start, end, line);
     } else if constexpr (std::same_as<T, LambdaTypeContext>) {
       if constexpr (Read) {
         LambdaEnclosingArguments a;
@@ -476,12 +528,14 @@ StagedProgramCodec::invocation(std::string_view bytes) {
 std::optional<MirProgram>
 StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
                             const StagedLocals &locals,
-                            std::uint64_t placeSnapshot) {
+                            std::uint64_t placeSnapshot,
+                            std::size_t *decodedBytes) {
   if (bytes.size() > limit || !bytes.starts_with(format))
     return {};
   try {
     MirProgram program;
     Archive<true> archive;
+    const auto initialBudget = archive.budget;
     archive.model = &model;
     archive.locals = &locals;
     archive.snapshot = model.analysisSeal().programSnapshot;
@@ -492,6 +546,8 @@ StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
       return {};
     program.target_ = model.analysisSeal().target;
     program.semanticSnapshot_ = archive.snapshot;
+    if (decodedBytes)
+      *decodedBytes = sizeof(MirProgram) + initialBudget - archive.budget;
     return program;
   } catch (const BadArchive &) {
     return {};
@@ -533,15 +589,17 @@ StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
 
 namespace lang {
 namespace {
-constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-2\n";
+constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-3\n";
 constexpr std::size_t maxResultBytes = 8 * 1024 * 1024;
 constexpr std::size_t maxResultRows = 8192;
 } // namespace
 
 void StagedDependencyCache::prepare(std::string outline,
                                     std::vector<bool> fixed,
-                                    std::string_view authenticated) {
+                                    std::string_view authenticated,
+                                    std::vector<bool> programsFixed) {
   identity = std::move(outline);
+  programUnits = std::move(programsFixed);
   fixedUnits = std::move(fixed);
   previous.clear();
   current.clear();
@@ -588,9 +646,16 @@ void StagedDependencyCache::retain(const std::string &key,
     bytes += key.size() + value.size();
 }
 
-std::string StagedDependencyCache::snapshot() const {
+std::string StagedDependencyCache::snapshot() {
   if (identity.empty() || current.empty())
     return {};
+  // Keep previously authenticated program links across body edits that
+  // temporarily skip their macro. Current entries get first claim on both
+  // bounds. No previous syntax or constant is carried over this way.
+  if (!programUnits.empty())
+    for (const auto &[key, value] : previous)
+      if (key.starts_with(programPrefix))
+        retain(key, value);
   mir_detail::Archive<false> out;
   out.output = resultFormat;
   out.field(identity);
@@ -638,6 +703,9 @@ namespace {
 template <class T> std::string encodeResult(const T &result) {
   try {
     mir_detail::Archive<false> out;
+    mir_detail::Archive<false>::Sources sources;
+    if constexpr (std::same_as<T, StagedExpansion>)
+      out.sources = &sources;
     out.field(result);
     return std::move(out.output);
   } catch (const mir_detail::BadArchive &) {
@@ -653,6 +721,9 @@ template <class T> std::optional<T> decodeResult(std::string_view bytes) {
     in.input = bytes;
     in.budget = maxResultBytes * 4;
     T result;
+    mir_detail::Archive<true>::Sources sources;
+    if constexpr (std::same_as<T, StagedExpansion>)
+      in.sources = &sources;
     in.field(result);
     if (in.input.empty())
       return result;
