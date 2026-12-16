@@ -126,6 +126,9 @@ private:
                             bool reference);
   void recordShape(const MirPlace &, llvm::Value *path);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
+  void unpublished(llvm::Value *word);
+  void storeFieldPath(MirBlockId, MirInstructionId, SymbolId field,
+                      llvm::Value *selected);
   void read(const MirOperand &);
 };
 } // namespace lang::native_llvm

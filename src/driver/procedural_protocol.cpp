@@ -1606,6 +1606,8 @@ struct RequestStorage {
     case S::CheckWhole:
       p[Answer] = wholes.erase({value, type});
       return Success;
+    case S::Unpublished:
+      return fail(F::UnsupportedExpression, UnpublishedPath);
     case S::CheckTag:
       if (token) {
         if (auto *root = named(depth, token); root && !root->live)

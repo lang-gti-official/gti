@@ -358,6 +358,22 @@ void ProceduralWork::enter(const FunctionAbi &abi,
     budget.debit(body.entry, 0, static_cast<size_t>(count), FieldBudget);
   block = body.entry;
   op = 0;
+  // Every stored reference carrier starts unpublished; its publication
+  // below or by a stored Borrow replaces the mark with the referent's path.
+  if (address.kind == MirBodyKind::Constructor) {
+    const auto *ctor = plan.mir().findConstructorInstance(address.owner);
+    const auto &owner = *plan.mir().findClassInstance(ctor->owner);
+    for (const auto &field : owner.declaredFields)
+      if (field.type.kind == SemanticType::Reference)
+        ir.CreateStore(
+            ir.getInt64(unpublishedPath),
+            ir.CreateStructGEP(
+                session.layouts().proceduralReference(),
+                ir.CreateStructGEP(
+                    session.layouts().get(owner.type).storage, self,
+                    session.layouts().fieldIndex(owner.type, field.symbol)),
+                1));
+  }
   for (const auto &loan : body.loans)
     if (loan.entry) {
       MirOperand source{};
@@ -366,7 +382,55 @@ void ProceduralWork::enter(const FunctionAbi &abi,
       budget.debit(block, 0, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
                    ValueBudget);
       loans[loan.id] = selected;
+      // A constructor's entry Stored loan publishes its referent's address
+      // into the reference field before any row runs; its carrier takes
+      // the referent's path with it, as a stored Borrow's does.
+      if (loan.kind == MirLoanKind::Stored && loan.storedField)
+        storeFieldPath(block, 0, loan.storedField, selected);
     }
+}
+// Publishes a constructor's stored reference field: charges it as the
+// evaluator's field store and writes the referent's path into its carrier.
+// Every physical reference field is published so, by a stored Borrow or an
+// entry Stored loan, and a carrier never holds a path word the host did
+// not issue.
+void ProceduralWork::storeFieldPath(MirBlockId at, MirInstructionId row,
+                                    SymbolId field, llvm::Value *selected) {
+  if (address.kind != MirBodyKind::Constructor)
+    return;
+  const auto *ctor = plan.mir().findConstructorInstance(address.owner);
+  const auto &owner = *plan.mir().findClassInstance(ctor->owner);
+  const auto declared =
+      std::ranges::find_if(owner.declaredFields, [&](const auto &candidate) {
+        return candidate.symbol == field;
+      });
+  if (declared == owner.declaredFields.end() ||
+      declared->type.kind != SemanticType::Reference)
+    return;
+  const auto index = session.layouts().fieldIndex(owner.type, field);
+  budget.debit(at, row, 1, ValueBudget);
+  budget.debit(at, row, index + 1, FieldBudget);
+  auto *ptr = ir.CreateStructGEP(session.layouts().get(owner.type).storage,
+                                 self, index);
+  ir.CreateStore(
+      selected,
+      ir.CreateStructGEP(session.layouts().proceduralReference(), ptr, 1));
+}
+// A carrier's path word is one the host issued, never a mark left by a
+// constructor that did not publish the field: that stops the request.
+void ProceduralWork::unpublished(llvm::Value *word) {
+  auto *fn = ir.GetInsertBlock()->getParent();
+  auto *stop = llvm::BasicBlock::Create(ir.getContext(), "carrier.stop", fn);
+  auto *next = llvm::BasicBlock::Create(ir.getContext(), "carrier.ok", fn);
+  ir.CreateCondBr(ir.CreateICmpEQ(word, ir.getInt64(unpublishedPath)), stop,
+                  next);
+  ir.SetInsertPoint(stop);
+  llvm::Value *args[] = {
+      ir.getInt64(static_cast<uint64_t>(Storage::Unpublished)), ir.getInt64(0),
+      ir.getInt64(0)};
+  budget.service(0, args, nullptr, nullptr, block, op);
+  ir.CreateBr(next);
+  ir.SetInsertPoint(next);
 }
 // Locating an inherited path is a single bulk check. Additional
 // projections and reads each consume one step per selection.
@@ -463,6 +527,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
             ir.getInt64Ty(),
             ir.CreateStructGEP(session.layouts().proceduralReference(), shell,
                                1));
+        unpublished(base);
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
         if (locate)
           budget.debit(block, op, ir.CreateAdd(count, ir.getInt64(1)),
@@ -887,19 +952,7 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
     auto *loan = body.findLoan(*row.loan);
     if (address.kind == MirBodyKind::Constructor &&
         loan->kind == MirLoanKind::Stored && loan->storedField) {
-      auto *ctor = plan.mir().findConstructorInstance(address.owner);
-      auto &owner = *plan.mir().findClassInstance(ctor->owner);
-      unsigned index =
-          session.layouts().fieldIndex(owner.type, loan->storedField);
-      if (owner.declaredFields.at(index).type.kind == SemanticType::Reference) {
-        budget.debit(id, row.id, 1, ValueBudget);
-        budget.debit(id, row.id, index + 1, FieldBudget);
-        auto *ptr = ir.CreateStructGEP(
-            session.layouts().get(owner.type).storage, self, index);
-        ir.CreateStore(selected,
-                       ir.CreateStructGEP(
-                           session.layouts().proceduralReference(), ptr, 1));
-      }
+      storeFieldPath(id, row.id, loan->storedField, selected);
     }
   }
   if (row.intrinsic == IntrinsicKind::UniqueOwnerBorrow ||

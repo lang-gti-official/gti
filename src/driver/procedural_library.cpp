@@ -208,6 +208,15 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       invalid();
     result.block = 0;
     result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+  } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
+             req[Detail] == UnpublishedPath) {
+    // Emitted code read a stored reference carrier its constructor never
+    // published. That is a compiler defect, never a property of the macro.
+    throw std::logic_error(
+        "procedural host: a stored reference field's path was read before "
+        "its constructor published it");
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(

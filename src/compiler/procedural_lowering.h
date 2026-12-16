@@ -96,8 +96,16 @@ enum class Storage : uint64_t {
   // A reference formed to an array element records the array's shape
   // (value: the array's cell; text size: count | element width << 32), as
   // ArrayElement does, so addresses formed through it are elements.
-  ArrayShape
+  ArrayShape,
+  // A stored reference field's carrier still held unpublishedPath when it
+  // was read: its constructor never published the referent's path. The
+  // host fails with UnpublishedPath and the compiler reports an internal
+  // error instead of charging the word.
+  Unpublished
 };
+// Written into every stored reference carrier's path word as its
+// constructor begins, before the field is published.
+inline constexpr std::uint64_t unpublishedPath = ~std::uint64_t{0};
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 // Marks Storage::Vacate's size word when the vacated place is a field.
 inline constexpr std::uint64_t vacatedPart = std::uint64_t{1} << 63;
@@ -179,7 +187,9 @@ enum Limit : std::uint64_t {
   SwapPathBudget,
   CleanupDepthBudget,
   IndexedLifetime,
-  DestroyedReceiver
+  DestroyedReceiver,
+  // Storage::Unpublished: a carrier's path word the host never issued.
+  UnpublishedPath
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);

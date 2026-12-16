@@ -482,6 +482,26 @@ CASES = {
     'pm_diff_ref': (["import std.vector;\nexport constexpr int tot_0(int[3] v) { return v[0] + v[1] + v[2]; }\nexport constexpr int* ad_0(mut int& x) { unsafe { return &x; } }\nconstexpr int inner() {\n  mut int r = 0;\n  unsafe {\n    mut int[3] a = {1, 2, 3};\n    mut int* s_ = &a[1];\n    r = r + tot_0(std::move(a));\n    a = {4, 5, 6};\n    mut int& z = a[2]; mut int* p = &z; r = r + int(p - s_) * 100 + int(s_ - &a[0]) * 10;\n  }\n  return r;\n}", "return inner() - 116 + 42;"], (152, 0, 0, 0, 0)),
     'pm_eq': (["import std.vector;\nexport constexpr int tot_0(int[3] v) { return v[0] + v[1] + v[2]; }\nexport constexpr int* ad_0(mut int& x) { unsafe { return &x; } }\nconstexpr int inner() {\n  mut int r = 0;\n  unsafe {\n    mut int[3] a = {1, 2, 3};\n    mut int* s_ = &a[1];\n    r = r + tot_0(std::move(a));\n    a = {4, 5, 6};\n    mut int* p = &a[1]; if (s_ == p) { r = r + 100; } if (s_ != &a[0]) { r = r + 20; }\n  }\n  return r;\n}", "return inner() - 126 + 42;"], (142, 0, 0, 0, 0)),
     'pm_loop': (["import std.vector;\nexport constexpr int tot_0(int[3] v) { return v[0] + v[1] + v[2]; }\nexport constexpr int* ad_0(mut int& x) { unsafe { return &x; } }\nconstexpr int inner() {\n  mut int r = 0;\n  unsafe {\n    mut int[3] a = {1, 2, 3};\n    mut int* s_ = &a[0];\n    r = r + tot_0(std::move(a));\n    a = {4, 5, 6};\n    mut int i = 0; while (i < 50) { r = r + tot_0(std::move(a)); a = {i, i + 1, i + 2}; mut int& z = a[i % 3]; mut int* p = &z; r = r + int(p - s_); i = i + 1; } if (s_ == &a[0]) { r = r + 1000; }\n  }\n  return r;\n}", "return inner() - 4745 + 42;"], (4732, 0, 0, 0, 0)),
+    'rf_mut_empty': (["import std.vector;", "mut std::vector<int> v{}; mut int n = 0; for (mut auto& e : v) { n = n + 1; } return n + 42;"], (805, 0, 0, 0, 0)),
+    'rf_mut_one': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(4); for (mut auto& e : v) { } return 42;"], (3691, 0, 0, 0, 0)),
+    'rf_mut_inc': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(1); v.push_back(2); v.push_back(3); mut int n = 0; for (mut auto& e : v) { e = e + 1; } for (auto& e : v) { n = n + e; } return n + 33;"], (10721, 0, 0, 0, 0)),
+    'rf_mut_write': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(1); v.push_back(2); v.push_back(3); mut int n = 0; for (mut auto& e : v) { e = 7; } return v[0] + v[1] + v[2] + 21;"], (10214, 0, 0, 0, 0)),
+    'rf_mut_record': (["import std.vector;\nexport class P { public: mut int a = 1; mut int b = 2; constexpr P() {} };", "mut std::vector<P> v{}; v.push_back(P()); v.push_back(P()); for (mut auto& e : v) { e.b = e.b + e.a; } return v[0].b + v[1].b + 36;"], (7158, 0, 0, 0, 0)),
+    'rf_mut_break': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(1); v.push_back(2); v.push_back(3); mut int n = 0; for (mut auto& e : v) { if (e == 3) { break; } n = n + e; } return n + 39;"], (9492, 0, 0, 0, 0)),
+    'rf_mut_continue': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(1); v.push_back(2); v.push_back(3); mut int n = 0; for (mut auto& e : v) { if (e == 2) { continue; } e = e * 10; n = n + e; } return n + 2;"], (9592, 0, 0, 0, 0)),
+    'rf_mut_nested_loops': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(1); v.push_back(2); mut std::vector<int> w{}; w.push_back(3); w.push_back(4); mut int n = 0; for (mut auto& a : v) { for (mut auto& b : w) { b = b + a; n = n + 1; } } return n + w[0] + w[1] + 25;"], (14540, 0, 0, 0, 0)),
+    'rf_mut_nested_vectors': (["import std.vector;", "mut std::vector<std::vector<int>> v{}; mut std::vector<int> a{}; a.push_back(1); a.push_back(2); mut std::vector<int> b{}; b.push_back(3); v.push_back(std::move(a)); v.push_back(std::move(b)); mut int n = 0; for (mut auto& row : v) { for (mut auto& e : row) { e = e + 1; n = n + e; } } return n + 33;"], (16828, 0, 0, 0, 0)),
+    'rf_mut_strings': (["import std.vector;", "mut std::vector<std::string> v{}; v.push_back(std::string(\"ab\")); v.push_back(std::string(\"c\")); mut int n = 0; for (mut auto& e : v) { e = e + std::string(\"x\"); n = n + int(e.size()); } return n + 37;"], (33193, 0, 0, 0, 0)),
+    'rf_mut_owners': (["import std.vector;", "mut std::vector<std::unique_ptr<int>> v{}; v.push_back(std::make_unique<int>(20)); v.push_back(std::make_unique<int>(20)); mut int n = 0; for (mut auto& e : v) { *e = *e + 1; n = n + *e; } return n;"], (6639, 0, 0, 0, 0)),
+    'rf_mut_reverse': (["import std.vector;", "mut std::vector<int> v{}; v.push_back(1); v.push_back(2); mut int n = 0; mut auto it = v.rbegin_mut(); n = n * 10 + *it; ++it; n = n * 10 + *it; return n + 21;"], (6722, 0, 0, 0, 0)),
+    'rf_ref_field': (["import std.vector;\nclass H { mut int& r; public: constexpr H(mut int& x) : r(x) {} constexpr int get() { return this.r; } constexpr void bump() mut { this.r = this.r + 1; } };", "mut int a = 40; mut H h{a}; h.bump(); h.bump(); return h.get();"], (110, 0, 0, 0, 0)),
+    'rf_ref_field_copy': (["import std.vector;\nclass G { int& r; public: constexpr G(int& x) : r(x) {} constexpr int get() { return this.r; } };\nconstexpr int use(G g) { return g.get(); }", "int a = 21; G h{a}; G g = h; return use(g) + use(h);"], (105, 0, 0, 0, 0)),
+    'rf_ref_fields_two': (["import std.vector;\nclass G { int k; int& r; int& s; public: constexpr G(int& x, int& y) : k(1), r(x), s(y) {} constexpr int get() { return this.k + this.r + this.s; } };", "int a = 20; int b = 21; G h{a, b}; return h.get();"], (107, 0, 0, 0, 0)),
+    'rf_ref_field_nested': (["import std.vector;\nclass G { int& r; public: constexpr G(int& x) : r(x) {} constexpr int get() { return this.r; } };\nclass W { G h; int z; public: constexpr W(G g) : h(g), z(2) {} constexpr int get() { return this.h.get() + this.z; } };", "int a = 40; G h{a}; W w{h}; return w.get();"], (123, 0, 0, 0, 0)),
+    'rf_ref_field_array': (["import std.vector;\nclass G { int& r; public: constexpr G(int& x) : r(x) {} constexpr int get() { return this.r; } };", "int a = 21; G[2] hs = {G(a), G(a)}; return hs[0].get() + hs[1].get();"], (130, 0, 0, 0, 0)),
+    'rf_ref_field_vector': (["import std.vector;\nclass G { int& r; public: constexpr G(int& x) : r(x) {} constexpr int get() { return this.r; } };", "int a = 21; mut std::vector<G> v{}; v.push_back(G(a)); v.push_back(G(a)); return v[0].get() + v[1].get();"], (6176, 0, 0, 0, 0)),
+    'rf_ref_field_loop': (["import std.vector;\nclass G { int& r; public: constexpr G(int& x) : r(x) {} constexpr int get() { return this.r; } };", "int a = 2; mut int n = 0; mut int i = 0; while (i < 4) { G h{a}; n = n + h.get(); i = i + 1; } return n + 34;"], (249, 0, 0, 0, 0)),
+    'rf_ref_field_move': (["import std.vector;\nclass G { int& r; public: constexpr G(int& x) : r(x) {} constexpr int get() { return this.r; } };", "int a = 21; int b = 21; mut G h{a}; G g = std::move(h); h = G(b); return g.get() + h.get();"], (108, 0, 0, 0, 0)),
 }
 
 # Temporary, ruled divergences, each a refusal by the interpreter that
@@ -572,6 +592,12 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
     select(name)
     trace = parity(name, LARGE)[0]
     assert trace == expected, (name, trace, expected)
+    # A constructor's stored reference fields, and the cursors range-for
+    # builds from them, once charged a word their carrier never held: the
+    # native count then varied from run to run. These run natively twice.
+    if name.startswith("rf_"):
+        again = run("aot", LARGE)
+        assert again[0] == trace, (name, trace, again[0])
 
 # Each listed divergence must keep both recorded answers until the evaluator
 # accepts the program; then it moves to CASES.
