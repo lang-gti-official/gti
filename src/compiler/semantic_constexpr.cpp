@@ -1,4 +1,5 @@
 #include "semantic_analyzer_impl.h"
+#include "preparation_identity.h"
 
 #include "failure_metadata_session.h"
 #include "gti/hir.h"
@@ -176,6 +177,46 @@ struct StagedHash {
   }
 };
 
+std::string censusInstance(std::string_view kind, std::size_t id,
+                           const std::vector<SemanticType> &owner,
+                           const std::vector<SemanticType> &types) {
+  if (!prep::enabled())
+    return {};
+  auto all = owner;
+  all.insert(all.end(), types.begin(), types.end());
+  return std::string(kind) + std::to_string(id) + "#" +
+         prep::hex(prep::typesHash(all));
+}
+
+// Why a staged closure is prepared (trace only): see prep::Reason.
+prep::Reason censusPreparationReason(const void *results,
+                                     const std::string &root,
+                                     std::optional<std::size_t> key) {
+  if (!prep::enabled())
+    return prep::Reason::Auto;
+  static std::mutex mutex;
+  static std::map<std::string,
+                  std::map<const void *, std::set<std::size_t>>>
+      seen;
+  std::lock_guard lock(mutex);
+  auto &byResults = seen[root];
+  const bool elsewhere =
+      std::ranges::any_of(byResults, [&](const auto &entry) {
+        return entry.first != results;
+      });
+  auto [found, fresh] = byResults.try_emplace(results);
+  if (!key) {
+    return prep::Reason::Ineligible;
+  }
+  const bool sameKey = found->second.contains(*key);
+  found->second.insert(*key);
+  if (sameKey)
+    return prep::Reason::Eviction;
+  if (!fresh)
+    return prep::Reason::KeyChanged;
+  return elsewhere ? prep::Reason::OtherAnalysis : prep::Reason::First;
+}
+
 // Read-only traits do not require a fork. Allocate the isolated analysis
 // snapshot only if ordinary HIR discovery actually requests an instance.
 class StagedInstanceProvider final : public SemanticInstanceProvider {
@@ -213,6 +254,8 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
+    const prep::Scope census("staged-instance-analysis",
+                             censusInstance("fn", id, ownerTypes, types));
     auto result = acquire().analyzeFunctionInstance(id, ownerTypes, ownerValues,
                                                     types, values);
     validate({.kind = InstanceAnalysisKind::Function,
@@ -229,6 +272,8 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
+    const prep::Scope census("staged-instance-analysis",
+                             censusInstance("ctor", id, ownerTypes, types));
     auto result = acquire().analyzeConstructorInstance(
         id, ownerTypes, ownerValues, types, values);
     validate({.kind = InstanceAnalysisKind::Constructor,
@@ -243,6 +288,8 @@ public:
   SemanticInstanceAnalysis analyzeDestructorInstance(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
+    const prep::Scope census("staged-instance-analysis",
+                             censusInstance("dtor", id, types, {}));
     auto result = acquire().analyzeDestructorInstance(id, types, values);
     validate({.kind = InstanceAnalysisKind::Destructor,
               .declaration = id,
@@ -254,6 +301,8 @@ public:
   SemanticInstanceAnalysis analyzeClassFieldInitializers(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
+    const prep::Scope census("staged-instance-analysis",
+                             censusInstance("fields", id, types, {}));
     auto result = acquire().analyzeClassFieldInitializers(id, types, values);
     validate({.kind = InstanceAnalysisKind::ClassFieldInitializers,
               .declaration = id,
@@ -1086,6 +1135,15 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
       worker.constructors != constructors ||
       worker.bodyRevision != bodyRevision) {
     const PhaseTimeScope workerScope("constexpr-staged-worker");
+    prep::count("staged-worker-rebuild",
+                worker.impl == nullptr           ? "new"
+                : worker.reanalysis != reanalysis ? "reanalysis"
+                : worker.declarationOrder != currentDeclarationOrder
+                    ? "declaration-order"
+                : worker.definitions != definitions   ? "definitions"
+                : worker.constructors != constructors ? "constructors"
+                                                      : "body-revision");
+    const prep::Scope census("staged-worker-build", "");
     worker.impl = std::make_unique<Impl>(target, sourceGraph, false,
                                          workMetrics, sources, rawPointerAudit,
                                          false, TrustedBodyAnalysis::Complete,
@@ -1631,7 +1689,22 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     stagedDetail += " " + typeSpelling(type);
   stagedDetail += " args=" + std::to_string(arguments.size());
   const PhaseTimeScope stagedScope("constexpr-staged-mir", stagedDetail);
+  const prep::DomainScope censusDomain(
+      prep::enabled()
+          ? (context.procedural ? "macro:" : "constexpr:") + stagedDetail
+          : std::string());
+  if (prep::enabled() && closure == nullptr && closureKey) {
+    std::string detail = "absent";
+    const auto [first, last] = stagedConstants->closures.equal_range(
+        StagedConstantResults::hash(*closureKey));
+    for (auto it = first; it != last; ++it)
+      if (StagedConstantResults::same(it->second.closure->key, *closureKey))
+        detail = it->second.closure->depth < depth ? "refused-depth"
+                                                   : "refused-steps";
+    prep::count("staged-closure-miss", detail);
+  }
   if (closure != nullptr) {
+    prep::count("staged-closure-hit", stagedDetail);
     context.work->steps += closure->steps;
     appendStagedWarnings(closure->warnings);
     if (closure->nativeObjectLayout)
@@ -1642,6 +1715,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         ++workMetrics->proceduralClosureReuses;
     }
   } else {
+    prep::Scope censusPrepare(
+        "staged-prepare", stagedDetail,
+        censusPreparationReason(
+            stagedConstants.get(), stagedDetail,
+            closureKey ? std::optional{StagedConstantResults::hash(*closureKey)}
+                       : std::nullopt));
+    struct CensusOutcome {
+      const std::string &root;
+      std::string outcome = "abandoned";
+      ~CensusOutcome() { prep::count("staged-outcome", root + " " + outcome); }
+    } censusOutcome{stagedDetail};
     const auto preparationStart = std::chrono::steady_clock::now();
     // Reanalysis may reset all body-local scopes and flow. Never run it on
     // this in-progress visitor. A request-local snapshot reuses the ordinary
@@ -1651,6 +1735,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     StagedInstanceProvider provider(
         *this,
         [&]() -> SemanticInstanceProvider & {
+          const prep::Scope census("staged-worker-acquire", "");
           return stagedWorkerFor(canonicalModel, context.work);
         },
         [&](const StagedInstanceKeyView &request,
@@ -1680,6 +1765,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     HirLowerer lowerer(target);
     auto hir = [&] {
       const PhaseTimeScope lowerScope("constexpr-staged-hir");
+      const prep::Scope census("staged-hir", stagedDetail);
       return construction ? lowerer.lowerConstantConstructor(
                                 stagingModel, provider, *construction,
                                 completed, constructors, storageDependencies)
@@ -1705,7 +1791,23 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               (body->isConstexpr() || body->isProceduralMacro()))
             noteBodyNeed(body);
     };
+    if (prep::enabled()) {
+      std::vector<std::string> members;
+      for (const auto &instance : hir.program.functionInstances())
+        members.push_back(prep::hirBodyIdentity(
+            hir.program, MirBodyKind::Function, instance.id));
+      std::ranges::sort(members);
+      std::string joined;
+      for (const auto &member : members)
+        joined += member + ";";
+      prep::count("staged-closure-content",
+                  stagedDetail + " fns=" + std::to_string(members.size()) +
+                      " h=" + prep::hex(std::hash<std::string>{}(joined)));
+      for (const auto &member : members)
+        prep::count("staged-closure-member", member);
+    }
     if (!hir.valid()) {
+      censusOutcome.outcome = "hir-invalid";
       needPendingCallees();
       if (hasErrorDiagnostics(hir.diagnostics)) {
         diagnostics.insert(diagnostics.end(), hir.diagnostics.begin(),
@@ -1734,8 +1836,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         noteBodyNeed(found->second);
         requested = true;
       }
-      if (requested)
+      if (requested) {
+        censusOutcome.outcome = "pending-definitions";
         return std::nullopt;
+      }
     }
     appendStagedWarnings(hir.diagnostics);
     if (hir.program.requiresNativeObjectLayout())
@@ -1746,6 +1850,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     auto metadata = [&] {
       const PhaseTimeScope metadataScope("constexpr-staged-failure-metadata");
+      const prep::Scope census("staged-failure-metadata", stagedDetail);
       auto &session = stagedConstants->failureSources;
       if (!session || !stagedConstants->enabled ||
           !session->matches(*sourceGraph, *sources, entry->path)) {
@@ -1757,12 +1862,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       return session->build(hir.program);
     }();
     if (!metadata.valid()) {
+      censusOutcome.outcome = "metadata-invalid";
       needPendingCallees();
       return std::nullopt;
     }
     std::vector<MirLoweringError> mirErrors;
     auto staged = [&] {
       const PhaseTimeScope mirScope("constexpr-staged-mir-lower");
+      const prep::Scope census("staged-mir", stagedDetail);
       if (!reuseConstantEvaluations)
         return StagedMirProgram::lower(hir.program, metadata.metadata, nullptr,
                                        mirErrors);
@@ -1828,6 +1935,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       return result;
     }();
     if (!staged) {
+      censusOutcome.outcome = mirErrors.empty() ? "mir-wait" : "mir-failed";
       needPendingCallees();
       if (expressionRoot &&
           std::any_of(
@@ -1891,10 +1999,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       lowered->key = *closureKey;
       lowered->measureRetention(std::chrono::steady_clock::now() -
                                 preparationStart);
-      if (auto held = stagedConstants->reserveClosure(lowered))
+      auto held = stagedConstants->reserveClosure(lowered);
+      prep::count("staged-closure-record", held ? "reserved" : "no-room");
+      if (held)
         writeBodyDependentCache(
             [stagedConstants, held] { stagedConstants->recordClosure(*held); });
     }
+    censusOutcome.outcome =
+        closure == nullptr && lowered->staged->restored() ? "ok-restored"
+                                                          : "ok";
     closure = std::move(lowered);
   }
   const HirProgram &hirProgram = closure->hir;
@@ -1928,6 +2041,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   };
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
+    const prep::Scope census("staged-execute", stagedDetail);
     if (context.procedural) {
       auto execution = closure->staged->evaluateProcedural(
           root.owner, *context.procedural, limits);

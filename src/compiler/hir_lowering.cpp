@@ -1,4 +1,5 @@
 #include "gti/application_functions.h"
+#include "preparation_identity.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/instance_identities.h"
@@ -2826,6 +2827,10 @@ private:
           countWork(WorkKind::HirFunction);
       }
     } count;
+    const prep::Scope censusUnit(
+        "hir-function",
+        prep::hirBodyIdentity(output.program, MirBodyKind::Function,
+                              output.program.functions[index].id));
     const HirFunctionInstance snapshot = output.program.functions[index];
     if (std::find(constantUnavailableFunctions.begin(),
                   constantUnavailableFunctions.end(),

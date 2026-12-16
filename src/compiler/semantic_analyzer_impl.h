@@ -1,4 +1,5 @@
 #include "gti/mir_procedural.h"
+#include "gti/preparation_census.h"
 #pragma once
 
 #include "gti/semantic_analyzer.h"

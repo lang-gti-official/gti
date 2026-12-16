@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include "gti/preparation_census.h"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -243,8 +244,10 @@ public:
   void write(std::function<void()> cacheWrite) {
     if (openAttempts.empty())
       cacheWrite();
-    else
+    else {
+      prep::count("journal-write", "");
       openAttempts.back()->writes.push_back(std::move(cacheWrite));
+    }
   }
   // A closed attempt that ended clean performs its writes now. Every need
   // raised while it was open was recorded in it (it was the innermost open
@@ -255,8 +258,10 @@ public:
   // later evaluation in the same attempt and drops it when the enclosing
   // attempt repeats, so equal closures are lowered again.
   void commitWrites(AttemptNeeds &attempt) {
-    for (auto &cacheWrite : attempt.writes)
+    for (auto &cacheWrite : attempt.writes) {
+      prep::count("journal-commit", "");
       cacheWrite();
+    }
     attempt.writes.clear();
   }
   // Every need ever recorded in this context, monotonically. A computation

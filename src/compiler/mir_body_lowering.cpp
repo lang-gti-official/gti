@@ -1,4 +1,5 @@
 #include "gti/mir_editor.h"
+#include "preparation_identity.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_verifier.h"
@@ -23966,6 +23967,8 @@ MirBody MirLowerer::lowerBody(
     bool compilerTrusted, const MirClassInstance *constructorOwner,
     const HirDestructorInstance *destructor) const {
   countWork(WorkKind::MirBody);
+  const prep::Scope censusUnit("mir-body",
+                               prep::hirBodyIdentity(program, kind, owner));
   if (verification)
     verification->recordRoundBody(false);
   mir_detail::BodyFailureInputs effectInputs(

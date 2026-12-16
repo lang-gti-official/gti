@@ -1,4 +1,5 @@
 #include "gti/mir_lowering.h"
+#include "gti/preparation_census.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
@@ -307,6 +308,7 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
   if (result.valid() || (!shareExitCleanup_ && !shareFailureCleanup_)) {
     return result;
   }
+  prep::count("mir-lowering-fallback", "", prep::Reason::Fallback);
   // A retry replaces both the program and its diagnostics. Release the
   // rejected graph before allocating its successor.
   result = {};
@@ -341,9 +343,13 @@ MirLoweringResult
 MirLowerer::lowerVerified(const HirProgram &source,
                           const FailureMetadata &failureMetadata,
                           ProofRetention retention) const {
-  auto result = lowerProgram(source, failureMetadata);
+  auto result = [&] {
+    const prep::Scope census("mir-lower-program", "");
+    return lowerProgram(source, failureMetadata);
+  }();
   if (!result.valid())
     return result;
+  const prep::Scope census("mir-program-verify", "");
   // No provisional proof crosses a component boundary. Reconstruct the
   // contracts and verify every body against the completed immutable program.
   MirCarrierAnalysis analysis(result.program);

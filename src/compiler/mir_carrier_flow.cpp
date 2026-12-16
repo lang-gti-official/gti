@@ -1,4 +1,5 @@
 #include "mir_carrier_flow.h"
+#include "gti/preparation_census.h"
 
 #include "gti/application_functions.h"
 #include "gti/instance_identities.h"
@@ -6871,8 +6872,10 @@ void MirBodyWorkers::run(
   SharedCallEffects shared{.parent = parent ? &parent->implementation->context
                                             : nullptr};
   std::atomic<std::size_t> next = 0;
+  const auto census = prep::captureThread();
   const auto run = [&](unsigned i) {
     auto &lane = lanes[i];
+    const prep::AdoptThread adopt(census);
     try {
       std::optional<MirCarrierAnalysisScope> scope;
       if (parent) {
@@ -7258,6 +7261,8 @@ void indexMirCarrierFlowUses(MirBody &body) {
 MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                                           const MirProgram *program,
                                           MirCarrierAnalysis *analysis) {
+  const prep::Scope censusUnit("mir-prefix-carrier-flow",
+                               prep::innermostIdentity());
   // The lowerer exclusively owns this unfinished body. Temporarily seal
   // its open exits and rebuild the use index, which can be stale even when
   // its size is right. Nothing else in the body changes during this query.

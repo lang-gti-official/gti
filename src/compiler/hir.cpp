@@ -1,4 +1,5 @@
 #include "gti/hir_instance_index.h"
+#include "gti/preparation_census.h"
 
 #include <cstdint>
 #include <unordered_map>
@@ -164,6 +165,10 @@ struct ConstructorKeyHash {
 };
 
 } // namespace
+
+std::uint64_t prep::typesHash(const std::vector<SemanticType> &types) {
+  return hashSemanticTypes(types, 0);
+}
 
 struct HirInstanceIndex::Implementation {
   std::unordered_map<ClassKey, std::size_t, ClassKeyHash> classes;
