@@ -1,0 +1,36 @@
+// A view an object holds keeps its owner when its class has two levels of
+// bases with generated default constructors.
+import std.string;
+
+class Shape {
+public:
+  Shape() = default;
+};
+
+class Middle : public Shape {
+public:
+  Middle() = default;
+};
+
+class Named : public Middle {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view label() { return text; }
+};
+
+mut std::string_view saved = "";
+
+void remember(Named& shape) { saved = shape.label(); }
+
+void build() {
+  std::string local = std::string("a heap string that is long enough");
+  Named named{local.view()};
+  remember(named); //~ ERROR GTI-S2045
+}
+
+int main() {
+  build();
+  return int(saved.size());
+}

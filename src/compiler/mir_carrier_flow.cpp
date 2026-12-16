@@ -4348,9 +4348,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // (this object) or a global, as at a construction (L-OWN-02 phase 4).
       const bool modeledBase = [&] {
         if (instruction.kind != MirInstructionKind::InitializeBase ||
-            !program || !instruction.constructorTarget ||
-            !instruction.destination)
+            !program || !instruction.destination)
           return false;
+        // A generated default base constructor with no initializer schedule
+        // has no body and no inputs: it stores nothing anywhere. Its exact
+        // nominal policy proves no schedule was omitted, as for a generated
+        // default construction. A scheduled one has a constructor target.
+        if (!instruction.constructorTarget) {
+          const auto *place = body.findPlace(*instruction.destination);
+          const auto *base = place
+                                 ? findMirClassByType(*program, place->type,
+                                                      MirClassTypeMatch::Unique)
+                                 : nullptr;
+          return base && instruction.operands.empty() &&
+                 instruction.parameterTypes.empty() &&
+                 base->defaultConstructor == SpecialMemberStatus::Generated &&
+                 !base->generatedDefaultRequiresSchedule;
+        }
         const auto *base =
             program->findConstructorInstance(*instruction.constructorTarget);
         if (!base || instruction.operands.size() != base->parameterTypes.size())
