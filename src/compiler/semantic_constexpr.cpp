@@ -2040,14 +2040,46 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     if (mirBody != nullptr && hirBody != nullptr) {
       if (const auto *block = mirBody->findBlock(blockId)) {
+        const auto located = [&](HirValueId id) -> std::optional<Token> {
+          const auto *value = hirBody->findValue(id);
+          if (value != nullptr && value->source != nullptr)
+            return expressionToken(*value->source);
+          return std::nullopt;
+        };
+        const auto statementLocated =
+            [&](HirStatementId id) -> std::optional<Token> {
+          const auto *statement = hirBody->findStatement(id);
+          if (statement == nullptr)
+            return std::nullopt;
+          if (statement->condition)
+            if (auto token = located(*statement->condition))
+              return token;
+          if (statement->value)
+            return located(*statement->value);
+          return std::nullopt;
+        };
+        // Instruction 0 is the block's terminator. A failure there, such as
+        // step exhaustion on a loop's back edge, names the terminator's own
+        // expression or statement, else the last located instruction of its
+        // block, else the statement of the block a jump continues to (a
+        // loop's condition), rather than the requesting call site.
+        if (instructionId == 0) {
+          if (auto token = located(block->terminator.hirValue))
+            return token;
+          if (auto token = statementLocated(block->terminator.hirStatement))
+            return token;
+          for (auto instruction = block->instructions.rbegin();
+               instruction != block->instructions.rend(); ++instruction)
+            if (auto token = located(instruction->hirValue))
+              return token;
+          if (block->terminator.kind == MirTerminatorKind::Goto)
+            if (const auto *next = mirBody->findBlock(block->terminator.target))
+              return statementLocated(next->terminator.hirStatement);
+          return std::nullopt;
+        }
         for (const auto &instruction : block->instructions) {
-          if (instruction.id == instructionId) {
-            const auto *value = hirBody->findValue(instruction.hirValue);
-            if (value != nullptr && value->source != nullptr) {
-              return expressionToken(*value->source);
-            }
-            break;
-          }
+          if (instruction.id == instructionId)
+            return located(instruction.hirValue);
         }
       }
     }
@@ -2104,7 +2136,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // it, with the library location kept as a note (the same policy as
   // concrete-instance diagnostics).
   const Token location =
-      sourceLocation(result.body, result.block, result.instruction)
+      (result.entered
+           ? sourceLocation(result.body, result.block, result.instruction)
+           : std::nullopt)
           .value_or(callSite);
   auto failure =
       constexprFailure(location, result.failure, std::move(result.detail));
