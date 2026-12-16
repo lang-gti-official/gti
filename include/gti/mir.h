@@ -2245,6 +2245,11 @@ public:
   hiddenImplementations() const {
     return hiddenImplementations_;
   }
+  // See HirProgram::assumedPointerTargets.
+  [[nodiscard]] const HirProgram::AssumedPointerTargets &
+  assumedPointerTargets() const {
+    return assumedPointerTargets_;
+  }
   // Whether a GTI body exists, in this program or in a checked package.
   [[nodiscard]] bool
   definedFunction(const MirFunctionInstance &function) const {
@@ -2512,6 +2517,7 @@ private:
       checkedPackageDefinitions_;
   bool omitsApplicationDefinitions_ = false;
   HirProgram::HiddenImplementations hiddenImplementations_;
+  HirProgram::AssumedPointerTargets assumedPointerTargets_;
   std::map<HirFunctionInstanceId, std::string> packageRetentions_;
   std::map<HirConstructorInstanceId, std::string> packageConstructors_;
   std::map<HirDestructorInstanceId, std::string> packageDestructors_;

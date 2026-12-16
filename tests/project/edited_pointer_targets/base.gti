@@ -1,0 +1,52 @@
+import std.functional;
+import std.memory;
+import std.string;
+import std.vector;
+
+// A view with a borrow-carrying implementation makes the entry depend on
+// the class inventory, so the build records it.
+interface Slot { int kind(); };
+struct Names : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+int use(mut Slot& slot) { return slot.kind(); }
+
+using Fn = std::function_ptr<int(int)>;
+mut int writes = 0;
+int target(int value) { return value + 1; }
+int other(int value) { return value + 2; }
+// Only these unedited functions take an address.
+Fn make_target() { return Fn(target); }
+Fn make_other() { return Fn(other); }
+int call_through(Fn fn) { return fn(0); }
+struct Box {
+  mut std::string_view text = "";
+  Box() = default;
+};
+using Keep = std::function_ptr<int(mut Box&, std::string_view)>;
+int keeper(mut Box& box, std::string_view text) { return int(text.size()); }
+Keep make_keeper() { return Keep(keeper); }
+int keep_through(Keep keep) {
+  mut Box box{};
+  return keep(box, "ab");
+}
+using Native = (int32_t) -> int32_t;
+int32_t native_target(int32_t value) { return value + 1; }
+// Only this unedited function forms the callback adapter.
+Native make_native() { return native_target; }
+int call_native(Native native) { unsafe { return native(0); } }
+// The address may also be taken in a static or a default argument.
+int stored_target(int value) { return value + 1; }
+Fn stored = Fn(stored_target);
+int default_target(int value) { return value + 1; }
+int call_default(Fn fn = Fn(default_target)) { return fn(0); }
+int helper(int value) { return value + 1; }
+int main() {
+  mut Names names{};
+  return use(names) + call_through(make_target()) + call_through(make_other()) -
+         4 + keep_through(make_keeper()) +
+         call_native(make_native()) - 1 + call_default() - 1 + stored(0) - 1 +
+         helper(0);
+}

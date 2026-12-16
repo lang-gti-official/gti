@@ -1279,13 +1279,26 @@ implementations, so it covers the recorded one. A removed last
 implementation is indistinguishable from a hidden one and stays assumed. An
 edited fragment still cannot introduce a new implementation. A hidden
 borrow-free implementation can still have an active destructor, so a partial
-program treats dynamic cleanup as unknown. A partial program that invokes
-function pointers, forms a named pointer or adds an adapter falls back: the
-record does not list the named functions whose address omitted code takes.
+program treats dynamic cleanup as unknown. The record also lists, by
+persistent identity, every function whose address the program takes and
+every function a native callback or thread task adapter runs. An edited
+program assumes an indirect call may reach each recorded address-taken
+function, as well as those it takes itself; it falls back when one of them
+has no instance in it and it still analyses an indirect call. An edit that
+takes the address of a function the record does not list falls back,
+because omitted indirect calls were proved without it. An edit that stops
+taking an address keeps the function assumed. Omitted indirect calls and
+adapters do not name their targets, so no caller can be compiled again:
+an edit that changes what a recorded target can do (its checked facts,
+storage, retention or failures) falls back. A static or a default argument
+takes an address inside a function item's constructor, which these rules
+see like any other body.
 `GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
-whole program and aborts unless the diagnostics, the inventory (apart from
-assumed implementations) and the verified MIR of every compiled body,
-compared by persistent identity, are equal. `GTI_EDIT_COMPARE_DUMP=<dir>`
+whole program. It aborts unless the diagnostics, the inventory and the
+verified MIR of every compiled body are equal. The inventory may differ only
+by assumed implementations, and every function whose address the whole
+program takes must be one the edit assumed. Bodies are matched by persistent
+identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there. A previously
 known dependency lambda adapter must be proved free of persistent storage
 effects again. These conditions supplement the ordinary storage and

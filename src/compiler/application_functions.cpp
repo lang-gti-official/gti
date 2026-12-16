@@ -154,7 +154,10 @@ bool ApplicationInventory::covers(const ApplicationInventory &edited) const {
       if (!empty && !current.contains(type))
         return false;
   }
-  return std::ranges::includes(pointerTargets, edited.pointerTargets);
+  // Omitted indirect calls were proved against the recorded targets.
+  return std::ranges::includes(pointerTargets, edited.pointerTargets) &&
+         std::ranges::includes(pointerFunctions, edited.pointerFunctions) &&
+         std::ranges::includes(adapterFunctions, edited.adapterFunctions);
 }
 
 ApplicationBodies applicationBodies(const SemanticModel &model,

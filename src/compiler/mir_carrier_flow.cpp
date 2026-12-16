@@ -7038,12 +7038,22 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
     return std::nullopt;
   const auto shapes = applicationClassShapes(model, hir);
   ApplicationInventory result;
-  // The set of address-taken bodies is a whole-program input too. Never
-  // reason about an indirect call with hidden targets. Admit only already
-  // known, dependency-defined lambda adapters in the edited fragment.
+  // The set of address-taken bodies is a whole-program input too. A partial
+  // program assumes the recorded ones; it cannot reason about an indirect
+  // call while one has no instance here. Admit only already known,
+  // dependency-defined lambda adapters in the edited fragment.
   const auto *entry = graph.findUnit(graph.entryUnit());
   if (!entry)
     return std::nullopt;
+  const auto functionName =
+      [&](HirFunctionInstanceId id) -> const std::string * {
+    return id && id <= ids.functions.size() && !ids.functions[id - 1].empty()
+               ? &ids.functions[id - 1]
+               : nullptr;
+  };
+  // Those without an instance matter only to an indirect call here.
+  const auto &assumed = program.assumedPointerTargets();
+  result.pointerFunctions = assumed.recorded;
   for (const auto address : enumerateMirBodyAddresses(program)) {
     const auto *body = findMirBody(program, address);
     if (!body)
@@ -7052,9 +7062,32 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
       for (const auto &inst : block.instructions) {
         if (inst.tombstone)
           continue;
-        if (partial && (inst.functionPointerFunctionTarget ||
-                        inst.intrinsic == IntrinsicKind::FunctionPointerInvoke))
+        if (partial && assumed.incomplete &&
+            inst.intrinsic == IntrinsicKind::FunctionPointerInvoke)
           return std::nullopt;
+        if (inst.functionPointerFunctionTarget) {
+          const auto *name = functionName(*inst.functionPointerFunctionTarget);
+          if (!name)
+            return std::nullopt;
+          result.pointerFunctions.insert(*name);
+        }
+        const auto adapter = [&](HirFunctionInstanceId id) {
+          const auto *name = functionName(id);
+          if (name)
+            result.adapterFunctions.insert(*name);
+          return name != nullptr;
+        };
+        if (inst.nativeCallbackAdapter)
+          if (const auto *callback = program.findNativeCallbackAdapter(
+                  *inst.nativeCallbackAdapter);
+              !callback || !adapter(callback->target))
+            return std::nullopt;
+        if (inst.threadTaskAdapter)
+          if (const auto *task =
+                  program.findThreadTaskAdapter(*inst.threadTaskAdapter);
+              !task ||
+              (task->functionTarget && !adapter(*task->functionTarget)))
+            return std::nullopt;
         if (!inst.functionPointerLambdaTarget)
           continue;
         const auto id = *inst.functionPointerLambdaTarget;

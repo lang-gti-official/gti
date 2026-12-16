@@ -55,6 +55,12 @@ applicationStorage(const SemanticModel &, const SourceGraph &);
 struct ApplicationInventory {
   std::map<std::string, std::map<std::string, bool>> implementations;
   std::set<std::string> pointerTargets;
+  // Functions by persistent identity: those whose address the program
+  // takes, which an indirect call may reach, and those that a native
+  // callback or thread task adapter runs. Callers that reach them reach
+  // them without naming them.
+  std::set<std::string> pointerFunctions;
+  std::set<std::string> adapterFunctions;
   [[nodiscard]] bool covers(const ApplicationInventory &edited) const;
 };
 [[nodiscard]] std::optional<ApplicationInventory>

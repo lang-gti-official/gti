@@ -22,7 +22,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-3";
+constexpr std::string_view schema = "gti-application-records-4";
 
 class Writer {
 public:
@@ -462,6 +462,12 @@ void ApplicationRecords::save(const FrontendResult &built,
     out.number(inventory->pointerTargets.size());
     for (const auto &target : inventory->pointerTargets)
       out.text(target);
+    for (const auto *functions :
+         {&inventory->pointerFunctions, &inventory->adapterFunctions}) {
+      out.number(functions->size());
+      for (const auto &function : *functions)
+        out.text(function);
+    }
     out.number(inventory->implementations.size());
     for (const auto &[view, entries] : inventory->implementations) {
       out.text(view);
@@ -600,6 +606,10 @@ bool ApplicationRecords::read() {
     inventory_.emplace();
     for (auto count = in.number(); count != 0; --count)
       inventory_->pointerTargets.insert(in.text());
+    for (auto *functions :
+         {&inventory_->pointerFunctions, &inventory_->adapterFunctions})
+      for (auto count = in.number(); count != 0; --count)
+        functions->insert(in.text());
     for (auto count = in.number(); count != 0; --count) {
       auto &entries = inventory_->implementations[in.text()];
       for (auto size = in.number(); size != 0; --size) {
@@ -888,8 +898,10 @@ ApplicationRecords::entries() const {
   result->scope = applicationScope;
   result->application = true;
   result->edited = edited_;
-  if (inventory_)
+  if (inventory_) {
     result->implementations = inventory_->implementations;
+    result->pointerFunctions = inventory_->pointerFunctions;
+  }
   std::map<std::string, CheckedPackageFunctions> checked;
   for (const auto &unit : units_)
     if (!unit.text.empty())
@@ -1088,6 +1100,16 @@ ApplicationRecords::replacement(const FrontendResult &built) {
         row.virtualMethod && found != raised.end() &&
         raises(built.mir, key.first, key.second) != found->second)
       return miss("what a virtual function can do changed"), std::nullopt;
+    // An indirect call or adapter in omitted code does not name its target,
+    // so no user can be recompiled: it was proved against the recorded
+    // effects, storage, retention and failures.
+    if (inventory_ &&
+        (inventory_->pointerFunctions.contains(ids.functions[id - 1]) ||
+         inventory_->adapterFunctions.contains(ids.functions[id - 1])) &&
+        (!same || (raised.contains(key) &&
+                   raises(built.mir, key.first, key.second) != raised.at(key))))
+      return miss("what a function called through a pointer can do changed"),
+             std::nullopt;
     if (!same && !affectUsers(*row.source))
       return std::nullopt;
   }

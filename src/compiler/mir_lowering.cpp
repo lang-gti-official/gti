@@ -514,6 +514,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
   }
 
   result.program.hiddenImplementations_ = source.hiddenImplementations();
+  result.program.assumedPointerTargets_ = source.assumedPointerTargets();
   const auto &functions = source.functionInstances();
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
