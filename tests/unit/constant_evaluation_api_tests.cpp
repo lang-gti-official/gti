@@ -2306,3 +2306,44 @@ GTI_UNIT_TEST(constant_evaluation_api) {
   testBorrowedCleanupQueries();
   return failures == 0 ? 0 : 1;
 }
+
+// Calls into a closure over deferred library bodies (analysed on demand)
+// evaluate identically with and without closure reuse.
+GTI_UNIT_TEST(staged_closure_pending_callee) {
+  const std::string library = R"(
+export module pending_callee;
+export constexpr int helper(int v) { return v * 3 + 1; }
+export consteval int outer(int v) {
+  mut int total = 0;
+  for (mut int i = 0; i < v; ++i) { total = total + helper(i); }
+  return total;
+}
+)";
+  for (const bool reuse : {true, false}) {
+    lang::FrontendOptions options;
+    options.reuseConstantEvaluations = reuse;
+    options.lowerEntryUnitOnly = true;
+    options.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
+    lang::FrontendWorkMetrics metrics;
+    options.workMetrics = &metrics;
+    gti_test::TemporaryDirectory project;
+    lang::SourceOwnerDescriptor owner{
+        .identity = "test",
+        .name = "test",
+        .packageRoot = project.root(),
+        .sourceRoot = project.root(),
+        .modules = {{"pending_callee", project.root() / "library.gti"}}};
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti",
+        "import \"library.gti\";\n"
+        "int main() { return outer(5) + outer(4) + outer(3) - 69; }",
+        {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), library}},
+        {standardLibraryRoot()}, {owner});
+    expect(result.canGenerateCode(),
+           std::string("calls into deferred library bodies evaluate ") +
+               (reuse ? "with" : "without") +
+               " reuse: " + diagnosticText(result.diagnostics));
+  }
+  return failures == 0 ? 0 : 1;
+}
