@@ -109,6 +109,8 @@ private:
   MirInstructionId op = 0;
   llvm::Value *slot(size_t);
   llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
+  // Whether exact counts nodes as the evaluator measures an allocation.
+  bool measuring = false;
   // `capture` marks a path that forms a reference or address: a local that
   // may change generation is recorded on the path so later uses re-check it.
   llvm::Value *path(const MirOperand &, bool, bool retain = false,

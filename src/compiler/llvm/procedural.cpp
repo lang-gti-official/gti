@@ -229,6 +229,10 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
   }
   if (type.kind == SemanticType::Reference)
     return exact(type.arguments.at(0), storage);
+  // The evaluator measures a raw pointer stored in an allocation as a node
+  // holding its offset.
+  if (measuring && type.kind == SemanticType::RawPointer)
+    return ir.getInt64(2);
   if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
     for (auto &owner : plan.mir().classInstances())
       if (owner.type == type) {
@@ -613,8 +617,10 @@ void ProceduralWork::ownerWrite(llvm::Value *target, llvm::Value *source,
     source = slot;
   }
   auto delta = [&](bool heap) {
+    measuring = true;
     auto *old = exact(type, target, heap);
     auto *next = exact(type, source, heap);
+    measuring = false;
     return ir.CreateSub(next, old);
   };
   llvm::Value *args[] = {
@@ -857,9 +863,11 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
     budget.storage(Storage::CheckOwner, id, row.id, result);
   if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner) {
     auto &element = row.info.type.arguments.front();
+    measuring = true;
     auto *nodes = exact(element, result);
-    budget.debit(id, row.id, nodes, ValueBudget);
     auto *amount = exact(element, result, true);
+    measuring = false;
+    budget.debit(id, row.id, nodes, ValueBudget);
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CommitOwner)),
         ir.CreatePtrToInt(result, ir.getInt64Ty()), amount};
