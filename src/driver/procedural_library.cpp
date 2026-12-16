@@ -296,8 +296,17 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         origin->kind == MirInstructionKind::Drop ||
         origin->kind == MirInstructionKind::CleanupBeforeAssign ||
         procedural::indexGuard(*findMirBody(plan.mir(), result.body), *origin);
+    // A copy or move of a checked place read by an operand
+    // (Storage::CheckValue in the operand load).
+    const bool placeRead =
+        std::ranges::any_of(origin->operands, [&](const auto &operand) {
+          return operand.place &&
+                 (operand.kind == MirOperandKind::Copy ||
+                  operand.kind == MirOperandKind::Move) &&
+                 plan.elementKey(operand.type);
+        });
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
-        !fieldWrite && !ownerCleanup && !designator &&
+        !fieldWrite && !ownerCleanup && !designator && !placeRead &&
         !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&

@@ -1456,7 +1456,7 @@ struct RequestStorage {
       return Success;
     case S::CheckReceiver:
       if (auto *root = token ? named(depth, token) : nullptr;
-          !root || !root->live || movedOver(*root, value, aux))
+          root && (!root->live || movedOver(*root, value, aux)))
         return fail(F::UnsupportedExpression, DestroyedReceiver);
       return Success;
     case S::CheckValue: {

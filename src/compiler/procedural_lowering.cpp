@@ -248,6 +248,17 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall && source &&
       source->root == MirPlaceRootKind::Loan && source->projections.empty() &&
       source->loan && !op.rawMemoryAccess;
+  // Preparing an argument from the value of an unsafe call (a taken
+  // object passed on to its construction) retains the producer's marker
+  // but performs no unsafe operation itself.
+  const bool forwarded =
+      plan.isMacro() && op.kind == MirInstructionKind::CallInput &&
+      op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall &&
+      !op.operands.empty() && !op.rawMemoryAccess &&
+      std::ranges::all_of(op.operands, [](const auto &operand) {
+        return operand.kind == MirOperandKind::Value && operand.value &&
+               !operand.place;
+      });
   const bool boundary = plan.isMacro() &&
                         op.kind == MirInstructionKind::Lifecycle &&
                         op.fullExpressionEnd && !op.result && !op.destination &&
@@ -312,8 +323,8 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) ||
       (op.rawMemoryAccess && !localAccess) ||
-      (!boundary && !text && !readLoan && !projectedLoan && !narrow &&
-       !erased && !refusal && !localAccess && !direct && !storage &&
+      (!boundary && !text && !readLoan && !forwarded && !projectedLoan &&
+       !narrow && !erased && !refusal && !localAccess && !direct && !storage &&
        !pointerArithmetic && op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&

@@ -2658,10 +2658,34 @@ private:
     }
     ir.SetInsertPoint(done);
   }
+  bool trackedWhole(const MirPlace &place) const {
+    return !addressTaken.empty() && place.root == MirPlaceRootKind::Binding &&
+           place.projections.empty() && addressTaken.contains(place.binding);
+  }
+  // The place a fresh value is produced in, if placement gives it one.
+  const MirPlace *placedIn(MirValueId value) const {
+    const auto *target = placement.target(value);
+    return target && target->place ? input.findPlace(target->place) : nullptr;
+  }
+  // A fresh initialization of a tracked local begins a new object.
+  void retire(const MirPlace &place, const MirInstruction &instruction) {
+    ProceduralFrame(ir, failureDestination,
+                    session.procedural()->frame(address))
+        .root(rootWords(session, ir, memory, place))
+        .storage(macro_abi::Storage::Retire, current->id, instruction.id,
+                 memory.address(place.id));
+  }
   void instruction(const MirInstruction &instruction, ProceduralWork *work) {
     stage = &instruction;
     if (instruction.tombstone)
       return;
+    // A fresh object produced directly in a tracked local begins the local's
+    // new lifetime before its producer runs, since the producer (a callee
+    // constructing its result there) can form addresses into it.
+    if (instruction.result)
+      if (const auto *place = placedIn(*instruction.result);
+          place && trackedWhole(*place))
+        retire(*place, instruction);
     const auto published = recordPublication(instruction);
     llvm::Value *publishedAddress =
         published.matched() ? publicationAddress(*published.initializer)
@@ -3166,15 +3190,12 @@ private:
     case MirInstructionKind::Initialize:
     case MirInstructionKind::Assign: {
       const auto &place = *input.findPlace(*instruction.destination);
-      if (!addressTaken.empty() &&
-          instruction.kind == MirInstructionKind::Initialize &&
-          place.root == MirPlaceRootKind::Binding &&
-          place.projections.empty() && addressTaken.contains(place.binding))
-        ProceduralFrame(ir, failureDestination,
-                        session.procedural()->frame(address))
-            .root(rootWords(session, ir, memory, place))
-            .storage(macro_abi::Storage::Retire, current->id, instruction.id,
-                     memory.address(place.id));
+      if (instruction.kind == MirInstructionKind::Initialize &&
+          trackedWhole(place) &&
+          !(instruction.operands.size() == 1 &&
+            instruction.operands[0].kind == MirOperandKind::Value &&
+            placedIn(instruction.operands[0].value) == &place))
+        retire(place, instruction);
       if (instruction.kind == MirInstructionKind::Assign &&
           instruction.operation == MirOperation::Assign &&
           instruction.operands.size() == 1 &&
