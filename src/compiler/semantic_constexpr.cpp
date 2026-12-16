@@ -1155,58 +1155,21 @@ auto SemanticVisitor::Impl::noteStagedAvailabilityRead(const Stmt *declaration,
     recorders.back().declarations.emplace_back(declaration, constructor);
 }
 
-auto SemanticVisitor::Impl::stagedAvailabilityReads(
-    const std::vector<std::pair<const Stmt *, bool>> &declarations,
-    const std::vector<std::pair<bool, std::size_t>> &completions,
-    const StagedCompletion &completion) const
-    -> StagedConstantResults::AvailabilityReads {
-  StagedConstantResults::AvailabilityReads reads;
-  for (const auto &[declaration, constructor] : declarations)
-    reads.declarations.push_back(
-        {.declaration = declaration,
-         .constructor = constructor,
-         .analyzed =
-             constructor
-                 ? constexprConstructorsAnalyzed.contains(
-                       static_cast<const ConstructorDecl *>(declaration))
-                 : constexprDefinitionsAnalyzed.contains(
-                       static_cast<const FunctionDecl *>(declaration)),
-         .visible = declaredBeforeCurrent(declaration)});
-  const auto in = [](const auto &ids, std::size_t id) {
-    return std::binary_search(ids.begin(), ids.end(), id);
-  };
-  for (const auto &[constructor, id] : completions)
-    reads.completions.push_back(
-        {.constructor = constructor,
-         .id = id,
-         .completed = constructor ? in(completion.constructors, id)
-                                  : in(completion.functions, id),
-         .visible = constructor ? in(completion.visibleConstructors, id)
-                                : in(completion.visibleFunctions, id)});
-  std::ranges::sort(reads.declarations);
-  reads.declarations.erase(std::ranges::unique(reads.declarations).begin(),
-                           reads.declarations.end());
-  std::ranges::sort(reads.completions);
-  reads.completions.erase(std::ranges::unique(reads.completions).begin(),
-                          reads.completions.end());
-  return reads;
-}
-
-auto SemanticVisitor::Impl::stagedAvailabilityHolds(
-    const StagedConstantResults::AvailabilityReads &reads,
-    const StagedCompletion &completion) const -> bool {
-  if (!reads.exact)
-    return false;
-  std::vector<std::pair<const Stmt *, bool>> declarations;
-  for (const auto &read : reads.declarations)
-    declarations.emplace_back(read.declaration, read.constructor);
-  std::vector<std::pair<bool, std::size_t>> completions;
-  for (const auto &read : reads.completions)
-    completions.emplace_back(read.constructor, read.id);
-  const auto now =
-      stagedAvailabilityReads(declarations, completions, completion);
-  return now.declarations == reads.declarations &&
-         now.completions == reads.completions;
+auto SemanticVisitor::Impl::stagedDeclarationView() const
+    -> StagedDeclarationView {
+  return {
+      .analyzed =
+          [this](const Stmt *declaration, bool constructor) {
+            return constructor
+                       ? constexprConstructorsAnalyzed.contains(
+                             static_cast<const ConstructorDecl *>(declaration))
+                       : constexprDefinitionsAnalyzed.contains(
+                             static_cast<const FunctionDecl *>(declaration));
+          },
+      .visible =
+          [this](const Stmt *declaration) {
+            return declaredBeforeCurrent(declaration);
+          }};
 }
 
 auto SemanticVisitor::Impl::stagedWorkerFor(
@@ -1596,7 +1559,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   std::vector<FunctionId> completed;
   std::vector<ConstructorId> constructors;
   // What reads of completion state find here (see AvailabilityReads).
-  StagedCompletion completion;
+  StagedCompletionState completion;
   for (const auto *declaration : constexprConstructorsAnalyzed) {
     if (const auto *candidate = stagingModel.findConstructor(*declaration)) {
       constructors.push_back(candidate->id);
@@ -1672,7 +1635,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const StagedConstantResults::AvailabilityCheck availabilityHolds =
       [&](const StagedConstantResults::AvailabilityReads &reads,
           std::size_t environment) {
-        return reads.exact ? stagedAvailabilityHolds(reads, completion)
+        return reads.exact ? stagedAvailabilityReadsHold(
+                                 reads, stagedDeclarationView(), completion)
                            : environment == wholeEnvironment;
       };
   // A reused entry's reads become reads of the enclosing preparation.
@@ -2190,9 +2154,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
       lowered->key = *closureKey;
-      lowered->reads =
-          stagedAvailabilityReads(readScope.recorder().declarations,
-                                  readScope.recorder().completions, completion);
+      lowered->reads = stagedAvailabilityReadsOf(
+          readScope.recorder().declarations, readScope.recorder().completions,
+          stagedDeclarationView(), completion);
       lowered->reads.exact =
           readScope.recorder().exact &&
           completionAtStart == std::array{constexprDefinitionsAnalyzed.size(),
