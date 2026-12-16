@@ -1,9 +1,9 @@
 #include "gti/application_functions.h"
-#include "preparation_identity.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/instance_identities.h"
 #include "gti/source_graph.h"
+#include "preparation_identity.h"
 #include <cstdlib>
 
 #include "diagnostic_registry.h"
@@ -80,8 +80,7 @@ public:
     if (function == nullptr || function->declaration == nullptr ||
         (!function->declaration->isConstexpr() &&
          !function->declaration->isProceduralMacro()) ||
-        std::find(constantFunctions.begin(), constantFunctions.end(), root) ==
-            constantFunctions.end()) {
+        !constantFunctionCompleted(root)) {
       output.program.valid_ = false;
       return std::move(output);
     }
@@ -251,6 +250,25 @@ public:
   }
 
 private:
+  // Whether a constant closure may lower this callee's body; the answer is
+  // one of the closure's recorded inputs.
+  [[nodiscard]] bool constantFunctionCompleted(FunctionId id) {
+    const bool completed =
+        std::find(constantFunctions.begin(), constantFunctions.end(), id) !=
+        constantFunctions.end();
+    output.constantCompletionReads.push_back(
+        {.constructor = false, .id = id, .completed = completed});
+    return completed;
+  }
+  [[nodiscard]] bool constantConstructorCompleted(ConstructorId id) {
+    const bool completed =
+        std::find(constantConstructors.begin(), constantConstructors.end(),
+                  id) != constantConstructors.end();
+    output.constantCompletionReads.push_back(
+        {.constructor = true, .id = id, .completed = completed});
+    return completed;
+  }
+
   void
   initializeConstant(const SemanticModel &semantics,
                      SemanticInstanceProvider &provider,
@@ -749,12 +767,10 @@ private:
     // rejects the request only if execution reaches the call. Its own body is
     // never lowered, so nothing it would call is discovered either.
     const bool constantUnavailable =
-        constantClosure &&
-        (declaration.declaration == nullptr ||
-         (!declaration.declaration->isConstexpr() &&
-          !declaration.declaration->isProceduralMacro()) ||
-         std::find(constantFunctions.begin(), constantFunctions.end(),
-                   declaration.id) == constantFunctions.end());
+        constantClosure && (declaration.declaration == nullptr ||
+                            (!declaration.declaration->isConstexpr() &&
+                             !declaration.declaration->isProceduralMacro()) ||
+                            !constantFunctionCompleted(declaration.id));
     // Calls can discover an instance through individual arguments or through
     // one forwarded pack. Virtual members are also seeded from declarations.
     // These paths must publish the same concrete signature; source pack
@@ -980,10 +996,8 @@ private:
         construction.declaration == nullptr && construction.constructor == 0;
     if (constantClosure && !implicitTransfer &&
         !construction.generatedDefault &&
-        (!constant ||
-         (!defaulted &&
-          std::find(constantConstructors.begin(), constantConstructors.end(),
-                    construction.constructor) == constantConstructors.end()))) {
+        (!constant || (!defaulted && !constantConstructorCompleted(
+                                         construction.constructor)))) {
       lifecycleValid = false;
       return 0;
     }
