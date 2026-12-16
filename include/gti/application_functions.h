@@ -57,10 +57,11 @@ struct ApplicationInventory {
   std::set<std::string> pointerTargets;
   [[nodiscard]] bool covers(const ApplicationInventory &edited) const;
 };
+// An edited program that omits no application body is a whole one.
 [[nodiscard]] std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &, const SourceGraph &,
                      const HirProgram &, const MirProgram &,
-                     const PersistentInstanceIdentities &, bool partial);
+                     const PersistentInstanceIdentities &);
 
 struct ApplicationBodies {
   std::optional<ApplicationInventory> inventory;

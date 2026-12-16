@@ -175,9 +175,9 @@ void compareAcceptedEdit(const CompilationRequest &request,
     const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
     const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
     const auto partInventory = applicationInventory(
-        part.semantics, part.sourceGraph, part.hir, part.mir, partIds, true);
+        part.semantics, part.sourceGraph, part.hir, part.mir, partIds);
     const auto allInventory = applicationInventory(
-        all.semantics, all.sourceGraph, all.hir, all.mir, allIds, false);
+        all.semantics, all.sourceGraph, all.hir, all.mir, allIds);
     if (partInventory.has_value() != allInventory.has_value())
       editDiffers("whether a dynamic call inventory forms");
     // The edited program also assumes what omitted code may still create;

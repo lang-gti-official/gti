@@ -7357,15 +7357,14 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
 std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                      const HirProgram &hir, const MirProgram &program,
-                     const PersistentInstanceIdentities &ids, bool partial) {
+                     const PersistentInstanceIdentities &ids) {
   // Trace-only: why no inventory could be formed.
   const auto none =
       [](const char *reason) -> std::optional<ApplicationInventory> {
     prep::count("application-inventory-none", reason);
     return std::nullopt;
   };
-  if (partial != omittedEntry(program))
-    return none("partial-mismatch");
+  const bool partial = omittedEntry(program);
   AnalysisContext context{.program = &program};
   const auto &choices = context.selections();
   if (!choices.complete)
