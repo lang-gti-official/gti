@@ -1,0 +1,5 @@
+import palette;
+import ui;
+int main() {
+  return shade!({"base"}) * 100 + shade!({"brand"}) * 10 + shade!({"muted"}) + ui::version() - 1;
+}

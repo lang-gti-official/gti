@@ -111,7 +111,7 @@ add_test(NAME procedural_execution_example
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/constexpr_text_runtime_test.py"
     $<TARGET_FILE:gti> "${PROJECT_SOURCE_DIR}/examples/procedural-macros.gti")
 add_executable(gti_procedural_html_tests procedural_html_tests.cpp)
-target_link_libraries(gti_procedural_html_tests PRIVATE gti_compiler)
+target_link_libraries(gti_procedural_html_tests PRIVATE gti_llvm_backend)
 add_test(NAME procedural_html_semantics COMMAND gti_procedural_html_tests)
 add_test(NAME procedural_html_example
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/constexpr_text_runtime_test.py"

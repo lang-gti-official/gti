@@ -29,6 +29,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->memberCompletionQuery = memberCompletionQuery;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
+  fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
   return fresh;
@@ -106,7 +107,8 @@ void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
 }
 
 void SemanticVisitor::setProceduralVerificationCache(
-    std::shared_ptr<MirVerificationCache> cache) {
+    std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
+  impl->proceduralBodyJobs = bodyJobs;
   impl->proceduralVerificationCache = std::move(cache);
 }
 
@@ -468,6 +470,10 @@ SemanticVisitor::Impl::diagnoseEditedBody(
       return std::nullopt;
   }
   return worker->diagnostics;
+}
+
+std::size_t SemanticVisitor::genericInstanceLimit() const {
+  return impl->genericInstanceLimit();
 }
 
 SemanticTypeTraits SemanticVisitor::traitsFor(const SemanticType &type) const {

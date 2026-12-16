@@ -28,3 +28,13 @@ $ gti run --verbose
 ? 70
 !stderr: precompiled standard-library functions
 stderr: did not use the precompiled standard library: its archive is damaged
+// Each profile owns its receipt. A corrupt dev package must not disable release.
+$ gti run --release --verbose
+? 70
+stderr: precompiled standard-library functions
+stderr: <std/vector>:
+$ python3 toolchain.py damage release
+$ gti run --release --verbose
+? 70
+!stderr: precompiled standard-library functions
+stderr: did not use the precompiled standard library: its archive is damaged

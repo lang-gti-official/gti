@@ -1,0 +1,13 @@
+// A panic with an empty message during procedural execution still names the macro.
+// --- main.gti
+import "library.gti";
+int main() { return halt!{0}; }  //~ ERROR GTI-S2124 The procedural macro 'halt' failed. Compile-time evaluation panicked: ""
+// --- library.gti
+export module library;
+import std.panic;
+import std.syntax;
+export #macro(proc) std::syntax::expr halt(std::syntax::tokens input) {
+  if (std::syntax::size(input) > 0u64)
+    std::panic("");
+  return std::syntax::parse(input);
+}

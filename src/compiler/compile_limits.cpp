@@ -11,7 +11,7 @@ namespace {
 // counters are 64-bit, the evaluator's storage is bounded independently of
 // its step count, and nested work runs on fresh native stack segments
 // (support.h), so the maxima bound time and memory rather than stack use.
-constexpr std::array<CompileLimitInfo, 11> limits{{
+constexpr std::array<CompileLimitInfo, 12> limits{{
     {.key = "constexpr-steps",
      .field = &CompileLimits::constexprSteps,
      .guaranteedMinimum = 1048576,
@@ -62,6 +62,11 @@ constexpr std::array<CompileLimitInfo, 11> limits{{
      .guaranteedMinimum = 4096,
      .maximum = 16384,
      .summary = "'constexpr for' body copies per declaration"},
+    {.key = "generic-instances",
+     .field = &CompileLimits::genericInstances,
+     .guaranteedMinimum = 16384,
+     .maximum = 65536,
+     .summary = "Distinct generic instances per discovery request"},
     {.key = "error-limit",
      .field = &CompileLimits::errorLimit,
      .guaranteedMinimum = 0,

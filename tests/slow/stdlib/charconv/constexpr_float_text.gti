@@ -1,0 +1,355 @@
+// Constant evaluation parses and formats float and double in GTI source
+// (std/detail/float_text.gti); the same calls at run time use the native
+// runtime. Every constexpr result here must equal the run-time one bit for
+// bit, and to_chars must spell what std::format("{}") prints.
+//@ slow
+//@ run-pass
+import std.charconv;
+import std.format;
+import std.string;
+
+struct parsed64 {
+  double value;
+  std::size_t position;
+  std::parse_errc ec;
+  constexpr parsed64(double v, std::size_t p, std::parse_errc e) : value(v), position(p), ec(e) {}
+};
+
+struct parsed32 {
+  float value;
+  std::size_t position;
+  std::parse_errc ec;
+  constexpr parsed32(float v, std::size_t p, std::parse_errc e) : value(v), position(p), ec(e) {}
+};
+
+constexpr parsed64 parse64(std::string_view text, std::chars_format format) {
+  // Failure leaves the sentinel in place.
+  mut double value = -7.0d;
+  auto result = std::from_chars(text, value, format);
+  return parsed64(value, result.position, result.ec);
+}
+
+constexpr parsed32 parse32(std::string_view text, std::chars_format format) {
+  mut float value = -7.0;
+  auto result = std::from_chars(text, value, format);
+  return parsed32(value, result.position, result.ec);
+}
+
+bool same64(parsed64 a, parsed64 b) {
+  if (a.position != b.position || a.ec != b.ec) { return false; }
+  if (a.value != a.value) { return b.value != b.value; }
+  // Signed zeros compare equal; their reciprocals do not.
+  return a.value == b.value && (a.value != 0.0d || (1.0d / a.value < 0.0d) == (1.0d / b.value < 0.0d));
+}
+
+bool same32(parsed32 a, parsed32 b) {
+  if (a.position != b.position || a.ec != b.ec) { return false; }
+  if (a.value != a.value) { return b.value != b.value; }
+  return a.value == b.value && (a.value != 0.0 || (1.0 / a.value < 0.0) == (1.0 / b.value < 0.0));
+}
+
+constexpr std::string text64(double value) {
+  mut std::string text{};
+  std::to_chars(text, value);
+  return std::move(text);
+}
+
+constexpr std::string text32(float value) {
+  mut std::string text{};
+  std::to_chars(text, value);
+  return std::move(text);
+}
+
+constexpr bool spelled64(double value, std::string_view expected) { return text64(value).view() == expected; }
+constexpr bool spelled32(float value, std::string_view expected) { return text32(value).view() == expected; }
+
+bool formats64(double value, std::string_view expected) {
+  return text64(value).view() == expected && std::format("{}", value).view() == expected;
+}
+
+bool formats32(float value, std::string_view expected) {
+  return text32(value).view() == expected && std::format("{}", value).view() == expected;
+}
+
+constexpr parsed64 p64_0 = parse64("0", std::chars_format::general);
+constexpr parsed64 p64_1 = parse64("-0", std::chars_format::general);
+constexpr parsed64 p64_2 = parse64("0.5", std::chars_format::general);
+constexpr parsed64 p64_3 = parse64("1.25", std::chars_format::general);
+constexpr parsed64 p64_4 = parse64("-1.25e2tail", std::chars_format::general);
+constexpr parsed64 p64_5 = parse64("0.1", std::chars_format::general);
+constexpr parsed64 p64_6 = parse64("0.3", std::chars_format::general);
+constexpr parsed64 p64_7 = parse64("123.456", std::chars_format::general);
+constexpr parsed64 p64_8 = parse64("9007199254740993", std::chars_format::general);
+constexpr parsed64 p64_9 = parse64("0.30000000000000004", std::chars_format::general);
+constexpr parsed64 p64_10 = parse64("1.7976931348623157e308", std::chars_format::general);
+constexpr parsed64 p64_11 = parse64("1.7976931348623158e308", std::chars_format::general);
+constexpr parsed64 p64_12 = parse64("1.7976931348623159e308", std::chars_format::general);
+constexpr parsed64 p64_13 = parse64("1e309", std::chars_format::general);
+constexpr parsed64 p64_14 = parse64("-1e309", std::chars_format::general);
+constexpr parsed64 p64_15 = parse64("4.9e-324", std::chars_format::general);
+constexpr parsed64 p64_16 = parse64("2.4703282292062327e-324", std::chars_format::general);
+constexpr parsed64 p64_17 = parse64("2.4703282292062328e-324", std::chars_format::general);
+constexpr parsed64 p64_18 = parse64("2.2250738585072011e-308", std::chars_format::general);
+constexpr parsed64 p64_19 = parse64("2.2250738585072014e-308", std::chars_format::general);
+constexpr parsed64 p64_20 = parse64("1e-400", std::chars_format::general);
+constexpr parsed64 p64_21 = parse64("1e", std::chars_format::general);
+constexpr parsed64 p64_22 = parse64("1e+", std::chars_format::general);
+constexpr parsed64 p64_23 = parse64("1.5e3x", std::chars_format::general);
+constexpr parsed64 p64_24 = parse64(".5", std::chars_format::general);
+constexpr parsed64 p64_25 = parse64("5.", std::chars_format::general);
+constexpr parsed64 p64_26 = parse64(".", std::chars_format::general);
+constexpr parsed64 p64_27 = parse64("-", std::chars_format::general);
+constexpr parsed64 p64_28 = parse64("+1", std::chars_format::general);
+constexpr parsed64 p64_29 = parse64(" 1", std::chars_format::general);
+constexpr parsed64 p64_30 = parse64("0x1p3", std::chars_format::general);
+constexpr parsed64 p64_31 = parse64("inf", std::chars_format::general);
+constexpr parsed64 p64_32 = parse64("-Infinity", std::chars_format::general);
+constexpr parsed64 p64_33 = parse64("infx", std::chars_format::general);
+constexpr parsed64 p64_34 = parse64("infin", std::chars_format::general);
+constexpr parsed64 p64_35 = parse64("nan", std::chars_format::general);
+constexpr parsed64 p64_36 = parse64("nan(abc)", std::chars_format::general);
+constexpr parsed64 p64_37 = parse64("nan(", std::chars_format::general);
+constexpr parsed64 p64_38 = parse64("123456789012345678901234567890", std::chars_format::general);
+constexpr parsed64 p64_39 = parse64("0e999999999", std::chars_format::general);
+constexpr parsed64 p64_40 = parse64("1e2147483648", std::chars_format::general);
+constexpr parsed64 p64_41 = parse64("1e-2147483649", std::chars_format::general);
+constexpr parsed64 p64_42 = parse64("9007199254740993.0000000000000000000001", std::chars_format::general);
+constexpr parsed64 p64_43 = parse64("000000000000000000000000000000000000001.5", std::chars_format::general);
+constexpr parsed64 p64_44 = parse64("6.02214076e23", std::chars_format::general);
+constexpr parsed64 p64_45 = parse64("1e-7", std::chars_format::general);
+constexpr parsed64 p64_46 = parse64("8.98846567431158e307", std::chars_format::general);
+constexpr parsed64 p64_47 = parse64("1777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777e-500", std::chars_format::general);
+constexpr parsed64 p64_48 = parse64("4.940656458412465441765687928682213723651e-324", std::chars_format::general);
+constexpr parsed64 p64_49 = parse64("1.5e2", std::chars_format::fixed);
+constexpr parsed64 p64_50 = parse64("123.456", std::chars_format::fixed);
+constexpr parsed64 p64_51 = parse64("1.5", std::chars_format::scientific);
+constexpr parsed64 p64_52 = parse64("1.5e2", std::chars_format::scientific);
+constexpr parsed64 p64_53 = parse64("15", std::chars_format::scientific);
+constexpr parsed64 p64_54 = parse64("1.8p1", std::chars_format::hex);
+constexpr parsed64 p64_55 = parse64("0x1p1", std::chars_format::hex);
+constexpr parsed64 p64_56 = parse64("-1.fffffffffffff8p1023", std::chars_format::hex);
+constexpr parsed64 p64_57 = parse64("1p-1074", std::chars_format::hex);
+constexpr parsed64 p64_58 = parse64("1p-1075", std::chars_format::hex);
+constexpr parsed64 p64_59 = parse64("1.0000000000001p-1075", std::chars_format::hex);
+constexpr parsed64 p64_60 = parse64("ffffffffffffffffffffp-80", std::chars_format::hex);
+constexpr parsed64 p64_61 = parse64("1.fffffffffffff7ffffffp1023", std::chars_format::hex);
+constexpr parsed32 p32_0 = parse32("0.1", std::chars_format::general);
+constexpr parsed32 p32_1 = parse32("16777217", std::chars_format::general);
+constexpr parsed32 p32_2 = parse32("3.4028235e38", std::chars_format::general);
+constexpr parsed32 p32_3 = parse32("3.4028236e38", std::chars_format::general);
+constexpr parsed32 p32_4 = parse32("1e-45", std::chars_format::general);
+constexpr parsed32 p32_5 = parse32("7e-46", std::chars_format::general);
+constexpr parsed32 p32_6 = parse32("1e-46", std::chars_format::general);
+constexpr parsed32 p32_7 = parse32("1.17549435e-38", std::chars_format::general);
+constexpr parsed32 p32_8 = parse32("0.000123456789", std::chars_format::general);
+constexpr parsed32 p32_9 = parse32("-0", std::chars_format::general);
+constexpr parsed32 p32_10 = parse32("2.5e-10", std::chars_format::general);
+constexpr parsed32 p32_11 = parse32("123456789", std::chars_format::general);
+constexpr parsed32 p32_12 = parse32("1.ffffffp127", std::chars_format::hex);
+constexpr parsed32 p32_13 = parse32("1.fffffe8p127", std::chars_format::hex);
+
+constexpr double f64_0 = parse64("0.1", std::chars_format::general).value;
+static_assert(spelled64(f64_0, "0.1"));
+constexpr double f64_1 = parse64("0.3", std::chars_format::general).value;
+static_assert(spelled64(f64_1, "0.3"));
+constexpr double f64_2 = parse64("1.5", std::chars_format::general).value;
+static_assert(spelled64(f64_2, "1.5"));
+constexpr double f64_3 = parse64("2.5", std::chars_format::general).value;
+static_assert(spelled64(f64_3, "2.5"));
+constexpr double f64_4 = parse64("100", std::chars_format::general).value;
+static_assert(spelled64(f64_4, "100"));
+constexpr double f64_5 = parse64("1234567", std::chars_format::general).value;
+static_assert(spelled64(f64_5, "1.234567e+06"));
+constexpr double f64_6 = parse64("123456.7", std::chars_format::general).value;
+static_assert(spelled64(f64_6, "123456.7"));
+constexpr double f64_7 = parse64("999999.5", std::chars_format::general).value;
+static_assert(spelled64(f64_7, "999999.5"));
+constexpr double f64_8 = parse64("100000", std::chars_format::general).value;
+static_assert(spelled64(f64_8, "100000"));
+constexpr double f64_9 = parse64("0.0001", std::chars_format::general).value;
+static_assert(spelled64(f64_9, "0.0001"));
+constexpr double f64_10 = parse64("0.00012345", std::chars_format::general).value;
+static_assert(spelled64(f64_10, "0.00012345"));
+constexpr double f64_11 = parse64("0.00001", std::chars_format::general).value;
+static_assert(spelled64(f64_11, "1e-05"));
+constexpr double f64_12 = parse64("1e15", std::chars_format::general).value;
+static_assert(spelled64(f64_12, "1e+15"));
+constexpr double f64_13 = parse64("1e23", std::chars_format::general).value;
+static_assert(spelled64(f64_13, "1e+23"));
+constexpr double f64_14 = parse64("5e-324", std::chars_format::general).value;
+static_assert(spelled64(f64_14, "5e-324"));
+constexpr double f64_15 = parse64("1.7976931348623157e308", std::chars_format::general).value;
+static_assert(spelled64(f64_15, "1.7976931348623157e+308"));
+constexpr double f64_16 = parse64("-0", std::chars_format::general).value;
+static_assert(spelled64(f64_16, "-0"));
+constexpr double f64_17 = parse64("inf", std::chars_format::general).value;
+static_assert(spelled64(f64_17, "inf"));
+constexpr double f64_18 = parse64("-inf", std::chars_format::general).value;
+static_assert(spelled64(f64_18, "-inf"));
+constexpr double f64_19 = parse64("9007199254740992", std::chars_format::general).value;
+static_assert(spelled64(f64_19, "9.007199254740992e+15"));
+constexpr double f64_20 = parse64("1e-7", std::chars_format::general).value;
+static_assert(spelled64(f64_20, "1e-07"));
+constexpr double f64_21 = parse64("6.02214076e23", std::chars_format::general).value;
+static_assert(spelled64(f64_21, "6.02214076e+23"));
+constexpr double f64_22 = parse64("1e100", std::chars_format::general).value;
+static_assert(spelled64(f64_22, "1e+100"));
+constexpr double f64_23 = parse64("1e-300", std::chars_format::general).value;
+static_assert(spelled64(f64_23, "1e-300"));
+constexpr double f64_24 = parse64("0.30000000000000004", std::chars_format::general).value;
+static_assert(spelled64(f64_24, "0.30000000000000004"));
+constexpr double f64_25 = parse64("2.2250738585072014e-308", std::chars_format::general).value;
+static_assert(spelled64(f64_25, "2.2250738585072014e-308"));
+constexpr double f64_26 = parse64("-123456789", std::chars_format::general).value;
+static_assert(spelled64(f64_26, "-1.23456789e+08"));
+constexpr double f64_27 = parse64("12345678901234567890", std::chars_format::general).value;
+static_assert(spelled64(f64_27, "1.2345678901234567e+19"));
+constexpr double f64_28 = parse64("4.35", std::chars_format::general).value;
+static_assert(spelled64(f64_28, "4.35"));
+constexpr double f64_29 = parse64("1e-320", std::chars_format::general).value;
+static_assert(spelled64(f64_29, "1e-320"));
+constexpr float f32_0 = parse32("0.1", std::chars_format::general).value;
+static_assert(spelled32(f32_0, "0.1"));
+constexpr float f32_1 = parse32("3.4028235e38", std::chars_format::general).value;
+static_assert(spelled32(f32_1, "3.4028235e+38"));
+constexpr float f32_2 = parse32("1e-45", std::chars_format::general).value;
+static_assert(spelled32(f32_2, "1e-45"));
+constexpr float f32_3 = parse32("16777216", std::chars_format::general).value;
+static_assert(spelled32(f32_3, "1.6777216e+07"));
+constexpr float f32_4 = parse32("0.000123456789", std::chars_format::general).value;
+static_assert(spelled32(f32_4, "0.00012345679"));
+constexpr float f32_5 = parse32("1.17549435e-38", std::chars_format::general).value;
+static_assert(spelled32(f32_5, "1.1754944e-38"));
+constexpr float f32_6 = parse32("1e10", std::chars_format::general).value;
+static_assert(spelled32(f32_6, "1e+10"));
+constexpr float f32_7 = parse32("-2.5", std::chars_format::general).value;
+static_assert(spelled32(f32_7, "-2.5"));
+constexpr float f32_8 = parse32("0.3", std::chars_format::general).value;
+static_assert(spelled32(f32_8, "0.3"));
+
+// A NaN's sign is not observable during constant evaluation.
+static_assert(spelled64(parse64("nan", std::chars_format::general).value, "nan"));
+
+// The string_view conversions of std.string share the source parser.
+static_assert(std::stod(" -0x1.8p1").value() == -3.0d);
+static_assert(std::stof("2.5").value() == 2.5);
+static_assert(std::stod("1e999").error() == std::parse_errc::result_out_of_range);
+
+int main() {
+  if (!same64(p64_0, parse64("0", std::chars_format::general))) { return 1; }
+  if (!same64(p64_1, parse64("-0", std::chars_format::general))) { return 2; }
+  if (!same64(p64_2, parse64("0.5", std::chars_format::general))) { return 3; }
+  if (!same64(p64_3, parse64("1.25", std::chars_format::general))) { return 4; }
+  if (!same64(p64_4, parse64("-1.25e2tail", std::chars_format::general))) { return 5; }
+  if (!same64(p64_5, parse64("0.1", std::chars_format::general))) { return 6; }
+  if (!same64(p64_6, parse64("0.3", std::chars_format::general))) { return 7; }
+  if (!same64(p64_7, parse64("123.456", std::chars_format::general))) { return 8; }
+  if (!same64(p64_8, parse64("9007199254740993", std::chars_format::general))) { return 9; }
+  if (!same64(p64_9, parse64("0.30000000000000004", std::chars_format::general))) { return 10; }
+  if (!same64(p64_10, parse64("1.7976931348623157e308", std::chars_format::general))) { return 11; }
+  if (!same64(p64_11, parse64("1.7976931348623158e308", std::chars_format::general))) { return 12; }
+  if (!same64(p64_12, parse64("1.7976931348623159e308", std::chars_format::general))) { return 13; }
+  if (!same64(p64_13, parse64("1e309", std::chars_format::general))) { return 14; }
+  if (!same64(p64_14, parse64("-1e309", std::chars_format::general))) { return 15; }
+  if (!same64(p64_15, parse64("4.9e-324", std::chars_format::general))) { return 16; }
+  if (!same64(p64_16, parse64("2.4703282292062327e-324", std::chars_format::general))) { return 17; }
+  if (!same64(p64_17, parse64("2.4703282292062328e-324", std::chars_format::general))) { return 18; }
+  if (!same64(p64_18, parse64("2.2250738585072011e-308", std::chars_format::general))) { return 19; }
+  if (!same64(p64_19, parse64("2.2250738585072014e-308", std::chars_format::general))) { return 20; }
+  if (!same64(p64_20, parse64("1e-400", std::chars_format::general))) { return 21; }
+  if (!same64(p64_21, parse64("1e", std::chars_format::general))) { return 22; }
+  if (!same64(p64_22, parse64("1e+", std::chars_format::general))) { return 23; }
+  if (!same64(p64_23, parse64("1.5e3x", std::chars_format::general))) { return 24; }
+  if (!same64(p64_24, parse64(".5", std::chars_format::general))) { return 25; }
+  if (!same64(p64_25, parse64("5.", std::chars_format::general))) { return 26; }
+  if (!same64(p64_26, parse64(".", std::chars_format::general))) { return 27; }
+  if (!same64(p64_27, parse64("-", std::chars_format::general))) { return 28; }
+  if (!same64(p64_28, parse64("+1", std::chars_format::general))) { return 29; }
+  if (!same64(p64_29, parse64(" 1", std::chars_format::general))) { return 30; }
+  if (!same64(p64_30, parse64("0x1p3", std::chars_format::general))) { return 31; }
+  if (!same64(p64_31, parse64("inf", std::chars_format::general))) { return 32; }
+  if (!same64(p64_32, parse64("-Infinity", std::chars_format::general))) { return 33; }
+  if (!same64(p64_33, parse64("infx", std::chars_format::general))) { return 34; }
+  if (!same64(p64_34, parse64("infin", std::chars_format::general))) { return 35; }
+  if (!same64(p64_35, parse64("nan", std::chars_format::general))) { return 36; }
+  if (!same64(p64_36, parse64("nan(abc)", std::chars_format::general))) { return 37; }
+  if (!same64(p64_37, parse64("nan(", std::chars_format::general))) { return 38; }
+  if (!same64(p64_38, parse64("123456789012345678901234567890", std::chars_format::general))) { return 39; }
+  if (!same64(p64_39, parse64("0e999999999", std::chars_format::general))) { return 40; }
+  if (!same64(p64_40, parse64("1e2147483648", std::chars_format::general))) { return 41; }
+  if (!same64(p64_41, parse64("1e-2147483649", std::chars_format::general))) { return 42; }
+  if (!same64(p64_42, parse64("9007199254740993.0000000000000000000001", std::chars_format::general))) { return 43; }
+  if (!same64(p64_43, parse64("000000000000000000000000000000000000001.5", std::chars_format::general))) { return 44; }
+  if (!same64(p64_44, parse64("6.02214076e23", std::chars_format::general))) { return 45; }
+  if (!same64(p64_45, parse64("1e-7", std::chars_format::general))) { return 46; }
+  if (!same64(p64_46, parse64("8.98846567431158e307", std::chars_format::general))) { return 47; }
+  if (!same64(p64_47, parse64("1777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777e-500", std::chars_format::general))) { return 48; }
+  if (!same64(p64_48, parse64("4.940656458412465441765687928682213723651e-324", std::chars_format::general))) { return 49; }
+  if (!same64(p64_49, parse64("1.5e2", std::chars_format::fixed))) { return 50; }
+  if (!same64(p64_50, parse64("123.456", std::chars_format::fixed))) { return 51; }
+  if (!same64(p64_51, parse64("1.5", std::chars_format::scientific))) { return 52; }
+  if (!same64(p64_52, parse64("1.5e2", std::chars_format::scientific))) { return 53; }
+  if (!same64(p64_53, parse64("15", std::chars_format::scientific))) { return 54; }
+  if (!same64(p64_54, parse64("1.8p1", std::chars_format::hex))) { return 55; }
+  if (!same64(p64_55, parse64("0x1p1", std::chars_format::hex))) { return 56; }
+  if (!same64(p64_56, parse64("-1.fffffffffffff8p1023", std::chars_format::hex))) { return 57; }
+  if (!same64(p64_57, parse64("1p-1074", std::chars_format::hex))) { return 58; }
+  if (!same64(p64_58, parse64("1p-1075", std::chars_format::hex))) { return 59; }
+  if (!same64(p64_59, parse64("1.0000000000001p-1075", std::chars_format::hex))) { return 60; }
+  if (!same64(p64_60, parse64("ffffffffffffffffffffp-80", std::chars_format::hex))) { return 61; }
+  if (!same64(p64_61, parse64("1.fffffffffffff7ffffffp1023", std::chars_format::hex))) { return 62; }
+  if (!same32(p32_0, parse32("0.1", std::chars_format::general))) { return 63; }
+  if (!same32(p32_1, parse32("16777217", std::chars_format::general))) { return 64; }
+  if (!same32(p32_2, parse32("3.4028235e38", std::chars_format::general))) { return 65; }
+  if (!same32(p32_3, parse32("3.4028236e38", std::chars_format::general))) { return 66; }
+  if (!same32(p32_4, parse32("1e-45", std::chars_format::general))) { return 67; }
+  if (!same32(p32_5, parse32("7e-46", std::chars_format::general))) { return 68; }
+  if (!same32(p32_6, parse32("1e-46", std::chars_format::general))) { return 69; }
+  if (!same32(p32_7, parse32("1.17549435e-38", std::chars_format::general))) { return 70; }
+  if (!same32(p32_8, parse32("0.000123456789", std::chars_format::general))) { return 71; }
+  if (!same32(p32_9, parse32("-0", std::chars_format::general))) { return 72; }
+  if (!same32(p32_10, parse32("2.5e-10", std::chars_format::general))) { return 73; }
+  if (!same32(p32_11, parse32("123456789", std::chars_format::general))) { return 74; }
+  if (!same32(p32_12, parse32("1.ffffffp127", std::chars_format::hex))) { return 75; }
+  if (!same32(p32_13, parse32("1.fffffe8p127", std::chars_format::hex))) { return 76; }
+  if (!formats64(f64_0, "0.1")) { return 77; }
+  if (!formats64(f64_1, "0.3")) { return 78; }
+  if (!formats64(f64_2, "1.5")) { return 79; }
+  if (!formats64(f64_3, "2.5")) { return 80; }
+  if (!formats64(f64_4, "100")) { return 81; }
+  if (!formats64(f64_5, "1.234567e+06")) { return 82; }
+  if (!formats64(f64_6, "123456.7")) { return 83; }
+  if (!formats64(f64_7, "999999.5")) { return 84; }
+  if (!formats64(f64_8, "100000")) { return 85; }
+  if (!formats64(f64_9, "0.0001")) { return 86; }
+  if (!formats64(f64_10, "0.00012345")) { return 87; }
+  if (!formats64(f64_11, "1e-05")) { return 88; }
+  if (!formats64(f64_12, "1e+15")) { return 89; }
+  if (!formats64(f64_13, "1e+23")) { return 90; }
+  if (!formats64(f64_14, "5e-324")) { return 91; }
+  if (!formats64(f64_15, "1.7976931348623157e+308")) { return 92; }
+  if (!formats64(f64_16, "-0")) { return 93; }
+  if (!formats64(f64_17, "inf")) { return 94; }
+  if (!formats64(f64_18, "-inf")) { return 95; }
+  if (!formats64(f64_19, "9.007199254740992e+15")) { return 96; }
+  if (!formats64(f64_20, "1e-07")) { return 97; }
+  if (!formats64(f64_21, "6.02214076e+23")) { return 98; }
+  if (!formats64(f64_22, "1e+100")) { return 99; }
+  if (!formats64(f64_23, "1e-300")) { return 100; }
+  if (!formats64(f64_24, "0.30000000000000004")) { return 101; }
+  if (!formats64(f64_25, "2.2250738585072014e-308")) { return 102; }
+  if (!formats64(f64_26, "-1.23456789e+08")) { return 103; }
+  if (!formats64(f64_27, "1.2345678901234567e+19")) { return 104; }
+  if (!formats64(f64_28, "4.35")) { return 105; }
+  if (!formats64(f64_29, "1e-320")) { return 106; }
+  if (!formats32(f32_0, "0.1")) { return 107; }
+  if (!formats32(f32_1, "3.4028235e+38")) { return 108; }
+  if (!formats32(f32_2, "1e-45")) { return 109; }
+  if (!formats32(f32_3, "1.6777216e+07")) { return 110; }
+  if (!formats32(f32_4, "0.00012345679")) { return 111; }
+  if (!formats32(f32_5, "1.1754944e-38")) { return 112; }
+  if (!formats32(f32_6, "1e+10")) { return 113; }
+  if (!formats32(f32_7, "-2.5")) { return 114; }
+  if (!formats32(f32_8, "0.3")) { return 115; }
+  return 0;
+}

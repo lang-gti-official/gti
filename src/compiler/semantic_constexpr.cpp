@@ -195,6 +195,9 @@ public:
                          ValidateResult validate)
       : facts(facts), acquire(std::move(acquire)),
         validate(std::move(validate)) {}
+  std::size_t genericInstanceLimit() const override {
+    return facts.genericInstanceLimit();
+  }
   SemanticTypeTraits traitsFor(const SemanticType &type) const override {
     return facts.traitsFor(type);
   }
@@ -1474,6 +1477,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!requestSession.stagedConstants) {
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+    requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
         proceduralVerificationCache;
   }
@@ -1787,6 +1791,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       mir_detail::VerificationSession reuse(
           stored ? stagedConstants->proceduralVerificationCache.get() : &facts,
           measured ? &*measured : nullptr, projectMacro);
+      // The macro still executes once on its owning thread. Only independent
+      // MIR bodies share the project's existing worker budget.
+      if (projectMacro)
+        reuse.bodyJobs = stagedConstants->proceduralBodyJobs;
       // A known unlowerable closure can wait for its current body needs.
       // Only this macro path retries without interpreting MIR diagnostics.
       const auto &bodyContext = requestSession.bodyContext;
@@ -1811,6 +1819,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               : StagedMirProgram::lower(hir.program, metadata.metadata, &reuse,
                                         mirErrors);
       if (measured) {
+        workMetrics->stagedMirVerificationWorkers =
+            std::max(workMetrics->stagedMirVerificationWorkers,
+                     measured->mirVerificationWorkers);
         workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
         workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;
       }
@@ -1925,6 +1936,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           !execution.diagnostic && closure->warnings.empty() &&
           !enclosingDepth && !context.callDepth && !expressionRoot &&
           storageDependencies.empty() && !requestSession.layoutAssertionWork) {
+        context.restoredProceduralProgram = closure->staged->restored();
         invocation->steps = closure->steps;
         invocation->nativeLayout = closure->nativeObjectLayout;
         invocation->root = root.owner;

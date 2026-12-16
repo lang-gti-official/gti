@@ -1,0 +1,1 @@
+A constexpr helper of a procedural macro can again declare and construct records that hold syntax after it calls another helper that was analyzed on demand. The nested analysis no longer clears the outer helper's compile-time context, which rejected those records as runtime values.

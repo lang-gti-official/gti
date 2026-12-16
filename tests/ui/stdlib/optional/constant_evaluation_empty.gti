@@ -1,0 +1,11 @@
+// Reading an empty std::optional during constant evaluation is a located error.
+import std.optional;
+
+constexpr int32_t read() {
+  std::optional<int32_t> none = std::nullopt;
+  return *none;
+}
+
+static_assert(read() == 1); //~ ERROR GTI-S2057
+
+int main() { return 0; }

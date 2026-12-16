@@ -1,0 +1,1 @@
+Constant evaluation no longer fails with "Constant destruction requires an available source body" when a `&&` method moves its whole receiver out, as `return std::move(this);` does. The caller's temporary is retired, so the moved object is destroyed once, by its new owner.

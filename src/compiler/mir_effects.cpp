@@ -199,6 +199,16 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     MirEffectTraits{.mayTrap = true}, // SyntaxReadStringLiteral
     MirEffectTraits{.mayTrap = true}, // SyntaxStringValue
     MirEffectTraits{.mayTrap = true}, // SyntaxSourceSpan
+    MirEffectTraits{.mayTrap = true}, // MacroCaller
+    MirEffectTraits{.mayTrap = true}, // MacroDefinition
+    MirEffectTraits{.mayTrap = true}, // MacroPackageName
+    MirEffectTraits{.mayTrap = true}, // MacroHasDependency
+    MirEffectTraits{.mayTrap = true}, // MacroDependency
+    MirEffectTraits{.mayTrap = true}, // MacroRead
+    MirEffectTraits{.mayTrap = true}, // MacroFileFound
+    MirEffectTraits{.mayTrap = true}, // MacroFileContents
+    MirEffectTraits{.mayTrap = true}, // MacroFilePath
+    MirEffectTraits{.mayTrap = true}, // MacroFileSpan
     MirEffectTraits{.mayTrap = true, .targetDependent = true},
     MirEffectTraits{.mayTrap = true, .targetDependent = true},
     MirEffectTraits{
@@ -754,6 +764,16 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "syntax-read-string-literal",
     "syntax-string-value",
     "syntax-source-span",
+    "macro-caller",
+    "macro-definition",
+    "macro-package-name",
+    "macro-has-dependency",
+    "macro-dependency",
+    "macro-read",
+    "macro-file-found",
+    "macro-file-contents",
+    "macro-file-path",
+    "macro-file-span",
     "numeric-type-parameter-conversion",
     "numeric-alias-conversion",
     "default-type-parameter-construction",

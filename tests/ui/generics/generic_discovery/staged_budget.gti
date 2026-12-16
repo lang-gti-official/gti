@@ -1,0 +1,6 @@
+// A staged call uses the same instance budget as ordinary discovery.
+//@ generic-instances: 1
+constexpr int item<uint64_t N>() { return 1; }
+constexpr int both() { return item<0>() + item<1>(); }  //~ ERROR GTI-S2105
+static_assert(both() == 2);  //~ ERROR GTI-S2057
+int main() { return 0; }

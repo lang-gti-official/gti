@@ -1,0 +1,16 @@
+// A process allocation cannot vouch for raw pointers stored in its elements.
+import std.utility;
+import std.vector;
+
+struct Unreviewed {
+  int* pointer = nullptr;
+  Unreviewed() = default;
+};
+
+void retain<F>(F callback) {}
+
+int main() {
+  std::vector<Unreviewed> values{};
+  retain([list = std::move(values)]() { return list.size(); });  //~ ERROR GTI-S2046
+  return 0;
+}

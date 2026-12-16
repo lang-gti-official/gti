@@ -1,0 +1,12 @@
+// An out-of-range integer conversion during procedural execution names the macro.
+// --- main.gti
+import "library.gti";
+int main() { return narrow!{0}; }  //~ ERROR GTI-S2124 An integer conversion outside the target type's range occurred while evaluating procedural macro 'narrow'.
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr narrow(std::syntax::tokens input) {
+  int32_t wide = 300;
+  uint8_t narrowed = uint8_t(wide);
+  return std::syntax::parse(input);
+}

@@ -46,8 +46,9 @@ Integrated test targets now support name filtering/exclusion, discovery listing,
 explicit empty-selection policy, bounded parallel isolated children, configurable
 per-test deadlines, and versioned JSON Lines lifecycle reporting. Runner-owned
 completion accounting is separate from test-language assertions. Integrated
-coverage, benchmarking, fuzzing, named parameterized cases and source-level
-ignored-test attributes remain follow-on goals, not implemented by these controls.
+test targets also support named parameterized cases. Whole-program cache hits
+preserve each exact row label for filtering and reporting. Coverage, benchmarking,
+fuzzing and source-level ignored-test attributes remain follow-on goals.
 
 Consumer build facts now drive conditional compilation, native source
 definitions, and read-only editor analysis. Native tables can opt individual

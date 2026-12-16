@@ -665,7 +665,7 @@ public:
   shared_ptr<Derived> downcast<std::storage_element Derived>() {
     static_assert(std::meta::is_polymorphic<T>(), "A shared downcast requires a polymorphic source.");
     static_assert(std::meta::is_public_base_of<T, Derived>(), "The target must publicly derive from the source type.");
-    static_assert(gti_internal::object_type_identity<Derived>() != "", "The target needs an exact type identity with named, concrete arguments.");
+    static_assert(gti_internal::object_type_identity<Derived>() != "", "The target needs an exact type identity with concrete, source-identifiable arguments.");
     if (this.block == nullptr) { return shared_ptr<Derived>(); }
     unsafe {
       auto dispatch = this.block->dispatch;

@@ -14,6 +14,7 @@
 #include <cstdlib>
 
 #include <limits>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/Support/thread.h>
 
 #include <algorithm>
@@ -5277,7 +5278,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // dependency, as a string literal does not.
         if ((instruction.intrinsic == IntrinsicKind::SyntaxText ||
              instruction.intrinsic == IntrinsicKind::SyntaxRawText ||
-             instruction.intrinsic == IntrinsicKind::SyntaxKind) &&
+             instruction.intrinsic == IntrinsicKind::SyntaxKind ||
+             instruction.intrinsic == IntrinsicKind::MacroPackageName ||
+             instruction.intrinsic == IntrinsicKind::MacroFileContents ||
+             instruction.intrinsic == IntrinsicKind::MacroFilePath) &&
             instruction.info.type == SemanticType::StringView) {
           produced = empty();
           expiredProduced = empty();
@@ -5440,6 +5444,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.intrinsic == IntrinsicKind::SyntaxRawText ||
            instruction.intrinsic == IntrinsicKind::SyntaxKind ||
            instruction.intrinsic == IntrinsicKind::SyntaxStringValue ||
+           instruction.intrinsic == IntrinsicKind::MacroPackageName ||
+           instruction.intrinsic == IntrinsicKind::MacroFileContents ||
+           instruction.intrinsic == IntrinsicKind::MacroFilePath ||
            instruction.intrinsic == IntrinsicKind::SourceFileName ||
            instruction.intrinsic == IntrinsicKind::SourceFunctionName)) {
         produced = empty();
@@ -7248,14 +7255,25 @@ void indexMirCarrierFlowUses(MirBody &body) {
     body.valueUses.clear();
 }
 
-MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
+MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                                           const MirProgram *program,
                                           MirCarrierAnalysis *analysis) {
-  // Seal unfinished frontiers only in the snapshot. Prefix facts never
-  // replace verification of the completed body's origins and availability.
+  // The lowerer exclusively owns this unfinished body. Temporarily seal
+  // its open exits and rebuild the use index, which can be stale even when
+  // its size is right. Nothing else in the body changes during this query.
+  // A chain of branch joins need not copy every instruction at every join.
+  std::vector<MirTerminator *> open;
+  auto savedUses = std::move(prefix.valueUses);
+  llvm::scope_exit restore([&] {
+    prefix.valueUses = std::move(savedUses);
+    for (auto *end : open)
+      end->kind = MirTerminatorKind::None;
+  });
   for (auto &block : prefix.blocks)
-    if (block.terminator.kind == MirTerminatorKind::None)
+    if (block.terminator.kind == MirTerminatorKind::None) {
+      open.push_back(&block.terminator);
       block.terminator.kind = MirTerminatorKind::Unreachable;
+    }
   indexMirCarrierFlowUses(prefix);
 
   if (!analysis && program)

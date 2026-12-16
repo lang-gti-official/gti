@@ -1,0 +1,17 @@
+// CLI settings override the manifest. Repeated calls consume one instance and a larger cached build cannot bypass a tighter budget.
+$ gti build --generic-instances 2 --progress never
+$ gti build --progress never
+? 65
+stderr: GTI-S2105
+stderr: --generic-instances <n>
+stderr: generic-instances = <n>
+$ gti check --generic-instances=2
+$ gti check --generic-instances=1
+? 65
+stderr: GTI-S2105
+$ gti check --generic-instances=0
+? 64
+stderr: generic-instances
+$ gti check --generic-instances=65537
+? 64
+stderr: generic-instances

@@ -1,0 +1,18 @@
+// A cache hit preserves named row labels alongside plain tests and selects the same individual row.
+$ gti test rows --list --verbose --progress never
+stderr: gti: cache miss
+stdout: widgets::operation/replace
+stdout: widgets::plain
+$ gti test rows --filter "widgets::operation/café with milk" --exact --verbose --progress never
+stderr: gti: cache hit
+stderr: widgets::operation/café with milk ... passed
+!stderr: ignored corrupt build cache
+$ gti test rows --filter "widgets::operation/ padded " --exact --verbose --progress never
+stderr: gti: cache hit
+stderr: Test result: 1 passed
+$ python3 corrupt.py
+$ gti test rows --list --verbose --progress never
+stderr: metadata has an invalid or unordered test name
+stderr: gti: cache recovered
+stdout: widgets::operation/replace
+!stdout: widgets::operation/re/place

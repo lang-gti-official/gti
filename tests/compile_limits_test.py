@@ -28,6 +28,7 @@ LIMIT_KEYS = (
     "syntax-depth",
     "constexpr-for-elements",
     "constexpr-for-copies",
+    "generic-instances",
     "error-limit",
 )
 
