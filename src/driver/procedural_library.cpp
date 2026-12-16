@@ -37,6 +37,15 @@ const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
   invalid();
 }
 
+// Whether a cleanup selects a payload enum's variant by reading its tag.
+bool activePayloadEnum(const MirDropType &item) {
+  if (item.type.kind == SemanticType::Enum && item.requiresActiveCleanup)
+    return true;
+  return std::ranges::any_of(item.aggregate, [](const auto &child) {
+    return activePayloadEnum(child);
+  });
+}
+
 // A drop consumes one level per active recipe, then another for the
 // selected source body. Implicit levels name the block with no instruction.
 bool cleanupAt(const MirDropType *item, size_t depth,
@@ -134,15 +143,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.detail = "Constant MIR execution-step limit exceeded.";
     } else if (storage && req[Detail] == PayloadSelectBudget &&
                result.steps == req[StepLimit]) {
-      auto contains = [](auto &visit, const MirDropType &item) -> bool {
-        if (item.type.kind == SemanticType::Enum && item.requiresActiveCleanup)
-          return true;
-        return std::ranges::any_of(item.aggregate, [&](const auto &child) {
-          return visit(visit, child);
-        });
-      };
       const auto *recipe = plan.cleanup(result.body, *origin);
-      if (!recipe || !contains(contains, *recipe))
+      if (!recipe || !activePayloadEnum(*recipe))
         invalid();
       result.failure = ConstantEvaluationFailure::InvalidOperands;
     } else if (storage && origin->intrinsic == IntrinsicKind::UniqueOwnerSwap &&
@@ -330,7 +332,14 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         origin->operands.size() == 2 &&
         origin->operands[0].type.kind == SemanticType::RawPointer &&
         origin->operands[1].type.kind == SemanticType::RawPointer;
-    if (!restore && !comparison && !offset && !region &&
+    // A cleanup reading the tag of a payload enum whose lifetime ended
+    // (Storage::CheckTag).
+    const bool tag =
+        (origin->kind == MirInstructionKind::Drop ||
+         origin->kind == MirInstructionKind::CleanupBeforeAssign) &&
+        plan.cleanup(result.body, *origin) &&
+        activePayloadEnum(*plan.cleanup(result.body, *origin));
+    if (!restore && !comparison && !offset && !region && !tag &&
         !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)

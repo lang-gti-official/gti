@@ -1,0 +1,3 @@
+// The second half of procedural_ordinary_parity's cases.
+slow
+$ python3 run.py "$GTI" 2/2

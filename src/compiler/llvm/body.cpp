@@ -1687,7 +1687,7 @@ private:
             invoke(S::ConstructDefault, type);
             return nullptr;
           }
-          if (element.kind == SemanticType::Class) {
+          if (plan->objectBytes(element)) {
             auto layout = session.layouts().get(element);
             if (layout.alignment > alignof(uint64_t))
               throw BackendUnsupportedError(
@@ -2421,12 +2421,34 @@ private:
                  part.kind == MirProjectionKind::Index;
         }))
       held = target;
+    // An active cleanup of the object an assignment replaces through a
+    // pointer, whose lifetime Storage::ResolveCleanup left to the cleanup.
+    const auto *replaced = place ? input.findPlace(place) : nullptr;
+    const bool replacedThroughPointer =
+        instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
+        replaced && !replaced->projections.empty() &&
+        (replaced->projections.front().kind ==
+             MirProjectionKind::RawDereference ||
+         replaced->projections.front().kind == MirProjectionKind::RawIndex);
     const auto present = [&](auto &visit, const MirDropType &item,
                              llvm::Value *storage, size_t level,
                              llvm::Value *path, const FieldPath *at,
                              bool local) -> void {
       if (item.fixedArray || item.type.kind == SemanticType::Enum) {
         const auto *payload = plan->mir().findPayloadEnum(item.type);
+        // As in the evaluator, the cleanup reads the tag, which must be
+        // alive: in a registered local, or reached through a pointer.
+        if (payload && local && (held || replacedThroughPointer)) {
+          llvm::Value *check[] = {
+              ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::CheckTag)),
+              ir.CreatePtrToInt(storage, ir.getInt64Ty()), ir.getInt64(0)};
+          ProceduralFrame tag(ir, failureDestination,
+                              plan->frame(this->address));
+          if (held)
+            tag.root(rootWords(session, ir, memory, *held));
+          tag.service(0, check, ir.getInt64(0), nullptr, current->id,
+                      instruction.id);
+        }
         if (payload)
           frame.debit(current->id, instruction.id,
                       ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
@@ -2441,7 +2463,8 @@ private:
               auto *selected =
                   frame.project(current->id, instruction.id, path, count);
               visit(visit, child, field, level + 1, selected, nullptr, local);
-            });
+            },
+            instruction.kind == MirInstructionKind::CleanupBeforeAssign);
         return;
       }
       if (item.type.kind == SemanticType::UniqueOwner) {
@@ -2600,6 +2623,18 @@ private:
       // does not dominate such a failure edge. Retire only its live flag.
       if (obligation)
         ir.CreateStore(ir.getFalse(), live.at(obligation->id));
+      // As the evaluator reads the replaced value, a whole object assigned
+      // through a pointer must be alive, and reaching it charges its path.
+      if (const auto *target = instruction.destination
+                                   ? input.findPlace(*instruction.destination)
+                                   : nullptr;
+          instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
+          target && !target->projections.empty() &&
+          (target->projections.front().kind ==
+               MirProjectionKind::RawDereference ||
+           target->projections.front().kind == MirProjectionKind::RawIndex) &&
+          session.procedural() && session.procedural()->isMacro())
+        (void)memory.address(*instruction.destination);
       retireDestination(instruction);
       return;
     }
@@ -4675,21 +4710,37 @@ private:
         }
         // A member access already resolved and charged its pointer path
         // where the evaluator does (ProceduralWork::path).
+        const bool cleanup =
+            stage->kind == MirInstructionKind::CleanupBeforeAssign &&
+            stage->replacementCleanup &&
+            stage->replacementCleanup->requiresActiveCleanup;
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(
-                stage->destination ? macro_abi::Storage::ResolveWrite
-                                   : macro_abi::Storage::Resolve)),
+                cleanup ? macro_abi::Storage::ResolveCleanup
+                : stage->kind == MirInstructionKind::CleanupBeforeAssign
+                    ? macro_abi::Storage::Resolve
+                : stage->destination ? macro_abi::Storage::ResolveWrite
+                                     : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
-        return ir.CreateIntToPtr(
-            frame.service(
-                0, args,
-                ir.getInt64(work && work->memberProbe ? 0
-                            : !offset && work && work->resolvedPointer()
-                                ? 1
-                                : session.layouts().get(type).size << 1),
-                nullptr, current->id, stage->id),
-            ir.getPtrTy());
+        auto *resolved = frame.service(
+            0, args,
+            ir.getInt64(work && work->memberProbe ? 0
+                        : !offset && work && work->resolvedPointer()
+                            ? 1
+                            : session.layouts().get(type).size << 1),
+            nullptr, current->id, stage->id);
+        // The replaced object's cleanup projects from the pointer's
+        // designator, as the evaluator's does. Only a whole pointee is
+        // replaced through a pointer (procedural admission).
+        if (cleanup) {
+          if (stage->destination &&
+              input.findPlace(*stage->destination)->projections.size() != 1)
+            throw BackendUnsupportedError(
+                "procedural replacement below a pointer's referent");
+          frame.setReplacementPath(frame.textAnswer());
+        }
+        return ir.CreateIntToPtr(resolved, ir.getPtrTy());
       };
       work.emplace(session, ir, failureDestination, address, input, memory,
                    thisAddress, values);

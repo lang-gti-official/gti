@@ -255,14 +255,15 @@ void Lifetimes::preflightCleanup(Session &session, Dispatch &dispatch,
 void Lifetimes::aggregateCleanup(llvm::IRBuilder<> &ir,
                                  const MirDropType &recipe,
                                  llvm::Value *address,
-                                 const ChildCleanup &child) {
+                                 const ChildCleanup &child, bool keepTag) {
   auto *function = ir.GetInsertBlock()->getParent();
   if (recipe.type.kind == SemanticType::Enum &&
       session.mir().findPayloadEnum(recipe.type)) {
     const auto &layout = session.layouts().payload(recipe.type);
     auto *tagAddress = payloadTagAddress(ir, layout, address);
     auto *tag = ir.CreateLoad(ir.getInt32Ty(), tagAddress);
-    ir.CreateStore(ir.getInt32(PayloadLayout::inactive), tagAddress);
+    if (!keepTag)
+      ir.CreateStore(ir.getInt32(PayloadLayout::inactive), tagAddress);
     auto *done =
         llvm::BasicBlock::Create(session.context(), "payload.done", function);
     auto *dispatch = ir.CreateSwitch(tag, done);

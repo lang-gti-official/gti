@@ -60,8 +60,11 @@ public:
   // Both profiles select the live payload fields and visit fixed arrays
   // in reverse order. The caller owns the child call and failure policy.
   using ChildCleanup = std::function<void(const MirDropType &, llvm::Value *)>;
+  // keepTag: a constant cleanup of an object an assignment then replaces
+  // leaves its tag, as the evaluator leaves the replaced value in place
+  // until the write measures it.
   void aggregateCleanup(llvm::IRBuilder<> &, const MirDropType &, llvm::Value *,
-                        const ChildCleanup &);
+                        const ChildCleanup &, bool keepTag = false);
   using DestructorCall = std::function<llvm::CallBase *(
       llvm::Function *, std::vector<llvm::Value *> &, bool)>;
   void sourceDestructor(llvm::IRBuilder<> &, const MirDropType &,

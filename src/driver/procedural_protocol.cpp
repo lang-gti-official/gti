@@ -688,6 +688,9 @@ struct RequestStorage {
   // Objects moved out whole through their rvalue receiver, by address and
   // byte size, until their cleanup consumes the record (Storage::CheckWhole).
   std::set<std::pair<Word, Word>> wholes;
+  // The object Storage::ResolveCleanup reached after its lifetime ended or
+  // through a stale pointer: the cleanup that reads its tag fails.
+  Word endedTag = 0;
 
   ConstantEvaluationFailure characters(Word pointer, Word count,
                                        std::string &output) {
@@ -1504,6 +1507,15 @@ struct RequestStorage {
     case S::CheckWhole:
       p[Answer] = wholes.erase({value, type});
       return Success;
+    case S::CheckTag:
+      if (token) {
+        if (auto *root = named(depth, token); root && !root->live)
+          return fail(F::InvalidOperands);
+        return Success;
+      }
+      if (std::exchange(endedTag, 0) == value && value)
+        return fail(F::InvalidOperands);
+      return Success;
     case S::CheckReceiver:
       if (auto *root = token ? named(depth, token) : nullptr;
           root && (!root->live || movedOver(*root, value, aux)))
@@ -1537,6 +1549,7 @@ struct RequestStorage {
       return Success;
     }
     case S::ResolveWrite:
+    case S::ResolveCleanup:
     case macro_abi::Storage::Resolve: {
       if (base(value) >= stride) {
         auto *r = region(value);
@@ -1545,6 +1558,14 @@ struct RequestStorage {
         if (offset(value) >= r->slots.size())
           return fail(F::InvalidOperands);
         auto &slot = r->slots[offset(value)];
+        if (operation == S::ResolveCleanup) {
+          // A vacant slot answers its pointer, which only the tag check
+          // that fails reads.
+          endedTag = slot ? 0 : value;
+          p[Answer] = slot ? slot->address() : value;
+          p[TextSize] = 0; // a slot object is its own root
+          return Success;
+        }
         if (!slot)
           return fail(F::NonConstantReference);
         p[Answer] = slot->address();
@@ -1554,7 +1575,8 @@ struct RequestStorage {
       // aux 1: an earlier resolve of this access already charged the path.
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
-          it->second.type != type || !held(it->second)) {
+          it->second.type != type ||
+          (operation != S::ResolveCleanup && !held(it->second))) {
         p[Failure] =
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
         return Failed;
@@ -1571,11 +1593,23 @@ struct RequestStorage {
       if ((aux >> 1) &&
           movedOver(root, at, aux >> 1, operation == S::ResolveWrite))
         return fail(F::NonConstantReference);
-      if (!(aux & 1) && !charge(offset(it->second.length))) {
+      // The evaluator projects a replaced object's path when its cleanup
+      // reads the tag, which fails for an ended object (Storage::CheckTag):
+      // the cleanup charges that path, not the resolve.
+      const bool ended = operation == S::ResolveCleanup && !held(it->second);
+      if (!(aux & 1) && operation != S::ResolveCleanup &&
+          !charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
         return fail(F::ResourceLimit, ValueBudget);
       }
       p[Answer] = at;
+      if (operation == S::ResolveCleanup) {
+        endedTag = ended ? at : 0;
+        // The cleanup's path is the pointer's designator: the evaluator's
+        // projections inside the object extend it, and its writes rebuild
+        // the aggregates enclosing it.
+        p[TextSize] = it->second.length;
+      }
       if (operation == S::ResolveWrite) {
         // The write restores the moved parts it covers.
         restore(root, at, aux >> 1);

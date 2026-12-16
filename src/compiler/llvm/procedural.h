@@ -30,6 +30,8 @@ public:
   void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
   llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t);
   llvm::Value *replacementPath();
+  // The path of an object replaced through a pointer: its designator's.
+  void setReplacementPath(llvm::Value *path);
   void pop();
   void failure(MirBlockId, const MirInstruction &, DefinedFailureOutcome);
   // The size word a service answered (TextSize).

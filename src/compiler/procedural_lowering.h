@@ -17,6 +17,10 @@ inline constexpr std::uint64_t syntaxVersion = 13;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
+// With recordTag: a cleanup-free value of another admitted kind (floating
+// point, plain enum, string_view, raw pointer), stored as object bytes like
+// a record. The low bits index the unit's byte-value types.
+inline constexpr uint64_t byteValueTag = uint64_t{1} << 29;
 inline constexpr uint64_t liveCleanup = uint64_t{1} << 31;
 // Service site zero is private to the worker, never a syntax edge.
 enum class Storage : uint64_t {
@@ -80,7 +84,15 @@ enum class Storage : uint64_t {
   RetireWhole,
   // Whether the object a cleanup reaches (type word: its byte size) was
   // retired whole: answers 1 once, and the cleanup skips its parts.
-  CheckWhole
+  CheckWhole,
+  // The object an active cleanup replaces through a pointer: resolves as
+  // Resolve, but leaves the object's lifetime to the cleanup that reads it
+  // (CheckTag), after the cleanup's own step.
+  ResolveCleanup,
+  // A payload enum's cleanup reads its tag (token: its registered root; no
+  // token: the root holding the address). As in the evaluator, a tag whose
+  // lifetime ended is an invalid operand.
+  CheckTag
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 // Marks Storage::Vacate's size word when the vacated place is a field.
@@ -201,6 +213,14 @@ public:
     return maxRebuildWidth > remaining;
   }
   uint64_t elementKey(const SemanticType &) const;
+  // A cleanup-free value that is neither an integer, bool nor char nor a
+  // record, kept as object bytes (macro_abi::byteValueTag).
+  bool byteValue(const SemanticType &) const;
+  // Whether objects of the type are stored as bytes the caller writes
+  // (records and byte values), not as host scalars.
+  bool objectBytes(const SemanticType &type) const {
+    return elementKey(type) & macro_abi::recordTag;
+  }
   bool storageCall(const MirInstruction &) const;
   static bool localAccess(const MirInstruction &);
   bool refusesCall(const MirInstruction &) const;
@@ -262,6 +282,8 @@ private:
   std::set<SemanticType::Kind> cellTypes_;
   std::vector<SemanticType> referents_;
   std::vector<SemanticType> movedWhole_;
+  // Byte-value types in the order their keys were first formed.
+  mutable std::vector<SemanticType> byteTypes_;
   std::vector<SemanticType> movedElements_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;

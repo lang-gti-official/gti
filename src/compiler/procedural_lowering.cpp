@@ -263,6 +263,19 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
                         op.kind == MirInstructionKind::Lifecycle &&
                         op.fullExpressionEnd && !op.result && !op.destination &&
                         op.operands.empty() && !op.receiver;
+  // A temporary's cleanup at the end of a full expression that assigned
+  // through a pointer keeps the expression's marker; the cleanup itself
+  // touches only the temporary.
+  const bool retiredTemporary =
+      plan.isMacro() && op.kind == MirInstructionKind::Drop &&
+      !op.rawMemoryAccess && op.destination &&
+      body.findPlace(*op.destination) &&
+      body.findPlace(*op.destination)->projections.empty() &&
+      (body.findPlace(*op.destination)->root == MirPlaceRootKind::Temporary ||
+       body.findPlace(*op.destination)->root == MirPlaceRootKind::Value) &&
+      (op.unsafeOperation == UnsafeOperationKind::RawDereference ||
+       op.unsafeOperation == UnsafeOperationKind::RawIndex ||
+       op.unsafeOperation == UnsafeOperationKind::RawMember);
   const bool refusal =
       plan.refusesCall(op) &&
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
@@ -323,9 +336,10 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) ||
       (op.rawMemoryAccess && !localAccess) ||
-      (!boundary && !text && !readLoan && !forwarded && !projectedLoan &&
-       !narrow && !erased && !refusal && !localAccess && !direct && !storage &&
-       !pointerArithmetic && op.unsafeOperation != UnsafeOperationKind::None) ||
+      (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
+       !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
+       !direct && !storage && !pointerArithmetic &&
+       op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
        !text && !erased && op.intrinsic != IntrinsicKind::None) ||
@@ -700,7 +714,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
         place.projections.size() == 1 &&
         (place.projections.front().kind == MirProjectionKind::RawDereference ||
          place.projections.front().kind == MirProjectionKind::RawIndex) &&
-        localScalar(place.type) && !place.foreignStorage) {
+        (localScalar(place.type) || plan.byteValue(place.type)) &&
+        !place.foreignStorage) {
       auto *source = body.findValue(place.value);
       if (!source || source->info.type.kind != SemanticType::RawPointer ||
           source->info.type.arguments.size() != 1 ||
@@ -900,9 +915,35 @@ ProceduralLowering::trackedLocals(const MirBody &body) const {
     }
   return tracked;
 }
+bool ProceduralLowering::byteValue(const SemanticType &type) const {
+  using enum SemanticType::Kind;
+  if (!isMacro() || localScalar(type) || !supported(type, *this))
+    return false;
+  if (type.kind == Enum) {
+    const auto *payload = mir().findPayloadEnum(type);
+    return !payload || !payload->traits.containsBorrowedState;
+  }
+  return type.kind == Float || type.kind == Double || type.kind == StringView ||
+         type.kind == RawPointer;
+}
 uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
   if (localScalar(type))
     return type.kind;
+  if (byteValue(type)) {
+    auto it = std::ranges::find(byteTypes_, type);
+    if (it == byteTypes_.end()) {
+      if (byteTypes_.size() >= macro_abi::byteValueTag)
+        throw std::logic_error("too many procedural byte-value types");
+      byteTypes_.push_back(type);
+      it = std::prev(byteTypes_.end());
+    }
+    const auto *payload =
+        type.kind == SemanticType::Enum ? mir().findPayloadEnum(type) : nullptr;
+    return macro_abi::recordTag | macro_abi::byteValueTag |
+           uint64_t(it - byteTypes_.begin()) |
+           (payload && payload->requiresActiveCleanup ? macro_abi::liveCleanup
+                                                      : 0);
+  }
   if (type.kind != SemanticType::Class || !isMacro() || !supported(type, *this))
     return 0;
   auto *object = record(mir(), type);
@@ -993,6 +1034,8 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
            (op.kind == MirInstructionKind::Load ||
             (op.kind == MirInstructionKind::Assign &&
              op.operation == MirOperation::Assign))) ||
+          // The replaced value of a whole object assigned through a pointer.
+          op.kind == MirInstructionKind::CleanupBeforeAssign ||
           (op.unsafeOperation == UnsafeOperationKind::RawMember &&
            op.kind == MirInstructionKind::Load));
 }

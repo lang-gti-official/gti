@@ -713,7 +713,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       pendingWrite = selected;
     }
   }
-  if (plan.localAccess(row) && row.destination)
+  if (plan.localAccess(row) && row.destination &&
+      row.kind != MirInstructionKind::CleanupBeforeAssign)
     budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::UniqueOwnerSwap) {
     // Resolve both mutable paths before rebuilding either container.
@@ -1002,6 +1003,11 @@ llvm::Value *ProceduralFrame::replacementPath() {
       ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
   return ir.CreateLoad(ir.getInt64Ty(),
                        ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, 1));
+}
+void ProceduralFrame::setReplacementPath(llvm::Value *path) {
+  auto *scratch =
+      ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
+  ir.CreateStore(path, ir.CreateConstGEP1_64(ir.getInt64Ty(), scratch, 1));
 }
 void ProceduralFrame::pushDestructor(MirBlockId block, MirInstructionId op,
                                      size_t level, llvm::Value *path) {
