@@ -1,0 +1,5 @@
+import "macro.gti";
+
+int main() {
+  return select!({7});
+}
