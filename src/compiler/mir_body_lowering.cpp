@@ -1784,7 +1784,7 @@ private:
   // actual incoming value and reject expired or unavailable owners.
   [[nodiscard]] bool joinSharedBindingLoans(const BindingLoanState &left,
                                             const BindingLoanState &right,
-                                            BindingLoanState &joined) const {
+                                            BindingLoanState &joined) {
     joined = left;
     const auto joinable = [this](auto id) {
       return joinableSharedDependency(id);
@@ -2025,7 +2025,7 @@ private:
 
   // Recover a completed loop's value dependencies from the same forward
   // flow used by verification. A traversal snapshot predates backedge stores.
-  // Seal only the analysis copy's unfinished frontiers; these prefix facts
+  // Temporarily seal the unfinished frontiers. These prefix facts
   // do not replace final whole-body origin, activity, or availability checks.
   void refreshRetainedBindingsAtLoopExit(MirBlockId firstLoopBlock) {
     if (conditionalRetainedLoans.empty())

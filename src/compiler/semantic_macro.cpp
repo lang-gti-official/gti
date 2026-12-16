@@ -438,6 +438,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     const auto &written = *call.capturedArguments();
     const auto &first = written.tokens.front();
     std::string portableKey;
+    std::size_t argumentOffset = 0;
     bool portable = written.textRanges.size() == written.tokens.size() &&
                     written.start == first.position;
     for (std::size_t i = 0; portable && i < written.tokens.size(); ++i) {
@@ -454,6 +455,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       };
       portablePart(grammar);
       portablePart(std::to_string(function->id));
+      argumentOffset = portableKey.size();
       portablePart(compileLimitsIdentity(compileLimits));
       portablePart(written.text);
       for (const auto &token : written.tokens) {
@@ -488,26 +490,59 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     // inputs to an independently compiled definition may cross builds. The
     // current invocation still supplies lookup, scopes, budgets and hygiene.
     const auto &effects = requestSession.programConcreteEffects;
-    const auto cache =
+    auto cache =
         adoptedPreamble && applicationBodies && applicationBodies->macros
             ? applicationBodies->macros
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool independent =
-        reuseConstantEvaluations && portable && cache &&
-        cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
+    const bool eligible =
+        reuseConstantEvaluations && portable && macroExpansionDepth == 1 &&
         !proceduralWork->stagingDepth && !definition.name().generated &&
         !definition.name().expansion &&
         (!effects || effects->invalidInstances.empty());
+    // Inside a compiled library the producer has checked this exact
+    // invocation. Require both source files to be owned by the same table.
+    // Dense declaration and unit IDs can differ in the consuming program.
+    bool packaged = false;
+    if (eligible && proceduralVerificationCache && sourceGraph &&
+        !proceduralVerificationCache->packageExpansions.empty()) {
+      const auto &packages = proceduralVerificationCache->packageExpansions;
+      const auto owner = packages.find(function->sourceUnit);
+      const auto callerUnit = packages.find(currentSourceUnit);
+      if (owner != packages.end() && callerUnit != packages.end() &&
+          owner->second && owner->second == callerUnit->second &&
+          sourceGraph->sourceUnitForPath(first.source.text()) ==
+              currentSourceUnit &&
+          sourceGraph->sourceUnitForPath(definition.name().source.text()) ==
+              function->sourceUnit) {
+        cache = owner->second;
+        packaged = true;
+      }
+    }
+    const bool independent =
+        eligible && !packaged && cache && cache->fixed(function->sourceUnit);
     std::string dependencyKey;
     std::optional<ProceduralCachedExpansion> restored;
     const auto *reused =
         local == proceduralExpansions.end() ? nullptr : &*local;
-    if (!reused && independent) {
-      dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
-                      std::to_string(definition.name().position) + ":" +
-                      portableKey;
+    if (!reused && (independent || packaged)) {
+      if (packaged) {
+        const auto add = [&](std::string_view value) {
+          dependencyKey += std::to_string(value.size()) + ":";
+          dependencyKey += value;
+        };
+        add(grammar);
+        add(definition.name().source.text());
+        add(std::to_string(definition.name().position));
+        add(first.source.text());
+        add(std::to_string(written.start));
+        add(std::string_view(portableKey).substr(argumentOffset));
+      } else {
+        dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
+                        std::to_string(definition.name().position) + ":" +
+                        portableKey;
+      }
       auto saved = cache->find(dependencyKey);
       if (auto decoded = decodeStagedExpansion(saved)) {
         auto syntax =
@@ -529,8 +564,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
               .sourceLine = decoded->line});
           reused = &*restored;
           relocated = true;
-          cache->retain(dependencyKey, saved);
-          ++cache->expansions;
+          if (packaged) {
+            ++proceduralVerificationCache->packageExpansionHits;
+          } else {
+            cache->retain(dependencyKey, saved);
+            ++cache->expansions;
+          }
         }
       }
     }

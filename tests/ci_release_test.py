@@ -1925,10 +1925,10 @@ def archive_contract(root, cmake):
                     if not modules[module].get("functions"):
                         (directory / f"{module}.gtilib.sha256").write_text(
                             hashlib.sha256(payload).hexdigest() + "\n")
-            package_directory = stage / "share/gti/precompiled-stdlib/packages" / triple / "dev"
-            package_directory.mkdir(parents=True)
-            (package_directory / "std.gtilib").write_bytes(payload)
-            (package_directory / "std.gtilib.sha256").write_text(hashlib.sha256(payload).hexdigest() + "\n")
+                package_directory = stage / "share/gti/precompiled-stdlib/packages" / triple / profile
+                package_directory.mkdir(parents=True)
+                (package_directory / "std.gtilib").write_bytes(payload)
+                (package_directory / "std.gtilib.sha256").write_text(hashlib.sha256(payload).hexdigest() + "\n")
         for relative in required_files:
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -2011,6 +2011,12 @@ def archive_contract(root, cmake):
             raise AssertionError("a nightly archive passed as a channel-neutral release")
         package("stable", "v99.99.99", rejected, success=False)
         package("nightly", "nightly", rejected, "not-a-sha", success=False)
+        for profile in ("dev", "release"):
+            receipt = stage / "share/gti/precompiled-stdlib/packages/x86_64-unknown-linux" / profile / "std.gtilib.sha256"
+            original = receipt.read_bytes()
+            receipt.write_text("0" * 64 + "\n")
+            package("stable", f"v{version}", rejected, success=False)
+            receipt.write_bytes(original)
         (stage / "lib/libgti_runtime.a").unlink()
         package("stable", f"v{version}", rejected, success=False)
         assert not rejected.exists(), "invalid stage/tag produced release assets"

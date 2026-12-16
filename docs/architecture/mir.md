@@ -4621,8 +4621,12 @@ Carrier analysis may reuse converged helper-call summaries within one
 `MirCarrierAnalysis` session over an immutable program. Lowering uses a session
 for the previous immutable program snapshot across its body-construction and
 loan-end passes. The new output program is separate. Detached bodies are
-analysed afresh on every query, including partially lowered join prefixes;
-only the immutable snapshot's callee summaries are reused. Each newly reached
+analysed afresh on every query, including partially lowered join prefixes.
+During a prefix query the lowerer has exclusive access to the unfinished body.
+It temporarily seals open blocks as unreachable and rebuilds the use index
+for liveness, then restores the open blocks and the previous index on exit.
+This avoids copying the entire body for each join. Only the immutable
+snapshot's callee summaries are reused. Each newly reached
 helper graph reaches its fixed point before publication; cached unknown facts
 remain unknown. The session ends with its lowering or verification pass and must
 be rebuilt after any mutation to that immutable program snapshot. Standalone

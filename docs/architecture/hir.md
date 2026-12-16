@@ -1311,7 +1311,11 @@ direct/project logical root. It applies the canonical pre-optimization rules:
 definition anchors coalesce across concrete generic instances, outcome pairs
 are unioned and sorted, logical names never contain incidental absolute paths,
 and external names use exact source bytes plus the shortest lexicographically
-least include route. It then assigns one-based `FailureSiteId` values and
+least include route. In a package build, an external dependency reachable
+only through a sibling module uses that interface's package-relative path
+as the start of its route. Ordinary entry routes take precedence. This
+fallback has no effect on name visibility.
+The builder then assigns one-based `FailureSiteId` values and
 computes the SHA-256 identity over the immutable descriptor serialization.
 
 Staged constant evaluation computes the logical source table once per

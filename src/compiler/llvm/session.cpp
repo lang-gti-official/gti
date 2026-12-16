@@ -1689,6 +1689,12 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         ModuleAnalyses analyses;
         const auto simplified = [&] {
           facts[i] = plan.shared(*part, i);
+          // The snapshot owns its bitcode. Once all such snapshots are
+          // published, importers can run alongside the remaining library
+          // passes and machine code generation. A cache hit or an early
+          // failure still arrives through the scope guard.
+          done.release();
+          known.count_down();
           if (auto *used = part->getNamedGlobal("llvm.compiler.used"))
             used->eraseFromParent();
         };

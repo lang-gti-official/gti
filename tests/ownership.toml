@@ -1536,6 +1536,8 @@ area = "release-packaging"
 risk = "system"
 paths = [
   "scripts/build_stdlib_bundles.py",
+  "scripts/build_stdlib_package.py",
+  "tests/ci_release_test.py",
   "scripts/stdlib_package_coverage.py",
   "cmake/stdlib-bundles/",
   "scripts/check_release_version.py",

@@ -363,7 +363,7 @@ private:
                                              const MirProgram *program,
                                              bool includeBlockEntries);
   friend MirCarrierFlow
-  deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
+  deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                              const MirProgram *program,
                              MirCarrierAnalysis *analysis);
   struct Impl;
@@ -385,10 +385,11 @@ public:
 // Populate the transient body's SSA use index when carrier flow uses liveness.
 void indexMirCarrierFlowUses(MirBody &body);
 
-// Solve the entire in-progress CFG, returning entry roots only for the
+// Exclusively borrow the unfinished body and restore its frontiers and use
+// index on exit. Solve the entire CFG, returning entry roots only for the
 // requested block when it is reachable and the fixed point converges.
 [[nodiscard]] MirCarrierFlow
-deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
+deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                            const MirProgram *program = nullptr,
                            MirCarrierAnalysis *analysis = nullptr);
 
