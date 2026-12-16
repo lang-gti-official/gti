@@ -8800,6 +8800,7 @@ private:
     bool analyzingCallCallee = false;
     bool currentStaticMemberFunction = false;
     bool allowPackTypeReference = false;
+    bool allowProceduralSyntaxType = false;
     LoanFlowState loanFlow;
     BodyFlowState bodyFlow;
     std::vector<ProgramFullExpressionState> fullExpressionStates;
