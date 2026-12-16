@@ -4356,10 +4356,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // default construction. A scheduled one has a constructor target.
         if (!instruction.constructorTarget) {
           const auto *place = body.findPlace(*instruction.destination);
-          const auto *base =
-              place ? findMirClassByType(*program, place->type,
-                                         MirClassTypeMatch::Unique)
-                    : nullptr;
+          const auto *base = place
+                                 ? findMirClassByType(*program, place->type,
+                                                      MirClassTypeMatch::Unique)
+                                 : nullptr;
           return base && instruction.operands.empty() &&
                  instruction.parameterTypes.empty() &&
                  base->defaultConstructor == SpecialMemberStatus::Generated &&
