@@ -1285,7 +1285,8 @@ record does not list the named functions whose address omitted code takes.
 `GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
 whole program and aborts unless the diagnostics, the inventory (apart from
 assumed implementations) and the verified MIR of every compiled body,
-compared by persistent identity, are equal. A previously
+compared by persistent identity, are equal. `GTI_EDIT_COMPARE_DUMP=<dir>`
+writes the two canonical texts of the first differing body there. A previously
 known dependency lambda adapter must be proved free of persistent storage
 effects again. These conditions supplement the ordinary storage and
 retention checks for native dependencies. They do not change what a library
