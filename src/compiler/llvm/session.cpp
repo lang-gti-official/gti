@@ -2427,6 +2427,18 @@ BackendArtifact Session::emitModule(std::string *inspection) {
     (void)promoteGuardedDispatchCalls(module_);
   }
   optimizeModule(module_, *machine_, options_, analyses);
+  if (procedural()) {
+    // The native macro host finds the registered local holding an address
+    // by its byte range, and a dead local keeps its range until its frame
+    // leaves. Without lifetime markers code generation gives every local
+    // its own stack slot, so a dead local never covers a live one.
+    for (auto &function : module_)
+      for (auto &block : function)
+        for (auto &instruction : llvm::make_early_inc_range(block))
+          if (auto *marker = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+              marker && marker->isLifetimeStartOrEnd())
+            marker->eraseFromParent();
+  }
   {
     const PhaseTimeScope timing("llvm-module-transforms", "after optimization");
     reuseCheckedArithmeticResults(module_);

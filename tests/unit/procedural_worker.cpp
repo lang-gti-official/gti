@@ -62,6 +62,9 @@ GTI_UNIT_TEST(procedural_worker) {
           proof.ir.find("llvm.smul.with.overflow.i32") != std::string::npos &&
           proof.ir.find(plan.symbol()) != std::string::npos &&
           proof.ir.find("main(") == std::string::npos);
+  // Every local keeps its own stack slot: the host's root lookup by address
+  // relies on a dead local never sharing a slot with a live one.
+  require(proof.ir.find("llvm.lifetime.") == std::string::npos);
   const auto &q = proof.request;
   const auto &out = proof.response;
   require(out.edges.size() == 4 && out.packet[abi::Invocations] == 1);
