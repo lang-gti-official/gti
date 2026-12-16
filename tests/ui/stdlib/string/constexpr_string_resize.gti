@@ -1,0 +1,19 @@
+// Growing and shrinking across a large prefix keeps a single hidden terminator and zero-initializes new characters.
+//@ run-pass
+import std.string;
+
+constexpr bool round_trip() {
+  mut std::string text{"ab"};
+  text.resize(uint64_t(4096));
+  if (text.size() != 4096 || text[1] != 'b' || text[2] != '\0' || text[4095] != '\0') {
+    return false;
+  }
+  text.resize(uint64_t(1));
+  text.push_back('c');
+  if (text.view() != "ac") { return false; }
+  text.resize(uint64_t(0));
+  text.resize(uint64_t(2));
+  return text.view() == "\0\0";
+}
+static_assert(round_trip());
+int main() { return round_trip() ? 0 : 1; }

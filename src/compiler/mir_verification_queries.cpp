@@ -1379,6 +1379,37 @@ bool exactWithIntrinsicCallerContract(const MirProgram &program,
 }
 } // namespace
 
+bool constantCharacterStorage(const MirProgram &program,
+                              const MirInstruction &instruction) {
+  if ((instruction.intrinsic != IntrinsicKind::ConstantConstructText &&
+       instruction.intrinsic != IntrinsicKind::ConstantDestroyChars) ||
+      instruction.info.type != SemanticType::Void ||
+      instruction.info.category != ValueCategory::Value ||
+      instruction.info.access != AccessMode::ReadOnly ||
+      instruction.info.traits != semanticTraits(SemanticType::Void) ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
+      !constantCharacterStorageParameters(instruction.intrinsic,
+                                          instruction.parameterTypes) ||
+      instruction.operands.size() != instruction.parameterTypes.size())
+    return false;
+  for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+    if (instruction.operands[i].kind != MirOperandKind::Value ||
+        instruction.operands[i].type != instruction.parameterTypes[i])
+      return false;
+  const MirInstruction exact{.id = instruction.id,
+                             .kind = MirInstructionKind::Call,
+                             .hirValue = instruction.hirValue,
+                             .hirStatement = instruction.hirStatement,
+                             .callSite = instruction.callSite,
+                             .unsafeOperation =
+                                 UnsafeOperationKind::ObjectLifetime,
+                             .operands = instruction.operands,
+                             .parameterTypes = instruction.parameterTypes,
+                             .intrinsic = instruction.intrinsic,
+                             .info = instruction.info};
+  return exactWithIntrinsicCallerContract(program, instruction, exact);
+}
+
 bool objectRelocate(const MirProgram &program,
                     const MirInstruction &instruction) {
   const bool range =

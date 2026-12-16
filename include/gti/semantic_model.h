@@ -600,8 +600,25 @@ enum class IntrinsicKind {
   // Whether this thread is running failure cleanup. A failure chain never
   // rejoins normal execution, so std.async refuses to resume frames there.
   AsyncFailureCleanupActive,
+  // Construct a counted view's code units in vacant evaluator-owned storage.
+  ConstantConstructText,
+  // Retire a live prefix of evaluator-owned character slots in reverse.
+  ConstantDestroyChars,
   Count,
 };
+
+[[nodiscard]] inline bool
+constantCharacterStorageParameters(IntrinsicKind kind,
+                                   std::span<const SemanticType> types) {
+  if (types.empty() ||
+      types.front() != SemanticType::rawPointerTo(SemanticType::Char))
+    return false;
+  if (kind == IntrinsicKind::ConstantDestroyChars)
+    return types.size() == 2 && types[1] == SemanticType::UInt64;
+  return kind == IntrinsicKind::ConstantConstructText && types.size() == 4 &&
+         types[1] == SemanticType::StringView &&
+         types[2] == SemanticType::UInt64 && types[3] == SemanticType::UInt64;
+}
 
 // Terminal failure identity is separate from message capture and owner policy.
 [[nodiscard]] constexpr bool syntaxIntrinsic(IntrinsicKind kind) {

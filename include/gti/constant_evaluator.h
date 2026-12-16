@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -71,9 +72,53 @@ struct ConstantAggregateValue {
                          const ConstantAggregateValue &right);
 };
 
+// A counted view is copied on loads, calls and projections. Share its
+// immutable bytes so that indexing a view never copies the whole input.
+// Identity, equality and the boundary to Literal are still byte-based.
+class ConstantText {
+public:
+  ConstantText() = default;
+  ConstantText(std::string text)
+      : storage(std::make_shared<const std::string>(std::move(text))),
+        view(*storage) {}
+
+  [[nodiscard]] const std::string_view *bytes() const {
+    return storage ? &view : nullptr;
+  }
+
+  [[nodiscard]] std::size_t retainedBytes() const {
+    return storage ? sizeof(std::string) + storage->capacity() : 0;
+  }
+
+  [[nodiscard]] ConstantText substr(std::size_t first,
+                                    std::size_t count) const {
+    auto copy = *this;
+    copy.view = view.substr(first, count);
+    return copy;
+  }
+
+  friend bool operator==(const ConstantText &left, const ConstantText &right) {
+    if (!left.storage || !right.storage)
+      return left.storage == right.storage;
+    return (left.view.data() == right.view.data() &&
+            left.view.size() == right.view.size()) ||
+           left.view == right.view;
+  }
+
+private:
+  std::shared_ptr<const std::string> storage;
+  std::string_view view;
+};
+
 using ConstantValue =
-    std::variant<ConstantInteger, BinaryFloat, CharacterLiteral, std::string,
+    std::variant<ConstantInteger, BinaryFloat, CharacterLiteral, ConstantText,
                  bool, NullConstant, ConstantEnum, ConstantAggregateValue>;
+
+[[nodiscard]] inline const std::string_view *
+constantText(const ConstantValue &value) {
+  const auto *text = std::get_if<ConstantText>(&value);
+  return text ? text->bytes() : nullptr;
+}
 
 enum class ConstantAggregateKind {
   Array,

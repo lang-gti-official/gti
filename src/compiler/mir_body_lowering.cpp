@@ -64,8 +64,8 @@ programConstantLiteral(const ConstantValue &constant) {
   if (const auto *character = std::get_if<CharacterLiteral>(&constant)) {
     return Literal{*character};
   }
-  if (const auto *string = std::get_if<std::string>(&constant)) {
-    return Literal{*string};
+  if (const auto *string = constantText(constant)) {
+    return Literal{std::string(*string)};
   }
   if (const auto *boolean = std::get_if<bool>(&constant)) {
     return Literal{*boolean};
