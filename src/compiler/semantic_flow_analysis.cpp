@@ -3781,6 +3781,16 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::SyntaxReadStringLiteral:
         case IntrinsicKind::SyntaxStringValue:
         case IntrinsicKind::SyntaxSourceSpan:
+        case IntrinsicKind::MacroCaller:
+        case IntrinsicKind::MacroDefinition:
+        case IntrinsicKind::MacroPackageName:
+        case IntrinsicKind::MacroHasDependency:
+        case IntrinsicKind::MacroDependency:
+        case IntrinsicKind::MacroRead:
+        case IntrinsicKind::MacroFileFound:
+        case IntrinsicKind::MacroFileContents:
+        case IntrinsicKind::MacroFilePath:
+        case IntrinsicKind::MacroFileSpan:
         case IntrinsicKind::StringViewSize:
         case IntrinsicKind::StringViewEmpty:
         case IntrinsicKind::ArrayRangeBegin:

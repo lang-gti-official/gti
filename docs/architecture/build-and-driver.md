@@ -3306,6 +3306,20 @@ The current key includes:
 - embedded file inputs by requesting unit and call offset, with the exact
   loaded bytes hashed by SHA-256. Changing only an asset invalidates the cache,
   and a missing asset cannot reuse the last successful executable;
+- the files procedural macros read through `std.macro` (RFC 0018) in this
+  target's previous build, each as its package root, package-relative path and
+  current state: its content digest, or that the case-exact path is absent.
+  Such files are not known before semantic analysis, so after each successful
+  compile the driver records the set the build observed in
+  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  observed set differs from the one its keys covered publishes nothing under
+  those keys (the whole-program entry, the compiled-object entry and the
+  verified-unit queries) and records the new set; the next build is keyed by
+  it. A content edit therefore misses at once, while a change in which files
+  are read costs one extra compile before the result is cached. Targets whose
+  macros read nothing add nothing to the key. The checked-library cache sees
+  the same reads through `BuildInputs`, and an expansion that read files is
+  never stored in the cross-run expansion cache;
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);

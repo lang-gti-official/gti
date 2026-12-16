@@ -26,6 +26,7 @@ export import std.istream;
 export import std.iterator;
 export import std.json;
 export import std.list;
+export import std.macro;
 export import std.map;
 export import std.memory;
 export import std.meta;

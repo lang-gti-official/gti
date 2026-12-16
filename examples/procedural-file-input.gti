@@ -1,0 +1,18 @@
+// Procedural macros can read package files through std.macro (RFC 0018). A
+// macro reads under the invoking package's root (`caller()`), its own package
+// (`definition()`) and their manifest dependencies (`dependency(alias)`).
+// Builds track every file an expansion read, so editing the theme reruns it.
+import "procedural-file-input/library.gti";
+import std.string_view;
+
+// From the application's theme.css.
+constexpr std::string_view muted = theme_color!({"muted-foreground"});
+// Not in the application's theme: from the library's defaults.css.
+constexpr std::string_view ring = theme_color!({"ring"});
+static_assert(muted == "var(--color-muted-foreground)");
+static_assert(ring == "var(--color-ring)");
+
+// `theme_color!({"primary"})` is rejected at "primary", with a note in
+// theme.css, because neither file declares --color-primary.
+
+int main() { return muted.size() == 29 && ring.size() == 17 ? 0 : 1; }

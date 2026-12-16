@@ -351,6 +351,17 @@ enum class IntrinsicKind {
   SyntaxReadStringLiteral,
   SyntaxStringValue,
   SyntaxSourceSpan,
+  // std.macro: package roots and tracked file reads (RFC 0018).
+  MacroCaller,
+  MacroDefinition,
+  MacroPackageName,
+  MacroHasDependency,
+  MacroDependency,
+  MacroRead,
+  MacroFileFound,
+  MacroFileContents,
+  MacroFilePath,
+  MacroFileSpan,
 
   NumericTypeParameterConversion,
   NumericAliasConversion,
@@ -595,7 +606,7 @@ enum class IntrinsicKind {
 // Terminal failure identity is separate from message capture and owner policy.
 [[nodiscard]] constexpr bool syntaxIntrinsic(IntrinsicKind kind) {
   return kind >= IntrinsicKind::SyntaxSize &&
-         kind <= IntrinsicKind::SyntaxSourceSpan;
+         kind <= IntrinsicKind::MacroFileSpan;
 }
 
 [[nodiscard]] inline bool intrinsicTracksCaller(IntrinsicKind intrinsic) {
@@ -1257,7 +1268,9 @@ enum class CompileTimeSyntaxKind {
   Span,
   Binding,
   DecodedString,
-  Source
+  Source,
+  MacroPackage,
+  MacroFile
 };
 
 // Classify already resolved capabilities. Selection alone does not permit

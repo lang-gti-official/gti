@@ -1,0 +1,147 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace lang {
+
+class SourceOwnerRegistry;
+
+// What one procedural invocation learned from the file system (RFC 0018), in
+// portable terms: the observed package's identity and a package-relative
+// path, never a host path. An expansion is a function of its key and the
+// observations it recorded.
+struct MacroObservation {
+  enum class Kind : std::uint8_t { File, Absent };
+  std::string package;
+  std::string path;
+  Kind kind = Kind::Absent;
+  // sourceTextDigest of the bytes read; zero for an absence.
+  std::uint64_t digest = 0;
+
+  bool operator==(const MacroObservation &) const = default;
+  auto operator<=>(const MacroObservation &) const = default;
+};
+
+// A package a procedural macro can name through std.macro.
+struct MacroPackage {
+  std::string identity;
+  std::string name;
+  std::filesystem::path root;
+  // Manifest dependency aliases, each with the target owner's identity.
+  std::vector<std::pair<std::string, std::string>> dependencies;
+  // Why this package's files cannot be read (for example, a precompiled
+  // package whose sources are not on disk). Empty when readable.
+  std::string unreadable;
+};
+
+struct MacroFileRead {
+  enum class Status : std::uint8_t { Found, Absent, Rejected };
+  Status status = Status::Absent;
+  std::shared_ptr<const std::string> contents;
+  std::uint64_t digest = 0;
+  // Where the bytes came from, for diagnostics and build-input recording
+  // only. It never enters an observation or a cache key.
+  std::filesystem::path hostPath;
+  // Why the read was rejected.
+  std::string error;
+};
+
+// One file a build's procedural macros looked for, in host terms: the
+// package root, the package-relative path, and what was found. A build's
+// cached results stay valid only while every one of its inputs still holds.
+struct MacroHostInput {
+  std::filesystem::path root;
+  std::string path;
+  MacroObservation::Kind kind = MacroObservation::Kind::Absent;
+  // sourceTextDigest of the file's bytes; zero for an absence.
+  std::uint64_t digest = 0;
+
+  bool operator==(const MacroHostInput &) const = default;
+  auto operator<=>(const MacroHostInput &) const = default;
+};
+
+// What `path` (valid by macroPathError) under `root` is now, as the snapshot
+// would record it, or nullopt when reading it would be rejected.
+[[nodiscard]] std::optional<MacroHostInput>
+currentMacroHostInput(const std::filesystem::path &root, std::string_view path);
+
+// A line-based, versioned text form of sorted inputs, and its inverse.
+[[nodiscard]] std::string
+renderMacroHostInputs(const std::vector<MacroHostInput> &inputs);
+[[nodiscard]] std::optional<std::vector<MacroHostInput>>
+parseMacroHostInputs(std::string_view text);
+
+// The located reason a path written to std.macro is invalid, or empty.
+// Paths are relative, use '/', and have nonempty components other than '.'
+// and '..'; backslashes and a leading '/' are rejected.
+[[nodiscard]] std::string macroPathError(std::string_view path);
+
+// One file-system snapshot per loaded source graph. Every worker shares it,
+// so a path is read at most once and every invocation in one build sees the
+// same bytes even if the file changes during the build. Reads are recorded
+// for the build's caches. Thread-safe.
+class MacroInputSnapshot {
+public:
+  static constexpr std::size_t fileLimit = std::size_t(16) << 20;
+  static constexpr std::size_t compilationLimit = std::size_t(64) << 20;
+
+  // `embeddedBytes` is what embed_bytes already read: the two features
+  // share one compilation-wide byte budget.
+  MacroInputSnapshot(std::shared_ptr<const SourceOwnerRegistry> owners,
+                     std::size_t embeddedBytes);
+
+  // The package owning `sourceFile`. A direct compile without a manifest
+  // treats the file's own directory as its package root, as embed_bytes
+  // does.
+  [[nodiscard]] std::shared_ptr<const MacroPackage>
+  packageFor(const std::filesystem::path &sourceFile);
+  [[nodiscard]] std::shared_ptr<const MacroPackage>
+  package(std::string_view identity) const;
+
+  // Reads `path` (already validated by macroPathError) under the package
+  // root with case-exact component matching. Symbolic links are followed,
+  // including to targets outside the package.
+  [[nodiscard]] MacroFileRead read(const MacroPackage &package,
+                                   std::string_view path);
+
+  // Every file this snapshot looked for and found or found absent, sorted
+  // and unique. Rejected reads fail the compilation and are not recorded.
+  [[nodiscard]] std::vector<MacroHostInput> hostInputs() const;
+
+private:
+  mutable std::mutex mutex_;
+  std::vector<std::shared_ptr<const MacroPackage>> packages_;
+  std::map<std::string, std::shared_ptr<const MacroPackage>, std::less<>>
+      direct_;
+  std::map<std::pair<std::string, std::string>, MacroFileRead> reads_;
+  std::set<MacroHostInput> hostInputs_;
+  std::size_t bytesRead_ = 0;
+  std::shared_ptr<const SourceOwnerRegistry> owners_;
+};
+
+// The file input given to one procedural invocation.
+struct MacroInputAccess {
+  static constexpr std::size_t observationLimit = 4096;
+
+  MacroInputSnapshot *snapshot = nullptr;
+  std::shared_ptr<const MacroPackage> caller;
+  std::shared_ptr<const MacroPackage> definition;
+  // Sorted and unique once the invocation completes.
+  std::vector<MacroObservation> observations;
+
+  // False when the per-invocation observation limit is exhausted.
+  bool observe(MacroObservation observation);
+};
+
+} // namespace lang
