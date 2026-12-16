@@ -54,7 +54,8 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
       "statement",    "hir",           "domain",
       "site",         "binding",       "full-expression",
       "failure-site", "failure-sites", "root",
-      "roots",        "carriers",      "constructor-initializer"};
+      "roots",        "carriers",      "constructor-initializer",
+      "core"};
   std::map<std::string, std::map<std::string, std::size_t>> seen;
   std::string out;
   std::size_t at = 0;
@@ -113,10 +114,15 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
           (text[start - 1] == ' ' ||
            (text[start - 1] == ';' && text[start - 2] == ')')))) &&
         number && *number != 0;
-    // HIR values are numbered across the program.
-    const bool hirValue = value.size() > 1 && value[0] == 'v' &&
-                          std::all_of(value.begin() + 1, value.end(),
-                                      [](char c) { return std::isdigit(c); });
+    // HIR values and statements are numbered across the program.
+    const auto prefixed = [&](char prefix) {
+      return value.size() > 1 && value[0] == prefix &&
+             std::all_of(value.begin() + 1, value.end(),
+                         [](char c) { return std::isdigit(c); });
+    };
+    const bool hirValue = prefixed('v');
+    const bool hirStatement =
+        key == "element-owner-statement" && prefixed('s') && value != "s0";
     // Within a type, `lambda` is the semantic lambda, numbered as analysis
     // meets it.
     const bool typeLambda = key == "lambda" && start > 0 &&
@@ -127,6 +133,10 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
     } else if (hirValue) {
       auto &order = seen["v"];
       out += "v#" + std::to_string(
+                        order.try_emplace(value, order.size()).first->second);
+    } else if (hirStatement) {
+      auto &order = seen[key];
+      out += "s#" + std::to_string(
                         order.try_emplace(value, order.size()).first->second);
     } else if (classInstance) {
       out += *number <= ids.classes.size()
