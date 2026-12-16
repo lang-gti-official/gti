@@ -117,6 +117,7 @@ public:
   std::size_t genericInstanceLimit() const override {
     return compileLimits.genericInstances;
   }
+  const CompileLimits &limits() const { return compileLimits; }
 
   enum class ThreadTransferBoundary { Owned, Scoped };
 

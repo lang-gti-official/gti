@@ -16,6 +16,7 @@
 #include "gti/source_loader.h"
 #include "gti/source_owner.h"
 #include "gti/support.h"
+#include "gti/syntax_capture.h"
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
 #include "mir_body_verification_key.h"
@@ -3256,10 +3257,36 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
   if (span.end > original->size())
     return std::nullopt;
   const auto bodyEnd = source.size() - (original->size() - span.end);
+  // The loader chose each marked group's input grammar from the import
+  // prefix before its brace; semantic analysis checks that choice against
+  // the resolved signature. Replay the baseline's choices. A brace before the
+  // first changed byte has an identical prefix. A brace in the unchanged
+  // suffix is the same brace moved, but the edit may have changed what its
+  // name resolves to; a macro error at that call defers to the full
+  // analysis. A brace inside the changed text has no recorded choice.
+  const auto &sourceGroups = unit->proceduralSourceGroups;
+  bool reselected = false;
+  std::vector<std::size_t> moved;
   Lexer lexer;
   lexer.setErrorLimit(1);
+  lexer.selectProceduralSource(
+      [&](const std::vector<Token> &, std::size_t) {
+        auto brace = lexer.scanOffset();
+        if (brace >= first) {
+          if (brace < newPast) {
+            reselected = true;
+            return false;
+          }
+          if (brace < bodyEnd)
+            moved.push_back(brace);
+          brace = brace - newPast + past;
+        }
+        return std::ranges::binary_search(sourceGroups, brace);
+      },
+      context->compileLimits(),
+      [cancel] { return cancel && cancel->load(std::memory_order_relaxed); });
   const auto scanned = lexer.scan(source, path);
-  if (lexer.hadError() || scanned.empty())
+  if (reselected || lexer.hadError() || scanned.empty())
     return std::nullopt;
   std::vector<Diagnostic> recovery;
   auto parse = [&](std::size_t start, std::size_t end,
@@ -3315,6 +3342,30 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
   auto answer = context->diagnoseEditedBody(input, cancel);
   if (!answer)
     return std::nullopt;
+  if (!moved.empty()) {
+    // Invocation diagnostics are reported at the call's closing delimiter.
+    std::vector<std::size_t> calls;
+    for (const auto brace : moved) {
+      const auto at =
+          std::ranges::lower_bound(scanned, brace, {}, &Token::position);
+      const auto open = static_cast<std::size_t>(at - scanned.begin());
+      const auto group = balancedSyntax(scanned, open);
+      if (!group.complete)
+        return std::nullopt;
+      auto close = group.end;
+      if (open > 0 && scanned[open - 1].kind == TokenKind::LEFT_PAREN)
+        ++close;
+      if (close >= scanned.size())
+        return std::nullopt;
+      calls.push_back(scanned[close].position);
+    }
+    const auto &code = diagnosticDescriptor(DiagnosticId::MacroExpansion).code;
+    if (std::ranges::any_of(*answer, [&](const Diagnostic &d) {
+          return d.code == code && d.primary.source == path &&
+                 std::ranges::find(calls, d.primary.start) != calls.end();
+        }))
+      return std::nullopt;
+  }
   if (baseline->stoppedAtPrimaryCheck) {
     // A single outstanding body error can coexist with the edit only if
     // the unchanged body independently reproduces it at its current bytes.
