@@ -3,7 +3,7 @@
 #include "gti/staged_dependency_cache.h"
 #include "unit_test.h"
 
-GTI_UNIT_TEST(staged_expansion_sources) {
+GTI_UNIT_TEST(staged_expansion_source_table) {
   using namespace lang;
   StagedExpansion sample;
   sample.source = TokenSourceName("caller.gti");
