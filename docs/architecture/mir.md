@@ -4677,7 +4677,10 @@ blocks and value liveness it read, and the body's tables. When it has a
 carrier analysis, whose summaries never change once handed out, the next query
 settles every block that no changed, new or liveness-changed block can reach.
 It starts the solve from those settled blocks that feed unsettled ones. Lowering
-only appends to the tables. Settled states gain the initial facts of the new
+rewrites earlier table entries (loans, places, values and constant
+substitutions) as well as appending, so each query compares the tables with
+the last query's copies; any difference solves the whole body. Settled states
+gain the initial facts of the new
 temporaries, statics and loans, and a settled block that already names one of
 those roots forces a whole solve. A query that cannot prove its inputs
 unchanged, such as a changed table entry or a changed liveness mode, also

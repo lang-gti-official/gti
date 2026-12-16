@@ -1510,9 +1510,9 @@ void forEachMirSuccessor(const MirTerminator &end, Visit &&visit) {
 // the incoming state it reached at each block. A block's state depends on
 // the initial state, the blocks that reach it, their contents and value
 // liveness, the body's tables and the call summaries the analysis holds.
-// The analysis only adds summaries and never changes one it handed out, and
-// lowering only appends to the tables, so a block that no changed block can
-// reach keeps its state. The initial state names every temporary, static
+// The analysis only adds summaries and never changes one it handed out. A
+// block that no changed block can reach keeps its state while the tables
+// still begin with what the last query read. The initial state names every temporary, static
 // symbol and loan of the body; what a later query adds to it holds the same
 // initial fact in every settled block, because no settled block names it.
 struct MirPrefixFlowCache::Impl {
@@ -1572,7 +1572,10 @@ struct MirPrefixFlowCache::Impl {
     cached.insert(cached.end(), current.begin() + cached.size(), current.end());
   }
 
-  // Whether everything but the blocks still reads as it did.
+  // Whether everything but the blocks still reads as it did. Lowering
+  // rewrites earlier loans, places, values and constant substitutions as it
+  // learns more, so this compares contents: it is a real check, never only a
+  // self-check.
   [[nodiscard]] bool sameInputs(const MirBody &body,
                                 const AnalysisContext &analysis) const {
     return valid && program == analysis.program && context == &analysis &&
