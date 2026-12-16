@@ -9,6 +9,7 @@
 #include "gti/instance_identities.h"
 #include "gti/lexer.h"
 #include "gti/mir.h"
+#include "gti/preparation_census.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1048,9 +1049,43 @@ ApplicationRecords::replacement(const FrontendResult &built) {
   const auto now =
       applicationBodies(built.semantics, built.sourceGraph, hir, built.mir,
                         &edited, inventory_ ? &ids : nullptr);
-  if (inventory_ && (!now.inventory || !inventory_->covers(*now.inventory)))
+  if (inventory_ && (!now.inventory || !inventory_->covers(*now.inventory))) {
+    if (prep::enabled() && now.inventory) {
+      // Trace-only: the first view, implementation or target that differs.
+      std::string detail = "pointer-targets";
+      for (const auto &[view, current] : now.inventory->implementations) {
+        const auto before = inventory_->implementations.find(view);
+        if (before == inventory_->implementations.end()) {
+          detail = "new view " + view;
+          break;
+        }
+        for (const auto &[type, empty] : current) {
+          const auto found = before->second.find(type);
+          if (found == before->second.end() || found->second != empty) {
+            detail = "view " + view + " implementation " + type +
+                     (found == before->second.end() ? " new" : " changed");
+            break;
+          }
+        }
+        for (const auto &[type, empty] : before->second)
+          if (!empty && !current.contains(type)) {
+            detail = "view " + view + " lost " + type;
+            break;
+          }
+        if (detail != "pointer-targets")
+          break;
+      }
+      if (detail == "pointer-targets")
+        for (const auto &target : now.inventory->pointerTargets)
+          if (!inventory_->pointerTargets.contains(target)) {
+            detail = "new pointer target " + target;
+            break;
+          }
+      prep::count("application-inventory-uncovered", detail);
+    }
     return miss("the dynamic call targets could not be proved unchanged"),
            std::nullopt;
+  }
   for (const auto id : edited.functions) {
     const auto &row = hir.functionInstances()[id - 1];
     if (ids.functions[id - 1].empty())

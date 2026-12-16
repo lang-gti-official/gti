@@ -46,6 +46,21 @@ enum class Reason : std::uint8_t {
 // counted in the census when it is enabled, and their total is printed at
 // exit.
 [[nodiscard]] bool compareIncremental() noexcept;
+
+// Trace-only: records the instructions the whole process retired while it
+// was open (all threads; macOS only, zero elsewhere) as the units of stage
+// "process-instructions" with this label.
+class InstructionScope {
+public:
+  explicit InstructionScope(std::string label);
+  ~InstructionScope();
+  InstructionScope(const InstructionScope &) = delete;
+  InstructionScope &operator=(const InstructionScope &) = delete;
+
+private:
+  std::string label;
+  std::uint64_t start = 0;
+};
 void noteIncrementalComparison(std::string_view what);
 
 // The current analysis, set by the frontend for its outermost invocation.

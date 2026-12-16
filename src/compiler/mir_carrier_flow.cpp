@@ -7328,12 +7328,18 @@ std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                      const HirProgram &hir, const MirProgram &program,
                      const PersistentInstanceIdentities &ids, bool partial) {
-  if (partial != omittedEntry(program))
+  // Trace-only: why no inventory could be formed.
+  const auto none =
+      [](const char *reason) -> std::optional<ApplicationInventory> {
+    prep::count("application-inventory-none", reason);
     return std::nullopt;
+  };
+  if (partial != omittedEntry(program))
+    return none("partial-mismatch");
   AnalysisContext context{.program = &program};
   const auto &choices = context.selections();
   if (!choices.complete)
-    return std::nullopt;
+    return none("selections-incomplete");
   const auto shapes = applicationClassShapes(model, hir);
   ApplicationInventory result;
   // The set of address-taken bodies is a whole-program input too. Never
@@ -7341,7 +7347,7 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
   // known, dependency-defined lambda adapters in the edited fragment.
   const auto *entry = graph.findUnit(graph.entryUnit());
   if (!entry)
-    return std::nullopt;
+    return none("no-entry");
   for (const auto address : enumerateMirBodyAddresses(program)) {
     const auto *body = findMirBody(program, address);
     if (!body)
@@ -7352,12 +7358,12 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
           continue;
         if (partial && (inst.functionPointerFunctionTarget ||
                         inst.intrinsic == IntrinsicKind::FunctionPointerInvoke))
-          return std::nullopt;
+          return none("pointer-in-partial");
         if (!inst.functionPointerLambdaTarget)
           continue;
         const auto id = *inst.functionPointerLambdaTarget;
         if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
-          return std::nullopt;
+          return none("lambda-unnamed");
         const auto *source = hir.lambdaInstances()[id - 1].source;
         if (partial &&
             (!source || source->bracket().generated ||
@@ -7367,7 +7373,7 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                        unit.packageIdentity != entry->packageIdentity) &&
                       unit.path.string() == source->bracket().source.text();
              })))
-          return std::nullopt;
+          return none("lambda-outside-dependency");
         result.pointerTargets.insert(ids.lambdas[id - 1]);
       }
   }
@@ -7375,18 +7381,38 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
     if (!view.abstract && !view.polymorphic)
       continue;
     if (!view.id || view.id > shapes.size() || shapes[view.id - 1].empty())
-      return std::nullopt;
+      return none("view-unshaped");
     auto &entries = result.implementations[shapes[view.id - 1]];
     if (const auto found = choices.concrete.find(view.id);
         found != choices.concrete.end())
       for (auto id : found->second) {
         if (!id || id > shapes.size() || shapes[id - 1].empty())
-          return std::nullopt;
+          return none("implementation-unshaped");
         const auto *type = program.findClassInstance(id);
         if (!type)
-          return std::nullopt;
+          return none("implementation-missing");
         entries.emplace(shapes[id - 1],
                         holdsNoBorrow(context, type->type, false, true));
+        if (prep::enabled() && id <= hir.classInstances().size() &&
+            view.id <= hir.classInstances().size()) {
+          const auto name = [&](HirClassInstanceId instance) {
+            const auto *source = hir.classInstances()[instance - 1].source;
+            return source ? std::string(source->name().lexeme) +
+                                std::string(source->name().source.text())
+                                    .substr(std::string(
+                                                source->name().source.text())
+                                                .rfind('/') +
+                                            1)
+                          : std::string("?");
+          };
+          prep::count("application-inventory-shape",
+                      shapes[view.id - 1].substr(0, 12) + " " + name(view.id) +
+                          " / " + shapes[id - 1].substr(0, 12) + " " +
+                          name(id) +
+                          (holdsNoBorrow(context, type->type, false, true)
+                               ? " borrow-free"
+                               : " may-carry"));
+        }
       }
   }
   return result;

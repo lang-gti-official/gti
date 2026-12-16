@@ -12,6 +12,10 @@
 #include <string>
 #include <tuple>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/resource.h>
+#endif
 
 namespace lang::prep {
 namespace {
@@ -142,9 +146,31 @@ bool compareIncremental() noexcept {
   return on;
 }
 
+namespace {
+std::uint64_t processInstructions() {
+#if defined(__APPLE__)
+  rusage_info_v4 info{};
+  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4,
+                      reinterpret_cast<rusage_info_t *>(&info)) == 0)
+    return info.ri_instructions;
+#endif
+  return 0;
+}
+} // namespace
+
+InstructionScope::InstructionScope(std::string label)
+    : label(std::move(label)), start(enabled() ? processInstructions() : 0) {}
+
+InstructionScope::~InstructionScope() {
+  if (enabled())
+    count("process-instructions", label, Reason::Auto,
+          processInstructions() - start);
+}
+
 void noteIncrementalComparison(std::string_view what) {
   static std::atomic<std::uint64_t> compared{0};
-  if (compared.fetch_add(1, std::memory_order_relaxed) == 0)
+  // With the census on, its record carries the count; stderr stays clean.
+  if (compared.fetch_add(1, std::memory_order_relaxed) == 0 && !enabled())
     std::atexit([] {
       std::fprintf(stderr,
                    "gti preparation compare: %llu incremental solves equal "
