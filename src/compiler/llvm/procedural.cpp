@@ -152,9 +152,32 @@ ProceduralWork::ProceduralWork(Session &s, llvm::IRBuilder<> &builder,
     : session(s), ir(builder), plan(*s.procedural()), address(id), body(body),
       memory(memory), operands(operands), budget(ir, request, plan.frame(id)),
       self(self) {
-  if (plan.isMacro())
-    scratch =
-        ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
+  if (!plan.isMacro())
+    return;
+  scratch =
+      ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
+  tracked = plan.trackedLocals(body);
+}
+// Take, destroy and an initializing write give a local a new generation;
+// plain assignment does not. A reference or address formed from a local
+// records the generation it observed, so a later use through it fails
+// exactly where the evaluator finds its designator stale. The capture
+// node is free: it changes neither the selected count nor any charge.
+llvm::Value *ProceduralWork::captureLocal(const MirPlace &place,
+                                          llvm::Value *base, bool reference) {
+  if (!place.projections.empty() &&
+      place.projections.front().kind == MirProjectionKind::PackElement)
+    return base;
+  if (!tracked.contains(place.binding))
+    return base;
+  auto [root, type] = memory.rootOf(place);
+  if (!root)
+    return base;
+  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Capture)),
+                         ir.CreatePtrToInt(root, ir.getInt64Ty()),
+                         ir.getInt64(session.layouts().get(type).size |
+                                     (reference ? captureReference : 0))};
+  return budget.service(0, args, base, nullptr, block, op);
 }
 llvm::Value *ProceduralWork::slot(size_t index) {
   if (!scratch || index >= plan.scratchSize())
@@ -316,7 +339,7 @@ void ProceduralWork::enter(const FunctionAbi &abi,
 // projections and reads each consume one step per selection.
 llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
                                   bool retain, bool swapping,
-                                  llvm::Value **selected) {
+                                  llvm::Value **selected, bool capture) {
   // Failed mutable operand lookup is an invalid swap, whereas
   // rebuilding either destination preserves the actual write failure.
   auto selectLimit = swapping ? SwapLocateBudget : ValueBudget;
@@ -347,6 +370,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     case MirPlaceRootKind::Binding:
       if (auto found = bindings.find(place->binding); found != bindings.end())
         base = ir.CreateLoad(ir.getInt64Ty(), found->second);
+      else if (capture && plan.isMacro())
+        base = captureLocal(*place, base, arg.kind != MirOperandKind::Address);
       break;
     case MirPlaceRootKind::Symbol: {
       auto *seen = slot(plan.storageSlot(place->symbol));
@@ -477,26 +502,24 @@ void ProceduralWork::read(const MirOperand &arg) {
                           [](const auto &part) {
                             return part.kind == MirProjectionKind::Index;
                           }) &&
-      plan.elementKey(arg.type)) {
+      plan.canAddressCell(arg.type)) {
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
         ir.CreatePtrToInt(memory.address(arg.place), ir.getInt64Ty()),
         ir.getInt64(plan.elementKey(arg.type))};
     budget.service(0, args, nullptr, nullptr, block, op);
   }
-  budget.debit(block, op, projectionCost(arg, work), ValueBudget);
-  const bool referent =
-      arg.kind == MirOperandKind::Loan ||
-      arg.type.kind == SemanticType::Reference ||
-      (place && std::ranges::any_of(place->projections, [](const auto &part) {
-         return part.kind == MirProjectionKind::Dereference ||
-                part.kind == MirProjectionKind::RawDereference;
-       }));
-  if (referent) {
+  const bool referent = procedural::readsDesignator(body, arg);
+  // The evaluator re-validates a designator when it locates the place,
+  // before it charges for reading the value. A literal zero has neither a
+  // captured path nor an erased handle.
+  if (referent && !(llvm::isa<llvm::ConstantInt>(selected) &&
+                    llvm::cast<llvm::ConstantInt>(selected)->isZero())) {
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected};
     budget.service(0, args, nullptr, nullptr, block, op);
   }
+  budget.debit(block, op, projectionCost(arg, work), ValueBudget);
 }
 
 // A checked destination must exist before the evaluator would pay for
@@ -560,7 +583,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     return;
   }
   if (row.operation == MirOperation::AddressOf) {
-    ir.CreateStore(path(row.operands.front(), true, true), slot(1));
+    auto *formed = path(row.operands.front(), true, true, false, nullptr, true);
+    ir.CreateStore(formed, slot(1));
     const auto &parts = body.findPlace(row.operands.front().place)->projections;
     if (parts.size() != 1 || parts.front().kind != MirProjectionKind::Index)
       budget.debit(block, op, 1, AddressBudget);
@@ -624,7 +648,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     auto &target = *body.findPlace(*row.destination);
     if (target.type.kind == SemanticType::Reference &&
         target.projections.empty()) {
-      auto *length = path(row.operands.front(), true, true);
+      auto *length =
+          path(row.operands.front(), true, true, false, nullptr, true);
       auto &binding = bindings[target.binding];
       if (!binding) {
         auto &entry = ir.GetInsertBlock()->getParent()->getEntryBlock();
@@ -647,7 +672,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
           row.callInputKind == HirCallInputKind::MoveValue));
     if (borrowed || (row.info.type.kind == SemanticType::Reference &&
                      row.operands.front().place))
-      values[*row.result] = path(row.operands.front(), true, true);
+      values[*row.result] =
+          path(row.operands.front(), true, true, false, nullptr, true);
   }
   if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
       !row.objectAllocation && row.operands.empty())
@@ -666,10 +692,13 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                              ->parameterTypes;
     for (size_t i = 0; i < params.size(); ++i)
       if (params[i].kind == SemanticType::Reference)
-        ir.CreateStore(path(row.operands.at(i), true, true), slot(2 + i));
+        ir.CreateStore(
+            path(row.operands.at(i), true, true, false, nullptr, true),
+            slot(2 + i));
     if (row.receiver) {
       read(*row.receiver);
-      ir.CreateStore(path(*row.receiver, true, true), slot(0));
+      ir.CreateStore(path(*row.receiver, true, true, false, nullptr, true),
+                     slot(0));
     }
   }
 }
@@ -708,7 +737,8 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
   }
   // Only a successful checked borrow publishes the selected path.
   if (row.kind == MirInstructionKind::Borrow && row.loan) {
-    auto *selected = path(row.operands.front(), true, true);
+    auto *selected =
+        path(row.operands.front(), true, true, false, nullptr, true);
     loans[*row.loan] = selected;
     auto *loan = body.findLoan(*row.loan);
     if (address.kind == MirBodyKind::Constructor &&
@@ -937,28 +967,61 @@ llvm::Value *ProceduralFrame::service(MirInstructionId site,
                                       llvm::Value *textSize,
                                       llvm::Type *textResult, MirBlockId block,
                                       MirInstructionId op) {
-  Request req{ir, request};
-  req.set(ServiceSite, site);
-  req.write(TextSize, textSize ? textSize : ir.getInt64(0));
-  for (unsigned i = 0; i < 3; i++)
-    req.write(First + i, i < args.size() ? args[i] : ir.getInt64(0));
-  auto *type = llvm::FunctionType::get(ir.getInt32Ty(),
-                                       {ir.getPtrTy(), ir.getInt64Ty()}, false);
-  auto *status =
-      ir.CreateCall(type, ir.CreateIntToPtr(req.read(Callback), ir.getPtrTy()),
-                    {request, ir.getInt64(SyntaxWords)});
+  // Keep the callback ABI and failure record in one private function.
+  // Each call still checks the status before consuming any returned data.
   auto *fn = ir.GetInsertBlock()->getParent();
-  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "syntax.ok", fn);
-  auto *fail = llvm::BasicBlock::Create(ir.getContext(), "syntax.failed", fn);
-  ir.CreateCondBr(ir.CreateICmpEQ(status, ir.getInt32(Success)), ok, fail);
-  ir.SetInsertPoint(fail);
-  if (!site) {
-    req.set(Owner, owner);
-    req.set(Block, block);
-    req.set(Instruction, op);
+  auto *module = fn->getParent();
+  auto *bridge = module->getFunction("gti.service");
+  if (!bridge) {
+    auto *word = ir.getInt64Ty();
+    auto *ptr = ir.getPtrTy();
+    auto *signature = llvm::FunctionType::get(
+        ir.getInt1Ty(), {ptr, word, word, word, word, word, word, word, word},
+        false);
+    bridge = llvm::Function::Create(
+        signature, llvm::GlobalValue::InternalLinkage, "gti.service", module);
+    auto bb = [&](const char *name) {
+      return llvm::BasicBlock::Create(ir.getContext(), name, bridge);
+    };
+    llvm::IRBuilder<> b(bb("entry"));
+    auto *packet = bridge->getArg(0);
+    auto *service = bridge->getArg(1);
+    Request shared{b, packet};
+    shared.write(ServiceSite, service);
+    shared.write(TextSize, bridge->getArg(2));
+    for (unsigned i = 0; i < 3; ++i)
+      shared.write(First + i, bridge->getArg(i + 3));
+    auto *type = llvm::FunctionType::get(b.getInt32Ty(), {ptr, word}, false);
+    auto *status =
+        b.CreateCall(type, b.CreateIntToPtr(shared.read(Callback), ptr),
+                     {packet, b.getInt64(SyntaxWords)});
+    auto *ok = b.CreateICmpEQ(status, b.getInt32(Success));
+    auto *record = bb("storage.failed"), *done = bb("done");
+    // Syntax services already identify their instruction by service number.
+    b.CreateCondBr(b.CreateOr(ok, b.CreateIsNotNull(service)), done, record);
+    b.SetInsertPoint(record);
+    shared.write(Owner, bridge->getArg(6));
+    shared.write(Block, bridge->getArg(7));
+    shared.write(Instruction, bridge->getArg(8));
+    b.CreateBr(done);
+    b.SetInsertPoint(done);
+    b.CreateRet(ok);
   }
-  ir.CreateRet(ir.getFalse());
+  auto arg = [&](size_t i) -> llvm::Value * {
+    return i < args.size() ? args[i] : ir.getInt64(0);
+  };
+  auto *success = ir.CreateCall(
+      bridge, {request, ir.getInt64(site), textSize ? textSize : ir.getInt64(0),
+               arg(0), arg(1), arg(2), ir.getInt64(owner), ir.getInt64(block),
+               ir.getInt64(op)});
+  auto *ok = llvm::BasicBlock::Create(ir.getContext(), "syntax.ok", fn);
+  if (!exhausted) {
+    exhausted = llvm::BasicBlock::Create(ir.getContext(), "service.failed", fn);
+    llvm::IRBuilder<>(exhausted).CreateRet(ir.getFalse());
+  }
+  ir.CreateCondBr(success, ok, exhausted);
   ir.SetInsertPoint(ok);
+  Request req{ir, request};
   auto *answer = req.read(Answer);
   if (textResult) {
     auto *view =

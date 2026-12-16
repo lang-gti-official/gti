@@ -38,6 +38,9 @@ public:
   // the slot holding a loan's published address, or null when this body
   // allocated none. Neither emits code.
   [[nodiscard]] llvm::Value *rootStorage(const MirPlace &place) const;
+  // The storage and declared type of the root that a place projects from.
+  [[nodiscard]] std::pair<llvm::Value *, SemanticType>
+  rootOf(const MirPlace &place);
   [[nodiscard]] llvm::Value *loanStorage(MirLoanId id) const;
   [[nodiscard]] llvm::Value *load(llvm::Value *address,
                                   const SemanticType &type);

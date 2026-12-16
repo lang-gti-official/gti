@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <tuple>
 #include <variant>
 
 namespace lang {
@@ -553,7 +554,7 @@ struct RequestStorage {
     Word depth, address, type, length;
     bool immutable;
     bool live = true, current = true;
-    Word count = 0, width = 0;
+    Word count = 0, width = 0, generation = 0;
   };
   // Fixed arrays retain the full logical index, separately from their
   // cell identity. Only a successful resolve forms a native address.
@@ -584,7 +585,7 @@ struct RequestStorage {
     id = base(id);
     if (id < stride) {
       auto it = cells.find(id);
-      return it != cells.end() && it->second.live && it->second.current;
+      return it != cells.end() && it->second.live && current(it->second);
     }
     return region(id) != nullptr;
   }
@@ -595,7 +596,37 @@ struct RequestStorage {
   };
   std::map<std::pair<Word, Word>, RetiredArray> retiredArrays;
   std::map<std::pair<Word, Word>, Word> identities;
+  // A local address may hold a new object after take, destruction or
+  // reconstruction. Earlier pointer and reference designators retain their
+  // generation even when the native address is reused.
+  // Generations are request-unique stamps, so a frame address reused after
+  // Leave can never match a designator captured in an earlier frame.
+  std::map<std::pair<Word, Word>, Word> generations;
+  Word stamp = 0;
   Word serial = 0;
+  Word generation(std::pair<Word, Word> key) {
+    auto [it, added] = generations.try_emplace(key, 0);
+    if (added)
+      it->second = ++stamp;
+    return it->second;
+  }
+  void renew(std::pair<Word, Word> key) {
+    generations[key] = ++stamp;
+    identities.erase(key);
+  }
+  bool current(const Cell &cell) const {
+    const auto it = generations.find({cell.depth, cell.address});
+    return cell.current && it != generations.end() &&
+           cell.generation == it->second;
+  }
+  void advance(Cell &cell) { renew({cell.depth, cell.address}); }
+  // A reference or address formed from a frame local records the
+  // generation it observed on its own path node (Storage::Capture).
+  struct Captured {
+    Word depth, address, size, generation;
+  };
+  std::map<Word, Captured> captures;
+  std::map<std::tuple<Word, Word, Word, Word>, Word> captureNodes;
 
   ConstantEvaluationFailure characters(Word pointer, Word count,
                                        std::string &output) {
@@ -610,7 +641,7 @@ struct RequestStorage {
       auto &cell = it->second;
       if (e->index >= cell.count || count > cell.count - e->index)
         return F::InvalidOperands;
-      if (!cell.live || !cell.current)
+      if (!cell.live || !current(cell))
         return F::NonConstantReference;
       output.append(reinterpret_cast<const char *>(cell.address) + e->index,
                     count);
@@ -618,7 +649,7 @@ struct RequestStorage {
     }
     if (auto it = cells.find(pointer); it != cells.end()) {
       if (it->second.type != SemanticType::Char || !it->second.live ||
-          !it->second.current)
+          !current(it->second))
         return F::NonConstantReference;
       if (count != 1)
         return F::InvalidOperands;
@@ -924,7 +955,7 @@ struct RequestStorage {
           return fail(F::UnsupportedType, IndexedLifetime);
         auto &cell = cells.at(base(type));
         auto &dst = *region(value);
-        if (!cell.live || !cell.current || cell.immutable ||
+        if (!cell.live || !current(cell) || cell.immutable ||
             cell.type != dst.element || (cell.type & recordTag))
           return fail(F::NonConstantReference);
         auto *e = element(type);
@@ -938,7 +969,7 @@ struct RequestStorage {
                     width);
         cell.live = cell.current = false;
         vacant[{cell.depth, cell.address}] = cell.type;
-        identities.erase({cell.depth, cell.address});
+        advance(cell);
         return Success;
       }
       auto *to = region(value), *from = region(type);
@@ -986,7 +1017,7 @@ struct RequestStorage {
           return fail(F::UnsupportedType, IndexedLifetime);
         if (selected && construct && !cell.live)
           return fail(F::NonConstantReference);
-        if (!cell.current) {
+        if (!current(cell)) {
           // Default construction evaluates its default value before the
           // final write notices that an earlier local pointer is stale.
           if (operation == S::ConstructDefault && !charge(1))
@@ -996,21 +1027,21 @@ struct RequestStorage {
         if (construct) {
           if (cell.live)
             return fail(F::InvalidOperands, OccupiedSlot);
+          if (operation == S::ConstructDefault && !charge(1))
+            return fail(F::ResourceLimit, ValueBudget);
           cell.live = true;
           vacant.erase({cell.depth, cell.address});
           p[Answer] =
               cell.address + (selected ? selected->index * cell.width : 0);
-          if (operation == S::ConstructDefault) {
-            if (!charge(1))
-              return fail(F::ResourceLimit, ValueBudget);
-            std::memset(reinterpret_cast<void *>(p[Answer]), 0, 1);
-          } else {
-            const auto domain = constantIntegerDomain(
-                SemanticType(static_cast<SemanticType::Kind>(cell.type)));
-            const size_t width = domain ? domain->width / 8 : 1;
-            require(width && width <= sizeof(Word));
+          const auto domain = constantIntegerDomain(
+              SemanticType(static_cast<SemanticType::Kind>(cell.type)));
+          const size_t width = domain ? domain->width / 8 : 1;
+          require(width && width <= sizeof(Word));
+          if (operation == S::ConstructDefault)
+            std::memset(reinterpret_cast<void *>(p[Answer]), 0, width);
+          else
             std::memcpy(reinterpret_cast<void *>(p[Answer]), &aux, width);
-          }
+          advance(cell);
           return Success;
         }
         if (!cell.live)
@@ -1020,7 +1051,8 @@ struct RequestStorage {
             p[Steps] = p[StepLimit];
             return fail(F::ResourceLimit, ValueBudget);
           }
-          p[TextSize] = rememberBorrow(base(value), 0, cell.length);
+          p[TextSize] =
+              rememberBorrow(base(value), cell.generation, cell.length);
         } else if (cell.immutable)
           return fail(F::NonConstantReference);
         if (operation == S::Destroy) {
@@ -1029,7 +1061,7 @@ struct RequestStorage {
           if (selected)
             retiredArrays[{cell.depth, cell.address}] = {cell.count, cell.width,
                                                          cell.type};
-          identities.erase({cell.depth, cell.address});
+          advance(cell);
         } else
           p[Answer] =
               cell.address + (selected ? selected->index * cell.width : 0);
@@ -1080,7 +1112,35 @@ struct RequestStorage {
     }
     case S::Static:
     case macro_abi::Storage::Local: {
-      const auto frame = operation == S::Static ? Word(0) : depth;
+      Word frame = operation == S::Static ? Word(0) : depth;
+      // An address formed through a reference to a caller's local names
+      // that caller's object, so it shares the caller's generation.
+      // An address formed through a reference to a caller's local names
+      // that caller's object and inherits the reference's generation: an
+      // address formed through a stale reference is itself stale.
+      require(aux / stride < paths.size());
+      const Captured *origin = nullptr;
+      if (operation == S::Local)
+        for (auto node = aux / stride; node; node = paths.at(node).first)
+          if (auto found = captures.find(node); found != captures.end()) {
+            if (value >= found->second.address &&
+                value - found->second.address < found->second.size)
+              origin = &found->second;
+            break;
+          }
+      if (origin) {
+        frame = origin->depth;
+        // Staleness is a property of the referenced root object, whose
+        // generation is keyed by its own address, not by the interior
+        // address being formed.
+        if (origin->generation != generation({frame, origin->address})) {
+          require(serial < p[StepLimit] && serial + 1 < stride);
+          cells.emplace(++serial, Cell{frame, value, type, aux, false, true,
+                                       true, 0, 0, origin->generation});
+          p[Answer] = serial;
+          return Success;
+        }
+      }
       require(value && type && p[Steps] && p[Steps] <= p[StepLimit]);
       if (auto existing = borrowed.find(value); existing != borrowed.end()) {
         const auto id = existing->second.path;
@@ -1098,7 +1158,8 @@ struct RequestStorage {
       if (added) {
         require(serial < p[StepLimit] && serial + 1 < stride);
         cells.emplace(++serial,
-                      Cell{frame, value, type, aux, operation == S::Static});
+                      Cell{frame, value, type, aux, operation == S::Static,
+                           true, true, 0, 0, generation({frame, value})});
       }
       if (added && vacant.contains({frame, value})) {
         cells.at(it->second).live = false;
@@ -1118,13 +1179,22 @@ struct RequestStorage {
         selected = item.path;
       }
       require(selected / stride < paths.size());
-      for (auto node = selected / stride; node; node = paths.at(node).first)
+      for (auto node = selected / stride; node; node = paths.at(node).first) {
+        if (auto local = captures.find(node); local != captures.end()) {
+          const auto &origin = local->second;
+          const auto at = std::pair{origin.depth, origin.address};
+          const auto found = generations.find(at);
+          if (found == generations.end() ||
+              found->second != origin.generation || vacant.contains(at))
+            return fail(F::NonConstantReference);
+        }
         if (auto captured = borrowedPaths.find(node);
             captured != borrowedPaths.end()) {
           auto id = captured->second.path;
           if (id < stride) {
             auto it = cells.find(id);
-            if (it == cells.end() || !it->second.live || !it->second.current)
+            if (it == cells.end() || !it->second.live || !current(it->second) ||
+                it->second.generation != captured->second.epoch)
               return fail(F::NonConstantReference);
           } else {
             auto *r = region(id);
@@ -1133,11 +1203,40 @@ struct RequestStorage {
               return fail(F::NonConstantReference);
           }
         }
+      }
+      return Success;
+    }
+    case S::Capture: {
+      require(value && aux / stride < paths.size() &&
+              paths.size() < stride / 2 && paths.size() <= p[StepLimit]);
+      const auto size = type & ~captureReference;
+      if ((type & captureReference) &&
+          (vacant.contains(key) || retiredArrays.contains(key)))
+        return fail(F::NonConstantReference);
+      const auto observed = generation(key);
+      const auto [it, added] = captureNodes.try_emplace(
+          std::tuple{aux / stride, depth, value, observed}, paths.size());
+      if (added) {
+        paths.push_back({aux / stride, 0});
+        captures.emplace(it->second, Captured{depth, value, size, observed});
+      }
+      p[Answer] = it->second * stride + offset(aux);
       return Success;
     }
     case S::ResetValue:
-      vacant.erase({depth, value});
-      retiredArrays.erase({depth, value});
+      // Plain assignment restores a vacant local in its current generation,
+      // so an address formed while it was vacant designates the new value.
+      // The next designator formed from the local is a new cell, charged by
+      // its own path.
+      if (vacant.contains(key))
+        if (auto it = identities.find(key); it != identities.end()) {
+          if (auto cell = cells.find(it->second);
+              cell != cells.end() && current(cell->second))
+            cell->second.live = true;
+          identities.erase(it);
+        }
+      vacant.erase(key);
+      retiredArrays.erase(key);
       return Success;
     case S::CheckValue: {
       const auto address = std::pair{depth, value};
@@ -1146,7 +1245,7 @@ struct RequestStorage {
       if (auto it = identities.find(address); it != identities.end()) {
         auto cell = cells.find(it->second);
         if (cell == cells.end() || !cell->second.live ||
-            !cell->second.current || cell->second.type != type)
+            !current(cell->second) || cell->second.type != type)
           return fail(F::NonConstantReference);
       }
       auto next = retiredArrays.upper_bound(address);
@@ -1190,7 +1289,7 @@ struct RequestStorage {
       auto it = cells.find(base(value));
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
-          it->second.type != type || !it->second.current || !it->second.live) {
+          it->second.type != type || !current(it->second) || !it->second.live) {
         p[Failure] =
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
         return Failed;
@@ -1212,6 +1311,7 @@ struct RequestStorage {
         cells.erase(it->second);
         identities.erase(it);
       }
+      renew(key);
       vacant.erase(key);
       retiredArrays.erase(key);
       return Success;
@@ -1224,6 +1324,9 @@ struct RequestStorage {
       }
       for (auto it = vacant.lower_bound({depth, 0}); it != vacant.end();)
         it = vacant.erase(it);
+      for (auto it = generations.lower_bound({depth, 0});
+           it != generations.end() && it->first.first >= depth;)
+        it = generations.erase(it);
       for (auto it = retiredArrays.lower_bound({depth, 0});
            it != retiredArrays.end();)
         it = retiredArrays.erase(it);

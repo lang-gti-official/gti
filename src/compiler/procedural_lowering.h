@@ -54,8 +54,13 @@ enum class Storage : uint64_t {
   ConstructDefault,
   CheckValue,
   ResetValue,
-  CheckPath
+  CheckPath,
+  // Record the current generation of a frame local on a fresh path node,
+  // so a reference formed from it is re-validated when it is used. The
+  // size word's top bit marks a reference, which a vacant local refuses.
+  Capture
 };
+inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 inline constexpr unsigned maxFrames = 64;
 enum Word : unsigned {
   Version,
@@ -164,6 +169,19 @@ public:
   bool refusesCall(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
+  // Frame cells are only registered by a verified address-of. Region-backed
+  // loans have their own generation checks independent of this inventory.
+  bool canAddressCell(const SemanticType &type) const {
+    return cellTypes_.contains(type.kind);
+  }
+  // Whether a value of this type can contain an object whose address is
+  // taken somewhere in the unit, so take, construct or destroy can change
+  // its generation. References formed from such a local are captured.
+  bool mayHoldCell(const SemanticType &) const;
+  // Locals of a body whose generation can change: those addressed in it,
+  // and those borrowed in it whose type may hold an addressed cell (a
+  // callee can take, construct or destroy them through the reference).
+  std::set<HirBindingId> trackedLocals(const MirBody &) const;
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;
@@ -199,6 +217,7 @@ private:
   std::set<SymbolId> referenceFields_;
   bool macro_;
   bool owners_ = false;
+  std::set<SemanticType::Kind> cellTypes_;
   std::vector<SemanticType> referents_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;

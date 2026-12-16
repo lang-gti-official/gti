@@ -208,6 +208,10 @@ llvm::Value *Places::rootStorage(const MirPlace &place) const {
   const auto found = roots.find(key(place));
   return found == roots.end() ? nullptr : found->second.address;
 }
+std::pair<llvm::Value *, SemanticType> Places::rootOf(const MirPlace &place) {
+  auto selected = root(place);
+  return {selected.address, selected.type};
+}
 llvm::Value *Places::loanStorage(MirLoanId id) const {
   return id < loans.size() ? loans[id] : nullptr;
 }

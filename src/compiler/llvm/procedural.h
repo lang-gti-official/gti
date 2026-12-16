@@ -1,6 +1,8 @@
 #pragma once
 #include "session.h"
 #include <llvm/IR/IRBuilder.h>
+#include <map>
+#include <set>
 
 namespace lang::native_llvm {
 // Only request accounting and transport. Scalar evaluation, calls and
@@ -75,12 +77,19 @@ private:
   std::map<MirValueId, llvm::Value *> values;
   std::map<MirLoanId, llvm::Value *> loans;
   std::map<HirBindingId, llvm::Value *> bindings;
+  // Locals of this body whose generation can change (trackedLocals).
+  std::set<HirBindingId> tracked;
   MirBlockId block = 0;
   MirInstructionId op = 0;
   llvm::Value *slot(size_t);
   llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
+  // `capture` marks a path that forms a reference or address: a local that
+  // may change generation is recorded on the path so later uses re-check it.
   llvm::Value *path(const MirOperand &, bool, bool retain = false,
-                    bool swapping = false, llvm::Value **selected = nullptr);
+                    bool swapping = false, llvm::Value **selected = nullptr,
+                    bool capture = false);
+  llvm::Value *captureLocal(const MirPlace &, llvm::Value *base,
+                            bool reference);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   void read(const MirOperand &);
 };

@@ -154,6 +154,29 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
+// A use through a reference, loan or dereference re-validates the
+// designator it reads (Storage::CheckPath). The worker may report a stale
+// designator only at an instruction for which this holds.
+inline bool readsDesignator(const MirBody &body, const MirOperand &arg) {
+  if (arg.kind == MirOperandKind::Loan ||
+      arg.type.kind == SemanticType::Reference)
+    return true;
+  const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+  return place && std::ranges::any_of(place->projections, [](const auto &part) {
+           return part.kind == MirProjectionKind::Dereference ||
+                  part.kind == MirProjectionKind::RawDereference;
+         });
+}
+// Forming a reference from a vacant local fails where it is formed.
+inline bool checksDesignator(const MirBody &body, const MirInstruction &op) {
+  auto checks = [&](const MirOperand &arg) {
+    return arg.kind == MirOperandKind::BorrowRead ||
+           arg.kind == MirOperandKind::BorrowWrite ||
+           readsDesignator(body, arg);
+  };
+  return (op.receiver && checks(*op.receiver)) ||
+         std::ranges::any_of(op.operands, checks);
+}
 struct RawSource {
   SyntaxTokens capture;
 };

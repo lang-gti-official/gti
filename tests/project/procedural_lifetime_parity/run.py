@@ -1,0 +1,92 @@
+"""Forced native procedural execution matches the interpreter on local
+object lifetimes: references and pointers formed before or after take,
+assignment, construction and destruction, through calls and reference
+parameters. Each case's recorded interpreter result (steps, failure,
+function, block, instruction) is checked under both engines at a budget one
+above its charge. procedural_lifetime_budgets sweeps budget boundaries."""
+CASES = {
+    'ref_take_construct': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); return r;}", (42, 3, 2, 1, 18)),
+    'ptr_formed_vacant_assign': ("mut int a=42; unsafe {auto n=std::take_at(&a); auto p=&a; a=n; return *p;}", (57, 0, 0, 0, 0)),
+    'ptr_formed_vacant_construct': ("mut int a=42; unsafe {auto n=std::take_at(&a); auto q=&a; std::construct_at(q,n); return *q;}", (43, 3, 2, 1, 19)),
+    'ref_destroy_default': ("mut int a=42; unsafe {int& r=a; std::destroy_at(&a); std::construct_at(&a); return r+42;}", (34, 3, 2, 1, 15)),
+    'ref_formed_vacant_construct': ("mut int a=42; unsafe {auto n=std::take_at(&a); int& r=a; std::construct_at(&a,n); return r;}", (17, 3, 2, 1, 9)),
+    'ref_two_cycles': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); auto m=std::take_at(&a); std::construct_at(&a,m); return r;}", (74, 3, 2, 1, 29)),
+    'ref_replacement': ("mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); int& s=a; return s;}", (78, 0, 0, 0, 0)),
+    'ref_call_stale': (["constexpr int get(int& r) { return r; }", "mut int a=42; unsafe {int& r=a; auto n=std::take_at(&a); std::construct_at(&a,n); return get(r);}"], (42, 3, 2, 1, 18)),
+    'ref_param_take': (["constexpr int bump(mut int& r) { unsafe {auto n=std::take_at(&r); std::construct_at(&r,n);} return r; }", "mut int a=42; return bump(a);"], (37, 3, 5, 1, 5)),
+    'raw_borrow_stale': ("mut int a=42; int o=8; unsafe {int& r=std::assume_ref(&a,o); auto n=std::take_at(&a); std::construct_at(&a,n); return r;}", (59, 3, 2, 1, 24)),
+    'idx_ref_destroy': ("mut int[2] a={1,42}; unsafe {int& r=a[1]; std::destroy_at(&a[1]); return r;}", (36, 3, 2, 4, 15)),
+    'idx_ref_element_assign': ("mut int[2] a={1,2}; unsafe {int& r=a[1]; auto p=&a[1]; *p=42; return r;}", (72, 0, 0, 0, 0)),
+    'idx_sibling_ref': ("mut int[2] a={42,1}; unsafe {int& r=a[0]; std::destroy_at(&a[1]); return r;}", (36, 3, 2, 4, 15)),
+    'sibling_local_ref': ("mut int a=42; mut int b=1; unsafe {int& r=a; auto n=std::take_at(&b); std::construct_at(&b,n); return r;}", (77, 0, 0, 0, 0)),
+    'param_ref_take_caller_read': (["constexpr int take(mut int& r) { unsafe { auto n=std::take_at(&r); return n; } }", "mut int a=42; auto t=take(a); return a;"], (27, 3, 2, 1, 8)),
+    'param_ref_cycle_caller_ptr': (["constexpr int cycle(mut int& r) { unsafe { auto n=std::take_at(&r); std::construct_at(&r,n); } return 0; }", "mut int a=42; unsafe { auto p=&a; auto t=cycle(a); return *p; }"], (41, 3, 5, 1, 5)),
+    'param_ptr_take_caller_read': (["constexpr int take(mut int* p) { unsafe { auto n=std::take_at(p); return n; } }", "mut int a=42; unsafe { auto t=take(&a); } return a;"], (26, 3, 2, 1, 9)),
+    'ptr_take_assign': ("mut int a=42; unsafe {auto p=&a; auto n=std::take_at(p); a=n; return *p;}", (25, 3, 2, 1, 16)),
+    'ref_after_take_assign': ("mut int a=42; unsafe {auto n=std::take_at(&a); a=n; int& r=a; return r;}", (56, 0, 0, 0, 0)),
+}
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+gti = sys.argv[1]
+template = Path("library.gti").read_text()
+marker = "constexpr int helper() {\n  return 42;\n}"
+assert template.count(marker) == 1 and template.count("// prelude\n") == 1
+TRACE = (r" steps=(\d+) failure=(\d+) function=(\d+) block=(\d+) instruction=(\d+)")
+
+
+def run(engine, limit):
+    env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_MACRO_DISABLE_REPLAY="1",
+               GTI_TRACE_MACRO_UNITS="1")
+    done = subprocess.run([gti, "main.gti", "--emit-mir", "-o", os.devnull,
+                           "--constexpr-steps", str(limit)],
+                          env=env, capture_output=True, text=True, timeout=60)
+    log = done.stderr
+    trace = re.findall(r"macro-execution engine=" + engine + TRACE, log)
+    assert len(trace) == 1, (engine, limit, log)
+    trace = tuple(map(int, trace[0]))
+    request = re.findall(r"macro-request request=(\d+) producer=([0-9a-f]+) .* steps=(\d+)", log)
+    outcome = re.findall(r"macro-outcome request=(\d+) producer=([0-9a-f]+) steps=(\d+) failure=(\d+) sealed=(\d+)", log)
+    assert len(request) == len(outcome) == 1 and request[0][:2] == outcome[0][:2], (engine, log)
+    assert outcome[0][2:] == (str(trace[0]), str(trace[1]), str(int(trace[1] == 0))), (engine, log)
+    assert done.returncode == (65 if trace[1] else 0), (engine, limit, log)
+    assert "macro-replay " not in log and "macro-orc " not in log, (engine, log)
+    if engine == "aot":
+        assert len(re.findall(r"macro-native request=" + request[0][0], log)) == 1, log
+        assert "macro-run " not in log, log
+    else:
+        assert "macro-native " not in log, log
+    diagnostics = [row for row in log.splitlines() if ": error[" in row or ": note:" in row]
+    return trace, int(request[0][2]), diagnostics
+
+
+def select(name):
+    source = CASES[name][0]
+    prelude, body = source if isinstance(source, list) else ("", source)
+    Path("library.gti").write_text(template.replace("// prelude\n", prelude + "\n").replace(
+        marker, "constexpr int helper() {\n  " + body + "\n}"))
+
+
+def parity(name, limit):
+    """Both engines give the same answer, first failure, charge and diagnostics."""
+    interpreter = run("interpreter", limit)
+    native = run("aot", limit)
+    assert interpreter[0] == native[0] and interpreter[2] == native[2], (name, limit, interpreter, native)
+    return interpreter
+
+
+# The standard library's own constant initializers consume part of
+# --constexpr-steps before the macro runs; measure that once.
+select(next(iter(CASES)))
+LARGE = 1000000
+offset = LARGE - run("interpreter", LARGE)[1]
+assert 0 < offset < 1000, offset
+
+for name, (_, expected) in CASES.items():
+    select(name)
+    trace = parity(name, offset + expected[0] + 1)[0]
+    assert trace == expected, (name, trace, expected)

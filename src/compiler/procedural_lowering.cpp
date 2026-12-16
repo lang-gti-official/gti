@@ -805,6 +805,58 @@ size_t ProceduralLowering::fieldCount(SymbolId symbol) const {
         return instance.declaredFields.size();
   reject("missing procedural field");
 }
+bool ProceduralLowering::mayHoldCell(const SemanticType &type) const {
+  if (cellTypes_.empty())
+    return false;
+  if (cellTypes_.contains(type.kind))
+    return true;
+  if (type.kind == SemanticType::Array && type.arguments.size() == 1)
+    return mayHoldCell(type.arguments.front());
+  if (type.kind != SemanticType::Class)
+    return false;
+  // An unknown record is treated as holding one, never as exempt.
+  const auto *object = record(mir(), type);
+  if (!object)
+    return true;
+  return std::ranges::any_of(object->declaredFields, [&](const auto &field) {
+    return field.type.kind != SemanticType::Reference &&
+           mayHoldCell(field.type);
+  });
+}
+std::set<HirBindingId>
+ProceduralLowering::trackedLocals(const MirBody &body) const {
+  std::set<HirBindingId> tracked;
+  if (!isMacro())
+    return tracked;
+  std::map<HirBindingId, const SemanticType *> roots;
+  for (const auto &place : body.places)
+    if (place.root == MirPlaceRootKind::Binding && place.projections.empty())
+      roots.try_emplace(place.binding, &place.type);
+  auto borrowed = [&](const MirOperand &arg) {
+    if (arg.kind != MirOperandKind::BorrowRead &&
+        arg.kind != MirOperandKind::BorrowWrite)
+      return;
+    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    if (!place || place->root != MirPlaceRootKind::Binding)
+      return;
+    const auto root = roots.find(place->binding);
+    if (root == roots.end() || mayHoldCell(*root->second))
+      tracked.insert(place->binding);
+  };
+  for (const auto &block : body.blocks)
+    for (const auto &op : block.instructions) {
+      if (op.operation == MirOperation::AddressOf &&
+          !procedural::indexGuard(body, op))
+        if (const auto *place = body.findPlace(op.operands.at(0).place);
+            place && place->root == MirPlaceRootKind::Binding)
+          tracked.insert(place->binding);
+      if (op.receiver)
+        borrowed(*op.receiver);
+      for (const auto &arg : op.operands)
+        borrowed(arg);
+    }
+  return tracked;
+}
 uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
   if (localScalar(type))
     return type.kind;
@@ -1037,8 +1089,13 @@ ProceduralLowering::ProceduralLowering(
       if (place.root == MirPlaceRootKind::Symbol)
         storage_.try_emplace(place.symbol, storage_.size());
     for (const auto &block : body.blocks)
-      for (const auto &op : block.instructions)
+      for (const auto &op : block.instructions) {
         arguments_ = std::max(arguments_, op.operands.size());
+        if (macro && op.operation == MirOperation::AddressOf &&
+            !procedural::indexGuard(body, op))
+          cellTypes_.insert(
+              body.findPlace(op.operands.front().place)->type.kind);
+      }
   }
   std::set<std::string> seenLiterals;
   for (auto address : bodies_)

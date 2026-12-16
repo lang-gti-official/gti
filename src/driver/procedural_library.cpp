@@ -253,8 +253,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         origin->operands.front().type.arguments.front().arguments.size() == 1 &&
         plan.elementKey(
             origin->operands.front().type.arguments.front().arguments.front());
+    const bool designator = procedural::checksDesignator(
+        *findMirBody(plan.mir(), result.body), *origin);
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
-        !plan.localAccess(*origin) && !cast && !offset &&
+        !designator && !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
         (!region || allocate))

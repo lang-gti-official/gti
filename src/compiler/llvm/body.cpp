@@ -421,6 +421,9 @@ private:
   llvm::Value *callerSite = nullptr, *callerArtifact = nullptr;
   llvm::Value *nativeArgumentCount = nullptr, *nativeArguments = nullptr;
   std::set<HirBindingId> addressTaken;
+  // A frame that forms any address may register storage cells, which its
+  // return must release (Storage::Leave) before a later frame reuses them.
+  bool formsAddress = false;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
   llvm::Value *cleanupToken = nullptr;
@@ -869,7 +872,7 @@ private:
         const auto *place = input.findPlace(operand.place);
         if (actual.kind == SemanticType::Array &&
             actual.arguments.size() == 1 &&
-            plan->elementKey(actual.arguments.front()) && place &&
+            plan->canAddressCell(actual.arguments.front()) && place &&
             place->root == MirPlaceRootKind::Binding &&
             addressTaken.contains(place->binding))
           ProceduralFrame(ir, failureDestination, plan->frame(address))
@@ -889,7 +892,8 @@ private:
                           operand.kind == MirOperandKind::Move)) {
       auto *source = memory.address(operand.place);
       if (auto *plan = session.procedural();
-          plan && plan->isMacro() && stage && plan->elementKey(operand.type) &&
+          plan && plan->isMacro() && stage &&
+          plan->canAddressCell(operand.type) &&
           (addressTaken.contains(input.findPlace(operand.place)->binding) ||
            input.findPlace(operand.place)->root == MirPlaceRootKind::Loan ||
            input.findPlace(operand.place)->root == MirPlaceRootKind::Value ||
@@ -3802,7 +3806,7 @@ private:
       // A nested helper may have registered immutable storage at depth
       // zero even when the root itself never takes an address.
       if (auto *plan = session.procedural();
-          !addressTaken.empty() ||
+          formsAddress || !addressTaken.empty() ||
           (plan && plan->isMacro() && plan->frame(address) == plan->root()))
         ProceduralFrame(ir, failureDestination,
                         session.procedural()->frame(address))
@@ -4337,11 +4341,13 @@ private:
     if (session.procedural()) {
       if (cleanupToken || !failureDestination)
         throw std::logic_error("invalid procedural failure channel");
-      for (const auto &block : input.blocks)
-        for (const auto &op : block.instructions)
-          if (op.operation == MirOperation::AddressOf)
-            addressTaken.insert(
-                input.findPlace(op.operands.at(0).place)->binding);
+      addressTaken = session.procedural()->trackedLocals(input);
+      formsAddress = std::ranges::any_of(input.blocks, [&](const auto &b) {
+        return std::ranges::any_of(b.instructions, [&](const auto &op) {
+          return op.operation == MirOperation::AddressOf &&
+                 !procedural::indexGuard(input, op);
+        });
+      });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
         if (!stage || !session.procedural()->localAccess(*stage))

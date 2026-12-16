@@ -24,6 +24,9 @@ struct MirProceduralRequest {
   // A successful top-level dependency invocation may leave a reference to
   // its checked program. No invocation tokens or arena handles go into it.
   std::string programReference;
+  // Under GTI_TRACE_MACRO_UNITS, the id printed in this request's
+  // macro-request record; zero otherwise.
+  std::uint64_t traceRequest = 0;
 };
 
 struct MirProceduralEvaluation {

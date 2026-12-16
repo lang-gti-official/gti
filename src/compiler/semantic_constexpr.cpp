@@ -1640,6 +1640,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     stagedDetail += " " + typeSpelling(type);
   stagedDetail += " args=" + std::to_string(arguments.size());
   const PhaseTimeScope stagedScope("constexpr-staged-mir", stagedDetail);
+  // Trace-only: extraction and staging time for a procedural request.
+  const auto stageStart = std::chrono::steady_clock::now();
   if (closure != nullptr) {
     context.work->steps += closure->steps;
     appendStagedWarnings(closure->warnings);
@@ -1938,6 +1940,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           ? mir_detail::StagedProgramCodec::invocation(
                 context.procedural->programReference)
           : std::nullopt;
+  const auto stageEnd = std::chrono::steady_clock::now();
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
     if (context.procedural) {
@@ -1962,12 +1965,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                      name.data(), executor ? "aot" : "interpreter",
                      size_t(macroExpansionDepth), limits.steps);
       }
+      request.traceRequest = requestId;
+      const auto executeStart = std::chrono::steady_clock::now();
       auto execution =
           executor
               ? executor(closure->macro, request, limits.steps,
                          limits.callDepth, requestId)
               : closure->macro->evaluate(request, limits.steps,
                                          limits.callDepth, nativeObjectLayout);
+      const auto executeEnd = std::chrono::steady_clock::now();
+      const auto micros = [](auto from, auto to) {
+        return static_cast<unsigned long long>(
+            std::chrono::duration_cast<std::chrono::microseconds>(to - from)
+                .count());
+      };
       nativeObjectLayout |= execution.nativeObjectLayout;
       if (std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr,
@@ -1982,12 +1993,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       if (trace)
         std::fprintf(stderr,
                      "macro-outcome request=%llu producer=%s steps=%zu "
-                     "failure=%u sealed=%u\n",
+                     "failure=%u sealed=%u stage_us=%llu execute_us=%llu\n",
                      static_cast<unsigned long long>(requestId),
                      closure->macro->producerIdentity().c_str(),
                      execution.execution.steps,
                      static_cast<unsigned>(execution.execution.failure),
-                     unsigned(execution.expression.has_value()));
+                     unsigned(execution.expression.has_value()),
+                     micros(stageStart, stageEnd),
+                     micros(executeStart, executeEnd));
       if (nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       context.procedural->programReference.clear();

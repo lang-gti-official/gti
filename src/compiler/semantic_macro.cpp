@@ -6,6 +6,7 @@
 #include "staged_dependency_results.h"
 #include "verified_macro_unit.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
@@ -789,8 +790,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     const auto expression = sealed->expression;
     proceduralActive.back().expression = expression;
     const auto diagnosticStart = diagnostics.size();
+    // Trace-only: the frontend's check of the expansion.
+    const auto checkStart = std::chrono::steady_clock::now();
     const auto resultType = analyze(*expression);
-    if (hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart))) {
+    const bool expansionFailed =
+        hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart));
+    if (expansionFailed)
       for (std::size_t i = diagnosticStart; i < diagnostics.size(); ++i) {
         diagnostics[i].related.push_back(
             {tokenSpan(call.paren()), "In this procedural expansion."});
@@ -798,6 +803,14 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             {tokenSpan(definition.name()),
              "The procedural macro is declared here."});
       }
+    if (request.traceRequest)
+      std::fprintf(stderr, "macro-check request=%llu check_us=%llu\n",
+                   static_cast<unsigned long long>(request.traceRequest),
+                   static_cast<unsigned long long>(
+                       std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - checkStart)
+                           .count()));
+    if (expansionFailed) {
       synthesizedExpressions.push_back(expression);
       currentType = SemanticType::Unknown;
       return true;
