@@ -888,6 +888,8 @@ ApplicationRecords::entries() const {
   result->scope = applicationScope;
   result->application = true;
   result->edited = edited_;
+  if (inventory_)
+    result->implementations = inventory_->implementations;
   std::map<std::string, CheckedPackageFunctions> checked;
   for (const auto &unit : units_)
     if (!unit.text.empty())

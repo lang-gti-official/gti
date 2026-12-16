@@ -291,20 +291,36 @@ Fact ownLoans(const Fact &fact) {
 // is closed: every object an owner can hold has a concrete class instance in
 // it, and that instance is or derives from the owner's pointee view. A class
 // with an unresolved base makes the selection unknown for every view.
+// A program is partial when checked definitions stand in for application
+// bodies: the previous build's, or a verified entry's.
 bool omittedEntry(const MirProgram &program) {
-  return std::ranges::any_of(program.functionInstances(), [&](const auto &f) {
-    return f.entryKind != ProgramEntryKind::None &&
-           program.checkedPackageDefinition(f.id);
-  });
+  return program.omitsApplicationDefinitions() ||
+         std::ranges::any_of(program.functionInstances(), [&](const auto &f) {
+           return f.entryKind != ProgramEntryKind::None &&
+                  program.checkedPackageDefinition(f.id);
+         });
 }
 
 struct DynamicCleanupSelections {
   bool partial;
   bool complete = true;
   std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> concrete;
+  // Per view, implementations omitted application code may create although
+  // this program has no instance of them (persistent class shape, and
+  // whether it cannot carry a checked borrow). Only a partial program has
+  // them, so a view with any never has a known cleanup selection. Records
+  // come only from complete builds, which have none, so the class-inventory
+  // requirement of a recorded row never depends on them.
+  const HirProgram::HiddenImplementations *hidden;
+  [[nodiscard]] const std::map<std::string, bool> *
+  hiddenOf(HirClassInstanceId view) const {
+    const auto found = hidden->find(view);
+    return found == hidden->end() ? nullptr : &found->second;
+  }
 
   explicit DynamicCleanupSelections(const MirProgram &program)
-      : partial(omittedEntry(program)) {
+      : partial(omittedEntry(program)),
+        hidden(&program.hiddenImplementations()) {
     for (const auto &owner : program.classInstances()) {
       if (owner.abstract)
         continue;
@@ -1602,6 +1618,16 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
         // program has some borrow-free implementations already.
         if (usesClassInventory && record->abstract)
           *usesClassInventory = true;
+        // Omitted application code may create an implementation this
+        // program lacks. Its recorded fact holds only with the inventory.
+        if (const auto *hidden = choices.hiddenOf(record->id)) {
+          if (!usesClassInventory ||
+              std::ranges::any_of(*hidden, [](const auto &implementation) {
+                return !implementation.second;
+              }))
+            return false;
+          *usesClassInventory = true;
+        }
         if (found == choices.concrete.end()) {
           // Only a query recording that dependency can use the empty
           // selection. Still inspect the view's fields, bases and arguments.
@@ -7053,6 +7079,9 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
     if (!view.id || view.id > shapes.size() || shapes[view.id - 1].empty())
       return std::nullopt;
     auto &entries = result.implementations[shapes[view.id - 1]];
+    // What the analysis assumed omitted code still creates.
+    if (const auto *hidden = choices.hiddenOf(view.id))
+      entries.insert(hidden->begin(), hidden->end());
     if (const auto found = choices.concrete.find(view.id);
         found != choices.concrete.end())
       for (auto id : found->second) {

@@ -2,6 +2,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
+#include "gti/source_graph.h"
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
 #include "mir_carrier_flow.h"
@@ -512,6 +513,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
     result.program.classes.push_back(std::move(lowered));
   }
 
+  result.program.hiddenImplementations_ = source.hiddenImplementations();
   const auto &functions = source.functionInstances();
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
@@ -522,6 +524,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
       const auto &entry = source.packageEntries().at(instance.id);
       const auto &effects = entry.storage;
       result.program.checkedPackageDefinitions_.emplace(instance.id, effects);
+      if (entry.record && entry.record->application)
+        result.program.omitsApplicationDefinitions_ = true;
       if (!entry.retention.empty())
         result.program.packageRetentions_.emplace(instance.id, entry.retention);
       if (effects.empty())

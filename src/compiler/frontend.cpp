@@ -1,6 +1,7 @@
 #include "gti/frontend.h"
 #include "gti/ast_clone.h"
 #include "gti/background_release.h"
+#include "gti/instance_identities.h"
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
@@ -2721,6 +2722,35 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
+  // An edited application omits the bodies of its previous build. Code among
+  // them may create implementations of a dynamic view that this program has
+  // no instance of; analysis assumes each with its recorded borrow fact.
+  const CheckedPackageEntries *previous = nullptr;
+  for (const SourceUnit &unit : result.sourceGraph.sourceUnits())
+    for (const auto &entries : unit.packageEntries)
+      if (entries && entries->application && !entries->implementations.empty())
+        previous = entries.get();
+  if (previous != nullptr) {
+    const auto shapes = applicationClassShapes(semantic.model(), hir.program);
+    const std::set<std::string> present(shapes.begin(), shapes.end());
+    HirProgram::HiddenImplementations hidden;
+    for (std::size_t index = 0; index < shapes.size(); ++index) {
+      const auto recorded = previous->implementations.find(shapes[index]);
+      if (shapes[index].empty() || recorded == previous->implementations.end())
+        continue;
+      for (const auto &[shape, borrowFree] : recorded->second)
+        if (!present.contains(shape))
+          hidden[index + 1].emplace(shape, borrowFree);
+    }
+    if (hir.borrowChecked) {
+      auto prefix = hidden;
+      std::erase_if(prefix, [&](const auto &row) {
+        return row.first > hir.borrowChecked->classInstances().size();
+      });
+      hir.borrowChecked->setHiddenImplementations(std::move(prefix));
+    }
+    hir.program.setHiddenImplementations(std::move(hidden));
+  }
   if (options.workMetrics != nullptr) {
     // Late demand runs inside HIR discovery but is semantic work.
     const std::size_t lateDemand =
