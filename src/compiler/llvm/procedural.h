@@ -124,6 +124,7 @@ private:
                     bool capture = false);
   llvm::Value *captureLocal(const MirPlace &, llvm::Value *base,
                             bool reference);
+  void recordShape(const MirPlace &, llvm::Value *path);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   void read(const MirOperand &);
 };

@@ -92,7 +92,11 @@ enum class Storage : uint64_t {
   // A payload enum's cleanup reads its tag (token: its registered root; no
   // token: the root holding the address). As in the evaluator, a tag whose
   // lifetime ended is an invalid operand.
-  CheckTag
+  CheckTag,
+  // A reference formed to an array element records the array's shape
+  // (value: the array's cell; text size: count | element width << 32), as
+  // ArrayElement does, so addresses formed through it are elements.
+  ArrayShape
 };
 inline constexpr std::uint64_t captureReference = std::uint64_t{1} << 63;
 // Marks Storage::Vacate's size word when the vacated place is a field.

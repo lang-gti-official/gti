@@ -615,8 +615,36 @@ struct RequestStorage {
     }
     return it->second;
   }
+  // Addresses formed through a reference before the array's elements were
+  // designated, adopted as those elements once they are (adopt).
+  std::map<Word, Element> adopted;
+  void shape(Word value, Word count, Word width) {
+    auto &cell = cells.at(value);
+    require(width &&
+            (!cell.width || (cell.width == width && cell.count == count)));
+    if (!cell.width) {
+      arrays[cell.root].push_back(value);
+      // An element's address formed earlier through a reference keeps its
+      // value and becomes that element.
+      for (auto it = identities.lower_bound({cell.root, cell.address, 0});
+           it != identities.end() && std::get<0>(it->first) == cell.root &&
+           std::get<1>(it->first) < cell.address + count * width;
+           ++it)
+        if (const auto at = std::get<1>(it->first) - cell.address;
+            std::get<2>(it->first) == cell.type && at % width == 0 &&
+            !(it->second & arrayTag) && !adopted.contains(it->second) &&
+            elementIds.try_emplace(std::pair{value, at / width}, it->second)
+                .second)
+          adopted.emplace(it->second, Element{value, at / width});
+    }
+    cell.count = count;
+    cell.width = width;
+  }
   const Element *element(Word id) const {
-    return id & arrayTag ? &elements.at(id ^ arrayTag) : nullptr;
+    if (id & arrayTag)
+      return &elements.at(id ^ arrayTag);
+    auto it = adopted.find(id);
+    return it == adopted.end() ? nullptr : &it->second;
   }
   Word base(Word id) const {
     const auto *e = element(id);
@@ -634,6 +662,8 @@ struct RequestStorage {
   // Current-generation designators by (root, address, type), so forming
   // the same address again gives the same pointer value.
   std::map<std::tuple<Word, Word, Word>, Word> identities;
+  // Each root's cells whose elements were designated (Storage::ArrayElement).
+  std::map<Word, std::vector<Word>> arrays;
   Word stamp = 0;
   Word serial = 0;
   Root *rootFor(const Cell &cell) {
@@ -977,14 +1007,13 @@ struct RequestStorage {
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
-      auto &cell = cells.at(value);
-      require(width &&
-              (!cell.width || (cell.width == width && cell.count == count)));
-      cell.count = count;
-      cell.width = width;
+      shape(value, count, width);
       p[Answer] = designate(value, type, p[StepLimit]);
       return Success;
     }
+    case S::ArrayShape:
+      shape(value, offset(aux), (aux / stride) & 0xffff);
+      return Success;
     case S::Difference: {
       if (!value || !type)
         return fail(F::InvalidOperands);
@@ -1414,13 +1443,29 @@ struct RequestStorage {
                             ? rootId(frame, token, p[RootBase],
                                      (token >> 32) & 0x3fffffff, p[StepLimit])
                             : rootId(frame, 0, value, size, p[StepLimit]);
+      // An address formed through a reference to an element of an array
+      // whose elements were already designated is that element, wherever
+      // the address came from, so it compares and steps as one.
+      if ((type >> 62 & 1) && size)
+        if (auto found = arrays.find(root); found != arrays.end())
+          for (const auto id : found->second)
+            if (auto array = cells.find(id);
+                array != cells.end() && array->second.type == kind &&
+                array->second.width == size && value >= array->second.address &&
+                value - array->second.address <
+                    array->second.count * array->second.width &&
+                (value - array->second.address) % size == 0) {
+              p[Answer] = designate(id, (value - array->second.address) / size,
+                                    p[StepLimit]);
+              return Success;
+            }
       auto [it, added] =
           identities.try_emplace(std::tuple{root, value, kind}, serial + 1);
       // The same bytes reached by a path that charges differently hold
       // another object, such as a field of another payload variant: as in
       // the evaluator, its designator is charged by its own path.
       if (auto cell = cells.find(it->second);
-          !added && cell != cells.end() &&
+          !added && cell != cells.end() && !cell->second.width &&
           !chargesAlike(cell->second.length, aux)) {
         it->second = serial + 1;
         added = true;
@@ -1658,6 +1703,7 @@ struct RequestStorage {
         if (it->second.depth >= depth) {
           identities.erase(identities.lower_bound({it->first, 0, 0}),
                            identities.lower_bound({it->first + 1, 0, 0}));
+          arrays.erase(it->first);
           it = roots.erase(it);
         } else
           ++it;
@@ -1839,7 +1885,8 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   Invocation::active = nullptr;
   require(!ctx.invalid && !p[Scratch]);
   if (out.status == Success) {
-    require(ctx.locals.cells.empty() && ctx.locals.identities.empty());
+    require(ctx.locals.cells.empty() && ctx.locals.identities.empty() &&
+            ctx.locals.arrays.empty());
     if (!ctx.locals.regions.empty() ||
         std::ranges::any_of(ctx.locals.owners, [](const auto &item) {
           return item.second.units != 0;

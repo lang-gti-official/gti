@@ -180,6 +180,34 @@ llvm::Value *ProceduralWork::captureLocal(const MirPlace &place,
   return budget.root(rootWords(session, ir, memory, place))
       .service(0, args, base, nullptr, block, op);
 }
+void ProceduralWork::recordShape(const MirPlace &place, llvm::Value *path) {
+  // A reference to an array element records the array's shape, as forming
+  // the element's address does, so an address formed through the reference
+  // is that element: it compares, subtracts and steps as one. The array is
+  // registered by the element's path, as ArrayElement's is.
+  if (place.projections.size() != 1 ||
+      place.projections.front().kind != MirProjectionKind::Index)
+    return;
+  const auto key = plan.elementKey(place.type);
+  const auto *array = key ? procedural::addressedArray(body, place) : nullptr;
+  const auto width = session.layouts().get(place.type).size;
+  if (!array || array->type.arrayLength > UINT32_MAX || !width ||
+      width > UINT16_MAX)
+    return;
+  auto *held = ir.CreateLoad(ir.getInt64Ty(), slot(1));
+  ir.CreateStore(path, slot(1));
+  auto *cell =
+      budget.root(rootWords(session, ir, memory, *array))
+          .storage(Storage::Local, block, op, memory.address(array->id), key);
+  ir.CreateStore(held, slot(1));
+  llvm::Value *shape[] = {
+      ir.getInt64(static_cast<uint64_t>(Storage::ArrayShape)),
+      ir.CreatePtrToInt(cell, ir.getInt64Ty()), ir.getInt64(0)};
+  budget.service(
+      0, shape,
+      ir.getInt64(uint64_t(array->type.arrayLength) | uint64_t(width) << 32),
+      nullptr, block, op);
+}
 llvm::Value *ProceduralWork::slot(size_t index) {
   if (!scratch || index >= plan.scratchSize())
     throw std::logic_error("missing procedure work slot");
@@ -477,6 +505,11 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     budget.debit(block, op, place->projections.size() - charged, selectLimit);
   if (selected)
     *selected = base;
+  if (capture && retain && plan.isMacro() && place &&
+      place->root == MirPlaceRootKind::Binding &&
+      arg.kind != MirOperandKind::Address &&
+      !bindings.contains(place->binding) && tracked.contains(place->binding))
+    recordShape(*place, base);
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
 llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
@@ -739,10 +772,20 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     budget.debit(block, op, length, ValueBudget);
     budget.debit(block, op, field, ValueBudget);
     if (row.payloadExtractionKind == PayloadExtractionKind::BorrowValue) {
-      path(arg, true);
-      values[*row.result] = field;
+      // The borrowed field's path extends the enum's own with its variant's
+      // payload node, so a write through it rebuilds that node and every
+      // aggregate enclosing the enum, as the evaluator's does.
+      auto *held = path(arg, true, true);
+      const auto *payload =
+          plan.mir().findPayloadEnum(mirInstructionEnumType(row));
+      if (!payload || !row.enumVariant)
+        throw std::logic_error("unverified procedural payload borrow");
+      auto *borrowed = budget.project(
+          block, op, held,
+          payload->variants.at(*row.enumVariant).payloadTypes.size());
+      values[*row.result] = borrowed;
       if (row.loan)
-        loans[*row.loan] = field;
+        loans[*row.loan] = borrowed;
     }
   }
   if (row.kind == MirInstructionKind::Initialize && row.destination) {
