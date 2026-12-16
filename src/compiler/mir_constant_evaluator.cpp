@@ -3314,6 +3314,12 @@ private:
         const auto resolved = resolvePointer(arguments[0], 0, slot, true);
         if (resolved.failure != ConstantEvaluationFailure::None)
           return fail(frame, resolved.failure);
+        // Constant evaluation tracks one lifetime per root object, so an
+        // element or field cannot be taken out of it on its own.
+        if (!slot.path.empty())
+          return fail(frame, ConstantEvaluationFailure::UnsupportedType,
+                      "Constant evaluation cannot take an element or field "
+                      "out of its enclosing object.");
         auto &held = storage(slot);
         if (!held)
           return fail(frame, ConstantEvaluationFailure::NonConstantReference);
