@@ -1264,6 +1264,14 @@ struct HirLoweringResult {
                            const ConstantCompletionRead &) = default;
   };
   std::vector<ConstantCompletionRead> constantCompletionReads;
+  // Constant lowering only: a construct of a well-formed closure that the
+  // staged constant profile excludes, and why. Contexts with no compatibility
+  // evaluator report it as the reason compile-time evaluation failed.
+  struct ConstantRejection {
+    Token location;
+    std::string reason;
+  };
+  std::optional<ConstantRejection> constantRejection;
 
   [[nodiscard]] bool valid() const {
     return requiredSemanticBodies.empty() &&

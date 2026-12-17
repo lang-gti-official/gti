@@ -313,6 +313,16 @@ private:
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
                             lifecycleValid && output.program.lambdas.empty();
+    // The staged constant profile has no lambda bodies. Name the first one
+    // the closure reached, so a context that cannot fall back says why.
+    for (const HirLambda &lambda : output.program.lambdas)
+      if (lambda.source != nullptr) {
+        output.constantRejection = HirLoweringResult::ConstantRejection{
+            lambda.source->bracket(),
+            "Compile-time evaluation does not support lambda expressions in "
+            "the functions it executes."};
+        break;
+      }
     return std::move(output);
   }
 

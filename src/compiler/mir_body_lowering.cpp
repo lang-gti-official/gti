@@ -5,6 +5,7 @@
 #include "gti/support.h"
 #include "gti/work_census.h"
 #include "mir_carrier_flow.h"
+#include "mir_carrier_types.h"
 #include "mir_function_summary.h"
 #include "mir_loan_liveness.h"
 #include "mir_lowering_rounds.h"
@@ -3507,42 +3508,8 @@ private:
 
   // Destructors managing out-of-line storage can destroy their element
   // type even when the representation contains only a pointer.
-  // A carrier's cleanup reads what it holds when its own cleanup is bound,
-  // or when it destroys a value whose cleanup does: one of its type
-  // arguments, or a field or base it owns.
   bool observingCarrier(const SemanticType &type) const {
-    std::vector<SemanticType> visiting;
-    return observingCarrier(type, visiting);
-  }
-  bool observingCarrier(const SemanticType &type,
-                        std::vector<SemanticType> &visiting) const {
-    if (lifecycleBoundCarrier(type))
-      return true;
-    if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
-      return false;
-    visiting.push_back(type);
-    bool observes = std::any_of(type.arguments.begin(), type.arguments.end(),
-                                [&](const auto &argument) {
-                                  return observingCarrier(argument, visiting);
-                                });
-    if (!observes)
-      for (const auto &owner : program.classInstances()) {
-        if (owner.type != type)
-          continue;
-        // Generated cleanup destroys owned fields and bases, not what a
-        // reference or raw pointer field reaches.
-        for (const auto &field : owner.fields)
-          observes =
-              observes || (field.info.type.kind != SemanticType::Reference &&
-                           field.info.type.kind != SemanticType::RawPointer &&
-                           observingCarrier(field.info.type, visiting));
-        for (const auto &base : owner.bases)
-          observes = observes ||
-                     (!base.interface && observingCarrier(base.type, visiting));
-        break;
-      }
-    visiting.pop_back();
-    return observes;
+    return carrierTypes.observing(type);
   }
 
   // A stored group can be shared by several carriers. Its last observing
@@ -19417,21 +19384,7 @@ private:
   };
 
   [[nodiscard]] bool lifecycleBoundCarrier(const SemanticType &type) const {
-    for (const auto &owner : program.classInstances())
-      if (owner.type == type)
-        return owner.lifecycleBoundBorrowCarrier;
-    for (const auto &owner : program.lambdaInstances())
-      if (owner.type == type)
-        return owner.lifecycleBoundBorrowCarrier;
-    // A payload enum is lifecycle-bound when any alternative's payload is.
-    if (type.kind == SemanticType::Enum)
-      for (const auto &owner : program.enumDeclarations())
-        if (owner.type == type && owner.payload)
-          for (const auto &alternative : owner.enumerators)
-            for (const auto &payload : alternative.payloadTypes)
-              if (payload != type && lifecycleBoundCarrier(payload))
-                return true;
-    return false;
+    return carrierTypes.lifecycleBound(type);
   }
 
   // Every entry carrier of this body in the order its loans are created:
@@ -23826,6 +23779,7 @@ private:
   }
 
   const HirProgram &program;
+  mutable mir_detail::MirCarrierTypes carrierTypes{program};
   MirVerificationResult verification;
   std::optional<std::pair<HirValueId, std::string>> firstRejection;
   const FailureMetadata &failureMetadata;

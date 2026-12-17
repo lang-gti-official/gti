@@ -32,12 +32,15 @@ struct MirStorageSummary {
   bool requiresClassInventory = false;
 };
 
-// Summaries by instance position within each kind of body.
+// Summaries by instance position within each kind of body. With `wanted`,
+// requiresClassInventory is decided only for those bodies and what they reach;
+// every other row says it requires the inventory.
 struct MirStorageSummaries {
   std::vector<MirStorageSummary> functions, constructors, destructors, lambdas;
 };
 [[nodiscard]] MirStorageSummaries
-packageStorageSummaries(const MirProgram &program);
+packageStorageSummaries(const MirProgram &program,
+                        const std::vector<MirBodyAddress> *wanted = nullptr);
 [[nodiscard]] std::vector<MirStorageSummary>
 functionStorageSummaries(const MirProgram &program);
 
