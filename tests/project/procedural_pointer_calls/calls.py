@@ -13,7 +13,7 @@ body = "std::string_view s = \"abcd\"; return len(&s) == 4;"
 record = os.environ.get("RECORD")
 
 
-def compare(tag, code, steps, failure=0, *args):
+def compare(tag, code, steps, failure=0, *args, text=None):
     library.write_text(original.replace(body, code))
     diagnostics = []
     for engine in ("interpreter", "aot"):
@@ -34,9 +34,8 @@ def compare(tag, code, steps, failure=0, *args):
             assert not path.exists() and "Evaluation stopped here." in log, log
             if failure == 4:
                 # A limit reached below the macro's own frame names the step
-                # limit itself.
-                assert ("exceeded the compiler's bounded evaluation limit" in log or
-                        "Constant MIR execution-step limit exceeded." in log), log
+                # limit itself, in both engines.
+                assert (text or "exceeded the compiler's bounded evaluation limit") in log, log
             elif failure == 5:
                 assert "could not be evaluated during compilation" in log, log
             elif failure == 6:
@@ -50,7 +49,8 @@ def compare(tag, code, steps, failure=0, *args):
 
 
 compare("length", body, 75)
-compare("length-limit", body, 41, 4, "--constexpr-steps", "60")
+compare("length-limit", body, 41, 4, "--constexpr-steps", "60",
+        text="Constant MIR execution-step limit exceeded.")
 compare("empty", "std::string_view s = \"\"; return len(&s) == 100;", 75)
 compare("member-length", "std::string_view[3] a = {\"a\", \"bb\", \"ccc\"}; W[2] w = {W(), W()}; return len(&a[2]) + wl(&w[1]) == 8;", 188)
 compare("heap-length", "mut std::unique_ptr<W> o = std::make_unique<W>(); return wl(&*o) == 5;", 149)
