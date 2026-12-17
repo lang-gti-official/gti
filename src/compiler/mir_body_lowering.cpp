@@ -16418,9 +16418,6 @@ private:
     return schedule;
   }
 
-  // Emits read -> checked operation -> commit for one eligible place update.
-  // `result` names the MIR value the HIR value denotes: the pre-update read
-  // for a postfix form, the committed operand otherwise.
   // An ordered update commits to the place it has just read, so for
   // ownership the commit is an assignment to an available place. Where some
   // part of the destination's root moves in this body, the root's lifetime is
@@ -16459,6 +16456,9 @@ private:
                           .after = OwnershipStateSet::Available};
   }
 
+  // Emits read -> checked operation -> commit for one eligible place update.
+  // `result` names the MIR value the HIR value denotes: the pre-update read
+  // for a postfix form, the committed operand otherwise.
   void emitOrderedCompoundSchedule(
       const HirValue &value, MirPlaceId destination, MirOperation operation,
       MirOperand sourceOperand, bool postfix, bool commitResult,
