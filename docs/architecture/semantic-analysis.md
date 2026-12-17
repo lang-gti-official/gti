@@ -216,6 +216,11 @@ numbers stay within that graph. The codec binds the current snapshot and
 reissues sealed function contracts from the current semantic model. It checks
 the root, syntax types, failure metadata and remaining budget before reuse.
 The ordinary closure path charges preparation and republishes warnings.
+Fresh lowering checks a concrete class's static assertions once for that
+closure, even if the same staging worker checked them while preparing a
+different closure. Members of the same class instance can share the result
+within the lowering. This makes the recorded preparation cost independent
+of the order in which producers were staged or restored.
 Eviction may remove the in-memory closure between calls. The analysis
 retains up to 256 references to saved proofs of committed closures. A
 different argument or a change in pending declarations can change the

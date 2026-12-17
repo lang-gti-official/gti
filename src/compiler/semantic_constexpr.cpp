@@ -1769,6 +1769,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // semantic provider and exact declaration identities without lending it
     // mutable caller state. It lives until HIR has consumed every concrete
     // instance delta; the lowered HIR retains the synthetic syntax it uses.
+    // A closure records all nested work for later replay. A previous
+    // lowering on this worker may have checked the same class assertions,
+    // but its result carries no charge for this closure. Check each concrete
+    // class once within this lowering, independent of worker reuse.
+    if (stagedWorker.impl)
+      stagedWorker.impl->requestSession.classAssertionOutcomes.clear();
     StagedInstanceProvider provider(
         *this,
         [&]() -> SemanticInstanceProvider & {

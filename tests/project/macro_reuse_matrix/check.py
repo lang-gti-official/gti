@@ -51,3 +51,34 @@ for mode in ("admission", "cold"):
     result = json.loads((out / "pressure" / "0" / (mode + ".json")).read_text())
     assert result["status"] == 0
     assert [r["staged"] for r in result["requests"]] == [1, 0], result["requests"]
+
+# Each producer must pay for expected<int, int>'s concrete class assertion.
+# The second producer runs three more steps, so it alone exhausts 83.
+budget = Path("budget")
+budget.mkdir()
+body = """export #macro(proc) std::syntax::expr NAME(std::syntax::tokens t) {
+  expected<int, int> value = 3;
+  EXTRA
+  if (!value.has_value())
+    return std::syntax::fail(std::syntax::location(t, 0u64, 1u64), "bad");
+  return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}
+"""
+(budget / "library.gti").write_text(
+    "export module library;\nimport std.syntax;\n"
+    + body.replace("NAME", "one").replace("EXTRA", "")
+    + body.replace("NAME", "two").replace("EXTRA", "int extra = 0;"))
+caller = budget / "main.gti"
+caller.write_text('import "library.gti";\nint main() { return one!({1}) + two!({2}); }\n')
+for limit in (83, 84):
+    folder = out / str(limit)
+    audit(Path(sys.argv[1]).resolve(), [caller.resolve()], folder,
+          flags=("--constexpr-steps", str(limit)), expected=2)
+    result = json.loads((folder / "0/admission.json").read_text())
+    first, second = result["requests"]
+    assert first["budget"] == second["budget"], (first, second)
+    assert first["sealed"] == "1"
+    if limit == 83:
+        assert result["status"] == 65 and "execution-step limit" in "\n".join(result["diagnostics"])
+    else:
+        assert result["status"] == 0 and second["sealed"] == "1"
