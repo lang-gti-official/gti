@@ -1,0 +1,37 @@
+// A compound element-field update checks the index before the right operand, and the arithmetic before the store.
+//@ run-fail
+//@ revisions: bounds overflow
+//@[bounds] args: bounds
+//@[bounds] exit-code: 70
+//@[bounds] stderr-contains: GTI-R0007
+//@[bounds] stdout: index
+//@[overflow] stdout: index
+//@[overflow] stdout: rhs
+//@[overflow] exit-code: 70
+//@[overflow] stderr-contains: GTI-R0001
+import std.io;
+import std.string;
+import std.vector;
+
+class Cell {
+public:
+  mut int32_t value = 2147483600;
+  Cell() {}
+};
+
+int32_t index(int32_t chosen) {
+  std::println("index");
+  return chosen;
+}
+
+int32_t rhs() {
+  std::println("rhs");
+  return 100;
+}
+
+int main(int argc, std::vector<std::string> argv) {
+  mut Cell[2] cells = {Cell(), Cell()};
+  int32_t chosen = argc > 1 ? 2 : 1;
+  cells[index(chosen)].value += rhs();
+  return 0;
+}

@@ -1,0 +1,8 @@
+// With every argument typed, a type parameter that no argument determines is
+// still reported.
+void note<T>(int index) {}
+
+int main() {
+  note(1);  //~ ERROR GTI-S2023
+  return 0;
+}

@@ -2250,9 +2250,7 @@ private:
         leaf = SemanticType(leaf.arguments.front());
       }
       schedule.leafType = leaf;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == leaf; });
+      const auto owner = program.findClassByType(leaf);
       std::optional<HirDestructorInstanceId> destructor;
       if (owner != program.classInstances().end()) {
         schedule.leafClassInstance = owner->id;
@@ -2331,11 +2329,7 @@ private:
       }
       if (value.kind != SemanticType::Class)
         return std::nullopt;
-      const auto pointee = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == type.arguments.front();
-          });
+      const auto pointee = program.findClassByType(type.arguments.front());
       if (pointee != program.classInstances().end() && pointee->polymorphic)
         return MirDropType{.type = type,
                            .uniquePointeeClass = pointee->id,
@@ -2368,11 +2362,7 @@ private:
     }
     if (type.kind != SemanticType::Class)
       return std::nullopt;
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const HirClassInstance &candidate) {
-                                      return candidate.type == type;
-                                    });
+    const auto owner = program.findClassByType(type);
     if (owner != program.classInstances().end() &&
         owner->compilerCapability == CompilerCapabilityTypeKind::SharedOwner) {
       if (type.arguments.size() != 1)
@@ -2694,11 +2684,7 @@ private:
         return lambda->traits;
     }
     if (type.kind == SemanticType::Class) {
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == type;
-          });
+      const auto instance = program.findClassByType(type);
       if (instance != program.classInstances().end()) {
         return instance->traits;
       }
@@ -2749,11 +2735,7 @@ private:
     if (type.kind != SemanticType::Class) {
       return std::nullopt;
     }
-    const auto instance = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const HirClassInstance &candidate) {
-                                         return candidate.type == type;
-                                       });
+    const auto instance = program.findClassByType(type);
     if (instance == program.classInstances().end()) {
       return std::nullopt;
     }
@@ -5642,11 +5624,7 @@ private:
               complete &=
                   appendChildren(capture.type, capture.bindingSymbol, nullptr);
         } else {
-          const auto owner = std::find_if(
-              program.classInstances().begin(), program.classInstances().end(),
-              [&](const HirClassInstance &candidate) {
-                return candidate.type == current;
-              });
+          const auto owner = program.findClassByType(current);
           complete = owner != program.classInstances().end();
           if (complete) {
             for (const auto &base : owner->bases) {
@@ -6902,14 +6880,9 @@ private:
       loan.lifecycleBound = true;
     const MirPlace *source = output.findPlace(loan.source);
     // Semantics' sole path is exact only for base-free classes.
-    const auto instance =
-        carrier == nullptr
-            ? program.classInstances().end()
-            : std::find_if(program.classInstances().begin(),
-                           program.classInstances().end(),
-                           [&](const HirClassInstance &candidate) {
-                             return candidate.type == carrier->info.type;
-                           });
+    const auto instance = carrier == nullptr
+                              ? program.classInstances().end()
+                              : program.findClassByType(carrier->info.type);
     const bool derivedClass =
         instance != program.classInstances().end() && !instance->bases.empty();
     if (loan.designatedFields.empty() && entries.size() == 1 &&
@@ -8041,11 +8014,7 @@ private:
         value.info.type.kind != SemanticType::Class ||
         !value.info.traits.copyable || value.info.traits.containsBorrowedState)
       return false;
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const HirClassInstance &candidate) {
-                                      return candidate.type == value.info.type;
-                                    });
+    const auto owner = program.findClassByType(value.info.type);
     return owner != program.classInstances().end() &&
            !owner->requiresActiveCleanup;
   }
@@ -9908,11 +9877,7 @@ private:
                      alternative.payloadTypes[index], &guard);
           }
       } else {
-        const auto owner = std::find_if(program.classInstances().begin(),
-                                        program.classInstances().end(),
-                                        [&](const HirClassInstance &candidate) {
-                                          return candidate.type == current;
-                                        });
+        const auto owner = program.findClassByType(current);
         if (owner == program.classInstances().end())
           return std::nullopt;
         const bool validatedNative = owner->cAbiRecord && owner->cAbiLayout;
@@ -10231,11 +10196,7 @@ private:
       if (std::find(visiting.begin(), visiting.end(), current) !=
           visiting.end())
         return false;
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == current;
-          });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end())
         return false;
       visiting.push_back(current);
@@ -10278,11 +10239,7 @@ private:
         exact = false;
         return;
       }
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == current;
-          });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end()) {
         exact = false;
         return;
@@ -10690,9 +10647,7 @@ private:
       }
       if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
         return 2;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto owner = program.findClassByType(type);
       if (owner == program.classInstances().end())
         return 2;
       if (owner->kind == ClassKind::Union || owner->cAbiRecord ||
@@ -16416,13 +16371,41 @@ private:
                        });
   }
 
+  // Whether every index in the place's path selects an element of a fixed
+  // array (the prefix up to that index is an array place), at any depth.
+  [[nodiscard]] bool fixedArrayPath(const MirPlace &place) const {
+    bool indexed = false;
+    for (std::size_t at = 0; at < place.projections.size(); ++at) {
+      if (place.projections[at].kind != MirProjectionKind::Index)
+        continue;
+      indexed = true;
+      const bool array =
+          std::any_of(output.places.begin(), output.places.end(),
+                      [&](const MirPlace &candidate) {
+                        return candidate.id != place.id &&
+                               samePlaceRoot(candidate, place) &&
+                               candidate.projections.size() == at &&
+                               std::equal(candidate.projections.begin(),
+                                          candidate.projections.end(),
+                                          place.projections.begin()) &&
+                               candidate.type.kind == SemanticType::Array;
+                      });
+      if (!array)
+        return false;
+    }
+    return indexed;
+  }
+
   [[nodiscard]] std::optional<OrderedCompoundSchedule>
   orderedCompoundSchedule(const HirValue &value, MirPlaceId destination,
                           const SemanticType &operandType,
                           MirOperation operation) const {
     const MirPlace *place = output.findPlace(destination);
+    // An element of a fixed array, or a part of one (a[k].f, o.arr[k].f):
+    // a physical address, read and written as an ordinary place.
     const bool arrayElement =
-        place != nullptr && fixedArrayElementPlace(*place);
+        place != nullptr &&
+        (fixedArrayElementPlace(*place) || fixedArrayPath(*place));
     // A class subscript projection still denotes a selected user call, not a
     // physical element address. Splitting it into a Load and Assign would
     // invoke the accessor twice (and may require an unselected overload).
@@ -16486,6 +16469,67 @@ private:
     return schedule;
   }
 
+  // An ordered update commits to the place it has just read, so for
+  // ownership the commit is an assignment to an available place. Where some
+  // part of the destination's root moves in this body, the root's lifetime is
+  // tracked, and the commit carries the Reinitialize event a plain assignment
+  // to that place records. It names only the destination, so it revives
+  // nothing else.
+  [[nodiscard]] std::optional<OwnershipEvent>
+  orderedCommitOwnership(MirPlaceId destination) {
+    const MirPlace *place = output.findPlace(destination);
+    if (place == nullptr || !place->key || !place->key->valid())
+      return std::nullopt;
+    const auto rootOf = [](PlaceKey key) {
+      key.projections.clear();
+      return key;
+    };
+    if (!movedOwnershipRoots) {
+      movedOwnershipRoots.emplace();
+      for (const HirValue &candidate : source.values) {
+        if (!candidate.ownership ||
+            (candidate.ownership->kind != OwnershipEventKind::Move &&
+             candidate.ownership->kind != OwnershipEventKind::ConsumeReceiver))
+          continue;
+        PlaceKey root = rootOf(candidate.ownership->place);
+        if (root.valid() &&
+            std::find(movedOwnershipRoots->begin(), movedOwnershipRoots->end(),
+                      root) == movedOwnershipRoots->end())
+          movedOwnershipRoots->push_back(std::move(root));
+      }
+    }
+    if (std::find(movedOwnershipRoots->begin(), movedOwnershipRoots->end(),
+                  rootOf(*place->key)) == movedOwnershipRoots->end())
+      return std::nullopt;
+    return OwnershipEvent{.kind = OwnershipEventKind::Reinitialize,
+                          .place = *place->key,
+                          .before = OwnershipStateSet::Available,
+                          .after = OwnershipStateSet::Available};
+  }
+
+  // A read-only reference parameter borrows an update's or a built-in store's
+  // value as a temporary: HIR gives that value a temporary obligation. Load,
+  // Modify and Assign begin no lifetime, so when the value has one the update
+  // defines a fresh value and this Identity defines the expression's value,
+  // after the store, and begins its lifetime.
+  [[nodiscard]] bool materializedUpdateResult(const HirValue &value) {
+    return value.info.type.kind != SemanticType::Void &&
+           dropObligationForValue(value.id) != 0;
+  }
+
+  void emitUpdateResultTemporary(const HirValue &value, MirValueId produced) {
+    MirInstruction forward{.kind = MirInstructionKind::Compute,
+                           .hirValue = value.id,
+                           .result = mirValueFor(value),
+                           .operands = {{.kind = MirOperandKind::Value,
+                                         .value = produced,
+                                         .type = value.info.type}},
+                           .operation = MirOperation::Identity,
+                           .info = value.info};
+    (void)initializeValueLifecycle(forward, value);
+    (void)appendInstruction(std::move(forward));
+  }
+
   // Emits read -> checked operation -> commit for one eligible place update.
   // `result` names the MIR value the HIR value denotes: the pre-update read
   // for a postfix form, the committed operand otherwise.
@@ -16495,7 +16539,9 @@ private:
       const OrderedCompoundSchedule &schedule,
       UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None,
       MirValueId preparedRead = 0) {
-    const MirValueId canonical = mirValueFor(value);
+    const bool materialized = materializedUpdateResult(value);
+    const MirValueId canonical =
+        materialized ? appendValue(value.id, value.info) : mirValueFor(value);
     const MirValueId readValue = preparedRead != 0 ? preparedRead
                                  : postfix ? canonical
                                            : appendValue(value.id, value.info);
@@ -16558,7 +16604,10 @@ private:
                        .value = committedValue,
                        .type = value.info.type}},
          .operation = MirOperation::Assign,
-         .info = value.info});
+         .info = value.info,
+         .ownership = orderedCommitOwnership(destination)});
+    if (materialized && !terminated())
+      emitUpdateResultTemporary(value, canonical);
     emittedValues.insert(value.id);
   }
 
@@ -16629,7 +16678,10 @@ private:
       valid = false;
       return;
     }
-    emitPlaceDependencies(value.operands.front());
+    // The update reads and writes its operand's place without loading the
+    // operand itself, so the operand's own selection check (a fixed-array
+    // element's bound) completes at a checked prefix before the read.
+    emitPlaceDependencies(value.operands.front(), true);
     const MirOperation operation = modifierOperation(value);
     const MirPlaceId destination = placeForValue(value.operands.front());
     if (operation == MirOperation::None || destination == 0) {
@@ -16670,13 +16722,20 @@ private:
                                   postfix, false, *schedule);
       return;
     }
+    const bool materialized = materializedUpdateResult(value);
+    const std::optional<MirValueId> modified =
+        materialized
+            ? std::optional<MirValueId>{appendValue(value.id, value.info)}
+            : resultFor(value);
     (void)appendInstruction({.kind = MirInstructionKind::Modify,
                              .hirValue = value.id,
-                             .result = resultFor(value),
+                             .result = modified,
                              .destination = destination,
                              .operation = operation,
                              .definedFailure = value.definedFailure,
                              .info = value.info});
+    if (materialized && !terminated())
+      emitUpdateResultTemporary(value, *modified);
     emittedValues.insert(value.id);
   }
 
@@ -17520,16 +17579,21 @@ private:
                                  .hirValue = value->id,
                                  .loan = reserved->second});
       }
-      MirInstruction assign{.kind = MirInstructionKind::Assign,
-                            .hirValue = value->id,
-                            .result = resultFor(*value),
-                            .destination = destination,
-                            .operands = std::move(operands),
-                            .operation = assignOperation,
-                            .definedFailure = overloadedBorrowStore
-                                                  ? localDefinedFailure(value)
+      // A class result with a copy of its destination is that copy.
+      const bool materialized =
+          !hasAssignmentResultCopy(*value) && materializedUpdateResult(*value);
+      MirInstruction assign{
+          .kind = MirInstructionKind::Assign,
+          .hirValue = value->id,
+          .result = materialized ? std::optional<MirValueId>{appendValue(
+                                       value->id, value->info)}
+                                 : resultFor(*value),
+          .destination = destination,
+          .operands = std::move(operands),
+          .operation = assignOperation,
+          .definedFailure = overloadedBorrowStore ? localDefinedFailure(value)
                                                   : value->definedFailure,
-                            .info = value->info};
+          .info = value->info};
       MirInstructionId preparation = 0;
       const MirPlace *replacementPlace = output.findPlace(destination);
       // A thread-local destination's first-use outcomes belong to the
@@ -17608,7 +17672,10 @@ private:
                                    .target = target});
         }
       }
+      const MirValueId stored = materialized ? *assign.result : 0;
       const auto assignment = appendInstruction(std::move(assign));
+      if (materialized && !terminated())
+        emitUpdateResultTemporary(*value, stored);
       if ((assignOperation == MirOperation::Assign ||
            assignOperation == MirOperation::None) &&
           !value->operands.empty())
@@ -23883,6 +23950,7 @@ private:
   std::optional<std::pair<HirValueId, std::string>> firstRejection;
   const FailureMetadata &failureMetadata;
   const HirBody &source;
+  std::optional<std::vector<PlaceKey>> movedOwnershipRoots;
   // Every root of the source body's full expressions, gathered on first use.
   mutable std::optional<std::unordered_set<HirValueId>> fullExpressionRoots;
   std::optional<FullExpressionBoundaries> fullExpressionBoundaries;

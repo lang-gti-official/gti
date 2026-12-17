@@ -1,0 +1,17 @@
+// Updating a moved element, or reading it after updating its sibling, is still rejected.
+class R {
+public:
+  mut int[2] v = {3, 4};
+  mut int n = 1;
+  R() = default;
+};
+int take(R r) { return r.n; }
+int main() {
+  mut R[2] a = {R(), R()};
+  [[discard]] take(std::move(a[0]));
+  a[0].n += 8;  //~ ERROR GTI-S2018
+  mut R[2] b = {R(), R()};
+  [[discard]] take(std::move(b[0]));
+  b[1].v[1]++;
+  return take(b[0]);  //~ ERROR GTI-S2018
+}

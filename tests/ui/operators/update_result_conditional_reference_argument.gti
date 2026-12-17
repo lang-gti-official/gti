@@ -1,0 +1,93 @@
+// An update passed to a read-only reference parameter in an operand that runs only sometimes (the right of `&&` or `||`, an arm of `?:`, a loop condition or step, a switch subject) updates its place only when that operand runs, and passes the old value for postfix and the new one otherwise.
+//@ run-pass
+//@ stdout: and true 3
+//@ stdout: and false 1
+//@ stdout: or true 1
+//@ stdout: or true 3
+//@ stdout: nested true 4
+//@ stdout: arms 1 3 5 2
+//@ stdout: arm value 7 8
+//@ stdout: while 3 4
+//@ stdout: for 6 3
+//@ stdout: switch two 3
+//@ stdout: condition true 3
+//@ stdout: compound 12 5
+//@ stdout: narrow 9 1.5
+import std.format;
+
+int one(int& value) { return value; }
+double real(double& value) { return value; }
+uint8_t small(uint8_t& value) { return value; }
+
+int main() {
+  mut int x = 1;
+  mut bool both = one(x++) > 0 && one(++x) > 0;
+  std::println("and {} {}", both, x);
+  x = 1;
+  both = one(x) > 5 && one(x++) > 0;
+  std::println("and {} {}", both, x);
+
+  x = 1;
+  mut bool either = one(x) > 0 || one(x++) > 0;
+  std::println("or {} {}", either, x);
+  x = 1;
+  either = one(x) > 5 || one(++x) + one(x++) > 0;
+  std::println("or {} {}", either, x);
+
+  x = 1;
+  bool nested = (one(x++) > 0 && (one(x) > 5 || one(++x) > 0)) && one(x++) == 3;
+  std::println("nested {} {}", nested, x);
+
+  x = 1;
+  int first = x > 0 ? one(x++) : one(--x);
+  int second = x > 5 ? one(x++) : one(++x);
+  int third = x < 0 ? 0 : one(x += 2);
+  std::println("arms {} {} {} {}", first, second, third, one(x--) - 3);
+
+  x = 7;
+  int picked = true ? one(x++) : one(x--);
+  std::println("arm value {} {}", picked, x);
+
+  x = 0;
+  mut int rounds = 0;
+  while (one(++x) < 4) {
+    rounds++;
+  }
+  std::println("while {} {}", rounds, x);
+
+  mut int steps = 0;
+  for (x = 0; x < 6; steps = one(x++)) {
+  }
+  mut int gone = 0;
+  for (mut int i = 0; i < 3 && one(gone++) >= 0; i++) {
+  }
+  std::println("for {} {}", x, gone);
+
+  x = 1;
+  switch (one(++x)) {
+  case 2:
+    std::println("switch two {}", one(++x));
+    break;
+  default:
+    std::println("switch other");
+    break;
+  }
+
+  x = 1;
+  if (one(x++) == 1 && one(++x) == 3) {
+    std::println("condition true {}", x);
+  }
+
+  x = 2;
+  int scaled = x > 0 ? one(x *= 6) : one(x = 0);
+  x = 4;
+  bool stored = x > 0 && one(x = 5) == 5;
+  std::println("compound {} {}", scaled, stored ? x : 0);
+
+  mut uint8_t byte = 6;
+  mut double ratio = 0.5;
+  int narrow = byte > 0 ? small(byte += 3) : uint8_t(0);
+  double grown = ratio > 0.0 && real(ratio++) == 0.5 ? ratio : double(0);
+  std::println("narrow {} {}", narrow, grown);
+  return 0;
+}

@@ -1,0 +1,6 @@
+// A deferred array argument still needs a generic element type; Unknown is not a diagnosed failure.
+T first<T, uint64_t N>(T values[N]) { return values[0]; }
+int main() {
+  auto value = first({1, 2}); //~ ERROR GTI-S2023
+  return value;
+}

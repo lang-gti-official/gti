@@ -194,6 +194,11 @@ its selection or its diagnostics. A probe never completes shared bodies itself.
 The probe forks request context separately from semantic facts,
 reads existing facts through a model delta and owns a copy of active loan
 identities; it does not deep-copy the growing whole-program expression model.
+When a probe stages a previously checked helper, it reads the implicit
+return move from the same model as the return expression's ownership event.
+This keeps the returned owner alive after the helper exits. A local event
+shadows the inherited decision. Concrete generic instances still decide
+implicit moves independently, using their own copy and move traits.
 The expression-order cache and active full-expression cleanup frames are local
 to a semantic-model snapshot. A probe starts with both empty: the context fork
 temporarily detaches those two members while cloning the remaining request
@@ -1263,7 +1268,12 @@ meet; every other worker shares its creator's. Only an owner changes a state.
   preamble concept proofs, program-effect results and retained instance
   analyses are not recorded when a need arose while computing them. Staged
   result keys count pending constexpr definitions as available, so demanding
-  one does not change a key; lowering uses only completed definitions.
+  one does not change a key; lowering uses only completed definitions. A
+  closure therefore holds the pending callees it reaches as declarations, and
+  is reused only while all of them are still pending: an execution with other
+  arguments can reach one, and once its body is complete the closure is
+  lowered again and replaces the stale one. Otherwise which evaluation ran
+  first would decide whether the callee is available.
 - A request that still has a need, valid or not, is repeated by the frontend
   with those bodies required, before and after concrete discovery, under the
   late-demand round bound. The trusted-body parity tests assert that the
@@ -2768,7 +2778,9 @@ instance-dependent `auto` rather than selecting an arbitrary concrete type.
 An omitted lambda parameter type creates a separate deduction position.
 The signature query uses an isolated semantic model to discover argument types
 from a call or a structural requirement. Only the type tuple returns to the
-declaration. The worker inherits the move state at the lambda. On its
+declaration. If replay needs a deferred body, the owning request completes
+that body and retries discovery with a fresh probe before using the tuple.
+The worker inherits the move state at the lambda. On its
 first statement only, it reuses the checked type of a move already recorded
 in that statement's ownership events. Matching uses the exact expression
 node. Another move of the same place still observes its consumed state,
@@ -4796,7 +4808,8 @@ and receiver, and its environment: whether a concrete reanalysis is open and the
 constexpr definitions and constructors the worker may execute and HIR may lower.
 A successful value or void completion is replayed; the lowered call closure (HIR
 plus verified MIR, keyed without arguments and receiver) is executed again with
-new arguments instead of being lowered again. A replay charges the steps the
+new arguments instead of being lowered again, unless a pending constexpr callee
+it holds as a declaration has since been completed. A replay charges the steps the
 original evaluation, or the original lowering's nested work, consumed and
 replays its warnings, and is used only where those steps fit the remaining
 budget and the original staging depth is at least the current one; otherwise

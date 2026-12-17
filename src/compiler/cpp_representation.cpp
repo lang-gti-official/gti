@@ -814,9 +814,7 @@ bool cppRequiresIndirectValueTransport(const MirProgram &program,
     return cppRequiresIndirectValueTransport(program, type.arguments.front());
   if (type.kind != SemanticType::Class)
     return false;
-  const auto instance = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &item) { return item.type == type; });
+  const auto instance = program.findClassByType(type);
   return instance != program.classInstances().end() && instance->cAbiRecord &&
          cppRequiresBytePreservingTransport(program, type);
 }
@@ -862,9 +860,7 @@ bool cppRequiresBytePreservingTransport(const MirProgram &program,
       }
       if (current.kind != SemanticType::Class)
         return false;
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &item) { return item.type == current; });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end())
         return false;
       if (instance->compilerCapability ==
@@ -1185,10 +1181,7 @@ std::string cppSemanticTypeSpelling(const LoweredProgram &program,
       if (type.arguments.front().kind == SemanticType::TypeParameter)
         return "::gti_internal::backend::uninitialized_storage<" +
                spell(type.arguments.front()) + ", true, true>";
-      const auto instance =
-          std::find_if(program.mir().classInstances().begin(),
-                       program.mir().classInstances().end(),
-                       [&](const auto &item) { return item.type == type; });
+      const auto instance = program.mir().findClassByType(type);
       if (instance == program.mir().classInstances().end())
         return "void";
       return "::gti_internal::backend::uninitialized_storage<" +

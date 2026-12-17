@@ -1,0 +1,87 @@
+// Fixed arrays: `++` and `--` on an element selected at a run-time index check the index before reading or writing it, past the end and below zero, in a nested array, a nested field, a vector element's field, a global, a unique owner, a copied parameter and through a reference.
+//@ run-fail
+//@ revisions: post pre post_dec pre_dec value below inner global reference copy owner nested vector
+//@[post] args: post
+//@[pre] args: pre
+//@[post_dec] args: post_dec
+//@[pre_dec] args: pre_dec
+//@[value] args: value
+//@[below] args: below
+//@[inner] args: inner
+//@[global] args: global
+//@[reference] args: reference
+//@[copy] args: copy
+//@[owner] args: owner
+//@[nested] args: nested
+//@[vector] args: vector
+//@ exit-code: 70
+//@ stderr-contains: index_out_of_bounds
+import std.format;
+import std.memory;
+import std.string;
+import std.vector;
+
+class Pair {
+public:
+  mut int[2] values = {1, 2};
+  mut int neighbour = 77;
+  Pair() = default;
+};
+
+class Outer {
+public:
+  mut Pair inner{};
+  Outer() = default;
+};
+
+class Grid {
+public:
+  mut int[2][2] cells = {{1, 2}, {3, 4}};
+  Grid() = default;
+};
+
+mut Pair shared{};
+
+void bump(mut int[2]& values, int index) { values[index]++; }
+void bump_copy(mut int[2] values, int index) { --values[index]; }
+
+int main(int argc, std::vector<std::string> argv) {
+  mut Pair pair{};
+  mut Grid grid{};
+  int past = argc;
+  std::string& form = argv[1];
+  if (form == "post") {
+    pair.values[past]++;
+  } else if (form == "pre") {
+    ++pair.values[past];
+  } else if (form == "post_dec") {
+    pair.values[past]--;
+  } else if (form == "pre_dec") {
+    --pair.values[past];
+  } else if (form == "value") {
+    int old = pair.values[past]++;
+    std::println("{}", old);
+  } else if (form == "below") {
+    pair.values[past - 3]++;
+  } else if (form == "inner") {
+    grid.cells[0][past]++;
+  } else if (form == "global") {
+    shared.values[past]++;
+  } else if (form == "reference") {
+    bump(pair.values, past);
+  } else if (form == "copy") {
+    bump_copy(pair.values, past);
+  } else if (form == "owner") {
+    mut auto owner = std::make_unique<Pair>(Pair());
+    owner->values[past]++;
+  } else if (form == "nested") {
+    mut Outer outer{};
+    outer.inner.values[past]--;
+  } else if (form == "vector") {
+    mut std::vector<Pair> pairs{};
+    pairs.push_back(Pair());
+    ++pairs[0u64].values[past];
+  }
+  std::println("{} {} {}", pair.neighbour, shared.neighbour, grid.cells[1][0]);
+  return 0;
+}

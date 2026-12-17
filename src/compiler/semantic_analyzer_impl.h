@@ -2313,6 +2313,12 @@ private:
   // and the staging depth it was lowered at, and a lookup is honored only
   // where those still fit; work added to a closure after it is recorded must
   // either be charged on every reuse or be recorded as a new closure.
+  // The key counts pending constexpr definitions as available, but a closure
+  // has only the bodies complete when it was lowered: the pending ones it
+  // calls are declarations (Closure::pendingCallees), which other arguments
+  // may reach. Once any of them is complete the closure is stale, so a lookup
+  // is honored only while all of them are still pending, and the closure
+  // lowered in its place replaces it.
   // Resource exhaustion is attributed through ConstexprWorkBudget (see
   // recordLimitExhaustion and describeLimitExhaustion), never by matching
   // failure text.
@@ -2382,7 +2388,8 @@ private:
     [[nodiscard]] const Result *find(const Key &key) const;
     void record(Result result);
     [[nodiscard]] std::shared_ptr<const Closure>
-    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps);
+    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps,
+                const std::vector<FunctionId> &completed);
     std::shared_ptr<ClosureReservation>
     reserveClosure(std::shared_ptr<const Closure> closure);
     void recordClosure(ClosureReservation &reservation);
@@ -4296,7 +4303,8 @@ private:
       const std::vector<SemanticType> &explicitTypeArguments,
       const std::vector<CompileTimeValue> &explicitValueArguments,
       const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
-      const Token &paren, bool checkedArguments = false);
+      const std::vector<bool> &deferredArguments, const Token &paren,
+      bool checkedArguments = false);
 
   // `prescribed` holds the arguments the call writes explicitly. They are not
   // deduced: an argument of another type is a conversion for the later
@@ -5282,7 +5290,8 @@ private:
                                         const SemanticType &objectType) const;
 
   Symbol functionSymbol(const FunctionDecl &function,
-                        const std::vector<std::string> &scope);
+                        const std::vector<std::string> &scope,
+                        bool method = false);
 
   void validateFunctionPacks(
       const FunctionDecl &function,
@@ -7888,6 +7897,7 @@ private:
     // once asked. Shared with the forks that share the declarations.
     struct TypeFacts {
       std::optional<SemanticTypeTraits> traits;
+      std::optional<bool> activeCleanup;
       std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
       std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
       // Generic enums among its parts, which each model asked must record.
@@ -8383,7 +8393,10 @@ private:
     // being analysed, one entry per open leaf. They are appended after that
     // leaf's own diagnostics so the result reads in source order.
     std::vector<std::vector<Diagnostic>> heldDiagnostics;
-    std::unordered_set<const FunctionDecl *> lexicallyReachableFunctions;
+    // Every function the body phase's walk can reach. Syntax, so the
+    // request's workers share it.
+    std::shared_ptr<const std::unordered_set<const FunctionDecl *>>
+        lexicallyReachableFunctions;
     SemanticType currentType = SemanticType::Unknown;
     SemanticType currentReturnType = SemanticType::Unknown;
     std::optional<ClassId> currentClass;
@@ -8707,8 +8720,8 @@ private:
   BodyFlowState &lexicalBodyFlow = requestSession.lexicalBodyFlow;
   std::vector<std::vector<Diagnostic>> &heldDiagnostics =
       requestSession.heldDiagnostics;
-  std::unordered_set<const FunctionDecl *> &lexicallyReachableFunctions =
-      requestSession.lexicallyReachableFunctions;
+  std::shared_ptr<const std::unordered_set<const FunctionDecl *>>
+      &lexicallyReachableFunctions = requestSession.lexicallyReachableFunctions;
   // Analyses one deferred body in its own declaration context.
   void analyzeDeferredBody(RequestSessionState::DeferredBody body);
 
@@ -8770,7 +8783,9 @@ private:
   bool enterLexicalClass(const ClassDecl &classDecl, SourceUnitId unit);
   void exitLexicalFrame();
   void processLexicalLeaf(const StmtPtr &statement, bool measure);
-  void indexLexicallyReachableFunctions(const StmtList &declarations);
+  void indexLexicallyReachableFunctions(
+      const StmtList &declarations,
+      std::unordered_set<const FunctionDecl *> &functions) const;
   [[nodiscard]] bool lexicalAdvanceAllowed() const {
     // A local executable region does not itself grant callable-body demand
     // advancement to a namespace/field initializer. Keep the actual callable

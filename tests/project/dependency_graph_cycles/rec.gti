@@ -1,0 +1,18 @@
+export module rec;
+
+export bool even(bool stop) { if (stop) { return true; } return odd(true); }
+export bool odd(bool stop) { if (stop) { return false; } return even(true); }
+export int tag<T>(int v) { return v; }
+export int apply(int v) { return tag<int>(v); }
+
+mut int state = 0;
+int read() { return state; }
+int indirect() { return read(); }
+export int outside() { return indirect(); }
+
+export struct Count {
+    int n = 0;
+    Count() = default;
+    int read_count() { return n; }
+};
+export int observe(Count& count) { return count.read_count(); }

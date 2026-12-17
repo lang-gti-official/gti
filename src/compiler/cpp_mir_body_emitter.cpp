@@ -1821,9 +1821,7 @@ cppMirEnumBoundaryRow(const MirProgram &program,
           fieldRow->spelling.empty())
         return false;
       if (*kind == CppMirTypeRepresentationKind::Class) {
-        const auto instance = std::find_if(
-            program.classInstances().begin(), program.classInstances().end(),
-            [&](const auto &candidate) { return candidate.type == field; });
+        const auto instance = program.findClassByType(field);
         if (instance == program.classInstances().end() ||
             instance->requiresActiveCleanup || !instance->traits.movable ||
             !instance->traits.moveAssignable ||
@@ -24962,9 +24960,7 @@ bool cppMirOwningArrayPlacementResult(const MirProgram &program,
   }
   if (element->kind != SemanticType::Class)
     return false;
-  const auto owner = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == *element; });
+  const auto owner = program.findClassByType(*element);
   return owner != program.classInstances().end() &&
          owner->traits.drop == DropKind::Lexical;
 }
@@ -53544,11 +53540,7 @@ bool CppMirBodyEmitter::supportsBodyTextImpl(MirBodyAddress address,
           result.producer->loan || result.producer->successResultDrop ||
           !result.producer->lifecycle.empty())
         return false;
-      const auto owner = std::find_if(
-          program_.classInstances().begin(), program_.classInstances().end(),
-          [&](const MirClassInstance &candidate) {
-            return candidate.type == result.producer->info.type;
-          });
+      const auto owner = program_.findClassByType(result.producer->info.type);
       return owner != program_.classInstances().end() &&
              !owner->requiresActiveCleanup &&
              !owner->traits.containsBorrowedState;
