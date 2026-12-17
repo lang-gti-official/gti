@@ -2854,6 +2854,14 @@ private:
     llvm::SmallVector<ConstantValue, 2> arguments;
     arguments.reserve(instruction.operands.size());
     for (const auto &input : instruction.operands) {
+      // A borrow with no result whose loan operand has no place takes only
+      // that loan's provenance: it reads nothing, so the loan's place may
+      // already have been moved out.
+      if (Kind == MirInstructionKind::Borrow && !instruction.result &&
+          input.kind == MirOperandKind::Loan && input.place == 0) {
+        arguments.emplace_back();
+        continue;
+      }
       auto value = operand(frame, input);
       if (instruction.operation == MirOperation::PayloadExtract &&
           instruction.enumVariant && instruction.payloadIndex) {
@@ -2915,8 +2923,17 @@ private:
             location.access = AccessMode::ReadOnly;
         }
         const auto *loan = formed;
+        // Provenance alone carries its parent loan's access: the parent's
+        // place, such as a moved by-value parameter, is not read.
+        const auto *parent = !instruction.result &&
+                                     borrowed.kind == MirOperandKind::Loan &&
+                                     borrowed.place == 0 && !reparented
+                                 ? frame.body.findLoan(borrowed.loan)
+                                 : nullptr;
+        const AccessMode authority =
+            parent != nullptr ? parent->access : location.access;
         if (!loan || (loan->access == AccessMode::Mutable &&
-                      location.access != AccessMode::Mutable))
+                      authority != AccessMode::Mutable))
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         location.access = loan->access;
         const auto published = publishStoredField(frame, *loan, location);
