@@ -630,8 +630,10 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
   const bool rawPart = below && (arg.kind == MirOperandKind::BorrowRead ||
                                  arg.kind == MirOperandKind::BorrowWrite ||
                                  arg.kind == MirOperandKind::Loan);
+  // An index guard reads its place as a copy does (the evaluator's
+  // readPlace).
   const bool rawRead = below && (arg.kind == MirOperandKind::Copy ||
-                                 arg.kind == MirOperandKind::Move);
+                                 arg.kind == MirOperandKind::Move || guardRead);
   if (place && locate && place->projections.size() > charged)
     budget.debit(block, op,
                  rawPart || rawRead ? 1 : place->projections.size() - charged,
@@ -648,14 +650,30 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place, place->projections.size() - 1, true),
         ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
-    budget.service(0, args,
-                   ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
-                               resolveCharges | uint64_t(designating)),
-                   nullptr, block, op);
+    budget.service(
+        0, args,
+        ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
+                                resolveCharges | uint64_t(designating)),
+                    ir.CreateZExt(negativeBelow(*place), ir.getInt64Ty())),
+        nullptr, block, op);
   }
   if (selected)
     *selected = base;
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
+}
+// Whether a signed index below a raw place's pointer is negative.
+llvm::Value *ProceduralWork::negativeBelow(const MirPlace &place) {
+  llvm::Value *negative = ir.getFalse();
+  for (size_t i = 1; i < place.projections.size(); ++i)
+    if (const auto &part = place.projections[i];
+        part.kind == MirProjectionKind::Index && part.index) {
+      const auto domain =
+          constantIntegerDomain(body.findValue(part.index)->info.type);
+      if (domain && domain->signedValue)
+        negative =
+            ir.CreateOr(negative, ir.CreateIsNeg(operands.at(part.index)));
+    }
+  return negative;
 }
 bool ProceduralWork::rawFront(const MirPlace &place) {
   return place.root == MirPlaceRootKind::Value && !place.projections.empty() &&
@@ -896,18 +914,22 @@ void ProceduralWork::read(const MirOperand &arg) {
   // array fails, the parts (the host charges them), a retired or stale
   // object, and then the read of the member, charging the referent's own
   // path. The accesses below resolve again without charging.
-  if (place && place->root == MirPlaceRootKind::Value &&
-      (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
+  if (place && place->root == MirPlaceRootKind::Value && value &&
       place->projections.size() > 1 && rawFront(*place)) {
     const auto &pointee =
         body.findValue(place->value)->info.type.arguments.at(0);
     const auto members = uint64_t(place->projections.size() - 1);
+    // A negative index below the referent fails while locating, so the
+    // read never charges the referent's path (aux 1).
+    auto *negative = negativeBelow(*place);
     const auto resolve = [&] {
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
           referentPointer(*place, members, true),
           ir.getInt64(plan.elementKey(pointee))};
-      budget.service(0, args, ir.getInt64(members << 32 | resolveCharges),
+      budget.service(0, args,
+                     ir.CreateOr(ir.getInt64(members << 32 | resolveCharges),
+                                 ir.CreateZExt(negative, ir.getInt64Ty())),
                      nullptr, block, op);
     };
     // An index past its fixed array below the referent: the evaluator
@@ -1330,12 +1352,15 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       pendingWrite = selected;
     }
   }
+  // The evaluator's write of the destination. A call input passes its value
+  // to the call and writes no destination.
   if (plan.localAccess(row) && row.destination &&
       row.kind == MirInstructionKind::Assign)
     readThrough(row);
   else if (plan.localAccess(row) && row.destination &&
            row.kind != MirInstructionKind::CleanupBeforeAssign &&
-           row.kind != MirInstructionKind::Initialize)
+           row.kind != MirInstructionKind::Initialize &&
+           row.kind != MirInstructionKind::CallInput)
     budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::UniqueOwnerSwap) {
     // Resolve both mutable paths before rebuilding either container.

@@ -126,3 +126,16 @@ compare("replace-ended-owner", "mut Rh t = Rh(2); mut Rh* p = &t; if (t.o != nul
 compare("replace-ended-unique", "mut std::unique_ptr<int> t = std::make_unique<int>(2); mut std::unique_ptr<int>* p = &t; if (t != nullptr) { mut std::unique_ptr<int> s = std::make_unique<int>(1); unsafe { p = &s; } } unsafe { *p = std::make_unique<int>(42); } return true;", 136, 3)
 compare("replace-ended-destructor", "mut Re t = Re(2); mut Re* p = &t; if (t.z == 2) { mut Re s = Re(1); unsafe { p = &s; } } unsafe { *p = Re(42); } return true;", 86, 1)
 compare("replace-live-owner", "mut Rh t = Rh(2); unsafe { mut Rh* p = &t; *p = Rh(42); } unsafe { return *t.o == 42; }", 181)
+# A raw access's own checks, ordered as the evaluator locates the place: a
+# class passed by value from *p writes no destination of its own; a null
+# pointer fails before any member is selected, also under an index guard;
+# an index past a dead local's array fails at the index (one past the end
+# too, for an access); a negative index below the referent fails while
+# locating, before the referent's path is read.
+original = original.replace("constexpr int* stale", "constexpr int take(Ps x) { return x.b; }\nconstexpr int* stale")
+compare("by-value-argument", "mut Ps s{}; unsafe { mut Ps* p = &s; return take(*p) == 42; }", 85)
+compare("null-member", "mut Ps* p = nullptr; unsafe { return p->b == 42; }", 18, 3)
+compare("null-element-guard", "mut Box* p = nullptr; unsafe { return pass(p->v[1]) == 42; }", 19, 3)
+compare("dead-one-past", "mut Ps[2] k = {Ps(), Ps()}; mut Ps* p = &k[0]; if (k[0].b == 42) { mut Ps[2] d = {Ps(), Ps()}; unsafe { p = &d[0]; } } mut int j = 2; unsafe { return p[j].b == 42; }", 120, 5)
+compare("dead-past-address", "mut Ps[2] k = {Ps(), Ps()}; mut Ps* p = &k[0]; if (k[0].b == 42) { mut Ps[2] d = {Ps(), Ps()}; unsafe { p = &d[0]; } } mut int j = 3; unsafe { p = p + j; } return true;", 119, 5)
+compare("negative-below", "mut Pt t{}; int j = t.m.s.a - 2; unsafe { Pm* p = &t.m; return p->e[j].b == 42; }", 369, 5)

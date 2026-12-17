@@ -1285,6 +1285,9 @@ struct RequestStorage {
       };
       if (!value || (!(mode & 2) && type > INT64_MAX) || type == (Word(1) << 63))
         return failed(mode & 4 ? F::NonConstantReference : F::InvalidOperands);
+      auto delta = std::bit_cast<int64_t>(type);
+      if (mode & 1)
+        delta = -delta;
       if (!live(value)) {
         // A released allocation, or an object its owner destroyed, fails
         // at the index; a dead local's object only after the whole locate.
@@ -1292,6 +1295,15 @@ struct RequestStorage {
         if (base(value) >= stride ||
             (cell != cells.end() && !rootFor(cell->second)))
           return failed(F::NonConstantReference);
+        // An index past a dead local's array still fails at the index:
+        // for an access (p[i]) one past the end as well, as its resolve
+        // would on a live array.
+        if (const auto *e = element(value);
+            e && cell != cells.end() &&
+            (e->index > INT64_MAX || delta < -int64_t(e->index) ||
+             delta >= int64_t(cell->second.count) - int64_t(e->index) +
+                          ((mode & 4) ? 0 : 1)))
+          return failed(F::InvalidOperands);
         // The whole locate is charged first.
         if (charges && !charge(members)) {
           p[Steps] = p[StepLimit];
@@ -1299,9 +1311,6 @@ struct RequestStorage {
         }
         return fail(F::NonConstantReference);
       }
-      auto delta = std::bit_cast<int64_t>(type);
-      if (mode & 1)
-        delta = -delta;
       if (auto *e = element(value)) {
         const auto count = cells.at(e->cell).count;
         if (e->index > INT64_MAX || delta < -int64_t(e->index) ||
@@ -2017,6 +2026,12 @@ struct RequestStorage {
         p[Steps] = p[StepLimit];
         return false;
       };
+      // A null pointer: the evaluator fails at the pointer, before
+      // selecting any member.
+      if (!value) {
+        p[Steps] -= std::min(refund, p[Steps]);
+        return fail(F::NonConstantReference);
+      }
       // The accessed byte size (below): a replaced object's extent.
       const Word size =
           (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
