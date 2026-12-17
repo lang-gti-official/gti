@@ -2534,6 +2534,8 @@ private:
           backing && location.epoch == epoch(location)
               ? project(*backing, location.path, *location.type, 0)
               : ConstantEvaluation{};
+      if (value.failure != ConstantEvaluationFailure::None)
+        return fail(caller, value.failure);
       const auto *node =
           value ? std::get_if<ConstantAggregateValue>(&*value.value) : nullptr;
       if (!node || !node->value ||
@@ -2563,9 +2565,13 @@ private:
           program.findDestructorInstance(*recipe.destructor);
       const auto value = readLocation(location);
       if (!destructor ||
-          destructor->definitionKind != MirDefinitionKind::Source || !value)
+          destructor->definitionKind != MirDefinitionKind::Source)
         return fail(caller, ConstantEvaluationFailure::UnsupportedExpression,
                     "Constant destruction requires an available source body.");
+      if (!value)
+        return fail(caller, value.failure != ConstantEvaluationFailure::None
+                                ? value.failure
+                                : ConstantEvaluationFailure::InvalidOperands);
       auto result = executeBody(destructor->body,
                                 {MirBodyKind::Destructor, destructor->id},
                                 SemanticType::Void, {}, {}, {}, depth + 1,
