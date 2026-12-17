@@ -1,0 +1,20 @@
+// A scalar extracted last retires the enum after its owning callback moved.
+//@ run-pass
+import std.functional;
+import std.utility;
+import std.vector;
+
+using Callback = std::move_only_function<int() &&>;
+enum Action { Choice(Callback fn, bool first), Empty };
+
+int main() {
+  mut std::vector<Action> items{};
+  items.push_back(Action::Choice(Callback([]() { return 4; }), true));
+  for (mut auto item : std::move(items).into_range()) {
+    switch (std::move(item)) {
+      case Action::Choice(f, first): return first && std::move(f)() == 4 ? 0 : 1;
+      case Action::Empty: return 2;
+    }
+  }
+  return 3;
+}
