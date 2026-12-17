@@ -8,6 +8,7 @@
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/Support/SHA256.h>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <type_traits>
@@ -582,6 +583,11 @@ std::string StagedProgramCodec::producerInputs(
     a.fields(std::string(validation ? validation : ""),
              graph.compilationOrder());
     const auto keep = producerClosure(graph, definition);
+    struct CallerPrefix {
+      std::size_t bytes;
+      int lines;
+    };
+    std::unordered_map<SourceUnitId, CallerPrefix> prefixes;
     a.fields(graph.sourceUnits().size());
     for (const auto &u : graph.sourceUnits()) {
       const auto path = u.path.string();
@@ -627,6 +633,19 @@ std::string StagedProgramCodec::producerInputs(
         slices = callerSlices(u, *source, *program);
       a.fields(slices.size());
       if (!slices.empty()) {
+        // Leading lexer whitespace in a downstream caller cannot affect
+        // the producer. Keep comments and all text between declarations.
+        auto &first = slices.front();
+        const auto bytes = first.find_first_not_of(" \t\r\n");
+        if (bytes == std::string_view::npos)
+          return {};
+        if (bytes) {
+          const auto lines = std::ranges::count(first.substr(0, bytes), '\n');
+          if (lines > std::numeric_limits<int>::max())
+            return {};
+          prefixes.emplace(u.id, CallerPrefix{bytes, static_cast<int>(lines)});
+          first.remove_prefix(bytes);
+        }
         for (auto slice : slices)
           hash(slice);
         continue;
@@ -664,9 +683,26 @@ std::string StagedProgramCodec::producerInputs(
       }
     }
     a.fields(graph.dependencyEdges().size());
-    for (const auto &edge : graph.dependencyEdges())
-      a.fields(edge.source, edge.target, edge.kind, edge.directive,
-               edge.includeSpelling, edge.includeOccurrence);
+    for (const auto &edge : graph.dependencyEdges()) {
+      a.fields(edge.source, edge.target, edge.kind);
+      // Use the same origin for import positions as for the caller text.
+      // Only the proof key changes. Diagnostics use the live graph's spans.
+      const auto prefix = prefixes.find(edge.source);
+      if (edge.directive && prefix != prefixes.end()) {
+        const auto [bytes, lines] = prefix->second;
+        auto relative = edge.directive;
+        if (relative->start < bytes || relative->end < relative->start ||
+            relative->line <= lines)
+          return {};
+        relative->start -= bytes;
+        relative->end -= bytes;
+        relative->line -= lines;
+        a.field(relative);
+      } else {
+        a.field(edge.directive);
+      }
+      a.fields(edge.includeSpelling, edge.includeOccurrence);
+    }
     a.fields(graph.imports().size());
     for (const auto &imp : graph.imports())
       a.fields(imp.requester, imp.target, imp.spelling, imp.reexport,

@@ -201,8 +201,13 @@ directives. Cached processed units retain that fact. Hashes inside strings
 and comments do not disable caller slicing. Missing lexical evidence,
 missing or inconsistent spans, compiled recipes and configured or
 directive-bearing units fall back to conservative source identity.
-The existing narrower exception for a contiguous argument in a
-separate, unconfigured entry module still applies. The complete caller syntax
+For a caller with sliced function bodies, the proof ignores leading spaces,
+tabs and line breaks and measures import spans relative to the same first
+non-whitespace byte. The live source graph retains absolute positions for
+diagnostics. Comments and whitespace between declarations remain in the
+key, as do the original positions in the producer's dependency closure.
+The narrower exception for a contiguous argument in a separate,
+unconfigured entry module still applies. The complete caller syntax
 continues to drive parsing and checking. Expansion replay separately checks
 the invocation's arguments and observations. The project verification flag
 only schedules later runtime HIR work, so it does not affect producer identity.

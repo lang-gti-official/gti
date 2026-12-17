@@ -81,6 +81,16 @@ try:
     for text in ('auto color = "#abcdef";', '/* #if */', '// #define FLAG\n'):
         main.write_text(body.replace("return", text + " return"))
         check("hit", "hit", 123)
+    # Moving the caller's imports changes their absolute offsets but not
+    # the producer. A move in the producer's own dependency still matters.
+    main.write_text("\n\n" + body)
+    check("hit", "hit", 123)
+    main.write_text(" \t\r\n" + body.replace("{123}", "{7}"))
+    check("hit", "hit", 7)
+    main.write_text(body)
+    helper.write_text("\n" + original)
+    check("miss", r"(?:miss|hit)", 123)
+    helper.write_text(original)
     # A real directive still requires the full caller, including its body.
     main.write_text("#define FLAG\n" + body)
     check("miss", r"(?:miss|hit)", 123)
