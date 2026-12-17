@@ -3028,10 +3028,20 @@ private:
           const auto before = readPlace(frame, *instruction.destination);
           if (!before)
             return fail(frame, before.failure);
+          // A compound update computes in its arithmetic domain (the promoted
+          // type for a narrow integer) and converts back with a checked
+          // conversion, exactly as the separated load/compute/assign form.
+          const auto &domain = instruction.info.updateArithmeticType.type();
+          const SemanticType arithmetic = domain == SemanticType::Unknown
+                                              ? instruction.info.type
+                                              : observedType(domain);
           evaluated = evaluateConstantBinary(
               *operatorToken(instruction.operation), *before.value,
-              arguments.front(), constantIntegerDomain(instruction.info.type),
-              semanticFloatFormat(instruction.info.type));
+              arguments.front(), constantIntegerDomain(arithmetic),
+              semanticFloatFormat(arithmetic));
+          if (evaluated && arithmetic != instruction.info.type)
+            evaluated = convertConstantToType(
+                *evaluated.value, observedType(instruction.info.type));
         } else {
           evaluated = convertValue(arguments.front(),
                                    observedType(instruction.info.type));
