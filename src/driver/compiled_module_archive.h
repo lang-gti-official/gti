@@ -73,10 +73,13 @@ struct PackageBodyContext {
   std::set<std::string> units;
   std::set<SourceUnitId> closure;
 };
+// What each unit contributes to the context of every package that reaches it.
+using PackageBodyRows = std::map<SourceUnitId, std::string>;
 PackageBodyContext packageBodyContext(const CompilationRequest &,
                                       const CompilationInputs &,
                                       std::vector<SourceUnitId> roots,
-                                      bool relocateOwner = false);
+                                      bool relocateOwner = false,
+                                      PackageBodyRows *shared = nullptr);
 // Only verified bytecode is retained. Unfinished staging attempts never
 // become part of a reusable package.
 class PackageStagedPrograms final : public StagedMacroStore {

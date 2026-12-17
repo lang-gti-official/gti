@@ -1,0 +1,78 @@
+// An increment, decrement, compound or plain store passed to a read-only
+// reference parameter binds a temporary holding the expression's value: the
+// old value for postfix, the new one otherwise, updated exactly once and in
+// left-to-right argument order.
+//@ run-pass
+//@ stdout: 1 2
+//@ stdout: 3 4 5
+//@ stdout: format 5 6
+//@ stdout: 7 8
+//@ stdout: 9 9
+//@ stdout: 9 11
+//@ stdout: field 1 3 7 5 6
+//@ stdout: cell 10 15 2
+//@ stdout: 1.5 2.5 9
+//@ stdout: final 11
+import std.format;
+import std.string;
+
+int read(int& value) { return value; }
+T relay<T>(T& value) { return value; }
+int count<Args...>(Args&... values) { return 0; }
+void pair(int& first, int& second) { std::println("{} {}", first, second); }
+
+struct Record {
+  mut int number = 1;
+  mut int[2] slots = {5, 6};
+
+public:
+  Record() = default;
+};
+
+class Cell {
+  mut int value = 10;
+  mut int calls = 0;
+
+public:
+  Cell() = default;
+  mut int& operator[](int index) mut {
+    this.calls++;
+    return this.value;
+  }
+  int accesses() { return this.calls; }
+};
+
+class Holder {
+public:
+  int seen;
+  Holder(mut int& source) : seen(read(source++)) {}
+  int take(int& value) { return value; }
+};
+
+int main() {
+  mut int x = 1;
+  std::println("{} {}", x++, x);
+  std::println("{} {} {}", ++x, x += 1, x = 5);
+  std::string text = std::format("format {} {}", x++, x);
+  std::println(text);
+  int counted = count(x++);
+  pair(read(x++), relay(x));
+  pair(++x, x);
+  Holder holder = Holder(x);
+  std::println("{} {}", holder.seen, holder.take(++x));
+
+  mut Record record{};
+  std::println("field {} {} {} {} {}", record.number++, ++record.number,
+               record.number += 4, read(record.slots[0]++), record.slots[0]);
+
+  mut Cell cell = Cell();
+  int previous = read(cell[0]++);
+  int updated = read(cell[0] += 4);
+  std::println("cell {} {} {}", previous, updated, cell.accesses());
+
+  mut double ratio = 1.5;
+  mut uint8_t small = 6;
+  std::println("{} {} {}", relay(ratio++), ratio, relay(small += 3));
+  std::println("final {}", x);
+  return counted;
+}

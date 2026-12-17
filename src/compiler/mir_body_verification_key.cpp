@@ -743,17 +743,19 @@ struct StagedProgramIdentity {
                            StagedLocals &locals) {
     BodyKeyWriter w(hir, graph, model, locals);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
-                 enums, symbols, classes, packageEntries, packageConstructors,
-                 packageDestructors, hidden, pointers, functions, adapters,
-                 tasks, ctors, dtors, lambdas, initialization, entry, embedding,
-                 module, tls, sourceValues] = hir;
+                 enums, symbols, classes, classesByType, packageEntries,
+                 packageConstructors, packageDestructors, hidden, pointers,
+                 functions, adapters, tasks, ctors, dtors, lambdas,
+                 initialization, entry, embedding, module, tls, sourceValues] =
+        hir;
     // Staged programs have no linker or local package receipts, and no
     // previous application build.
     if (!packageEntries.empty() || !packageConstructors.empty() ||
         !packageDestructors.empty() || !hidden.empty() || !pointers.empty())
       return {};
+    static_cast<void>(classesByType);
     // owners simply keep source nodes alive. The identity includes every
-    // referenced node. The auxiliary reverse lookup index is not an input to
+    // referenced node. The auxiliary lookup indices are not an input to
     // MIR construction. The analysis seal supplies target and source trust.
     w.fields(FOREIGN, native, valid, debug, execution, kind, seal.target,
              seal.sourceGraph, enums, symbols, classes, functions, adapters,

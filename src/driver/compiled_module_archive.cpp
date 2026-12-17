@@ -64,7 +64,8 @@ std::string moduleSourceIdentity(std::string_view source,
 PackageBodyContext packageBodyContext(const CompilationRequest &request,
                                       const CompilationInputs &inputs,
                                       std::vector<SourceUnitId> pending,
-                                      bool relocateOwner) {
+                                      bool relocateOwner,
+                                      PackageBodyRows *shared) {
   if (pending.empty())
     return {};
   const auto &graph = inputs.sourceGraph;
@@ -109,7 +110,11 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     if (!source || unit->compiledScalarInterface || unit->compiledTemplate)
       return {};
     std::string row;
-    field(row, moduleSourceIdentity(*source, *unit));
+    std::string *known =
+        shared && !relocateOwner ? &(*shared)[unit->id] : nullptr;
+    const bool hashed = known && !known->empty();
+    if (!hashed)
+      field(row, moduleSourceIdentity(*source, *unit));
     field(row, local(*unit) ? "@self" : unit->packageIdentity.value_or(""));
     field(row, unit->standardLibraryName.value_or(""));
     field(row, std::to_string(static_cast<unsigned>(unit->role)));
@@ -119,7 +124,7 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     }
     // The loader applies cfg before parsing. Preserve positions and kinds as
     // well as spellings so identical text under different flags cannot alias.
-    if (unit->tokens) {
+    if (unit->tokens && !hashed) {
       const auto number = [&](std::size_t value) {
         char digits[std::numeric_limits<std::size_t>::digits10 + 1];
         const auto end =
@@ -150,7 +155,10 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
       field(row, pathKey(*graph.findUnit(other)));
       pending.push_back(other);
     }
-    if (!rows.emplace(pathKey(*unit), hash(row)).second)
+    auto digest = hashed ? *known : hash(row);
+    if (known)
+      *known = digest;
+    if (!rows.emplace(pathKey(*unit), std::move(digest)).second)
       return {};
   }
   // Direct imports can omit the umbrella module. Bind each row to the

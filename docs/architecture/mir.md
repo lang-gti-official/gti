@@ -135,6 +135,12 @@ name determines language meaning or bypasses deleted/private constructors.
 
 ## Representation
 
+HIR and MIR program catalogs own their derived class-type lookup indices.
+Copy or move assignment discards cached row positions so the replacement
+catalog retains first-match lookup semantics, including duplicate types.
+Readers share an index only while its catalog is stable. These derived indices
+are neither serialized nor part of staged-program identity.
+
 Bodyless generated default construction uses an explicit ordinary `Construct`
 with zero inputs and no constructor target. Whole-program verification requires
 the unique concrete owner's generated default policy and absence of an
