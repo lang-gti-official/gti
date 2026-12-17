@@ -938,6 +938,32 @@ void ProceduralWork::readThrough(const MirInstruction &row) {
   }
   preResolved += pending;
 }
+void ProceduralWork::borrowPayload(llvm::Value *address, uint64_t size) {
+  if (!payloadBorrow)
+    throw std::logic_error("unplanned procedural payload borrow");
+  const auto &row = *payloadBorrow;
+  payloadBorrow = nullptr;
+  const auto *payload = plan.mir().findPayloadEnum(mirInstructionEnumType(row));
+  if (!payload || !row.enumVariant || !row.payloadIndex ||
+      *row.payloadIndex > UINT16_MAX || *row.enumVariant >= UINT16_MAX)
+    throw std::logic_error("unverified procedural payload borrow");
+  if (!size)
+    throw std::logic_error("unverified procedural payload borrow");
+  auto &entry = ir.GetInsertBlock()->getParent()->getEntryBlock();
+  auto *words = llvm::IRBuilder<>(&entry, entry.begin())
+                    .CreateAlloca(llvm::ArrayType::get(ir.getInt64Ty(), 2));
+  ir.CreateStore(ir.CreatePtrToInt(address, ir.getInt64Ty()), words);
+  ir.CreateStore(ir.getInt64(size),
+                 ir.CreateConstGEP1_64(ir.getInt64Ty(), words, 1));
+  auto *borrowed =
+      budget.project(block, op, payloadHeld,
+                     payload->variants.at(*row.enumVariant).payloadTypes.size(),
+                     ((*row.enumVariant + 1) << 16 | *row.payloadIndex) + 1,
+                     ir.CreatePtrToInt(words, ir.getInt64Ty()));
+  values[*row.result] = borrowed;
+  if (row.loan)
+    loans[*row.loan] = borrowed;
+}
 void ProceduralWork::beforeDestination() {
   if (!through)
     return;
@@ -1063,7 +1089,7 @@ void ProceduralWork::ownerWrite(llvm::Value *target, llvm::Value *source,
 }
 
 void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
-  if (pendingWrite || through)
+  if (pendingWrite || through || payloadBorrow)
     throw std::logic_error("missing procedural assignment charge");
   block = id;
   op = row.id;
@@ -1184,29 +1210,59 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     budget.observeLayout(plan.layout(*row.objectLayoutType).observation);
   if (row.operation == MirOperation::PayloadExtract) {
     auto &arg = row.operands.front();
+    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    // A pointer's referent, or a member of it: the extraction projects the
+    // referent's path again below the pointer the operand read resolved.
+    // The host answers the referent's designator, whose path extends the
+    // enum's (Storage::Resolve), and checks a whole referent; a member's
+    // parts are checked where path() resolves them.
+    llvm::Value *referent = nullptr;
+    const bool whole = place && place->projections.size() == 1;
+    if (place && plan.isMacro() && place->root == MirPlaceRootKind::Value &&
+        !place->projections.empty() &&
+        place->projections.front().kind == MirProjectionKind::RawDereference &&
+        std::all_of(place->projections.begin() + 1, place->projections.end(),
+                    [](const auto &part) {
+                      return part.kind == MirProjectionKind::Field;
+                    })) {
+      const auto &pointee =
+          body.findValue(place->value)->info.type.arguments.at(0);
+      llvm::Value *args[] = {
+          ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+          ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+          ir.getInt64(plan.elementKey(pointee))};
+      budget.service(
+          0, args,
+          ir.getInt64(1 | resolveDesignator |
+                      (whole ? session.layouts().get(pointee).size << 1 : 0)),
+          nullptr, block, op);
+      referent = budget.textAnswer();
+      // A whole referent's own address resolves again without charging.
+      if (whole)
+        ++preResolved;
+    }
     auto *length = path(arg, true);
+    if (referent)
+      length =
+          ir.CreateAdd(length, ir.CreateAnd(referent, ir.getInt64(UINT32_MAX)));
     auto *field = ir.CreateAdd(length, ir.getInt64(1));
     budget.debit(block, op, length, ValueBudget);
     budget.debit(block, op, field, ValueBudget);
     if (row.payloadExtractionKind == PayloadExtractionKind::BorrowValue) {
       // The borrowed field's path extends the enum's own with its variant's
       // payload node, so a write through it rebuilds that node and every
-      // aggregate enclosing the enum, as the evaluator's does.
-      auto *held = designate(arg);
-      const auto *payload =
-          plan.mir().findPayloadEnum(mirInstructionEnumType(row));
-      if (!payload || !row.enumVariant)
-        throw std::logic_error("unverified procedural payload borrow");
-      if (!row.payloadIndex || *row.payloadIndex > UINT16_MAX ||
-          *row.enumVariant >= UINT16_MAX)
-        throw std::logic_error("unverified procedural payload borrow");
-      auto *borrowed = budget.project(
-          block, op, held,
-          payload->variants.at(*row.enumVariant).payloadTypes.size(),
-          ((*row.enumVariant + 1) << 16 | *row.payloadIndex) + 1);
-      values[*row.result] = borrowed;
-      if (row.loan)
-        loans[*row.loan] = borrowed;
+      // aggregate enclosing the enum, as the evaluator's does. The node is
+      // formed once the enum's address is known (borrowPayload).
+      // Designating the referent locates the dereference again.
+      if (referent && whole)
+        budget.debit(block, op, 1, ValueBudget);
+      payloadHeld = referent && whole ? referent : designate(arg);
+      // A member's designator projects the referent's path once more.
+      if (referent && !whole)
+        budget.debit(block, op,
+                     ir.CreateAnd(referent, ir.getInt64(UINT32_MAX)),
+                     ValueBudget);
+      payloadBorrow = &row;
     }
   }
   if (row.kind == MirInstructionKind::Initialize && row.destination) {
@@ -1440,7 +1496,7 @@ void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op,
 // the sequence of enclosing aggregate sizes, used only for a write.
 llvm::Value *ProceduralFrame::project(MirBlockId block, MirInstructionId op,
                                       llvm::Value *base, size_t count,
-                                      size_t selector) {
+                                      size_t selector, llvm::Value *aux) {
   // The node's width charges a rebuild; its selector (a field's position, a
   // payload's variant and field, none for an array's elements) tells which
   // part it names, so two parts at one address are different objects.
@@ -1448,7 +1504,7 @@ llvm::Value *ProceduralFrame::project(MirBlockId block, MirInstructionId op,
     throw BackendUnsupportedError("procedural path node exceeds packet");
   llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Project)),
                          base, ir.getInt64(count | uint64_t(selector) << 32)};
-  return service(0, args, nullptr, nullptr, block, op);
+  return service(0, args, aux, nullptr, block, op);
 }
 llvm::Value *ProceduralFrame::replacementPath() {
   auto *scratch =

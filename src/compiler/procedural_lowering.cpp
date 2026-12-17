@@ -1095,6 +1095,10 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
           // A reference to a pointer's referent, or to a part of it.
           op.kind == MirInstructionKind::Borrow ||
           op.kind == MirInstructionKind::CallInput ||
+          // A payload enum's variant field read through a pointer.
+          (op.kind == MirInstructionKind::Compute &&
+           op.operation == MirOperation::PayloadExtract &&
+           op.operands.size() == 1) ||
           // A reference bound from such a loan locates its place again.
           (op.kind == MirInstructionKind::Initialize &&
            op.operands.size() == 1 &&

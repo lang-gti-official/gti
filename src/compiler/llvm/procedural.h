@@ -29,8 +29,11 @@ public:
   void push(MirBlockId, MirInstructionId, bool macro);
   void beginCleanup(MirBlockId, MirInstructionId, size_t);
   void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
+  // aux: for a payload node, the address of two words naming the enum's
+  // address and byte size, so the host can check the variant an address
+  // formed below it selects (Storage::Project).
   llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t,
-                       size_t selector = 0);
+                       size_t selector = 0, llvm::Value *aux = nullptr);
   llvm::Value *replacementPath();
   // The path of an object replaced through a pointer: its designator's.
   void setReplacementPath(llvm::Value *path);
@@ -82,6 +85,10 @@ public:
   // address: the write's own charges, after its operands, the compound
   // read and the operation (writeThrough).
   void beforeDestination();
+  // A payload field borrowed from the enum of this byte size at this
+  // address: its path node names the variant, which the host checks
+  // wherever an address formed below it is used.
+  void borrowPayload(llvm::Value *address, uint64_t size);
   void beforeStore();
   void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
@@ -161,6 +168,9 @@ private:
   // An assignment whose destination is reached through a raw pointer:
   // before() reads a compound destination, beforeDestination() writes.
   const MirInstruction *through = nullptr;
+  // A payload borrow's row and enum designator, until borrowPayload.
+  const MirInstruction *payloadBorrow = nullptr;
+  llvm::Value *payloadHeld = nullptr;
   // The parts a write below a pointer's referent locates (path()).
   llvm::Value *designatorMembers = nullptr;
   void readThrough(const MirInstruction &);

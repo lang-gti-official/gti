@@ -103,6 +103,18 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   const bool storage = plan.isMacro() && origin && !req[Site] && result.steps &&
                        result.steps <= req[StepLimit] &&
                        req[Depth] < req[DepthLimit];
+  // A terminator reading a pointer's whole referent (a switch on *p): its
+  // resolve finds the referent ended, or outside the variant an address
+  // below a payload node selects (Storage::Resolve).
+  const auto *failedBlock =
+      plan.isMacro() && !origin && !receiver && !req[Instruction]
+          ? findMirBody(plan.mir(), result.body)->findBlock(req[Block])
+          : nullptr;
+  const bool terminal =
+      failedBlock && !req[Site] && result.steps &&
+      result.steps <= req[StepLimit] && req[Depth] < req[DepthLimit] &&
+      procedural::terminalRawRead(*findMirBody(plan.mir(), result.body),
+                                  *failedBlock);
   const bool cast = storage && origin->operation == MirOperation::Convert &&
                     origin->info.type.kind == SemanticType::RawPointer;
   const bool offset =
@@ -287,6 +299,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                                  ConstantEvaluationFailure::UnsupportedType) &&
              cast && !req[Detail]) {
     result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (terminal && !req[Detail] &&
+             (req[Failure] ==
+                  static_cast<unsigned>(
+                      ConstantEvaluationFailure::NonConstantReference) ||
+              req[Failure] ==
+                  static_cast<unsigned>(
+                      ConstantEvaluationFailure::InvalidOperands))) {
+    result.failure = static_cast<ConstantEvaluationFailure>(req[Failure]);
+    if (result.failure == ConstantEvaluationFailure::NonConstantReference)
+      result.detail = procedural::outsideProfile;
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(

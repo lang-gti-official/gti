@@ -453,38 +453,18 @@ private:
       return;
     vacatePlace(row, *input.findPlace(*row.destination));
   }
-  // Whether a value of this type holds a payload enum in its own storage,
-  // whose variant a replacement may change.
-  bool holdsPayload(const SemanticType &type, size_t depth = 0) {
-    if (depth > 256) // by-value nesting is finite; stay conservative
-      return true;
-    if (type.kind == SemanticType::Enum)
-      return session.mir().findPayloadEnum(type) != nullptr;
-    if (type.kind == SemanticType::Array)
-      return type.arguments.size() != 1 ||
-             holdsPayload(type.arguments.front(), depth + 1);
-    if (type.kind != SemanticType::Class)
-      return false;
-    return std::ranges::any_of(session.layouts().instance(type).declaredFields,
-                               [&](const auto &field) {
-                                 return field.type.kind !=
-                                            SemanticType::Reference &&
-                                        holdsPayload(field.type, depth + 1);
-                               });
-  }
   // Vacate's type word: the place's byte size, marked when the place is a
   // field, which stays a part even where it spans its whole record. The
   // value an assignment replaces is vacated as a part too: the evaluator
   // keeps the object's generation (CleanupBeforeAssign preserves the
   // shell), so addresses formed before the assignment designate the new
-  // value, and the assignment restores it (Storage::ResetValue). Not yet
-  // for a value holding a payload enum: an address into its variant must
-  // then check the variant, as the evaluator's path does.
+  // value, and the assignment restores it (Storage::ResetValue). An
+  // address into a payload variant checks the variant it selects
+  // (Storage::Project).
   uint64_t vacated(const MirPlace &place, const MirInstruction &row) {
     return session.layouts().get(place.type).size |
            (place.projections.empty() &&
-                    (row.kind != MirInstructionKind::CleanupBeforeAssign ||
-                     holdsPayload(place.type))
+                    row.kind != MirInstructionKind::CleanupBeforeAssign
                 ? 0
                 : macro_abi::vacatedPart);
   }
@@ -545,6 +525,8 @@ private:
   bool formsAddress = false;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
+  // While a block's terminator, not its last row, is emitted.
+  bool terminating = false;
   llvm::Value *cleanupToken = nullptr;
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
   llvm::AllocaInst *unwindState = nullptr;
@@ -2902,11 +2884,14 @@ private:
                                     .findPayloadEnum(type)
                                     ->variants.at(*instruction.enumVariant)
                                     .payloadTypes.at(*instruction.payloadIndex);
-        auto *field = payloadFieldAddress(
-            ir, layout,
-            source.place ? memory.address(source.place) : operand(source),
-            instruction.enumVariant.value(), instruction.payloadIndex.value());
+        auto *enumAddress =
+            source.place ? memory.address(source.place) : operand(source);
+        auto *field = payloadFieldAddress(ir, layout, enumAddress,
+                                          instruction.enumVariant.value(),
+                                          instruction.payloadIndex.value());
         const auto kind = instruction.payloadExtractionKind.value();
+        if (work && kind == PayloadExtractionKind::BorrowValue)
+          work->borrowPayload(enumAddress, session.layouts().get(type).size);
         result = kind == PayloadExtractionKind::BorrowValue
                      ? field
                      : load(field, fieldType);
@@ -4735,11 +4720,18 @@ private:
       });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
-        // A raw access, or a nested index's guard below a pointer's referent.
-        if (!stage || !(session.procedural()->localAccess(*stage) ||
-                        (session.procedural()->isMacro() &&
-                         procedural::indexGuard(input, *stage))))
+        // A raw access, a nested index's guard below a pointer's referent,
+        // or a macro terminator's read of a pointer's referent (a switch on
+        // *p): the terminator's own step resolves it (finish).
+        const bool terminal = terminating && session.procedural()->isMacro() &&
+                              procedural::terminalRawRead(input, *current);
+        if (!terminal &&
+            (!stage || !(session.procedural()->localAccess(*stage) ||
+                         (session.procedural()->isMacro() &&
+                          procedural::indexGuard(input, *stage)))))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
+        const MirInstruction *row = terminal ? nullptr : stage;
+        const MirInstructionId site = row ? row->id : 0;
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
         if (offset) {
@@ -4748,15 +4740,15 @@ private:
               ir.CreatePtrToInt(pointer, ir.getInt64Ty()), offset};
           pointer = ir.CreateIntToPtr(
               frame.service(0, args, ir.getInt64(4 + 2 * isSigned), nullptr,
-                            current->id, stage->id),
+                            current->id, site),
               ir.getPtrTy());
         }
         // Only a destination reached through the pointer is written; a
         // reference bound to the referent reads its place.
         const bool writesThrough =
-            stage->destination &&
+            row && row->destination &&
             std::ranges::any_of(
-                input.findPlace(*stage->destination)->projections,
+                input.findPlace(*row->destination)->projections,
                 [](const auto &part) {
                   return part.kind == MirProjectionKind::RawDereference ||
                          part.kind == MirProjectionKind::RawIndex;
@@ -4764,9 +4756,9 @@ private:
         // A member access already resolved and charged its pointer path
         // where the evaluator does (ProceduralWork::path).
         const bool cleanup =
-            stage->kind == MirInstructionKind::CleanupBeforeAssign &&
-            stage->replacementCleanup &&
-            stage->replacementCleanup->requiresActiveCleanup;
+            row && row->kind == MirInstructionKind::CleanupBeforeAssign &&
+            row->replacementCleanup &&
+            row->replacementCleanup->requiresActiveCleanup;
         // A member read's probe, or an access before() already resolved
         // and charged, writes nothing: only the store's own unresolved
         // access is the write (ProceduralWork::writeThrough).
@@ -4778,7 +4770,7 @@ private:
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(
                 cleanup ? macro_abi::Storage::ResolveCleanup
-                : stage->kind == MirInstructionKind::CleanupBeforeAssign
+                : row && row->kind == MirInstructionKind::CleanupBeforeAssign
                     ? macro_abi::Storage::Resolve
                 : write ? macro_abi::Storage::ResolveWrite
                         : macro_abi::Storage::Resolve)),
@@ -4789,13 +4781,13 @@ private:
             ir.getInt64(probe     ? uint64_t(work->memberProbe) << 32
                         : charged ? 1
                                   : session.layouts().get(type).size << 1),
-            nullptr, current->id, stage->id);
+            nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is
         // replaced through a pointer (procedural admission).
         if (cleanup) {
-          if (stage->destination &&
-              input.findPlace(*stage->destination)->projections.size() != 1)
+          if (row->destination &&
+              input.findPlace(*row->destination)->projections.size() != 1)
             throw BackendUnsupportedError(
                 "procedural replacement below a pointer's referent");
           frame.setReplacementPath(frame.textAnswer());
@@ -4893,9 +4885,12 @@ private:
       if (session.procedural() && !current->activeFailure &&
           (ir.GetInsertBlock()->empty() ||
            !ir.GetInsertBlock()->back().isTerminator())) {
+        terminating = true;
         work->finish(*current);
       }
+      terminating = true;
       terminator(*current);
+      terminating = false;
     }
     for (const auto &block : input.blocks)
       if (!visited.contains(block.id)) {

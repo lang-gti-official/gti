@@ -1,0 +1,59 @@
+"""Differential coverage for payload enums through a raw pointer in native
+macros: a switch on a pointer's referent or a member of it, and an address
+formed inside a variant, which selects that variant wherever it is used."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+library = Path("library.gti")
+original = library.read_text()
+body = "Shape s = Shape::pair({1, 2, 38}, 4); return pick(&s) == 42;"
+record = os.environ.get("RECORD")
+
+
+def compare(tag, code, steps, failure=0, *args):
+    library.write_text(original.replace(body, code))
+    diagnostics = []
+    for engine in ("interpreter", "aot"):
+        path = Path(f"{tag}-{engine}").resolve()
+        env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_MACRO_DISABLE_REPLAY="1",
+                   GTI_TRACE_MACRO_UNITS="1")
+        run = subprocess.run([sys.argv[1], "main.gti", "-o", path, *args],
+                             capture_output=True, text=True, env=env, timeout=60)
+        log = run.stderr
+        if record:
+            print(tag, engine, re.findall(r"steps=\d+ failure=\d+", log)[:1], flush=True)
+            continue
+        assert run.returncode == (65 if failure else 0), log
+        assert f"steps={steps} failure={failure} sealed={int(not failure)}" in log, log
+        if engine == "aot":
+            assert log.count("macro-native ") == 1 and "macro-run " not in log, log
+        if failure:
+            assert not path.exists() and "Evaluation stopped here." in log, log
+            if failure == 4:
+                assert "exceeded the compiler's bounded evaluation limit" in log, log
+            elif failure == 5:
+                assert "could not be evaluated during compilation" in log, log
+            elif failure == 6:
+                assert "Integer overflow occurred" in log, log
+            else:
+                assert "outside the procedural constant-execution profile" in log, log
+        else:
+            assert subprocess.run([path], timeout=5).returncode == 42
+        diagnostics.append([s for s in log.splitlines() if ": error[" in s or ": note:" in s])
+    assert record or diagnostics[0] == diagnostics[1], diagnostics
+
+
+compare("switch", body, 119)
+compare("switch-element", "Shape[2] a = {Shape::none, Shape::pair({1, 2, 38}, 4)}; return pick(&a[1]) == 42;", 150)
+compare("switch-element-limit", "Shape[2] a = {Shape::none, Shape::pair({1, 2, 38}, 4)}; return pick(&a[1]) == 42;", 97, 4, "--constexpr-steps", "117")
+compare("switch-member", "mut Holder[2] h = {Holder(), Holder()}; h[1].s = Shape::pair({1, 2, 3}, 40); return held(&h[1]) == 42;", 318)
+compare("variant-live", "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { case Shape::part(mut auto& r): { p = at(r.arr[2]); break; } default: { break; } } unsafe { return *p == 42; }", 158)
+compare("variant-same", "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { case Shape::part(mut auto& r): { p = at(r.arr[2]); break; } default: { break; } } s = Shape::part(Part()); unsafe { *p = 40; *p += 2; } switch (s) { case Shape::part(auto& r): return r.arr[2] == 42; default: return false; }", 247)
+compare("variant-other", "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { case Shape::part(mut auto& r): { p = at(r.arr[2]); break; } default: { break; } } s = Shape::pair({1, 2, 3}, 4); unsafe { return *p == 42; }", 138, 5)
+compare("variant-none-write", "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { case Shape::part(mut auto& r): { p = at(r.arr[2]); break; } default: { break; } } s = Shape::none; unsafe { *p = 42; } return true;", 126, 5)
+compare("variant-moved", "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { case Shape::part(mut auto& r): { p = at(r.arr[2]); break; } default: { break; } } Shape m = std::move(s); unsafe { return *p == 42; }", 122, 3)
+compare("variant-element", "mut Shape[2] a = {Shape::part(Part()), Shape::part(Part())}; mut int* p = nullptr; mut int* q = nullptr; switch (a[0]) { case Shape::part(mut auto& r): { p = at(r.arr[0]); break; } default: { break; } } switch (a[1]) { case Shape::part(mut auto& r): { q = at(r.arr[2]); break; } default: { break; } } a[0] = Shape::none; unsafe { return *q == 42; }", 337)
+library.write_text(original)
