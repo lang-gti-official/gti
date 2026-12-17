@@ -27,6 +27,9 @@ CASES = {
     'record_construct': (["struct P { mut int x; mut int y; constexpr P(int a, int b) : x(a), y(b) {} };", "mut P s{1,41}; unsafe { std::destroy_at(&s); std::construct_at(&s, P(2,40)); } return s.x+s.y;"], (127, 0, 0, 0, 0)),
     'rel_stale_dst': ("mut int a = 42; mut int b = 1; unsafe { mut int* q = &b; std::destroy_at(&b); std::construct_at(&b, 3); std::destroy_at(&b); std::relocate_at(q, &a); std::construct_at(&a, 0); } return a + b;", (125, 0, 0, 0, 0)),
     'rec_field_ptr_after_take': (["export class On { public: mut int x = 0; constexpr On() {} }; export class Tw { public: mut int x = 0; mut int y = 0; constexpr Tw() {} }; ", "mut Tw s{}; s.y = 42; unsafe { mut int* p = &s.y; auto n = std::take_at(&s); return *p; }"], (46, 3, 2, 1, 16)),
+    'stale_ref_element_index': (["class S { public: mut int z = 4; mut int[3] v = {1, 2, 3}; constexpr S() {} };", "mut S s{}; mut int k=1; unsafe {S& r=s; auto n=std::take_at(&s); std::construct_at(&s,n); const int* z=&r.v[0]; return z[k];}"], (93, 5, 2, 2, 27)),
+    'stale_ref_element_formed': (["class S { public: mut int z = 4; mut int[3] v = {1, 2, 3}; constexpr S() {} };", "mut S s{}; mut int k=1; unsafe {S& r=s; auto n=std::take_at(&s); std::construct_at(&s,n); const int* z=&r.v[k]; const int* y=&r.v[2]; return int(y-z);}"], (132, 5, 1, 6, 18)),
+    'stale_ptr_offset': (["class S { public: mut int z = 4; mut int[3] v = {1, 2, 3}; constexpr S() {} };", "mut S s{}; mut int k=1; unsafe {const int* z=&s.z; auto n=std::take_at(&s); std::construct_at(&s,n); return z[k];}"], (85, 5, 2, 1, 22)),
 }
 
 import os
