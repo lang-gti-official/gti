@@ -2126,6 +2126,10 @@ private:
     if (location.epoch != epoch(location) ||
         (!location.path.empty() && !valueStorage))
       return {.failure = ConstantEvaluationFailure::NonConstantReference};
+    // A raw-region slot holds an object only from its construction until it
+    // is destroyed or transferred out; assignment needs that live object.
+    if (location.slot && !initializing && !valueStorage)
+      return {.failure = ConstantEvaluationFailure::NonConstantReference};
     // Replacing the moved place restores it; writing only a child of a moved
     // aggregate cannot resurrect the missing enclosing value.
     for (const auto &moved : retired(location))
