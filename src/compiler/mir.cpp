@@ -660,6 +660,26 @@ materializationAmong(const MirBody &body, const MirPlace &place,
     if (block == nullptr) {
       continue;
     }
+    // A hidden slot names no value, and one source value may define several
+    // MIR values (an update's read, operation and result). A Compute
+    // materializes the slot only when it initializes the slot's obligation:
+    // it writes the slot, or begins that obligation on its success edge.
+    const auto initializesSlot = [&](const MirInstruction &instruction) {
+      if (place.root != MirPlaceRootKind::Temporary ||
+          (instruction.destination && *instruction.destination == place.id))
+        return true;
+      return std::any_of(
+          body.dropObligations.begin(), body.dropObligations.end(),
+          [&](const MirDropObligation &obligation) {
+            return obligation.place == place.id &&
+                   (instruction.successResultDrop == obligation.id ||
+                    std::any_of(instruction.lifecycle.begin(),
+                                instruction.lifecycle.end(),
+                                [&](const MirLifecycleEvent &event) {
+                                  return event.target == obligation.id;
+                                }));
+          });
+    };
     const auto matches = [&](const MirInstruction &instruction) {
       return instruction.id == candidate.definition &&
              instruction.result == candidate.id &&
@@ -667,6 +687,7 @@ materializationAmong(const MirBody &body, const MirPlace &place,
              (instruction.kind == MirInstructionKind::Call ||
               instruction.kind == MirInstructionKind::Construct ||
               (instruction.kind == MirInstructionKind::Compute &&
+               initializesSlot(instruction) &&
                (isPassiveScalarValueType(instruction.info.type) ||
                 instruction.info.type.kind == SemanticType::Enum ||
                 (instruction.info.type.kind == SemanticType::StringView &&
