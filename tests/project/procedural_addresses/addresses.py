@@ -33,6 +33,8 @@ def compare(tag, code, steps, failure=0, *args):
                         "Procedural constexpr-steps limit exceeded." in log), log
             elif failure == 5:
                 assert "could not be evaluated during compilation" in log, log
+            elif failure == 1:
+                assert "Constant destruction requires an available source body." in log, log
             else:
                 assert "outside the procedural constant-execution profile" in log, log
         else:
@@ -116,3 +118,11 @@ for limit, steps in ((450, 430), (454, 435), (458, 439)):
     compare(f"depth4-limit-{limit}", "mut Pt t{}; unsafe { mut Ps* p=&t.n[1].e[1]; mut int& r=p->b; return r==42; }", steps, 4, "--constexpr-steps", str(limit))
 for limit, steps in ((452, 432), (456, 437), (460, 441)):
     compare(f"depth4-call-limit-{limit}", "mut Pt t{}; unsafe { mut Ps* p=&t.n[1].e[1]; return pass(p->b)==42; }", steps, 4, "--constexpr-steps", str(limit))
+# Replacing a whole *p whose type needs cleanup: the old value's cleanup
+# reads it first (an owner's value, a destructor's receiver), and that read
+# fails where the object the pointer names had ended.
+original = original.replace("constexpr int* stale", "class Rh { public: mut std::unique_ptr<int> o; constexpr Rh(int k) : o(std::make_unique<int>(k)) {} };\nclass Re { public: mut int z = 4; constexpr Re(int k) : z(k) {} ~Re() { z = 0; } };\nconstexpr int* stale")
+compare("replace-ended-owner", "mut Rh t = Rh(2); mut Rh* p = &t; if (t.o != nullptr) { mut Rh s = Rh(1); unsafe { p = &s; } } unsafe { *p = Rh(42); } return true;", 189, 3)
+compare("replace-ended-unique", "mut std::unique_ptr<int> t = std::make_unique<int>(2); mut std::unique_ptr<int>* p = &t; if (t != nullptr) { mut std::unique_ptr<int> s = std::make_unique<int>(1); unsafe { p = &s; } } unsafe { *p = std::make_unique<int>(42); } return true;", 136, 3)
+compare("replace-ended-destructor", "mut Re t = Re(2); mut Re* p = &t; if (t.z == 2) { mut Re s = Re(1); unsafe { p = &s; } } unsafe { *p = Re(42); } return true;", 86, 1)
+compare("replace-live-owner", "mut Rh t = Rh(2); unsafe { mut Rh* p = &t; *p = Rh(42); } unsafe { return *t.o == 42; }", 181)

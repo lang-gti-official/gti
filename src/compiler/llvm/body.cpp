@@ -2477,6 +2477,16 @@ private:
               .service(0, args,
                        ir.getInt64(session.layouts().get(item.type).size),
                        nullptr, current->id, instruction.id);
+        } else if (replacedThroughPointer && local) {
+          // As in the evaluator, the cleanup reads the owner's value, which
+          // fails if the object the pointer names had ended.
+          llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                                     macro_abi::Storage::CheckValue)),
+                                 ir.CreatePtrToInt(storage, ir.getInt64Ty()),
+                                 ir.getInt64(0)};
+          ProceduralFrame(ir, failureDestination, plan->frame(this->address))
+              .service(0, args, ir.getInt64(macro_abi::replacedObject),
+                       nullptr, current->id, instruction.id);
         }
         frame.debit(current->id, instruction.id,
                     ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
@@ -2516,6 +2526,15 @@ private:
             .service(0, check,
                      ir.getInt64(session.layouts().get(item.type).size),
                      nullptr, current->id, instruction.id);
+      } else if (item.destructor && replacedThroughPointer && local) {
+        // Or the receiver of an object a pointer names that had ended.
+        llvm::Value *check[] = {ir.getInt64(static_cast<uint64_t>(
+                                    macro_abi::Storage::CheckReceiver)),
+                                ir.CreatePtrToInt(storage, ir.getInt64Ty()),
+                                ir.getInt64(0)};
+        ProceduralFrame(ir, failureDestination, plan->frame(this->address))
+            .service(0, check, ir.getInt64(0), nullptr, current->id,
+                     instruction.id);
       }
       if (item.destructor)
         lifetimes.sourceDestructor(

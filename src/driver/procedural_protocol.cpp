@@ -881,8 +881,17 @@ struct RequestStorage {
   // byte size, until their cleanup consumes the record (Storage::CheckWhole).
   std::set<std::pair<Word, Word>> wholes;
   // The object Storage::ResolveCleanup reached after its lifetime ended or
-  // through a stale pointer: the cleanup that reads its tag fails.
-  Word endedTag = 0;
+  // through a stale pointer, by address and byte size: the first read its
+  // cleanup makes fails as the evaluator's does (its tag, an owner's value,
+  // a destructor's receiver). The first token-less check consumes it, and
+  // the paired assignment's write clears it.
+  struct Ended {
+    Word address = 0, size = 0;
+    bool contains(Word value) const {
+      return size && value >= address && value - address < size;
+    }
+  } ended;
+  bool endedAt(Word value) { return std::exchange(ended, {}).contains(value); }
 
   ConstantEvaluationFailure characters(Word pointer, Word count,
                                        std::string &output) {
@@ -1811,11 +1820,14 @@ struct RequestStorage {
           return fail(F::InvalidOperands);
         return Success;
       }
-      if (std::exchange(endedTag, 0) == value && value)
+      if (endedAt(value))
         return fail(F::InvalidOperands);
       return Success;
     case S::CheckReceiver:
-      if (auto *root = token ? named(depth, token) : nullptr;
+      if (!token)
+        return endedAt(value) ? fail(F::UnsupportedExpression, DestroyedReceiver)
+                              : Success;
+      if (auto *root = named(depth, token);
           root && (!root->live || movedOver(*root, value, aux)))
         return fail(F::UnsupportedExpression, DestroyedReceiver);
       return Success;
@@ -1833,6 +1845,9 @@ struct RequestStorage {
           return fail(F::NonConstantReference);
         return Success;
       }
+      // An owner's value in an ended object a replacement's cleanup reads.
+      if (aux & macro_abi::replacedObject)
+        return endedAt(value) ? fail(F::NonConstantReference) : Success;
       for (auto it = roots.begin(), end = roots.lower_bound(slotRootIds);
            it != end; ++it)
         if (const auto &root = it->second; root.size && value >= root.base &&
@@ -1883,6 +1898,10 @@ struct RequestStorage {
         p[Steps] = p[StepLimit];
         return false;
       };
+      // The accessed byte size (below): a replaced object's extent.
+      const Word size =
+          (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
+                  macro_abi::resolveCharges)) >> 1;
       if (base(value) >= stride) {
         auto *r = region(value);
         if (!r) {
@@ -1903,7 +1922,7 @@ struct RequestStorage {
         if (operation == S::ResolveCleanup) {
           // A vacant slot answers its pointer, which only the tag check
           // that fails reads.
-          endedTag = slot ? 0 : value;
+          ended = slot ? Ended{} : Ended{value, std::max<Word>(1, size)};
           p[Answer] = slot ? slot->address() : value;
           p[TextSize] = 0; // a slot object is its own root
           return Success;
@@ -1958,7 +1977,7 @@ struct RequestStorage {
       // The evaluator projects a replaced object's path when its cleanup
       // reads the tag, which fails for an ended object (Storage::CheckTag):
       // the cleanup charges that path, not the resolve.
-      const bool ended = operation == S::ResolveCleanup && !held(it->second);
+      const bool lapsed = operation == S::ResolveCleanup && !held(it->second);
       if (!(access & 1) && operation != S::ResolveCleanup &&
           !charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
@@ -1971,13 +1990,14 @@ struct RequestStorage {
         p[TextSize] = rememberBorrow(it->first, it->second.generation,
                                      it->second.length);
       if (operation == S::ResolveCleanup) {
-        endedTag = ended ? at : 0;
+        ended = lapsed ? Ended{at, std::max<Word>(1, access >> 1)} : Ended{};
         // The cleanup's path is the pointer's designator: the evaluator's
         // projections inside the object extend it, and its writes rebuild
         // the aggregates enclosing it.
         p[TextSize] = it->second.length;
       }
       if (operation == S::ResolveWrite) {
+        ended = {};
         // The write restores the moved parts it covers.
         restore(root, at, access >> 1);
         return rebuild(it->second.length);
