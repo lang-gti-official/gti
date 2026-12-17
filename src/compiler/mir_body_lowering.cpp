@@ -16353,13 +16353,41 @@ private:
                        });
   }
 
+  // Whether every index in the place's path selects an element of a fixed
+  // array (the prefix up to that index is an array place), at any depth.
+  [[nodiscard]] bool fixedArrayPath(const MirPlace &place) const {
+    bool indexed = false;
+    for (std::size_t at = 0; at < place.projections.size(); ++at) {
+      if (place.projections[at].kind != MirProjectionKind::Index)
+        continue;
+      indexed = true;
+      const bool array =
+          std::any_of(output.places.begin(), output.places.end(),
+                      [&](const MirPlace &candidate) {
+                        return candidate.id != place.id &&
+                               samePlaceRoot(candidate, place) &&
+                               candidate.projections.size() == at &&
+                               std::equal(candidate.projections.begin(),
+                                          candidate.projections.end(),
+                                          place.projections.begin()) &&
+                               candidate.type.kind == SemanticType::Array;
+                      });
+      if (!array)
+        return false;
+    }
+    return indexed;
+  }
+
   [[nodiscard]] std::optional<OrderedCompoundSchedule>
   orderedCompoundSchedule(const HirValue &value, MirPlaceId destination,
                           const SemanticType &operandType,
                           MirOperation operation) const {
     const MirPlace *place = output.findPlace(destination);
+    // An element of a fixed array, or a part of one (a[k].f, o.arr[k].f):
+    // a physical address, read and written as an ordinary place.
     const bool arrayElement =
-        place != nullptr && fixedArrayElementPlace(*place);
+        place != nullptr &&
+        (fixedArrayElementPlace(*place) || fixedArrayPath(*place));
     // A class subscript projection still denotes a selected user call, not a
     // physical element address. Splitting it into a Load and Assign would
     // invoke the accessor twice (and may require an unselected overload).
