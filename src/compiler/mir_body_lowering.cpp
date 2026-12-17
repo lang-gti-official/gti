@@ -15098,6 +15098,11 @@ private:
     std::unordered_set<MirLoanId> visited;
     for (const HirValueId operand : operands) {
       MirLoanId loan = loanForValue(operand);
+      // A text value names the stored group of the text it holds, which is
+      // no address-producing loan; its place still names the accessor loan.
+      if (const MirLoan *held = output.findLoan(loan);
+          held != nullptr && held->kind == MirLoanKind::Stored)
+        loan = 0;
       if (loan == 0) {
         const auto materialized = valuePlaces.find(operand);
         const auto *place = materialized == valuePlaces.end()

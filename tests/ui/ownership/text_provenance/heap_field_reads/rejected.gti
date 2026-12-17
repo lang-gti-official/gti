@@ -1,0 +1,34 @@
+// A view read through a smart pointer still borrows the text's owner.
+import std.string;
+import std.memory;
+class B {
+public:
+  mut std::string_view[2] a = {"", ""};
+  mut std::string_view v = "";
+  constexpr B() {}
+};
+int element() {
+  mut std::string x = std::string("abc");
+  mut auto h = std::make_unique<B>();
+  h->a[0] = x.view();
+  std::string_view e = h->a[0];  //~ ERROR GTI-S2017 Cannot use a borrowed value after its owner or retained dependency has become unavailable
+  x = std::string("zz");
+  return int(e.size());
+}
+int element_method() {
+  mut std::string x = std::string("abc");
+  mut auto h = std::make_unique<B>();
+  h->a[0] = x.view();
+  std::string_view e = h->a[0].substr(0, 1);  //~ ERROR GTI-S2017 Cannot use a borrowed value after its owner or retained dependency has become unavailable
+  x = std::string("zz");
+  return int(e.size());
+}
+int field() {
+  mut std::string x = std::string("abc");
+  mut auto h = std::make_unique<B>();
+  h->v = x.view();
+  std::string_view e = h->v;
+  x = std::string("zz");  //~ ERROR GTI-S2017 Cannot assign to storage while an overlapping borrow may still be live
+  return int(e.size());
+}
+int main() { return element() + element_method() + field(); }
