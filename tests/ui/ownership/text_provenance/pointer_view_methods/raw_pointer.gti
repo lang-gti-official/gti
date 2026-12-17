@@ -1,0 +1,24 @@
+// A view method on a view reached through a raw pointer compiles
+// (lang-gti-official/gti#1124).
+//@ run-pass
+import std.string_view;
+int literal() {
+  std::string_view sv = "abcd";
+  unsafe {
+    const std::string_view* p = &sv;
+    return int((*p).substr(1).size());
+  }
+}
+int kept() {
+  std::string_view sv = "abcdef";
+  unsafe {
+    const std::string_view* p = &sv;
+    std::string_view k = (*p).substr(2, 3);
+    return int(k.size()) + (k[0] == 'c' ? 0 : 10);
+  }
+}
+int main() {
+  if (literal() != 3) return 1;
+  if (kept() != 3) return 2;
+  return 0;
+}
