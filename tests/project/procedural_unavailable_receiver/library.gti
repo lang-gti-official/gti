@@ -9,6 +9,9 @@ public:
   // Not constexpr: a call that reaches it at compile time must fail there,
   // and the mutable receiver it takes must still stage.
   void bump(mut Inner& other) mut { this.v = this.v + other.v; }
+  // Operators with a mutable receiver take the same path through staging.
+  mut int& operator[](int i) mut { return this.v; }
+  void operator+=(int k) mut { this.v = this.v + k; }
 };
 export class Outer {
 public:
@@ -19,7 +22,11 @@ public:
 constexpr int held(bool go) {
   mut Outer a{};
   mut Outer b{};
-  if (go) { a.bump(b); }
+  if (go) {
+    a.bump(b);
+    a.data[0] = 3;
+    a.data += 2;
+  }
   return a.data.v;
 }
 constexpr int swapped() {
