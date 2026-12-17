@@ -138,6 +138,8 @@ private:
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   // Whether a place's first projection reads a raw pointer (*p or p[i]).
   static bool rawFront(const MirPlace &);
+  // Whether a signed index below a raw place's pointer is negative.
+  llvm::Value *negativeBelow(const MirPlace &);
   // The pointer a raw place's first projection reads (Storage::Advance for
   // p[i]). members: the projections below the referent, already charged,
   // which a failing index refunds; with charges, not yet charged, and a
