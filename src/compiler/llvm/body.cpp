@@ -2456,12 +2456,9 @@ private:
         lifetimes.aggregateCleanup(
             ir, item, storage,
             [&](const MirDropType &child, llvm::Value *field) {
-              const size_t count =
-                  payload ? payload->variants.at(*child.payloadVariant)
-                                .payloadTypes.size()
-                          : item.type.arrayLength;
-              auto *selected =
-                  frame.project(current->id, instruction.id, path, count);
+              auto *selected = frame.project(
+                  current->id, instruction.id, path,
+                  *procedural::cleanupNodeWidth(plan->mir(), item, child));
               visit(visit, child, field, level + 1, selected, nullptr, local);
             },
             instruction.kind == MirInstructionKind::CleanupBeforeAssign);
@@ -2538,10 +2535,10 @@ private:
                 frame.pop();
             });
       if (!item.aggregate.empty()) {
-        auto *child = frame.project(current->id, instruction.id, path,
-                                    plan->mir()
-                                        .findClassInstance(*item.classInstance)
-                                        ->declaredFields.size());
+        auto *child =
+            frame.project(current->id, instruction.id, path,
+                          *procedural::cleanupNodeWidth(
+                              plan->mir(), item, item.aggregate.front()));
         for (auto &field : item.aggregate) {
           std::optional<FieldPath> inner;
           if (at && field.uniqueOwnerField) {

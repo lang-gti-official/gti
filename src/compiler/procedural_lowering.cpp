@@ -1166,6 +1166,14 @@ ProceduralLowering::ProceduralLowering(
               maxRebuildWidth = std::max(
                   maxRebuildWidth,
                   payload->variants.at(*row.enumVariant).payloadTypes.size());
+    // A destructor run by a cleanup may write through its receiver, which
+    // rebuilds the cleanup's path: each node as wide as the recipe selects.
+    if (macro)
+      for (auto &block : findMirBody(mir(), address)->blocks)
+        for (auto &row : block.instructions)
+          if (const auto *recipe = cleanup(address, row))
+            maxRebuildWidth = std::max(
+                maxRebuildWidth, procedural::widestCleanupNode(mir(), *recipe));
     bodies_.push_back(address);
     auto enqueue = [&](MirBodyAddress target) {
       pending.push_back(target);

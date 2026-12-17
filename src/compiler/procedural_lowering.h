@@ -13,7 +13,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 13;
+inline constexpr std::uint64_t syntaxVersion = 14;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
@@ -206,7 +206,10 @@ enum Limit : std::uint64_t {
   UnpublishedPath,
   // An address with no registered root, capture origin or owner that the
   // emitter did not mark as receiver-rooted.
-  UnrootedAddress
+  UnrootedAddress,
+  // A cleanup could not reach its destructor's receiver: the path to it is
+  // longer than the steps left. Site carries the cleanup level.
+  CleanupPathBudget
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);

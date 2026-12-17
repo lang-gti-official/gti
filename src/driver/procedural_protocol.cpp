@@ -2312,9 +2312,11 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
     } else {
       // Which budget or refusal the worker named; tests assert it occurs.
       if (std::getenv("GTI_TRACE_MACRO_UNITS"))
-        std::fprintf(stderr, "macro-native-failure failure=%llu detail=%llu\n",
-                     static_cast<unsigned long long>(p[Failure]),
-                     static_cast<unsigned long long>(p[Detail]));
+        std::fprintf(
+            stderr, "macro-native-failure failure=%llu detail=%llu site=%llu\n",
+            static_cast<unsigned long long>(p[Failure]),
+            static_cast<unsigned long long>(p[Detail]),
+            static_cast<unsigned long long>(p[Site]));
       result.execution = decodeProceduralFailure(plan, p);
     }
   }

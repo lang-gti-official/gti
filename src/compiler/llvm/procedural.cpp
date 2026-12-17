@@ -1244,8 +1244,9 @@ void ProceduralFrame::pushDestructor(MirBlockId block, MirInstructionId op,
                     failed, ready);
     ir.SetInsertPoint(failed);
     req.write(Steps, limit);
-    locate(block, op, ConstantEvaluationFailure::UnsupportedExpression);
-    req.set(Detail, level);
+    locate(block, op, ConstantEvaluationFailure::ResourceLimit);
+    req.set(Detail, CleanupPathBudget);
+    req.set(Site, level);
     ir.CreateRet(ir.getFalse());
     ir.SetInsertPoint(ready);
     req.write(Steps, ir.CreateAdd(steps, length));
