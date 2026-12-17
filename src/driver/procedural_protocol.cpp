@@ -1229,33 +1229,42 @@ struct RequestStorage {
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
-      // An array below a payload node whose enum now holds another variant:
-      // the evaluator's projection of the array stops at that node, after
-      // charging the path down to it, and the address is then a plain
-      // subobject address, not an element pointer (MirConstantEvaluator,
-      // AddressOf). Only a held root's tag is read: its bytes are live.
-      if (const auto selected = guards.find(value);
-          selected != guards.end() && held(cells.at(value)))
+      // The evaluator projects the array only from current storage, and
+      // stops at a payload node whose enum now holds another variant, after
+      // charging the path down to it. Without the array the address is a
+      // plain subobject address, not an element pointer (MirConstantEvaluator,
+      // AddressOf): through a stale or vacant root it charges nothing. Only
+      // a held root's tag is read: its bytes are live.
+      std::optional<Word> plain;
+      const auto selected = guards.find(value);
+      if (!held(cells.at(value)))
+        plain = 0;
+      else if (selected != guards.end())
         for (const auto &guard : selected->second) {
           std::uint32_t tag;
           std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
                       sizeof tag);
-          if (tag == guard.variant)
-            continue;
-          if (!charge(guard.length)) {
-            p[Steps] = p[StepLimit];
-            return fail(F::ResourceLimit, AddressBudget);
+          if (tag != guard.variant) {
+            plain = guard.length;
+            break;
           }
-          require(serial < p[StepLimit] && serial + 1 < stride);
-          auto cell = cells.at(value);
-          cell.address += type * width;
-          cell.interior = true;
-          cell.count = cell.width = 0;
-          cells.emplace(++serial, cell);
-          guards.emplace(serial, selected->second);
-          p[Answer] = serial;
-          return Success;
         }
+      if (plain) {
+        if (!charge(*plain)) {
+          p[Steps] = p[StepLimit];
+          return fail(F::ResourceLimit, AddressBudget);
+        }
+        require(serial < p[StepLimit] && serial + 1 < stride);
+        auto cell = cells.at(value);
+        cell.address += type * width;
+        cell.interior = true;
+        cell.count = cell.width = 0;
+        cells.emplace(++serial, cell);
+        if (selected != guards.end())
+          guards.emplace(serial, selected->second);
+        p[Answer] = serial;
+        return Success;
+      }
       // As in the evaluator, an element's address projects its array from
       // the root: one step per selection above the element, which the
       // array cell's path (the element's own) counts. A projection that
@@ -1330,6 +1339,10 @@ struct RequestStorage {
             (e->index > INT64_MAX || delta < -int64_t(e->index) ||
              delta >= int64_t(cell->second.count) - int64_t(e->index) +
                           ((mode & 4) ? 0 : 1)))
+          return failed(F::InvalidOperands);
+        // A plain address in a live frame moves nowhere: the evaluator
+        // fails at the index before it checks the object's generation.
+        if (delta && cell != cells.end() && !element(value))
           return failed(F::InvalidOperands);
         // The whole locate is charged first.
         if (charges && !charge(members)) {
