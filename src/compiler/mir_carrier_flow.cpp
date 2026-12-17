@@ -6811,8 +6811,18 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
         cleanup(drop.dropType);
       for (const auto &block : nested.blocks)
         for (const auto &instruction : block.instructions) {
+          // A virtual call whose signature declares stores reads the declared
+          // function's effects as obligations, like a static call's.
+          const auto *declared =
+              instruction.kind == MirInstructionKind::Call &&
+                      instruction.dispatch == CallDispatch::Virtual &&
+                      instruction.functionTarget
+                  ? context.program->findFunctionInstance(
+                        *instruction.functionTarget)
+                  : nullptr;
           if (instruction.kind == MirInstructionKind::Call &&
-              instruction.dispatch == CallDispatch::Static &&
+              (instruction.dispatch == CallDispatch::Static ||
+               (declared && !declared->declaredStores.empty())) &&
               instruction.functionTarget) {
             const auto target = *instruction.functionTarget;
             add(target);
