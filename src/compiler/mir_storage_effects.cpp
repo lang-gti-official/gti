@@ -338,11 +338,109 @@ void record(std::vector<MirBorrowAuditFinding> &findings, const MirBody &body,
   findings.push_back(std::move(finding));
 }
 
+// A body requires the class inventory if it, or anything it calls or forms an
+// adapter to, needs it there. Asking one body solves its carrier flow, so the
+// closure asks only where no callee already decides it: by strongly connected
+// component, callees first. With `wanted`, only those bodies and what they
+// reach are decided, and every other body is marked as requiring it.
+void requireClassInventory(
+    std::vector<Node> &nodes,
+    const std::vector<std::pair<std::size_t, std::size_t>> &adapterEdges,
+    const std::map<AddressKey, std::size_t> &indices, const MirProgram &program,
+    MirCarrierAnalysis &analysis, const std::vector<MirBodyAddress> *wanted) {
+  const std::size_t count = nodes.size();
+  std::vector<std::vector<std::size_t>> callees(count);
+  for (std::size_t caller = 0; caller < count; ++caller)
+    for (const auto &invocation : nodes[caller].invocations)
+      callees[caller].insert(callees[caller].end(), invocation.targets.begin(),
+                             invocation.targets.end());
+  for (const auto &[target, caller] : adapterEdges)
+    callees[caller].push_back(target);
+  std::vector<std::size_t> roots;
+  if (wanted) {
+    for (const auto address : *wanted)
+      if (const auto found = indices.find(key(address)); found != indices.end())
+        roots.push_back(found->second);
+  } else {
+    for (std::size_t index = 0; index < count; ++index)
+      roots.push_back(index);
+  }
+  const auto local = [&](std::size_t index) {
+    const auto &node = nodes[index];
+    // A checked package definition is a leaf the producer has closed.
+    if (node.address.kind == MirBodyKind::Function &&
+        program.checkedPackageDefinition(node.address.owner))
+      return false;
+    return analysis.requiresClassInventory(*node.body);
+  };
+  // Tarjan's algorithm emits each component after all it reaches.
+  constexpr std::size_t unvisited = static_cast<std::size_t>(-1);
+  std::vector<std::size_t> order(count, unvisited), low(count, 0);
+  std::vector<bool> onStack(count, false);
+  std::vector<std::size_t> stack;
+  std::size_t next = 0;
+  struct Frame {
+    std::size_t node;
+    std::size_t edge;
+  };
+  const auto enter = [&](std::size_t index, std::vector<Frame> &frames) {
+    order[index] = low[index] = next++;
+    stack.push_back(index);
+    onStack[index] = true;
+    frames.push_back({index, 0});
+  };
+  for (const auto root : roots) {
+    if (order[root] != unvisited)
+      continue;
+    std::vector<Frame> frames;
+    enter(root, frames);
+    while (!frames.empty()) {
+      auto &frame = frames.back();
+      if (frame.edge < callees[frame.node].size()) {
+        const auto target = callees[frame.node][frame.edge++];
+        if (order[target] == unvisited)
+          enter(target, frames);
+        else if (onStack[target])
+          low[frame.node] = std::min(low[frame.node], order[target]);
+        continue;
+      }
+      const auto index = frame.node;
+      frames.pop_back();
+      if (!frames.empty())
+        low[frames.back().node] = std::min(low[frames.back().node], low[index]);
+      if (low[index] != order[index])
+        continue;
+      std::vector<std::size_t> component;
+      std::size_t member = 0;
+      do {
+        member = stack.back();
+        stack.pop_back();
+        onStack[member] = false;
+        component.push_back(member);
+      } while (member != index);
+      // Callees outside the component are decided already.
+      bool required = std::ranges::any_of(component, [&](std::size_t caller) {
+        return std::ranges::any_of(callees[caller], [&](std::size_t target) {
+          return nodes[target].requiresClassInventory;
+        });
+      });
+      if (!required)
+        required = std::ranges::any_of(component, local);
+      for (const auto caller : component)
+        nodes[caller].requiresClassInventory = required;
+    }
+  }
+  for (std::size_t index = 0; index < count; ++index)
+    if (order[index] == unvisited)
+      nodes[index].requiresClassInventory = true;
+}
+
 // With `findings`, every rejected invocation is collected (the audit form);
 // without, the first rejection is the verification result.
 MirVerificationResult analyzePersistentStorageEffects(
     const MirProgram &program, std::vector<MirBorrowAuditFinding> *findings,
-    MirStorageSummaries *exports = nullptr, bool allowNamedStorage = false) {
+    MirStorageSummaries *exports = nullptr, bool allowNamedStorage = false,
+    const std::vector<MirBodyAddress> *wanted = nullptr) {
   std::vector<SymbolId> persistent;
   for (const auto &step : program.programInitializationPlan().steps)
     persistent.push_back(step.symbol);
@@ -413,9 +511,6 @@ MirVerificationResult analyzePersistentStorageEffects(
     if (node.address.kind == MirBodyKind::Function &&
         program.checkedPackageDefinition(node.address.owner))
       continue;
-    if (checkInventory)
-      node.requiresClassInventory =
-          carrierAnalysis.requiresClassInventory(*node.body);
     // Without a persistent symbol place there can be no canonical direct
     // access to that storage. Calls are still closed below for every body.
     if (std::any_of(node.body->places.begin(), node.body->places.end(),
@@ -610,22 +705,9 @@ MirVerificationResult analyzePersistentStorageEffects(
   }
 
   if (exports) {
-    if (checkInventory) {
-      for (const auto &[target, caller] : adapterEdges)
-        nodes[target].callers.push_back(caller);
-      for (std::size_t index = 0; index < nodes.size(); ++index)
-        if (nodes[index].requiresClassInventory)
-          work.push_back({index});
-      while (!work.empty()) {
-        const auto target = work.front().value;
-        work.pop_front();
-        for (auto caller : nodes[target].callers)
-          if (!nodes[caller].requiresClassInventory) {
-            nodes[caller].requiresClassInventory = true;
-            work.push_back({caller});
-          }
-      }
-    }
+    if (checkInventory)
+      requireClassInventory(nodes, adapterEdges, indices, program,
+                            carrierAnalysis, wanted);
     exports->functions.resize(program.functionInstances().size());
     exports->constructors.resize(program.constructorInstances().size());
     exports->destructors.resize(program.destructorInstances().size());
@@ -854,9 +936,12 @@ verifyMirPersistentStorageEffects(const MirProgram &program) {
   return analyzePersistentStorageEffects(program, nullptr);
 }
 
-MirStorageSummaries packageStorageSummaries(const MirProgram &program) {
+MirStorageSummaries
+packageStorageSummaries(const MirProgram &program,
+                        const std::vector<MirBodyAddress> *wanted) {
   MirStorageSummaries result;
-  if (!analyzePersistentStorageEffects(program, nullptr, &result, true).valid())
+  if (!analyzePersistentStorageEffects(program, nullptr, &result, true, wanted)
+           .valid())
     result = {};
   return result;
 }

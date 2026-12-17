@@ -1,0 +1,39 @@
+// Procedural macros read package files through std.macro; editing, creating or removing one invalidates cached builds.
+$ cd app
+$ gti run -v --progress=never
+? 173
+stderr: gti: cache miss
+// The first build learned which files its macros read; later builds are keyed by their contents.
+$ gti run -v --progress=never
+? 173
+stderr: gti: cache miss
+$ gti run -v --progress=never
+? 173
+stderr: gti: cache hit
+$ sh -c "sed 's/brand: 7/brand: 9/' theme.css > edit && mv edit theme.css"
+$ gti run -v --progress=never
+? 193
+stderr: gti: cache miss
+$ gti run -v --progress=never
+? 193
+stderr: gti: cache hit
+// A theme reached through a dependency's @import.
+$ sh -c "sed 's/muted: 3/muted: 4/' ../ui/theme.css > edit && mv edit ../ui/theme.css"
+$ gti run -v --progress=never
+? 194
+stderr: gti: cache miss
+// A file the macro found absent, then created.
+$ sh -c "echo 'x --shade-brand: 5;' > overrides.css"
+$ gti run -v --progress=never
+? 154
+stderr: gti: cache miss
+$ rm overrides.css
+$ gti run -v --progress=never
+? 194
+stderr: gti: cache hit
+// A failed lookup points into the theme file.
+$ sh -c "sed 's/--shade-brand: 9;//' theme.css > edit && mv edit theme.css"
+$ gti build --progress=never
+? 65
+stderr: No theme defines this shade.
+stderr: $DIR/app/theme.css:1:1: note: Related macro input.

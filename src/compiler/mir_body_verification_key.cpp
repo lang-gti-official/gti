@@ -200,6 +200,12 @@ public:
     write(static_cast<std::underlying_type_t<T>>(value));
   }
   void write(const std::string &value) { write(std::string_view(value)); }
+  void write(const ConstantText &value) {
+    if (const auto *text = value.bytes())
+      write(*text);
+    else
+      complete = false;
+  }
   void write(std::string_view value) {
     write(value.size());
     if (value.size() > maxBytes || bytes.size() > maxBytes - value.size()) {
@@ -738,12 +744,13 @@ struct StagedProgramIdentity {
     BodyKeyWriter w(hir, graph, model, locals);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
                  enums, symbols, classes, packageEntries, packageConstructors,
-                 packageDestructors, functions, adapters, tasks, ctors, dtors,
-                 lambdas, initialization, entry, embedding, module, tls,
-                 sourceValues] = hir;
-    // Staged programs have no linker or local package receipts.
+                 packageDestructors, hidden, pointers, functions, adapters,
+                 tasks, ctors, dtors, lambdas, initialization, entry, embedding,
+                 module, tls, sourceValues] = hir;
+    // Staged programs have no linker or local package receipts, and no
+    // previous application build.
     if (!packageEntries.empty() || !packageConstructors.empty() ||
-        !packageDestructors.empty())
+        !packageDestructors.empty() || !hidden.empty() || !pointers.empty())
       return {};
     // owners simply keep source nodes alive. The identity includes every
     // referenced node. The auxiliary reverse lookup index is not an input to

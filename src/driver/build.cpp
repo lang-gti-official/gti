@@ -15,6 +15,7 @@
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/staged_dependency_cache.h"
+#include "gti/test_case.h"
 #include "native_dependency_fingerprints.h"
 #include "sha256.h"
 #include "verified_units.h"
@@ -1489,7 +1490,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::string &policyBypassDetail, bool compilationOnly,
               std::string *unitProducer,
               std::vector<NativeObjectInput> *nativeKeys = nullptr,
-              detail::EditableInputs *editable = nullptr) {
+              detail::EditableInputs *editable = nullptr,
+              std::string_view macroInputs = {}) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
@@ -2047,6 +2049,10 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     if (!finishProbes())
       return std::nullopt;
   }
+  // RFC 0018: the current state of each file this target's procedural macros
+  // read last time. Projects whose macros read nothing keep their keys.
+  if (!macroInputs.empty())
+    identity.add("macro.inputs", macroInputs);
   if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
         inputs, policy.sourceRoot, errorMessage);
@@ -2127,6 +2133,35 @@ struct CacheMetadata {
 };
 
 constexpr std::string_view cacheSymbolsDirectory = "symbols.dSYM";
+
+bool testFunctionName(std::string_view s) {
+  if (s.empty())
+    return false;
+  const auto start = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  while (!s.empty()) {
+    if (!start(s.front()))
+      return false;
+    s.remove_prefix(1);
+    while (!s.empty() &&
+           (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
+      s.remove_prefix(1);
+    if (s.empty())
+      return true;
+    if (!s.starts_with("::"))
+      return false;
+    s.remove_prefix(2);
+  }
+  return false;
+}
+
+bool validCatalogName(std::string_view name) {
+  const auto slash = name.find('/');
+  return name.size() <= 4096 && testFunctionName(name.substr(0, slash)) &&
+         (slash == std::string_view::npos ||
+          validTestCaseLabel(name.substr(slash + 1)));
+}
 
 std::string testCatalogText(const std::vector<std::string> &names) {
   std::string text;
@@ -2316,14 +2351,10 @@ readCacheMetadata(const std::filesystem::path &path, bool object,
   }
   for (std::size_t i = 0; i < testCount; ++i) {
     std::string label, name;
-    if (!(input >> label >> name) || label != "case" || name.empty() ||
-        name.size() > 4096 ||
-        !std::all_of(name.begin(), name.end(),
-                     [](unsigned char c) {
-                       return (c >= 'a' && c <= 'z') ||
-                              (c >= 'A' && c <= 'Z') ||
-                              (c >= '0' && c <= '9') || c == '_' || c == ':';
-                     }) ||
+    // Read the complete identity after the fixed separator. A row label
+    // can contain whitespace, including at either end, but never a newline.
+    if (!(input >> label) || label != "case" || input.get() != ' ' ||
+        !std::getline(input, name) || !validCatalogName(name) ||
         (!metadata.testCases.empty() && name <= metadata.testCases.back())) {
       errorMessage = "metadata has an invalid or unordered test name";
       return std::nullopt;
@@ -2928,49 +2959,104 @@ public:
       : policy(policy), root(std::move(root)), producer(std::move(producer)) {}
   std::optional<std::string> read(std::string_view key) const override {
     const auto id = digestText(producer + std::string(key));
-    const auto [path, stamp] = slotPaths(key, id);
-    std::error_code ec;
-    if (!stamp || managedPathDiagnostic(policy, path, false) ||
-        !std::filesystem::is_regular_file(
-            std::filesystem::symlink_status(path, ec)) ||
-        ec || std::filesystem::file_size(path, ec) > maximumBytes || ec ||
-        !std::filesystem::is_regular_file(
-            std::filesystem::symlink_status(*stamp, ec)) ||
-        ec || std::filesystem::file_size(*stamp, ec) != 128 || ec)
-      return {};
-    std::string error;
-    auto bytes = readTextFile(path, error, maximumBytes);
-    if (!bytes || readTextFile(*stamp, error, 128) != id + digestText(*bytes))
-      return {};
-    return bytes;
+    for (unsigned probe = 0; probe < ways(key); ++probe) {
+      const auto slot = slotPaths(key, id, probe);
+      if (!slot)
+        return {};
+      const auto stamp = readStamp(*slot);
+      if (!stamp || !stamp->starts_with(id))
+        continue;
+      std::error_code ec;
+      if (managedPathDiagnostic(policy, slot->path, false) ||
+          !std::filesystem::is_regular_file(
+              std::filesystem::symlink_status(slot->path, ec)) ||
+          ec || std::filesystem::file_size(slot->path, ec) > maximumBytes || ec)
+        continue;
+      std::string error;
+      auto bytes = readTextFile(slot->path, error, maximumBytes);
+      if (bytes && *stamp == id + digestText(*bytes))
+        return bytes;
+    }
+    return {};
   }
   void write(std::string_view key, std::string_view bytes) const override {
     if (bytes.empty() || bytes.size() > maximumBytes)
       return;
     const auto id = digestText(producer + std::string(key));
-    const auto [path, stamp] = slotPaths(key, id);
-    if (!stamp || managedPathDiagnostic(policy, path, true))
-      return;
+    std::optional<Slot> selected;
+    for (unsigned probe = 0; probe < ways(key); ++probe) {
+      auto slot = slotPaths(key, id, probe);
+      if (!slot || managedPathDiagnostic(policy, slot->path, true))
+        continue;
+      if (ways(key) == 1) {
+        selected = std::move(slot);
+        break;
+      }
+      std::error_code ec;
+      const auto status = std::filesystem::symlink_status(slot->path, ec);
+      if (status.type() == std::filesystem::file_type::not_found) {
+        selected = std::move(slot);
+        break;
+      }
+      if (ec || !std::filesystem::is_regular_file(status))
+        continue;
+      // Prefer an empty slot to evicting another macro. A completed
+      // program replaces its own retry hint in place.
+      const auto stamp = readStamp(*slot);
+      if (stamp && stamp->starts_with(id)) {
+        selected = std::move(slot);
+        break;
+      }
+      if (!selected)
+        selected = std::move(slot);
+    }
     std::string error;
-    if (publishTextAtomically(path, std::string(bytes), error))
-      publishTextAtomically(*stamp, id + digestText(bytes), error);
+    if (selected &&
+        publishTextAtomically(selected->path, std::string(bytes), error))
+      publishTextAtomically(selected->stamp, id + digestText(bytes), error);
   }
 
 private:
-  std::pair<std::filesystem::path, std::optional<std::filesystem::path>>
-  slotPaths(std::string_view key, const std::string &id) const {
-    auto path = root / id.substr(0, 2);
+  struct Slot {
+    std::filesystem::path path;
+    std::filesystem::path stamp;
+  };
+  static std::optional<std::string> readStamp(const Slot &slot) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(slot.stamp, ec)) ||
+        ec || std::filesystem::file_size(slot.stamp, ec) != 128 || ec)
+      return {};
+    std::string error;
+    return readTextFile(slot.stamp, error, 128);
+  }
+  static unsigned ways(std::string_view key) {
+    return key == unitKey || key == evaluationKey ||
+                   key.starts_with(constantKeyPrefix)
+               ? 1
+               : 4;
+  }
+  std::optional<Slot> slotPaths(std::string_view key, const std::string &id,
+                                unsigned probe) const {
+    // Partition the same 256 macro slots into 64 four-way sets. Probe
+    // the original bucket first. Only the location changes: the stamp
+    // always binds the complete, unmodified input identity and payload.
+    auto bucket = id.substr(0, 3);
+    constexpr std::string_view hex = "0123456789abcdef";
+    if (probe)
+      bucket[1] = hex[hex.find(bucket[1]) ^ probe];
+    auto path = root / bucket.substr(0, 2);
     const auto suffix = key == evaluationKey                 ? ".evaluations"
                         : key == unitKey                     ? ".units"
                         : key.starts_with(constantKeyPrefix) ? ".constexpr"
                                                              : ".macro";
-    if (key == unitKey || key == evaluationKey ||
-        key.starts_with(constantKeyPrefix))
+    if (ways(key) == 1)
       path += suffix;
-    auto stamp = verifiedFunctionStamp(id);
-    if (stamp)
-      *stamp += suffix;
-    return {std::move(path), std::move(stamp)};
+    auto stamp = verifiedFunctionStamp(bucket);
+    if (!stamp)
+      return {};
+    *stamp += suffix;
+    return Slot{std::move(path), std::move(*stamp)};
   }
   static constexpr size_t maximumBytes = 16 * 1024 * 1024;
   const ManagedOutputPolicy &policy;
@@ -3072,25 +3158,7 @@ private:
   // Only simple function identifiers enter generated source. Named test rows
   // and other spellings use the original discovery path.
   static bool plainName(std::string_view s) {
-    if (s.empty() || s.size() > 1024)
-      return false;
-    const auto start = [](char c) {
-      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-    };
-    while (!s.empty()) {
-      if (!start(s.front()))
-        return false;
-      s.remove_prefix(1);
-      while (!s.empty() &&
-             (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
-        s.remove_prefix(1);
-      if (s.empty())
-        return true;
-      if (!s.starts_with("::"))
-        return false;
-      s.remove_prefix(2);
-    }
-    return false;
+    return s.size() <= 1024 && testFunctionName(s);
   }
   const ManagedOutputPolicy &policy;
   std::string key;
@@ -3528,6 +3596,7 @@ void dropUnusedPackageCode(NativeInputs &inputs, const TargetInfo &target) {
       target.os == "macos"
           ? std::vector<std::string>{"-Wl,-dead_strip", "-Wl,-export_dynamic"}
           : std::vector<std::string>{"-Wl,--gc-sections",
+                                     "-Wl,--export-dynamic",
                                      "-Wl,-z,nostart-stop-gc"};
   inputs.linkerArguments.insert(inputs.linkerArguments.begin(),
                                 arguments.begin(), arguments.end());
@@ -5076,6 +5145,42 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::vector<NativeObjectInput> nativeKeys;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
+  // RFC 0018: procedural macros may read files the source graph does not
+  // name. The target remembers which ones its last build read; their current
+  // state joins every cache key computed before compilation, and a build that
+  // reads a different set publishes nothing under the keys it was given.
+  bool macroInputsHeld = true;
+  std::optional<std::filesystem::path> macroInputRecord;
+  std::vector<MacroHostInput> keyedMacroInputs;
+  bool keyedMacroInputsReadable = true;
+  std::string macroInputIdentity;
+  if (request.cache() && request.managedOutput()) {
+    IdentityBuilder name;
+    name.add("output", request.output().string());
+    const auto file = request.cache()->root / "macro-inputs-v1" / name.finish();
+    if (!managedPathDiagnostic(*request.managedOutput(), file, true)) {
+      macroInputRecord = file;
+      std::error_code missing;
+      std::string ignored;
+      const auto text = std::filesystem::exists(file, missing)
+                            ? readTextFile(file, ignored)
+                            : std::nullopt;
+      const auto recorded = text ? parseMacroHostInputs(*text) : std::nullopt;
+      const BuildInputs::Unnoted unnoted;
+      for (const auto &input :
+           recorded.value_or(std::vector<MacroHostInput>{})) {
+        if (auto current = currentMacroHostInput(input.root, input.path)) {
+          keyedMacroInputs.push_back(std::move(*current));
+        } else {
+          keyedMacroInputsReadable = false;
+          macroInputIdentity += "unreadable " + input.root.generic_string() +
+                                "\n" + input.path + "\n";
+        }
+      }
+      if (!keyedMacroInputs.empty())
+        macroInputIdentity += renderMacroHostInputs(keyedMacroInputs);
+    }
+  }
   if (request.cache()) {
     const ProgressScope cacheProgress(progress, ProgressPhase::Cache,
                                       "checking build cache");
@@ -5105,7 +5210,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         std::string error, policyDetail;
         if (const auto key = buildCacheKey(
                 fingerprints, request, compilationInputs, *request.cache(),
-                linkIdentityPlan, error, policyDetail, true, &unitProducer)) {
+                linkIdentityPlan, error, policyDetail, true, &unitProducer,
+                nullptr, nullptr, macroInputIdentity)) {
           objectEntry = request.cache()->root / "compile-object-v2" / *key;
           if (const auto diagnostic = managedPathDiagnostic(
                   *request.managedOutput(), *objectEntry, false)) {
@@ -5161,7 +5267,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                   !request.nativeInputs().instrumentation
               ? &nativeKeys
               : nullptr,
-          reusesChecks ? &editableInputs : nullptr);
+          reusesChecks ? &editableInputs : nullptr, macroInputIdentity);
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =
@@ -5566,6 +5672,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       compilationInputs.unitQueries = &unitQueries;
     }
+    const auto macroSnapshot =
+        compilationInputs.sourceGraph.sharedMacroInputs();
     try {
       if (standardImports.empty() && moduleImports.empty())
         result.compilation = compileToSelectedBackend(
@@ -5586,11 +5694,24 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           "gti: compiled library: " + std::string(error.what());
       return result;
     }
+    if (macroInputRecord && macroSnapshot && result.compilation.succeeded()) {
+      const auto observed = macroSnapshot->hostInputs();
+      if (!keyedMacroInputsReadable || observed != keyedMacroInputs) {
+        // The keys above did not cover what this build read. Remember the
+        // new set for the next build and publish nothing under them.
+        macroInputsHeld = false;
+        std::string error;
+        if (!publishTextAtomically(*macroInputRecord,
+                                   renderMacroHostInputs(observed), error))
+          result.cache.warning =
+              "gti: could not record procedural macro file inputs: " + error;
+      }
+    }
     if (records)
       result.cache.edit = records->outcome();
     hasEditObject = records && result.compilation.succeeded() &&
                     result.compilation.artifact->objects.size() > codegen.units;
-    if (unitStore && result.compilation.succeeded() &&
+    if (unitStore && macroInputsHeld && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
         !unitQueries.current.empty()) {
       unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
@@ -5635,6 +5756,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           reuse.mir->restoredProceduralBodyHits();
       result.cache.restoredStagedConstantPrograms =
           reuse.mir->restoredStagedConstantPrograms();
+      result.cache.restoredExpansions += reuse.mir->packageExpansionHits;
       result.cache.restoredStagedMacroPrograms =
           reuse.mir->restoredStagedMacroPrograms();
       result.cache.reusedVerifiedLoanChecks =
@@ -6138,7 +6260,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   // Only a diagnostic-free ordinary program can be replayed from bare object
   // bytes. Preserve warning output and test catalogs by recompiling others.
-  if (objectEntry && !reusedObject && result.compilation.diagnostics.empty() &&
+  if (objectEntry && !reusedObject && macroInputsHeld &&
+      result.compilation.diagnostics.empty() &&
       result.compilation.testCases.empty()) {
     const auto object =
         compilationObjectsPayload(result.compilation.artifact->objects);
@@ -6153,7 +6276,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                              pathError.value_or(error);
   }
 
-  if (cacheEntry && !result.cache.key.empty()) {
+  if (cacheEntry && !result.cache.key.empty() && macroInputsHeld) {
     std::string cacheStoreError;
     if (storeCacheEntry(request, *cacheEntry, result.cache.key,
                         *result.compilation.artifact,

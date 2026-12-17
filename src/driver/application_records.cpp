@@ -22,7 +22,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-3";
+constexpr std::string_view schema = "gti-application-records-4";
 
 class Writer {
 public:
@@ -81,6 +81,23 @@ void functionsIn(const StmtList &items, bool generic, Visit visit) {
                   visit);
     }
   }
+}
+
+// What the lambdas a function defines can do, in no particular order. Empty
+// if one is not known.
+std::string ownedLambdaFacts(const std::vector<HirLambdaId> &lambdas,
+                             const ApplicationBodies &bodies) {
+  std::multiset<std::string> rows;
+  for (const auto id : lambdas) {
+    const auto found = bodies.lambdas.find(id);
+    if (found == bodies.lambdas.end() || found->second.empty())
+      return {};
+    rows.insert(found->second);
+  }
+  std::string result;
+  for (const auto &row : rows)
+    result += row;
+  return result;
 }
 
 // Callers know whether a function can fail.
@@ -294,6 +311,10 @@ void ApplicationRecords::save(const FrontendResult &built,
   const auto recorded = applicationBodies(built.semantics, graph, built.hir,
                                           built.mir, nullptr, &ids);
   const auto &inventory = recorded.inventory;
+  auto indirect = indirectTargets(graph, built.hir, built.mir, ids);
+  if (indirect)
+    for (auto &[owner, facts] : indirect->lambdaOwners)
+      facts = ownedLambdaFacts(indirect->ownedLambdas[owner], recorded);
   const auto &functions = recorded.functions;
   std::map<const FunctionDecl *, const HirFunctionInstance *> bound;
   for (const auto &row : built.hir.functionInstances())
@@ -472,6 +493,21 @@ void ApplicationRecords::save(const FrontendResult &built,
       }
     }
   }
+  out.number(indirect.has_value());
+  if (indirect) {
+    for (const auto *names :
+         {&indirect->pointerFunctions, &indirect->adapterFunctions,
+          &indirect->pointerLambdas}) {
+      out.number(names->size());
+      for (const auto &name : *names)
+        out.text(name);
+    }
+    out.number(indirect->lambdaOwners.size());
+    for (const auto &[owner, facts] : indirect->lambdaOwners) {
+      out.text(owner);
+      out.text(facts);
+    }
+  }
   out.number(built.mir.requiresCThreadRuntime());
   out.number(definitions.runsTasks);
   const auto &failures = built.failureMetadata;
@@ -606,6 +642,18 @@ bool ApplicationRecords::read() {
         const auto type = in.text();
         entries.emplace(type, in.number() != 0);
       }
+    }
+  }
+  if (in.number()) {
+    indirect_.emplace();
+    for (auto *names :
+         {&indirect_->pointerFunctions, &indirect_->adapterFunctions,
+          &indirect_->pointerLambdas})
+      for (auto count = in.number(); count != 0; --count)
+        names->insert(in.text());
+    for (auto count = in.number(); count != 0; --count) {
+      auto owner = in.text();
+      indirect_->lambdaOwners.emplace(std::move(owner), in.text());
     }
   }
   startsThreads_ = in.number() != 0;
@@ -888,6 +936,10 @@ ApplicationRecords::entries() const {
   result->scope = applicationScope;
   result->application = true;
   result->edited = edited_;
+  if (inventory_)
+    result->implementations = inventory_->implementations;
+  if (indirect_)
+    result->pointerFunctions = indirect_->pointerFunctions;
   std::map<std::string, CheckedPackageFunctions> checked;
   for (const auto &unit : units_)
     if (!unit.text.empty())
@@ -1051,6 +1103,11 @@ ApplicationRecords::replacement(const FrontendResult &built) {
   if (inventory_ && (!now.inventory || !inventory_->covers(*now.inventory)))
     return miss("the dynamic call targets could not be proved unchanged"),
            std::nullopt;
+  // Omitted indirect calls were proved against the recorded targets.
+  const auto targets = indirectTargets(built.sourceGraph, hir, built.mir, ids);
+  if (!indirect_ || !targets || !indirect_->covers(*targets))
+    return miss("the indirect call targets could not be proved unchanged"),
+           std::nullopt;
   for (const auto id : edited.functions) {
     const auto &row = hir.functionInstances()[id - 1];
     if (ids.functions[id - 1].empty())
@@ -1086,6 +1143,26 @@ ApplicationRecords::replacement(const FrontendResult &built) {
         row.virtualMethod && found != raised.end() &&
         raises(built.mir, key.first, key.second) != found->second)
       return miss("what a virtual function can do changed"), std::nullopt;
+    // An indirect call or adapter in omitted code does not name its target,
+    // so no user can be recompiled: it was proved against the recorded
+    // effects, storage, retention and failures.
+    if ((indirect_->pointerFunctions.contains(ids.functions[id - 1]) ||
+         indirect_->adapterFunctions.contains(ids.functions[id - 1])) &&
+        (!same || (raised.contains(key) &&
+                   raises(built.mir, key.first, key.second) != raised.at(key))))
+      return miss("what a function called through a pointer can do changed"),
+             std::nullopt;
+    // So are the lambdas it defines. One it no longer forms cannot be
+    // reached.
+    const auto owner = name.first + ":" + std::to_string(name.second);
+    if (const auto was = indirect_->lambdaOwners.find(owner);
+        was != indirect_->lambdaOwners.end() &&
+        targets->lambdaOwners.contains(owner)) {
+      const auto facts = ownedLambdaFacts(targets->ownedLambdas.at(owner), now);
+      if (was->second.empty() || facts != was->second)
+        return miss("what a lambda called through a pointer can do changed"),
+               std::nullopt;
+    }
     if (!same && !affectUsers(*row.source))
       return std::nullopt;
   }

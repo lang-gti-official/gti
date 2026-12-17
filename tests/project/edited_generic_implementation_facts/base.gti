@@ -1,0 +1,27 @@
+import std.memory;
+import std.string;
+import std.vector;
+
+interface Slot { int kind(); };
+struct Inner { int count = 1; Inner() = default; };
+struct Base { int seed = 1; Base() = default; };
+struct Item : public Base {
+  int value = 1;
+  Inner inner{};
+  Item() = default;
+};
+// Borrow-free until Item, its base or its field's class gains a view.
+struct Model<T> : public Slot {
+  T item;
+  Model(T item) : item(std::move(item)) {}
+  int kind() override { return 1; }
+};
+int make_model() {
+  mut Item item{};
+  auto slot = std::upcast_unique<Slot, Model<Item>>(std::make_unique<Model<Item>>(std::move(item)));
+  return slot->kind();
+}
+int helper(int value) { return value + 1; }
+int main() {
+  return make_model() + helper(0);
+}

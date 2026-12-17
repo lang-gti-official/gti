@@ -1,3 +1,4 @@
+#include "../driver/native_macro.h"
 #include "gti/driver/compilation.h"
 #include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
@@ -7026,6 +7027,7 @@ private:
 } // namespace
 
 int main(int argc, char *argv[]) {
+  lang::configureNativeMacros();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti_lsp");
   if (argc == 2 && std::string_view(argv[1]) == "--version") {
     std::cout << "gti_lsp " << GTI_VERSION << '\n';

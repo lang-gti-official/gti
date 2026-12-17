@@ -691,8 +691,15 @@ void writeCondition(Output &out, const CompileCondition &condition) {
       fields(out, condition.oper, condition.valueToken);
     return;
   case Kind::Defined:
-    // The loader resolves a flag at its textual position, before body restore.
-    invalid("unsupported configuration flag inside compiled body");
+    // A compiled template cannot resolve the flag at its original textual
+    // position. A staging key only fingerprints already resolved syntax:
+    // the origin callback includes the full token and its resolution.
+    if (!out.origins || !condition.resolved ||
+        condition.resolved != condition.token.configurationFlagDefined ||
+        condition.flag != condition.token.lexeme)
+      invalid("unsupported configuration flag inside compiled body");
+    put(out, condition.token);
+    return;
   case Kind::Not:
     put(out, condition.token);
     writeCondition(out, *condition.left);

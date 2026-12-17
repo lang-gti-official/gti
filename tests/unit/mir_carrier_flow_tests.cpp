@@ -100,6 +100,35 @@ void intrinsicRetentionEffects() {
 }
 
 void constantStorageRetentionEffects() {
+  MirProgram program;
+  const auto chars = SemanticType::rawPointerTo(SemanticType::Char);
+  for (const auto kind : {IntrinsicKind::ConstantConstructText,
+                          IntrinsicKind::ConstantDestroyChars}) {
+    auto mir = body();
+    MirInstruction call{.id = 1,
+                        .kind = MirInstructionKind::Call,
+                        .unsafeOperation = UnsafeOperationKind::ObjectLifetime,
+                        .intrinsic = kind,
+                        .info = {.type = SemanticType::Void,
+                                 .traits = semanticTraits(SemanticType::Void)}};
+    call.parameterTypes =
+        kind == IntrinsicKind::ConstantConstructText
+            ? std::vector<SemanticType>{chars, SemanticType::StringView,
+                                        SemanticType::UInt64,
+                                        SemanticType::UInt64}
+            : std::vector<SemanticType>{chars, SemanticType::UInt64};
+    for (const auto &type : call.parameterTypes)
+      call.operands.push_back({.kind = MirOperandKind::Value, .type = type});
+    mir.blocks[0].instructions = {call};
+    expect(deriveMirCarrierFlow(mir, &program).effectsComplete &&
+               effects(call).writesUnknownMemory && effects(call).mayTrap,
+           "character lifetime changes mutate storage without retaining "
+           "checked inputs");
+    mir.blocks[0].instructions[0].parameterTypes[0] =
+        SemanticType::rawPointerTo(SemanticType::Char, AccessMode::ReadOnly);
+    expect(!deriveMirCarrierFlow(mir, &program).effectsComplete,
+           "only a writable character range has the no-retention contract");
+  }
   const auto rawVoid = SemanticType::rawPointerTo(SemanticType::Void);
   for (const auto kind :
        {IntrinsicKind::ConstantAllocate, IntrinsicKind::ConstantRelease}) {
@@ -626,6 +655,12 @@ void targetedPrefixEntries() {
   check(33, set({1, 2}));
   mir.places.push_back({.id = 8, .root = MirPlaceRootKind::Value, .value = 9});
   check(34, set({2}));
+  expect(mir.valueUses.size() == 1 && mir.valueUses.front().empty() &&
+             mir.blocks[34].terminator.kind == MirTerminatorKind::None &&
+             mir.blocks[35].terminator.kind == MirTerminatorKind::None &&
+             mir.blocks[33].terminator.kind == MirTerminatorKind::Goto,
+         "prefix flow restores all unfinished exits and the previous use "
+         "index after a failed index rebuild");
 }
 void unindexedBodyMatchesIndexed() {
   // A body MirBodyLowerer is still lowering has no value-use index. Carrier

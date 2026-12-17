@@ -250,6 +250,47 @@ caller interpolations retain caller access and borrow checks. `std::syntax::lite
 validates one existing literal spelling; `string_literal(value, origin)` instead
 quotes text (including embedded zeroes) into one literal without source injection.
 
+#### Procedural file input
+
+A procedural macro or constexpr helper can read files through `std.macro`
+([RFC 0018](https://github.com/lang-gti-official/rfcs/pull/20)), for example a
+theme a UI library checks class names against:
+
+```gti
+import std.macro;
+
+auto theme = std::macro::caller().read("theme.css");  // std::optional<file>
+if (theme && declares(theme->contents(), name)) { /* ... */ }
+```
+
+`std::macro::caller()` is the package that wrote the outermost invocation;
+`std::macro::definition()` is the package that defines the macro. A
+`std::macro::package` reports its `name()` and reaches the packages its
+manifest lists through `dependency(alias)`, including build and test
+dependencies where the compiled unit can import them; an alias it does not
+list returns an empty optional. A compile without a manifest uses the source
+file's directory as its package root, as `embed_bytes` does.
+
+`read(path)` takes a path relative to the package root. Components are
+separated by `/` and are matched case-exactly on every platform; empty, `.`
+and `..` components, backslashes and a leading `/` are errors. A missing file
+is an empty optional. A directory or special file, a package whose files are
+not on disk (a precompiled package), or a file over 16 MiB is a located error;
+`std.macro` and `embed_bytes` share a 64 MiB budget per compilation. Symbolic
+links are followed. A `std::macro::file` returns its bytes verbatim through
+`contents()`, its package-relative `path()`, and `span(begin, end)`, a source
+span in the file that `std::syntax::fail_related` can point at.
+
+Every file an expansion read, and every path it found missing, is an input to
+the build: editing, creating or removing one reruns the expansions that read
+it, and cached builds are keyed by those files' contents. Reading inside a
+package's build output tree (`build/gti/`) is allowed but warns
+(`GTI-S2142`, group `macro-build-output`) once per macro and path, because
+such an expansion may change on every build. File input is available only to
+procedural expansion; ordinary constant evaluation cannot read files. See the
+runnable [`procedural-file-input.gti`](../../examples/procedural-file-input.gti)
+example.
+
 #### Typed statement macros
 
 `#macro` declares a source-defined namespace-scope macro with typed

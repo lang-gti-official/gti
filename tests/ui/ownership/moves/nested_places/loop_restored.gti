@@ -1,0 +1,26 @@
+// A nested element or element field moved and reassigned in every iteration
+// is available at the loop backedge.
+//@ run-pass
+import std.string;
+
+class Two {
+public:
+  mut std::string s = std::string("ab");
+  mut std::string t = std::string("cde");
+  Two() = default;
+};
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("bb")},
+                             {std::string("ccc"), std::string("dddd")}};
+  mut Two[2] b = {Two(), Two()};
+  mut int total = 0;
+  for (mut int i = 0; i < 2; i = i + 1) {
+    auto element = std::move(a[1][0]);
+    auto field = std::move(b[1].t);
+    total = total + int(element.size() + field.size() + b[1].s.size());
+    a[1][0] = std::string("z");
+    b[1].t = std::string("y");
+  }
+  return (total + int(a[1][1].size())) == 16 ? 0 : 1;
+}

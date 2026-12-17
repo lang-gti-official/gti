@@ -1,3 +1,4 @@
+#include "../src/driver/native_macro.h"
 #include "gti/frontend.h"
 #include "gti/frontend_cache.h"
 #include "gti/language_queries.h"
@@ -151,6 +152,7 @@ int main() {
 }
 } // namespace
 int main() {
+  lang::configureNativeMacros();
   try {
     run();
     std::cout << "procedural HTML semantics and source queries passed\n";

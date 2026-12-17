@@ -76,6 +76,10 @@ root = "stdlib/std/detail/charconv_parse.gti"
 kind = "gti-library"
 root = "stdlib/std/detail/charconv_types.gti"
 
+[targets.detail_float_text]
+kind = "gti-library"
+root = "stdlib/std/detail/float_text.gti"
+
 [targets.detail_cmath_declarations]
 kind = "gti-library"
 root = "stdlib/std/detail/cmath_declarations.gti"
@@ -247,6 +251,10 @@ root = "stdlib/std/json.gti"
 [targets.list]
 kind = "gti-library"
 root = "stdlib/std/list.gti"
+
+[targets.macro]
+kind = "gti-library"
+root = "stdlib/std/macro.gti"
 
 [targets.map]
 kind = "gti-library"

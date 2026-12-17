@@ -1,0 +1,25 @@
+// Reading a moved field of an array element, or an element of an array that
+// a record element holds, is a language error naming that place.
+import std.string;
+
+class Two {
+public:
+  mut std::string s = std::string("ab");
+  mut std::string t = std::string("cde");
+  Two() = default;
+};
+
+class Row {
+public:
+  mut std::string[2] items = {std::string("x"), std::string("yy")};
+  Row() = default;
+};
+
+int main() {
+  mut Two[2] a = {Two(), Two()};
+  mut Row[2] rows = {Row(), Row()};
+  auto field = std::move(a[1].t);
+  auto item = std::move(rows[0].items[1]);
+  int first = int(a[1].t.size()); //~ ERROR GTI-S2018 Place 'a[1].t' has already been moved
+  return first + int(rows[0].items[1].size()); //~ ERROR GTI-S2018 Place 'rows[0].items[1]' has already been moved
+}

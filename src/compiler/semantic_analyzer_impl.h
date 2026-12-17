@@ -16,6 +16,7 @@
 #include "gti/object_layout.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
+#include "gti/test_case.h"
 #include "gti/work_census.h"
 #include "semantic_body_context.h"
 #include "semantic_declaration_index.h"
@@ -40,6 +41,8 @@
 #include <unordered_set>
 
 namespace lang {
+
+struct MacroReplayCache;
 
 // Diagnostic text spelling lives in its own translation unit
 // (semantic_spelling.cpp); the analyzer consumes it unqualified.
@@ -114,6 +117,7 @@ public:
   std::size_t genericInstanceLimit() const override {
     return compileLimits.genericInstances;
   }
+  const CompileLimits &limits() const { return compileLimits; }
 
   enum class ThreadTransferBoundary { Owned, Scoped };
 
@@ -311,6 +315,7 @@ public:
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+  unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
@@ -1902,6 +1907,8 @@ private:
     SyntaxBinding,
     SyntaxDecodedString,
     SyntaxSource,
+    MacroPackage,
+    MacroFile,
   };
 
   static constexpr ComputedTypeProjectionKind
@@ -2362,6 +2369,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+    unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may
@@ -2391,6 +2399,7 @@ private:
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
     bool proceduralNativeLayout = false;
+    bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -6784,6 +6793,10 @@ private:
     TokenSourceName source;
     std::size_t sourceBegin = 0, sourceEnd = 0;
     int sourceLine = 0;
+    // Files the evaluation observed through std.macro (RFC 0018). Within one
+    // analysis every read comes from the same build snapshot, so a reuse
+    // observes the same bytes and needs no revalidation.
+    std::vector<MacroObservation> observations;
   };
   // Reuse within this analysis only; no editor-preamble or process cache
   // retains these frontend contexts. Bound retained cache memory. An exact
@@ -6791,6 +6804,7 @@ private:
   // only what a procedural body can observe (the definition, the limits and
   // the written argument tokens relative to their start), so equal arguments
   // written elsewhere replay one evaluation at their own locations.
+  std::shared_ptr<MacroReplayCache> proceduralReplays;
   std::vector<ProceduralCachedExpansion> proceduralExpansions;
   std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;
@@ -7396,6 +7410,10 @@ private:
                                   const ExprPtr &expression) const;
 
   void reinitializePlace(const SemanticPlace &place);
+
+  [[nodiscard]] std::string
+  projectedPlaceSpelling(std::string root,
+                         const std::vector<PlaceProjection> &projections) const;
 
   void reportUnavailablePlace(const Token &use,
                               const ProjectedValueState &state,
@@ -8791,6 +8809,7 @@ private:
     bool analyzingCallCallee = false;
     bool currentStaticMemberFunction = false;
     bool allowPackTypeReference = false;
+    bool allowProceduralSyntaxType = false;
     LoanFlowState loanFlow;
     BodyFlowState bodyFlow;
     std::vector<ProgramFullExpressionState> fullExpressionStates;

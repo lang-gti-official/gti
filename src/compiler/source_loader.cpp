@@ -570,6 +570,14 @@ SourceGraph SourceLoader::load(
     }
   }
   loadEmbeddedFiles();
+  // embed_bytes and std.macro share one compilation-wide byte budget.
+  std::size_t embeddedBytes = 0;
+  for (const SourceUnit &unit : graph.units)
+    for (const auto &file : unit.embeddedFiles)
+      if (file.bytes)
+        embeddedBytes += file.bytes->size();
+  graph.macroInputSnapshot =
+      std::make_shared<MacroInputSnapshot>(graph.owners, embeddedBytes);
   return std::move(graph);
 }
 
@@ -1047,10 +1055,12 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                                  lexical->source, *unitCompletionOffset, key)
                            : scanner.scan(lexical->source, key);
         if (!scanner.hadError()) {
-          auto &ranges = graph.findUnit(unitId)->proceduralText;
+          auto *loaded = graph.findUnit(unitId);
+          auto &ranges = loaded->proceduralText;
           for (std::size_t cursor = 0; cursor < scanned.size(); ++cursor) {
             if (!scanned[cursor].proceduralSource)
               continue;
+            loaded->proceduralSourceGroups.push_back(scanned[cursor].position);
             auto from = scanned[cursor].position + 1;
             while (++cursor < scanned.size()) {
               const auto &next = scanned[cursor];

@@ -199,6 +199,16 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     MirEffectTraits{.mayTrap = true}, // SyntaxReadStringLiteral
     MirEffectTraits{.mayTrap = true}, // SyntaxStringValue
     MirEffectTraits{.mayTrap = true}, // SyntaxSourceSpan
+    MirEffectTraits{.mayTrap = true}, // MacroCaller
+    MirEffectTraits{.mayTrap = true}, // MacroDefinition
+    MirEffectTraits{.mayTrap = true}, // MacroPackageName
+    MirEffectTraits{.mayTrap = true}, // MacroHasDependency
+    MirEffectTraits{.mayTrap = true}, // MacroDependency
+    MirEffectTraits{.mayTrap = true}, // MacroRead
+    MirEffectTraits{.mayTrap = true}, // MacroFileFound
+    MirEffectTraits{.mayTrap = true}, // MacroFileContents
+    MirEffectTraits{.mayTrap = true}, // MacroFilePath
+    MirEffectTraits{.mayTrap = true}, // MacroFileSpan
     MirEffectTraits{.mayTrap = true, .targetDependent = true},
     MirEffectTraits{.mayTrap = true, .targetDependent = true},
     MirEffectTraits{
@@ -569,6 +579,13 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     // Reads the thread's failure-cleanup context.
     MirEffectTraits{.readsUnknownMemory = true,
                     .invokesRuntime = true}, // AsyncFailureCleanupActive
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .initializesValue = true}, // ConstantConstructText
+    MirEffectTraits{.writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .dropsValue = true}, // ConstantDestroyChars
 });
 
 constexpr auto synchronizationEffects = std::to_array<MirEffectTraits>({
@@ -754,6 +771,16 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "syntax-read-string-literal",
     "syntax-string-value",
     "syntax-source-span",
+    "macro-caller",
+    "macro-definition",
+    "macro-package-name",
+    "macro-has-dependency",
+    "macro-dependency",
+    "macro-read",
+    "macro-file-found",
+    "macro-file-contents",
+    "macro-file-path",
+    "macro-file-span",
     "numeric-type-parameter-conversion",
     "numeric-alias-conversion",
     "default-type-parameter-construction",
@@ -941,6 +968,8 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "async-report-begin",
     "async-waker-report",
     "async-failure-cleanup-active",
+    "constant-construct-text",
+    "constant-destroy-chars",
 });
 
 constexpr auto synchronizationNames = std::to_array<std::string_view>({
@@ -2003,6 +2032,11 @@ void addressTakenTargets(const MirProgram &program,
     scan(instance.body);
   for (const auto &instance : program.lambdaInstances())
     scan(instance.body);
+  // Those whose address omitted code of an edited application takes.
+  for (const auto id : program.assumedPointerTargets().functions)
+    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Function,
+                                                    id}) == addresses.end())
+      addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
 }
 
 [[nodiscard]] ExactTargets exactTargets(const MirProgram &program,
@@ -3230,7 +3264,8 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
           capturingUnknownWrite |=
               instructionEffects.writesUnknownMemory &&
               !(targets.addresses.empty() && !targets.boundary &&
-                instruction.intrinsic == IntrinsicKind::ConstantRelease);
+                (instruction.intrinsic == IntrinsicKind::ConstantRelease ||
+                 mir_detail::constantCharacterStorage(program, instruction)));
           if (isInvocation(instruction) &&
               (targets.boundary ||
                (targets.addresses.empty() && !bodylessConstruction)) &&

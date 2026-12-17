@@ -1,0 +1,19 @@
+// An element of a nested array held by a record field can be moved out and
+// assigned again while the record's other elements stay readable.
+//@ run-pass
+import std.string;
+
+class Grid {
+public:
+  mut std::string[2][2] cells = {{std::string("a"), std::string("bb")},
+                                 {std::string("ccc"), std::string("dddd")}};
+  Grid() = default;
+};
+
+int main() {
+  mut Grid grid{};
+  auto moved = std::move(grid.cells[1][0]);
+  int sibling = int(grid.cells[1][1].size());
+  grid.cells[1][0] = std::string("zz");
+  return (int(moved.size()) * 10 + sibling + int(grid.cells[1][0].size())) == 36 ? 0 : 1;
+}

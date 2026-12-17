@@ -366,6 +366,15 @@ SyntaxSpan SyntaxArena::sourceSpan(SyntaxDecodedString input, std::size_t begin,
                               origin.start + finish, line}})};
 }
 
+SyntaxSpan SyntaxArena::fileSpan(std::string source, std::size_t begin,
+                                 std::size_t end, int line) {
+  check();
+  charge(1);
+  return {session_, generation_,
+          put({.category = SyntaxCategory::Span,
+               .sourceSpan = {std::move(source), begin, end, line}})};
+}
+
 SyntaxTokens SyntaxArena::constructed(std::string spelling, SyntaxSpan origin,
                                       SyntaxCategory category,
                                       std::uint32_t context) {

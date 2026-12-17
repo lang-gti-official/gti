@@ -297,6 +297,15 @@
     "arguments": 3
   },
   {
+    "id": "MacroReadsBuildOutput",
+    "code": "GTI-S2142",
+    "phase": "Semantics",
+    "severity": "Warning",
+    "group": "macro-build-output",
+    "format": "Procedural macro '{0}' reads '{1}' inside the build output tree; its expansion may change on every build.",
+    "arguments": 2
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

@@ -7119,8 +7119,7 @@ private:
           resolved->intrinsic == IntrinsicKind::SourceExpressionText) {
         const ExpressionInfo *info = model.findExpression(*raw);
         const auto constant = model.findConstant(*raw);
-        const auto *text =
-            constant ? std::get_if<std::string>(&*constant) : nullptr;
+        const auto *text = constant ? constantText(*constant) : nullptr;
         if (!info || info->type != SemanticType::StringView || !text) {
           lifecycleValid = false;
           return std::nullopt;
@@ -7133,7 +7132,7 @@ private:
                                .kind = HirValueKind::Literal,
                                .source = raw,
                                .info = *info,
-                               .literal = Literal{*text},
+                               .literal = Literal{std::string(*text)},
                                .constant = constant,
                                .programConstantSubstitution = true});
         output.program.sourceValueIds[raw].push_back(id);
@@ -8900,34 +8899,34 @@ private:
         }
       }
     }
+    // The source may produce multiple values (operator-> followed by a
+    // projection). Convert its final value, never the intermediate receiver.
+    const auto applyConversion = [&](HirValueId id) {
+      if (contextualConversionTarget) {
+        if (const auto *conversion = model.findContextualConversion(*raw)) {
+          return appendContextualConversion(
+              *raw, *conversion, *contextualConversionTarget, id, body);
+        }
+      }
+      return id;
+    };
+
     if (((value.kind == HirValueKind::MemberAccess &&
           value.operation == TokenKind::ARROW) ||
          value.kind == HirValueKind::MemberSet) &&
         value.functionTarget && !value.operands.empty()) {
       if (const ResolvedOperatorInfo *resolved = resolvedValueOperator;
           resolved != nullptr && resolved->kind == OverloadedOperator::Arrow) {
-        return splitOverloadedArrowProjection(std::move(value), *resolved,
-                                              body);
+        const HirValueId field =
+            splitOverloadedArrowProjection(std::move(value), *resolved, body);
+        return applyConversion(field);
       }
-    }
-
-    // A condition's operator bool, or a declaration's implicit conversion,
-    // calls the conversion operator on this value. Both share its source; the
-    // call is the source's last value, so the context consumes its result.
-    if (const ResolvedOperatorInfo *resolved =
-            model.findContextualConversion(*raw);
-        resolved != nullptr && contextualConversionTarget) {
-      const HirValueId receiverValue = value.id;
-      body.values.push_back(std::move(value));
-      output.program.sourceValueIds[raw].push_back(receiverValue);
-      return appendContextualConversion(
-          *raw, *resolved, *contextualConversionTarget, receiverValue, body);
     }
 
     const HirValueId id = value.id;
     body.values.push_back(std::move(value));
     output.program.sourceValueIds[raw].push_back(id);
-    return id;
+    return applyConversion(id);
   }
 
   TargetInfo target;

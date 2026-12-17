@@ -1,0 +1,31 @@
+// A field accessed through operator-> retains its contextual conversion.
+//@ run-pass
+import std.memory;
+
+mut int calls = 0;
+struct Flag {
+  mut bool on;
+  Flag(bool on) : on(on) {}
+  operator bool() {
+    calls++;
+    return this.on;
+  }
+  implicit operator int() { return this.on ? 42 : 0; }
+};
+struct Data {
+  mut Flag flag{true};
+  Data() = default;
+};
+int main() {
+  mut auto data = std::make_unique<Data>();
+  if (data->flag) {
+    int answer = data->flag;
+    if (answer != 42) return 1;
+  } else {
+    return 2;
+  }
+  data->flag.on = false;
+  if (data->flag && data->flag) return 3;
+  if (data->flag || !data->flag) return calls == 4 ? 0 : 4;
+  return 5;
+}

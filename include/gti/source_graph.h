@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compiled_interface_names.h"
+#include "gti/macro_inputs.h"
 #include "gti/source_owner.h"
 
 #include "gti/diagnostic.h"
@@ -148,6 +149,15 @@ struct CheckedPackageEntries {
   // and name position) are compiled again.
   bool application = false;
   std::map<std::string, std::string> definitions;
+  // For an application's previous build: each dynamic view's implementations
+  // by persistent class shape, true when the implementation cannot carry a
+  // checked borrow (see ApplicationInventory). An edited program that omits
+  // the code creating one still assumes it.
+  std::map<std::string, std::map<std::string, bool>> implementations;
+  // The functions whose address the previous build takes, by persistent
+  // identity. An edited program that omits where it is taken still assumes
+  // an indirect call may reach each.
+  std::set<std::string> pointerFunctions;
   std::set<std::pair<std::string, std::size_t>> edited;
   std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };
@@ -176,6 +186,10 @@ struct SourceUnit {
   // Half-open byte ranges of prose, excluding all GTI interpolation groups.
   // Survives transfer of the unit tokens to the parser.
   std::vector<std::pair<std::size_t, std::size_t>> proceduralText;
+  // Ascending byte offsets of each written invocation brace the loader
+  // scanned as source input. Every other selected brace was scanned as
+  // tokens. An edited copy of this unit replays these choices.
+  std::vector<std::size_t> proceduralSourceGroups;
   // Source-level interfaces only; no backend or binary-module identity.
   std::optional<Token> moduleDeclaration;
   std::optional<SourceSpan> moduleDeclarationSpan;
@@ -244,6 +258,17 @@ public:
                                                   std::size_t byteOffset) const;
   [[nodiscard]] const std::shared_ptr<const SourceOwnerRegistry> &
   sourceOwners() const;
+  // The build's procedural file-input snapshot (RFC 0018), shared by every
+  // copy of this graph and every worker. Null for a graph that no source
+  // loader produced.
+  [[nodiscard]] MacroInputSnapshot *macroInputs() const {
+    return macroInputSnapshot.get();
+  }
+  // Shared, so a driver can read what the build observed after compilation
+  // has consumed the graph.
+  [[nodiscard]] std::shared_ptr<MacroInputSnapshot> sharedMacroInputs() const {
+    return macroInputSnapshot;
+  }
   [[nodiscard]] const std::vector<SourceDependency> &dependencyEdges() const;
   [[nodiscard]] const std::vector<SourceImplementation> &
   moduleImplementations() const;
@@ -322,6 +347,7 @@ private:
   std::vector<SourceModule> modules;
   std::vector<SourceImport> sourceImports;
   std::shared_ptr<const SourceOwnerRegistry> owners;
+  std::shared_ptr<MacroInputSnapshot> macroInputSnapshot;
   std::vector<SourceDependency> dependencies;
   // Indices remain valid when dependency storage grows or the graph is copied.
   std::vector<std::vector<std::size_t>> edgesBySource;

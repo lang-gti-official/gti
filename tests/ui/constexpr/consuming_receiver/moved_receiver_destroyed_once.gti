@@ -1,0 +1,24 @@
+// The owner a consuming method returns is still destroyed: its destructor
+// runs once, on the new owner, and its failure is reported there.
+struct counted {
+  mut int32_t value;
+  constexpr counted(int32_t value) : value(value) {}
+  counted(counted&& other) = default;
+  ~counted() {
+    int32_t zero = 0;
+    if (this.value == 2) { int32_t failure = 7 / zero; }  //~ ERROR GTI-S2057 zero
+  }
+  constexpr counted bump() && {
+    this.value = this.value + 1;
+    return std::move(this);
+  }
+};
+
+constexpr int32_t run() {
+  counted result = counted(1).bump();
+  return result.value;
+}
+
+static_assert(run() == 2);
+
+int main() { return 0; }

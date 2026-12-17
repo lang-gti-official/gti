@@ -1,0 +1,19 @@
+// An element of an array inside a record that is itself an array element can
+// be moved out and assigned again; the record's other fields stay readable.
+//@ run-pass
+import std.string;
+
+class Row {
+public:
+  mut std::string[2] items = {std::string("x"), std::string("yy")};
+  mut int count = 5;
+  Row() = default;
+};
+
+int main() {
+  mut Row[2] rows = {Row(), Row()};
+  auto moved = std::move(rows[1].items[1]);
+  int kept = rows[1].count + int(rows[1].items[0].size());
+  rows[1].items[1] = std::string("q");
+  return (int(moved.size()) * 10 + kept + int(rows[1].items[1].size())) == 27 ? 0 : 1;
+}

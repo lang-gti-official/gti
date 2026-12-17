@@ -173,6 +173,8 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
     return supported("pure execution-context query; scalar interpretation "
                      "overdefined until a backend or the evaluator decides it");
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease:
     return barrier("evaluator-owned raw storage; never executed natively");
   case IntrinsicKind::ObjectBorrowOwned:
@@ -213,6 +215,16 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::SyntaxReadStringLiteral:
   case IntrinsicKind::SyntaxStringValue:
   case IntrinsicKind::SyntaxSourceSpan:
+  case IntrinsicKind::MacroCaller:
+  case IntrinsicKind::MacroDefinition:
+  case IntrinsicKind::MacroPackageName:
+  case IntrinsicKind::MacroHasDependency:
+  case IntrinsicKind::MacroDependency:
+  case IntrinsicKind::MacroRead:
+  case IntrinsicKind::MacroFileFound:
+  case IntrinsicKind::MacroFileContents:
+  case IntrinsicKind::MacroFilePath:
+  case IntrinsicKind::MacroFileSpan:
     return inapplicable(
         "procedural staging only; invalid in executable runtime MIR");
   case IntrinsicKind::SourceExpressionText:

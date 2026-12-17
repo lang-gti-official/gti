@@ -1,0 +1,20 @@
+// std::string's + and += run during constant evaluation.
+import std.string;
+import std.string_view;
+
+constexpr bool joined() {
+  std::string_view muted = "muted";
+  std::string_view empty = "";
+  std::string_view b = "b";
+  mut std::string text = std::string("--color-");
+  text += muted;
+  std::string suffix = std::string("-foreground");
+  text += suffix;
+  std::string full = text + empty;
+  return full.view() == "--color-muted-foreground" &&
+         (std::string("a") + b).view() == "ab" && (text + suffix).size() == 35u64;
+}
+
+static_assert(joined());
+
+int main() { return 0; }

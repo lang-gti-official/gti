@@ -8224,6 +8224,29 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
   if (scope.size() != 1) {
     return IntrinsicKind::None;
   }
+  // std.macro's public package and file members are ordinary constexpr
+  // bodies over these private operations (RFC 0018).
+  if (unit && unit->role == SourceUnitRole::StandardLibrary &&
+      unit->standardLibraryName == "std/macro") {
+    if (scope.front() != "gti_internal")
+      return IntrinsicKind::None;
+    static constexpr std::pair<std::string_view, IntrinsicKind> operations[] = {
+        {"macro_caller", IntrinsicKind::MacroCaller},
+        {"macro_definition", IntrinsicKind::MacroDefinition},
+        {"macro_package_name", IntrinsicKind::MacroPackageName},
+        {"macro_has_dependency", IntrinsicKind::MacroHasDependency},
+        {"macro_dependency", IntrinsicKind::MacroDependency},
+        {"macro_read", IntrinsicKind::MacroRead},
+        {"macro_file_found", IntrinsicKind::MacroFileFound},
+        {"macro_file_contents", IntrinsicKind::MacroFileContents},
+        {"macro_file_path", IntrinsicKind::MacroFilePath},
+        {"macro_file_span", IntrinsicKind::MacroFileSpan},
+    };
+    for (const auto &[spelling, intrinsic] : operations)
+      if (name == spelling)
+        return intrinsic;
+    return IntrinsicKind::None;
+  }
   // The counted text carrier is a compiler representation, so narrowing its
   // address/count pair is a primitive; checked sub-view policy is source.
   if (unit && unit->role == SourceUnitRole::StandardLibrary &&
@@ -8363,6 +8386,10 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
       return IntrinsicKind::ConstantAllocate;
     if (name == "constant_release")
       return IntrinsicKind::ConstantRelease;
+    if (name == "constant_construct_text")
+      return IntrinsicKind::ConstantConstructText;
+    if (name == "constant_destroy_chars")
+      return IntrinsicKind::ConstantDestroyChars;
     if (name == "allocate_unique_owner") {
       return IntrinsicKind::AllocateUniqueOwner;
     }
@@ -14515,8 +14542,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
       ConstexprInterpreter context = fallbackProbe->makeConstexprInterpreter();
       const auto constant = fallbackProbe->evaluateConstexprExpression(
           expr.arguments().back(), context);
-      const auto *text =
-          constant ? std::get_if<std::string>(&*constant.value) : nullptr;
+      const auto *text = constant ? constantText(*constant.value) : nullptr;
       if (fallbackType != SemanticType::StringView || !text) {
         report(expr.paren(),
                "An expression-text fallback must be compile-time "
@@ -15254,6 +15280,37 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     bindIntrinsicCallDeclaration(expr, declaration);
     return;
   }
+  if (intrinsic == IntrinsicKind::ConstantConstructText ||
+      intrinsic == IntrinsicKind::ConstantDestroyChars) {
+    std::vector<SemanticType> arguments;
+    for (const ExprPtr &argument : expr.arguments())
+      arguments.push_back(analyze(argument));
+    for (const TypeRef &argument : expr.typeArguments())
+      validateType(argument);
+    requireUnsafe(
+        expr, UnsafeOperationKind::ObjectLifetime, expr.paren(),
+        "Changing character lifetimes in constant-evaluation storage");
+    const bool construct = intrinsic == IntrinsicKind::ConstantConstructText;
+    if (!expr.typeArguments().empty() ||
+        !constantCharacterStorageParameters(intrinsic, arguments)) {
+      report(expr.paren(),
+             construct
+                 ? "Constant text construction requires a writable char "
+                   "pointer, a counted view and uint64_t offset and count."
+                 : "Constant character destruction requires a writable "
+                   "char pointer and uint64_t count.",
+             "GTI-S2019");
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    currentType = SemanticType::Void;
+    semanticModel.record(
+        expr, ResolvedCallInfo{.returnType = currentType,
+                               .parameterTypes = std::move(arguments),
+                               .intrinsic = intrinsic});
+    bindIntrinsicCallDeclaration(expr, declaration);
+    return;
+  }
   if (intrinsic == IntrinsicKind::ConstantEvaluation ||
       intrinsic == IntrinsicKind::ConstantAllocate ||
       intrinsic == IntrinsicKind::ConstantRelease) {
@@ -15558,12 +15615,19 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
     const PlaceProjectionKind projectionKind =
         place.projections.empty() ? PlaceProjectionKind::Field
                                   : place.projections.back().kind;
+    // A dynamic index anywhere on the path may select any element, so a
+    // field or element below it has no exact identity either.
+    const bool dynamicSelection = std::any_of(
+        place.projections.begin(), place.projections.end(),
+        [](const auto &projection) {
+          return projection.kind == PlaceProjectionKind::DynamicIndex;
+        });
     if (info == nullptr || info->category != ValueCategory::Place ||
-        info->access != AccessMode::Mutable ||
+        info->access != AccessMode::Mutable || dynamicSelection ||
         (projectionKind != PlaceProjectionKind::Field &&
          projectionKind != PlaceProjectionKind::ConstantIndex)) {
       report(expressionToken(argument),
-             projectionKind == PlaceProjectionKind::DynamicIndex
+             dynamicSelection
                  ? "std::move requires an in-range constant fixed-array "
                    "index; a dynamic index may alias another element."
                  : "std::move requires a writable field or constant-index "
