@@ -436,6 +436,19 @@ struct AnalysisContext {
   std::unordered_map<std::tuple<SemanticType, bool, bool, bool>, NoBorrow,
                      NoBorrowKeyHash>
       noBorrows;
+  // Unique cleanup recipes by type. Every body's flow asks for the recipes
+  // of the values it destroys, and each derivation scans the class instances.
+  std::unordered_map<SemanticType, std::optional<MirDropType>,
+                     StoreBorrowKeyHash>
+      cleanupTypes;
+  [[nodiscard]] const std::optional<MirDropType> &
+  cleanupType(const SemanticType &type) {
+    auto found = cleanupTypes.find(type);
+    if (found == cleanupTypes.end())
+      found = cleanupTypes.emplace(type, mirUniqueCleanupType(*program, type))
+                  .first;
+    return found->second;
+  }
   // Constructor recursion cannot certify itself as having no outward stores.
   std::set<HirConstructorInstanceId> activeConstructors;
   std::set<HirDestructorInstanceId> activeDestructors;
@@ -3035,15 +3048,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         [&](const auto &entry) { return dead(entry.first); });
   };
   // Cleanup recipes are queried per instruction on every visit; the types
-  // queried belong to this body, so their addresses identify them here.
-  std::unordered_map<const SemanticType *, std::optional<MirDropType>>
+  // queried belong to this body, so their addresses identify them here. The
+  // context keeps the recipes themselves for every body.
+  std::unordered_map<const SemanticType *, const std::optional<MirDropType> *>
       cleanupRecipes;
   const auto uniqueCleanupType =
       [&](const SemanticType &type) -> const std::optional<MirDropType> & {
-    const auto [found, inserted] = cleanupRecipes.try_emplace(&type);
+    const auto [found, inserted] = cleanupRecipes.try_emplace(&type, nullptr);
     if (inserted)
-      found->second = mirUniqueCleanupType(*program, type);
-    return found->second;
+      found->second = &context.cleanupType(type);
+    return *found->second;
   };
   // A copy through a named receiver field keeps the physical storage loan
   // alongside the owner's contents. Derive this from the selected reference
@@ -5983,6 +5997,16 @@ mir_detail::noBorrowAnswers(const MirProgram &program,
     answers.push_back(answer);
   }
   return answers;
+}
+
+std::vector<std::optional<MirDropType>>
+mir_detail::contextCleanupTypes(const MirProgram &program,
+                                const std::vector<SemanticType> &types) {
+  AnalysisContext context{.program = &program};
+  std::vector<std::optional<MirDropType>> recipes;
+  for (const auto &type : types)
+    recipes.push_back(context.cleanupType(type));
+  return recipes;
 }
 
 namespace {

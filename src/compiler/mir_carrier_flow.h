@@ -325,6 +325,11 @@ struct NoBorrowAnswer {
 [[nodiscard]] std::vector<NoBorrowAnswer>
 noBorrowAnswers(const MirProgram &program,
                 const std::vector<NoBorrowQuery> &queries);
+// The unique cleanup recipe of each type in order, all asked in one analysis
+// context as carrier flow asks them. For tests.
+[[nodiscard]] std::vector<std::optional<MirDropType>>
+contextCleanupTypes(const MirProgram &program,
+                    const std::vector<SemanticType> &types);
 } // namespace mir_detail
 class MirCarrierAnalysis {
 public:
