@@ -1,0 +1,37 @@
+// Increment and decrement of a field of a fixed-array element, as a statement and as an initializer.
+//@ run-pass
+//@ stdout: 5 3 4 4
+//@ stdout: 4 6 6 4
+//@ stdout: 6 6 2 2
+import std.format;
+import std.io;
+
+class Item {
+public:
+  mut int32_t count = 4;
+  Item() {}
+};
+
+class Box {
+public:
+  mut Item[3] items = {Item(), Item(), Item()};
+  Box() {}
+};
+
+int main() {
+  mut Item[3] items = {Item(), Item(), Item()};
+  items[0].count++;
+  items[1].count--;
+  ++items[2].count;
+  --items[2].count;
+  mut Box box = Box();
+  std::println("{} {} {} {}", items[0].count, items[1].count, items[2].count, box.items[0].count);
+  int32_t a = box.items[1].count++;
+  int32_t b = ++box.items[1].count;
+  std::println("{} {} {} {}", a, b, box.items[1].count, box.items[2].count);
+  int32_t c = ++items[0].count;
+  int32_t d = items[0].count--;
+  int32_t e = --items[1].count;
+  std::println("{} {} {} {}", c, d, e, items[1].count);
+  return 0;
+}
