@@ -1229,6 +1229,33 @@ struct RequestStorage {
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
+      // An array below a payload node whose enum now holds another variant:
+      // the evaluator's projection of the array stops at that node, after
+      // charging the path down to it, and the address is then a plain
+      // subobject address, not an element pointer (MirConstantEvaluator,
+      // AddressOf). Only a held root's tag is read: its bytes are live.
+      if (const auto selected = guards.find(value);
+          selected != guards.end() && held(cells.at(value)))
+        for (const auto &guard : selected->second) {
+          std::uint32_t tag;
+          std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
+                      sizeof tag);
+          if (tag == guard.variant)
+            continue;
+          if (!charge(guard.length)) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, AddressBudget);
+          }
+          require(serial < p[StepLimit] && serial + 1 < stride);
+          auto cell = cells.at(value);
+          cell.address += type * width;
+          cell.interior = true;
+          cell.count = cell.width = 0;
+          cells.emplace(++serial, cell);
+          guards.emplace(serial, selected->second);
+          p[Answer] = serial;
+          return Success;
+        }
       // As in the evaluator, an element's address projects its array from
       // the root: one step per selection above the element, which the
       // array cell's path (the element's own) counts. A projection that
