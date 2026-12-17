@@ -149,6 +149,15 @@ struct CheckedPackageEntries {
   // and name position) are compiled again.
   bool application = false;
   std::map<std::string, std::string> definitions;
+  // For an application's previous build: each dynamic view's implementations
+  // by persistent class shape, true when the implementation cannot carry a
+  // checked borrow (see ApplicationInventory). An edited program that omits
+  // the code creating one still assumes it.
+  std::map<std::string, std::map<std::string, bool>> implementations;
+  // The functions whose address the previous build takes, by persistent
+  // identity. An edited program that omits where it is taken still assumes
+  // an indirect call may reach each.
+  std::set<std::string> pointerFunctions;
   std::set<std::pair<std::string, std::size_t>> edited;
   std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };

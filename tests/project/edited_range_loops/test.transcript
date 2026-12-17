@@ -1,0 +1,22 @@
+// Range loops in edited functions. The comparison numbers the statements of
+// each loop as the whole build does, because both programs number them across
+// all of their bodies, and an edit omits some.
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 19
+!stderr: compiled only
+$ python3 edit.py main.gti "mut int t = 3;" "mut int t = 5;"
+$ gti run --verbose
+? 21
+stderr: compiled only 1 edited function;
+stderr: gti edit compare: 1 edited bodies, diagnostics and inventory equal a whole build
+$ python3 edit.py main.gti "mut int t = 1;~  for (auto e : made())" "mut int t = 6;~  for (auto e : made())"
+$ gti run --verbose
+? 26
+stderr: compiled only 2 edited functions;
+stderr: gti edit compare: 2 edited bodies, diagnostics and inventory equal a whole build
+$ python3 edit.py main.gti "mut int t = 1;~  for (auto& e" "mut int t = 7;~  for (auto& e"
+$ gti run --verbose
+? 32
+stderr: compiled only 3 edited functions;
+stderr: gti edit compare: 3 edited bodies, diagnostics and inventory equal a whole build

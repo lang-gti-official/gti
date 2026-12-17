@@ -291,20 +291,36 @@ Fact ownLoans(const Fact &fact) {
 // is closed: every object an owner can hold has a concrete class instance in
 // it, and that instance is or derives from the owner's pointee view. A class
 // with an unresolved base makes the selection unknown for every view.
+// A program is partial when checked definitions stand in for application
+// bodies: the previous build's, or a verified entry's.
 bool omittedEntry(const MirProgram &program) {
-  return std::ranges::any_of(program.functionInstances(), [&](const auto &f) {
-    return f.entryKind != ProgramEntryKind::None &&
-           program.checkedPackageDefinition(f.id);
-  });
+  return program.omitsApplicationDefinitions() ||
+         std::ranges::any_of(program.functionInstances(), [&](const auto &f) {
+           return f.entryKind != ProgramEntryKind::None &&
+                  program.checkedPackageDefinition(f.id);
+         });
 }
 
 struct DynamicCleanupSelections {
   bool partial;
   bool complete = true;
   std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> concrete;
+  // Per view, implementations omitted application code may create although
+  // this program has no instance of them (persistent class shape, and
+  // whether it cannot carry a checked borrow). Only a partial program has
+  // them, so a view with any never has a known cleanup selection. Records
+  // come only from complete builds, which have none, so the class-inventory
+  // requirement of a recorded row never depends on them.
+  const HirProgram::HiddenImplementations *hidden;
+  [[nodiscard]] const std::map<std::string, bool> *
+  hiddenOf(HirClassInstanceId view) const {
+    const auto found = hidden->find(view);
+    return found == hidden->end() ? nullptr : &found->second;
+  }
 
   explicit DynamicCleanupSelections(const MirProgram &program)
-      : partial(omittedEntry(program)) {
+      : partial(omittedEntry(program)),
+        hidden(&program.hiddenImplementations()) {
     for (const auto &owner : program.classInstances()) {
       if (owner.abstract)
         continue;
@@ -1602,6 +1618,16 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
         // program has some borrow-free implementations already.
         if (usesClassInventory && record->abstract)
           *usesClassInventory = true;
+        // Omitted application code may create an implementation this
+        // program lacks. Its recorded fact holds only with the inventory.
+        if (const auto *hidden = choices.hiddenOf(record->id)) {
+          if (!usesClassInventory ||
+              std::ranges::any_of(*hidden, [](const auto &implementation) {
+                return !implementation.second;
+              }))
+            return false;
+          *usesClassInventory = true;
+        }
         if (found == choices.concrete.end()) {
           // Only a query recording that dependency can use the empty
           // selection. Still inspect the view's fields, bases and arguments.
@@ -7017,18 +7043,17 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
 std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                      const HirProgram &hir, const MirProgram &program,
-                     const PersistentInstanceIdentities &ids, bool partial) {
-  if (partial != omittedEntry(program))
-    return std::nullopt;
+                     const PersistentInstanceIdentities &ids) {
+  const bool partial = omittedEntry(program);
   AnalysisContext context{.program = &program};
   const auto &choices = context.selections();
   if (!choices.complete)
     return std::nullopt;
   const auto shapes = applicationClassShapes(model, hir);
   ApplicationInventory result;
-  // The set of address-taken bodies is a whole-program input too. Never
-  // reason about an indirect call with hidden targets. Admit only already
-  // known, dependency-defined lambda adapters in the edited fragment.
+  // The set of address-taken bodies is a whole-program input too; see
+  // indirectTargets. Admit only already known, dependency-defined lambda
+  // adapters in the edited fragment.
   const auto *entry = graph.findUnit(graph.entryUnit());
   if (!entry)
     return std::nullopt;
@@ -7040,24 +7065,24 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
       for (const auto &inst : block.instructions) {
         if (inst.tombstone)
           continue;
-        if (partial && (inst.functionPointerFunctionTarget ||
-                        inst.intrinsic == IntrinsicKind::FunctionPointerInvoke))
-          return std::nullopt;
         if (!inst.functionPointerLambdaTarget)
           continue;
         const auto id = *inst.functionPointerLambdaTarget;
         if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
           return std::nullopt;
         const auto *source = hir.lambdaInstances()[id - 1].source;
-        if (partial &&
-            (!source || source->bracket().generated ||
-             source->bracket().expansion ||
-             std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
-               return (unit.role != SourceUnitRole::Application ||
-                       unit.packageIdentity != entry->packageIdentity) &&
-                      unit.path.string() == source->bracket().source.text();
-             })))
+        if (partial && (!source || source->bracket().generated ||
+                        source->bracket().expansion))
           return std::nullopt;
+        // Indirect targets record the application's own lambdas by the
+        // function that defines them.
+        if (source &&
+            std::ranges::any_of(graph.sourceUnits(), [&](const auto &unit) {
+              return unit.role == SourceUnitRole::Application &&
+                     unit.packageIdentity == entry->packageIdentity &&
+                     unit.path.string() == source->bracket().source.text();
+            }))
+          continue;
         result.pointerTargets.insert(ids.lambdas[id - 1]);
       }
   }
@@ -7067,6 +7092,9 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
     if (!view.id || view.id > shapes.size() || shapes[view.id - 1].empty())
       return std::nullopt;
     auto &entries = result.implementations[shapes[view.id - 1]];
+    // What the analysis assumed omitted code still creates.
+    if (const auto *hidden = choices.hiddenOf(view.id))
+      entries.insert(hidden->begin(), hidden->end());
     if (const auto found = choices.concrete.find(view.id);
         found != choices.concrete.end())
       for (auto id : found->second) {
@@ -7077,6 +7105,106 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
           return std::nullopt;
         entries.emplace(shapes[id - 1],
                         holdsNoBorrow(context, type->type, false, true));
+      }
+  }
+  return result;
+}
+
+std::optional<IndirectTargets>
+indirectTargets(const SourceGraph &graph, const HirProgram &hir,
+                const MirProgram &program,
+                const PersistentInstanceIdentities &ids) {
+  IndirectTargets result;
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry)
+    return std::nullopt;
+  // The application function whose body defines a lambda: an edit replaces
+  // the lambda with it.
+  const auto owner =
+      [&](const HirLambda &lambda) -> std::optional<std::string> {
+    if (!lambda.source)
+      return std::nullopt;
+    const auto &bracket = lambda.source->bracket();
+    const auto path = bracket.source.text();
+    if (std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
+          return unit.role == SourceUnitRole::Application &&
+                 unit.packageIdentity == entry->packageIdentity &&
+                 unit.path.string() == path;
+        }))
+      return std::string();
+    const FunctionDecl *best = nullptr;
+    for (const auto &row : hir.functionInstances()) {
+      if (!row.source || !row.source->body())
+        continue;
+      const auto &extent = row.source->body()->extent();
+      if (extent && extent->source == path &&
+          extent->start <= bracket.position && bracket.position < extent->end &&
+          (!best || extent->start > best->body()->extent()->start))
+        best = row.source;
+    }
+    if (!best)
+      return std::nullopt;
+    return std::string(best->name().source.text()) + ":" +
+           std::to_string(best->name().position);
+  };
+  const auto function = [&](HirFunctionInstanceId id,
+                            std::set<std::string> &into) {
+    if (!id || id > ids.functions.size() || ids.functions[id - 1].empty())
+      return false;
+    into.insert(ids.functions[id - 1]);
+    return true;
+  };
+  const auto lambda = [&](HirLambdaId id) {
+    if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty() ||
+        id > hir.lambdaInstances().size())
+      return false;
+    const auto defined = owner(hir.lambdaInstances()[id - 1]);
+    if (!defined)
+      return false;
+    if (defined->empty()) {
+      result.pointerLambdas.insert(ids.lambdas[id - 1]);
+    } else {
+      result.lambdaOwners[*defined];
+      result.ownedLambdas[*defined].push_back(id);
+    }
+    return true;
+  };
+  // An edited program cannot analyse an indirect call while a recorded
+  // target has no instance in it.
+  const bool incomplete = program.assumedPointerTargets().incomplete;
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const auto *body = findMirBody(program, address);
+    if (!body)
+      continue;
+    for (const auto &block : body->blocks)
+      for (const auto &inst : block.instructions) {
+        if (inst.tombstone)
+          continue;
+        if (incomplete &&
+            inst.intrinsic == IntrinsicKind::FunctionPointerInvoke)
+          return std::nullopt;
+        if (inst.functionPointerFunctionTarget &&
+            !function(*inst.functionPointerFunctionTarget,
+                      result.pointerFunctions))
+          return std::nullopt;
+        if (inst.functionPointerLambdaTarget &&
+            !lambda(*inst.functionPointerLambdaTarget))
+          return std::nullopt;
+        if (inst.nativeCallbackAdapter) {
+          const auto *callback =
+              program.findNativeCallbackAdapter(*inst.nativeCallbackAdapter);
+          if (!callback || !function(callback->target, result.adapterFunctions))
+            return std::nullopt;
+        }
+        if (inst.threadTaskAdapter) {
+          const auto *task =
+              program.findThreadTaskAdapter(*inst.threadTaskAdapter);
+          if (!task ||
+              (task->functionTarget &&
+               !function(*task->functionTarget, result.adapterFunctions)) ||
+              (task->lambdaTarget && !lambda(*task->lambdaTarget)))
+            return std::nullopt;
+        }
       }
   }
   return result;

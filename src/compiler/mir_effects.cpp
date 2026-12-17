@@ -2032,6 +2032,11 @@ void addressTakenTargets(const MirProgram &program,
     scan(instance.body);
   for (const auto &instance : program.lambdaInstances())
     scan(instance.body);
+  // Those whose address omitted code of an edited application takes.
+  for (const auto id : program.assumedPointerTargets().functions)
+    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Function,
+                                                    id}) == addresses.end())
+      addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
 }
 
 [[nodiscard]] ExactTargets exactTargets(const MirProgram &program,
