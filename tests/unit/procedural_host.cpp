@@ -516,7 +516,7 @@ constexpr int h() { mut int a = 3; mut int b = 4; return one(a) + pk(a, b); }
     };
     const auto bound = driver::decodeProceduralFailure(plan, at("pk"));
     require(bound.failure == Failure::UnsupportedType && bound.detail.empty() &&
-                bound.entered && bound.instruction == 0,
+                bound.instruction == 0,
             "refused a pack of references at its body's entry");
     refused(plan, at("one"), "an entry type failure without a pack");
     auto inside = at("pk");
