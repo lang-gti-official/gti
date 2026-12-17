@@ -574,7 +574,15 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         // designatorMembers: the parts below the referent a write located
         // before the pointer resolved, refunded where the evaluator finds
         // the allocation released (Storage::Resolve).
-        llvm::Value *access = ir.getInt64(1 | resolveDesignator);
+        // The high word has one meaning, the members below the referent
+        // (Storage::Resolve). This Resolve is separate from rawPart's and
+        // read()'s, which fill it themselves; here only designatorMembers
+        // does, so it never combines two counts.
+        const uint64_t word = 1 | resolveDesignator;
+        if (word >> 32)
+          throw std::logic_error(
+              "procedural designator resolve already carries members");
+        llvm::Value *access = ir.getInt64(word);
         if (designatorMembers)
           access = ir.CreateOr(access, ir.CreateShl(designatorMembers, 32));
         budget.service(0, args, access, nullptr, block, op);
