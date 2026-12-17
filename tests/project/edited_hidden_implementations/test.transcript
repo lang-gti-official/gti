@@ -1,0 +1,85 @@
+// Code the previous build compiled can create implementations of a dynamic
+// view that an edited program never instantiates. The edited program assumes
+// each with its recorded borrow fact, and every accepted edit is compared
+// with a whole build.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 4
+// The entry body, while only an unedited function creates Names<int>.
+$ python3 edit.py "helper(0)" "helper(1)"
+$ gti run --verbose
+? 5
+stderr: compiled only
+stderr: gti edit compare:
+// A called body.
+$ python3 edit.py "value + 1" "value + 2"
+$ gti run --verbose
+? 6
+stderr: compiled only
+stderr: gti edit compare:
+// A new virtual call.
+$ python3 edit.py "return slot.kind(); }" "return slot.kind() + slot.kind() - 2; }"
+$ gti run --verbose
+? 6
+stderr: compiled only
+stderr: gti edit compare:
+// Removing the last borrow-carrying implementation cannot be told from
+// hiding it, so it is still assumed.
+$ python3 edit.py "auto slot = std::upcast_unique<Slot, Names<int>>(std::make_unique<Names<int>>());@@  return slot->kind();" "return 1;"
+$ gti run --verbose
+? 6
+stderr: compiled only
+stderr: gti edit compare:
+// The assumed implementation still carries its recorded borrow, so a check
+// that would reject it cannot accept the edit; the whole build finds none.
+$ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
+$ gti run --verbose
+? 6
+stderr: compiled every function, because an edited function has errors or other warnings
+!stderr: gti edit compare
+$ cp base.gti src/main.gti
+$ gti run
+? 4
+// A new implementation of the view is not covered by the records.
+$ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  auto extra = std::upcast_unique<Slot, Names<float>>(std::make_unique<Names<float>>());"
+$ gti run --verbose
+? 4
+stderr: compiled every function, because the dynamic call targets could not be proved unchanged
+!stderr: gti edit compare
+$ cp base.gti src/main.gti
+$ gti run
+? 4
+// An implementation that becomes borrow-carrying, and borrow-free again.
+$ python3 edit.py "int value = 2;" "int value = 2;@@  mut std::vector<std::string_view> views{};"
+$ gti run --verbose
+? 4
+!stderr: gti edit compare
+$ python3 edit.py "int value = 2;@@  mut std::vector<std::string_view> views{};" "int value = 2;"
+$ gti run --verbose
+? 4
+// A changed destructor.
+$ python3 edit.py "~Plain() {}" "~Plain() { std::println(7); }"
+$ gti run --verbose
+? 4
+stdout: 7
+// An indirect call: omitted code may take the address of other functions.
+$ cp base.gti src/main.gti
+$ gti run
+? 4
+$ python3 edit.py "return make_names() + use(plain) + helper(0);" "auto fn = std::function_ptr<int(int)>(helper);@@  return make_names() + use(plain) + fn(0);"
+$ gti run --verbose
+? 4
+stderr: compiled every function, because the indirect call targets could not be proved unchanged
+!stderr: gti edit compare
+// A borrow error that only the hidden implementation causes is still found.
+$ cp base.gti src/main.gti
+$ gti run
+? 4
+$ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
+$ gti build
+? 65
+stderr: GTI-S2017
+!stderr: gti edit compare
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
