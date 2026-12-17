@@ -96,6 +96,36 @@ export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
 }
 
 using Unit = std::shared_ptr<const VerifiedMacroUnit>;
+
+// The verified unit of a macro whose closure is the given library code.
+Unit macroUnit(std::string_view code) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto stdlib = root / "stdlib";
+  Unit result;
+  FrontendOptions options;
+  options.stopAfter = FrontendPhase::Semantics;
+  options.onMacroUnit = [&](auto unit) { result = std::move(unit); };
+  const auto frontend = Frontend(options).analyze(
+      root / "caller.gti",
+      R"(import "library.gti"; int main(){return pick!({1});})",
+      {stdlib / "prelude.gti"}, {{(root / "library.gti").string(), R"(
+export module library;
+import std.syntax;
+)" + std::string(code) + R"(
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
+  auto v = h();
+  return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}
+)"}},
+      {stdlib});
+  if (!frontend.semanticValid)
+    for (const auto &d : frontend.diagnostics)
+      std::cerr << d.message << '\n';
+  if (!result)
+    throw std::runtime_error("missing macro unit");
+  return result;
+}
 using Clock = std::chrono::steady_clock;
 using Failure = ConstantEvaluationFailure;
 using Library = driver::ProceduralLibrary;
@@ -298,6 +328,109 @@ GTI_UNIT_TEST(procedural_host) {
           "lost application target");
   exercise(unit, "shift", argc, argv);
   exercise(unit, "ratio", argc, argv);
+  return 0;
+}
+
+// A failure the worker reports is accepted only where the plan makes it
+// possible. A write through a borrowed payload rebuilds the payload's path
+// node, so a rebuild that runs out there is a real outcome even in a
+// closure with no fixed array and no field projection; a rebuild that runs
+// out where nothing can be rebuilt, or with an impossible count, is not.
+GTI_UNIT_TEST(procedural_failure_validation) {
+  const auto store = [](const Unit &unit, std::string_view name) {
+    const auto id = find(unit, name);
+    const auto &body = unit->program().findFunctionInstance(id)->body;
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        if (op.kind == MirInstructionKind::Assign && op.destination &&
+            !body.findPlace(*op.destination)->projections.empty())
+          return std::tuple{id, block.id, op.id};
+    throw std::runtime_error("missing store in " + std::string(name));
+  };
+  // The calls from the macro to `fn` (the macro calls h, h calls fn).
+  const auto call = [](const ProceduralLowering &plan,
+                       HirFunctionInstanceId caller,
+                       HirFunctionInstanceId callee) {
+    const auto &body = plan.mir().findFunctionInstance(caller)->body;
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        if (op.kind == MirInstructionKind::Call && op.functionTarget == callee)
+          return std::array<uint64_t, 3>{
+              plan.frame({MirBodyKind::Function, caller}), block.id, op.id};
+    throw std::runtime_error("missing call");
+  };
+  const auto packet = [&](const ProceduralLowering &plan,
+                          HirFunctionInstanceId fn, MirBlockId block,
+                          MirInstructionId op, uint64_t steps, uint64_t limit) {
+    std::vector<uint64_t> req(
+        macro_abi::syntaxWords(macro_abi::maxSyntaxDepth()), 0);
+    HirFunctionInstanceId middle = 0;
+    for (const auto &instance : plan.mir().functionInstances())
+      if (plan.mir().findFunctionInstance(instance.id) && [&] {
+            for (const auto &bb : instance.body.blocks)
+              for (const auto &row : bb.instructions)
+                if (row.kind == MirInstructionKind::Call &&
+                    row.functionTarget == fn)
+                  return true;
+            return false;
+          }())
+        middle = instance.id;
+    const auto outer = call(plan, plan.root(), middle);
+    const auto inner = call(plan, middle, fn);
+    std::copy(outer.begin(), outer.end(), req.begin() + macro_abi::SyntaxWords);
+    std::copy(inner.begin(), inner.end(),
+              req.begin() + macro_abi::SyntaxWords + 3);
+    req[macro_abi::StepLimit] = limit;
+    req[macro_abi::DepthLimit] = 512;
+    req[macro_abi::Steps] = steps;
+    req[macro_abi::Depth] = 2;
+    req[macro_abi::Failure] =
+        uint64_t(ConstantEvaluationFailure::ResourceLimit);
+    req[macro_abi::Owner] = plan.frame({MirBodyKind::Function, fn});
+    req[macro_abi::Block] = block;
+    req[macro_abi::Instruction] = op;
+    req[macro_abi::Detail] = macro_abi::RebuildBudget;
+    return req;
+  };
+  const auto refused = [](const ProceduralLowering &plan,
+                          const std::vector<uint64_t> &req, const char *what) {
+    try {
+      (void)driver::decodeProceduralFailure(plan, req);
+    } catch (const std::runtime_error &) {
+      return;
+    }
+    throw std::runtime_error(std::string("accepted ") + what);
+  };
+  const auto payload = macroUnit(R"(
+export enum E { none, one(bool a) };
+constexpr void w(mut E& p) { switch (p) { case E::one(mut auto& f): { f = false; break; } default: { break; } } }
+constexpr int r(E& p) { switch (p) { case E::one(auto& a): return a ? 1 : 2; default: return 0; } }
+constexpr int h() { mut E p = E::one(true); w(p); return r(p); }
+)");
+  const auto plan = ProceduralLowering::macro(payload);
+  const auto [fn, block, op] = store(payload, "w");
+  const auto result = driver::decodeProceduralFailure(
+      plan, packet(plan, fn, block, op, 36, 36));
+  require(result.failure == Failure::ResourceLimit && result.steps == 36 &&
+              result.exhaustedLimit == &CompileLimits::constexprSteps &&
+              result.detail.empty() && result.instruction == op,
+          "refused a rebuild through a borrowed payload");
+  refused(plan, packet(plan, fn, block, op, 37, 36), "steps over the limit");
+  refused(plan, packet(plan, fn, block, op, 30, 36),
+          "a rebuild wider than any path node");
+  // A store through a reference to a whole local selects no path node.
+  const auto whole = macroUnit(R"(
+constexpr void w(mut int& z) { z = 2; }
+constexpr int h() { mut int x = 1; w(x); return x; }
+)");
+  const auto flat = ProceduralLowering::macro(whole);
+  const auto id = find(whole, "w");
+  const auto &body = whole->program().findFunctionInstance(id)->body;
+  for (const auto &bb : body.blocks)
+    for (const auto &row : bb.instructions)
+      if (row.kind == MirInstructionKind::Assign)
+        refused(flat, packet(flat, id, bb.id, row.id, 12, 12),
+                "a rebuild where no path node exists");
   return 0;
 }
 

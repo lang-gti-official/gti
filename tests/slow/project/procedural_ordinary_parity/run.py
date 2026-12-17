@@ -629,6 +629,36 @@ CASES = {
     'ixl_past_destroyed_compound': (["import std.vector;\nexport constexpr int id(int k) { return k; }\nexport constexpr int value() { mut int[2] a = {1, 42}; int k = id(2); unsafe { std::destroy_at(&a[1]); } a[k] += 7; return 0; }", "return value();"], (35, 3, 3, 2, 17)),
     'ixl_destroyed_write': (["import std.vector;\nexport constexpr int id(int k) { return k; }\nexport constexpr int value() { mut int[2] a = {1, 42}; int k = id(0); unsafe { std::destroy_at(&a[1]); } a[k] = 7; return 0; }", "return value();"], (36, 3, 3, 2, 18)),
     'ixl_past_write': (["import std.vector;\nexport constexpr int id(int k) { return k; }\nexport constexpr int value() { mut int[2] a = {1, 42}; int k = id(2); a[k] = 7; return 0; }", "return value();"], (24, 5, 3, 1, 13)),
+    'sw_element_address': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport class L { public: mut int v = 1; mut int[3] e = {2, 3, 4}; constexpr L() {} };\nconstexpr int* adr(mut int& z) { unsafe { return &z; } }\nexport constexpr int value() { mut L l{}; mut int* p = adr(l.e[1]); unsafe { return *p; } }", "return value() + 39;"], (113, 0, 0, 0, 0)),
+    'sw_heap_element_address': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport class L { public: mut int v = 1; mut int[3] e = {2, 3, 4}; constexpr L() {} };\nconstexpr int* adr(mut int& z) { unsafe { return &z; } }\nexport constexpr int value() { mut std::unique_ptr<L> h = std::make_unique<L>(); mut int* p = adr((*h).e[1]); unsafe { return *p; } }", "return value() + 39;"], (157, 0, 0, 0, 0)),
+    'sw_aggregate': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport class P { public: mut int[4] a = {1, 2, 3, 4}; mut int[2][2] g = {{5, 6}, {7, 8}}; constexpr P() {} };\nexport constexpr int value() { mut P p{}; mut int[3] q = {p.a[1], p.g[1][0], 9}; return q[0] + q[1] + q[2]; }", "return value() + 24;"], (150, 0, 0, 0, 0)),
+    'sw_deep_store': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport class I { public: mut int[2] v = {1, 2}; constexpr I() {} };\nexport class O { public: mut I[2] items = {I(), I()}; constexpr O() {} };\nexport constexpr int value() { mut O o{}; o.items[1].v[0] = 5; o.items[0].v[1] += 3; return o.items[1].v[0] + o.items[0].v[1]; }", "return value() + 32;"], (209, 0, 0, 0, 0)),
+    'sw_text': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport constexpr int id(int k) { return k; }\nexport constexpr int value() { std::string_view t = \"abcdefgh\"; uint64_t k = uint64_t(id(2)); std::string_view u = t.substr(k, 5u64); return int(u.size()) + (u[1] == 'd' ? 1 : 0); }", "return value() + 36;"], (140, 0, 0, 0, 0)),
+    'sw_call_arguments': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport class B { public: mut int[3] a = {1, 2, 3}; constexpr B() {} };\nconstexpr int take(B b, int[3] c, int k) { return b.a[k] + c[k]; }\nexport constexpr int value() { mut B b{}; int[3] c = {4, 5, 6}; return take(b, c, 2); }", "return value() + 33;"], (110, 0, 0, 0, 0)),
+    'sw_payload': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum Q { none, pair(int x, int[2] w) };\nconstexpr int sum(Q& q) { switch (q) { case Q::pair(auto& x, auto& w): return x + w[1]; default: return 0; } }\nexport constexpr int value() { mut Q q = Q::pair(3, {4, 5}); mut Q r = q; return sum(q) + sum(r); }", "return value() + 26;"], (170, 0, 0, 0, 0)),
+    'sw_store_one': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, one(bool a) };\nconstexpr void w(mut E& p) { switch (p) { case E::one(mut auto& f): { f = false; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::one(auto& a): return a ? 1 : 2; default: return 0; } }\nexport constexpr int value() { mut E p = E::one(true); w(p); return r(p); }", "return value() + 40;"], (110, 0, 0, 0, 0)),
+    'sw_store_two': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, two(int a, int b) };\nconstexpr void w(mut E& p) { switch (p) { case E::two(auto& a, mut auto& b): { b = a + 4; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::two(auto& a, auto& b): return a + b; default: return 0; } }\nexport constexpr int value() { mut E p = E::two(1, 2); w(p); return r(p); }", "return value() + 36;"], (153, 0, 0, 0, 0)),
+    'sw_store_several': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, many(int a, int b, int c) };\nconstexpr void w(mut E& p) { switch (p) { case E::many(auto& a, auto& b, mut auto& c): { c = a + b; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::many(auto& a, auto& b, auto& c): return c + b; default: return 0; } }\nexport constexpr int value() { mut E p = E::many(1, 2, 3); w(p); return r(p); }", "return value() + 37;"], (189, 0, 0, 0, 0)),
+    'sw_store_nested': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum In { none, val(int a, int b) };\nexport enum Out { empty, wrap(int t, In i) };\nconstexpr void wi(mut In& i, int t) { switch (i) { case In::val(auto& a, mut auto& b): { b = a + t; break; } default: { break; } } }\nconstexpr void w(mut Out& o) { switch (o) { case Out::wrap(auto& t, mut auto& i): { wi(i, t); break; } default: { break; } } }\nconstexpr int ri(In& i) { switch (i) { case In::val(auto& a, auto& b): return a + b; default: return 0; } }\nconstexpr int r(Out& o) { switch (o) { case Out::wrap(auto& t, auto& i): return ri(i) + t; default: return 0; } }\nexport constexpr int value() { mut Out o = Out::wrap(5, In::val(1, 2)); w(o); return r(o); }", "return value() + 30;"], (334, 0, 0, 0, 0)),
+    'sw_store_in_array': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, two(int a, int b) };\nconstexpr void w(mut E& p) { switch (p) { case E::two(auto& a, mut auto& b): { b = a + 4; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::two(auto& a, auto& b): return a + b; default: return 0; } }\nexport constexpr int value() { mut E[2] ps = {E::two(1, 2), E::none}; w(ps[0]); return r(ps[0]); }", "return value() + 36;"], (242, 0, 0, 0, 0)),
+    'sw_store_in_vector': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, two(int a, int b) };\nconstexpr void w(mut E& p) { switch (p) { case E::two(auto& a, mut auto& b): { b = a + 4; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::two(auto& a, auto& b): return a + b; default: return 0; } }\nexport constexpr int value() { mut std::vector<E> v{}; v.push_back(E::two(1, 2)); w(v[0u64]); return r(v[0u64]); }", "return value() + 36;"], (3591, 0, 0, 0, 0)),
+}
+
+# For the sw_ cases with a bulk charge (one charge of several steps: an
+# aggregate, a path, text, a call's arguments, an element's address), the
+# macro budgets inside each such charge and at its edges, as inclusive
+# ranges measured with the evaluator. The payload store cases run at a full
+# budget only; their rebuilds are witnessed by procedural_decoder_witnesses.
+# GTI_PARITY_FULL_SWEEP=1 sweeps every budget of every sw_ case instead
+# (split it with the part argument, one process per part).
+WINDOWS = {
+    'sw_element_address': [(13, 16), (21, 23), (50, 55), (58, 60), (95, 99), (101, 109)],
+    'sw_heap_element_address': [(16, 19), (24, 26), (90, 95), (98, 100), (139, 143), (145, 153)],
+    'sw_aggregate': [(9, 13), (24, 26), (29, 34), (42, 44), (86, 89), (132, 136), (138, 146)],
+    'sw_deep_store': [(8, 10), (25, 27), (39, 41), (86, 91), (124, 129), (191, 195), (197, 205)],
+    'sw_text': [(64, 69), (122, 126), (128, 136)],
+    'sw_call_arguments': [(8, 11), (30, 33), (92, 96), (98, 106)],
+    'sw_payload': [(7, 9), (152, 156), (158, 166)],
 }
 
 # Temporary, ruled divergences, each a refusal by the interpreter that
@@ -652,6 +682,7 @@ DIVERGENT = {
 }
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import subprocess
@@ -729,6 +760,12 @@ def parity(name, limit):
     return interpreter
 
 
+def parity_request(name, limit):
+    """parity(), with the step budget the macro request received."""
+    interpreter = parity(name, limit)
+    return interpreter[0], interpreter[1]
+
+
 LARGE = 1000000
 
 
@@ -738,8 +775,11 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
     if index % parts != part - 1:
         continue
     select(name)
-    trace = parity(name, LARGE)[0]
+    trace, request = parity_request(name, LARGE)
     assert trace == expected, (name, trace, expected)
+    # --constexpr-steps bounds the whole compilation; the macro receives what
+    # is left of it, so a macro budget b is the option b + offset.
+    offset = LARGE - request
     # A constructor's stored reference fields, and the cursors range-for
     # builds from them, once charged a word their carrier never held: the
     # native count then varied from run to run. These, the designation
@@ -755,10 +795,28 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
     # A budget too small to start the request stops both engines before
     # either runs the macro, with the same diagnostics; the sweep ends there.
     if name.startswith("ixl_"):
-        for limit in range(trace[0] - 1, trace[0] - 7, -1):
+        for limit in range(trace[0] - 1 + offset, trace[0] - 7 + offset, -1):
             if not started(limit):
                 break
             parity(name, limit)
+    # Every budget in each window, down to one that cannot start the
+    # request: a charge of several steps (a path, a rebuild after a store,
+    # a payload, an aggregate, a text copy, a call's arguments, an element's
+    # address) can run out at each step inside it, and both engines must
+    # stop at the same charge with the same message.
+    if name.startswith("sw_"):
+        if os.environ.get("GTI_PARITY_FULL_SWEEP") == "1":
+            limits = range(trace[0] - 1 + offset, 0, -1)
+        else:
+            limits = [limit + offset for first, last in WINDOWS.get(name, ())
+                      for limit in range(first, last + 1)]
+        # Budgets below the request's floor start nothing; both engines
+        # must refuse them alike. Each budget is an independent compile.
+        def check(limit):
+            if started(limit):
+                parity(name, limit)
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(check, limits))
 
 # Each listed divergence must keep both recorded answers until the evaluator
 # accepts the program; then it moves to CASES.

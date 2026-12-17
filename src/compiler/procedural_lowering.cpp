@@ -1154,6 +1154,18 @@ ProceduralLowering::ProceduralLowering(
           if (part.kind == MirProjectionKind::Field)
             maxRebuildWidth = std::max(maxRebuildWidth, fieldCount(part.field));
       }
+    // A borrowed payload's path node is as wide as its variant's payload.
+    if (macro)
+      for (auto &block : findMirBody(mir(), address)->blocks)
+        for (auto &row : block.instructions)
+          if (row.operation == MirOperation::PayloadExtract &&
+              row.payloadExtractionKind == PayloadExtractionKind::BorrowValue &&
+              row.enumVariant)
+            if (const auto *payload =
+                    mir().findPayloadEnum(mirInstructionEnumType(row)))
+              maxRebuildWidth = std::max(
+                  maxRebuildWidth,
+                  payload->variants.at(*row.enumVariant).payloadTypes.size());
     bodies_.push_back(address);
     auto enqueue = [&](MirBodyAddress target) {
       pending.push_back(target);
