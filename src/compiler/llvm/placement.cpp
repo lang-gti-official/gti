@@ -1185,7 +1185,7 @@ public:
         !producer.borrowFields.empty() || !producer.closureCaptureTypes.empty())
       unsupported("LLVM fresh hierarchy transfer excludes additional effects");
     if (relocating)
-      return relocation(producer);
+      return relocation(producer, *definition);
 
     FreshHierarchyTransfer result{.source = producer.operands.front(),
                                   .kind =
@@ -1693,12 +1693,13 @@ public:
 
 private:
   // A payload enum moved out of a whole binding or out of a field of this
-  // body's consumed receiver, or the one field of a payload alternative
+  // body's consumed receiver, or a field of a payload alternative
   // moved out of a whole enum binding. The type's generated relocation moves
   // the object into the one fresh whole local that publishes it; MIR's
   // ownership and lifecycle events prove the source is not used or dropped
   // again.
-  FreshHierarchyTransfer relocation(const MirInstruction &producer) const {
+  FreshHierarchyTransfer relocation(const MirInstruction &producer,
+                                    const MirBlock &block) const {
     const bool extraction = isPayloadFieldMove(producer);
     const auto &type = producer.info.type;
     if (!producer.localFailureSites.empty() ||
@@ -1771,71 +1772,88 @@ private:
     const auto *place = body.findPlace(result.source.place);
     if (!place || place->id != result.source.place)
       malformed("LLVM payload relocation lost its source place");
+    const bool capturedClosure = !extraction &&
+                                 type.kind == SemanticType::Lambda &&
+                                 consumingCapture(*place);
     bool forwarded = false;
     if (extraction) {
-      // One field of a one-field alternative leaves its enum binding, whose
-      // obligation, if any, ends here.
       const auto *payload =
           wholeEnum(*place) ? program.findPayloadEnum(place->type) : nullptr;
-      if (!payload || *producer.enumVariant >= payload->variants.size() ||
-          payload->variants[*producer.enumVariant].payloadTypes.size() != 1 ||
-          *producer.payloadIndex != 0 ||
-          payload->variants[*producer.enumVariant].payloadTypes.front() !=
-              type ||
+      if (!payload || producer.enumOwner != payload->declaration ||
+          *producer.enumVariant >= payload->variants.size() ||
           result.source.type != place->type || producer.ownership)
-        unsupported("LLVM payload field move requires the field of a "
-                    "one-field alternative in a whole enum binding");
+        unsupported("LLVM payload field move requires a whole enum binding");
+      const auto &fields =
+          payload->variants[*producer.enumVariant].payloadTypes;
+      if (*producer.payloadIndex >= fields.size() ||
+          fields[*producer.payloadIndex] != type)
+        malformed("LLVM payload field move lost the selected field");
       result.sourceVariant = *producer.enumVariant;
-      result.sourceField = 0;
+      result.sourceField = *producer.payloadIndex;
+
+      // Verified consuming arms extract every field of this alternative
+      // exactly once. Only the last extraction transfers the enum's cleanup,
+      // even when that field is scalar. Earlier fields relocate independently
+      // while the remaining field addresses are still live.
+      const auto *last = &producer;
+      bool after = false;
+      for (const auto &stage : block.instructions) {
+        if (&stage == &producer) {
+          after = true;
+          continue;
+        }
+        if (!after || stage.tombstone)
+          continue;
+        const auto names = [&](const MirOperand &operand) {
+          return operand.place == place->id;
+        };
+        if ((stage.destination && *stage.destination == place->id) ||
+            (stage.receiver && names(*stage.receiver)))
+          unsupported("LLVM payload field move source is used again");
+        if (!std::any_of(stage.operands.begin(), stage.operands.end(), names))
+          continue;
+        if (stage.kind != MirInstructionKind::Compute ||
+            stage.operation != MirOperation::PayloadExtract ||
+            stage.operands.size() != 1 ||
+            stage.operands.front().kind != MirOperandKind::Move ||
+            stage.enumOwner != producer.enumOwner ||
+            stage.enumVariant != producer.enumVariant || !stage.payloadIndex ||
+            *stage.payloadIndex >= fields.size() ||
+            stage.payloadIndex == producer.payloadIndex ||
+            !stage.payloadExtractionKind ||
+            !isConsumingPayloadExtraction(*stage.payloadExtractionKind) ||
+            !last->lifecycle.empty())
+          unsupported("LLVM payload field move source is used again");
+        last = &stage;
+      }
+      if (block.terminator.value && block.terminator.value->place == place->id)
+        unsupported("LLVM payload field move lost its consuming arm");
       const auto *enumDrop = storageObligation(*place);
-      if (producer.lifecycle.empty()
+      const auto &events = last->lifecycle;
+      if (events.empty()
               ? enumDrop != nullptr
-              : producer.lifecycle.size() != 1 || !enumDrop ||
-                    producer.lifecycle.front().kind !=
-                        MirLifecycleEventKind::TransferOut ||
-                    producer.lifecycle.front().source != enumDrop->id ||
-                    producer.lifecycle.front().target ||
-                    producer.lifecycle.front().conditional ||
-                    producer.lifecycle.front().failureCleanup)
-        unsupported("LLVM payload field move must end its enum obligation");
+              : events.size() != 1 || !enumDrop ||
+                    events.front().kind != MirLifecycleEventKind::TransferOut ||
+                    events.front().source != enumDrop->id ||
+                    events.front().target || events.front().conditional ||
+                    events.front().failureCleanup)
+        unsupported("LLVM payload field moves must end the enum obligation");
       if (enumDrop)
         result.sourceDrop = enumDrop->id;
-      // Nothing in the extracting block reads the enum after the move.
-      for (const auto &block : body.blocks) {
-        bool after = false;
-        for (const auto &stage : block.instructions) {
-          if (&stage == &producer) {
-            after = true;
-            continue;
-          }
-          if (!after || stage.tombstone)
-            continue;
-          const auto names = [&](const MirOperand &operand) {
-            return operand.place == place->id;
-          };
-          if ((stage.destination && *stage.destination == place->id) ||
-              std::any_of(stage.operands.begin(), stage.operands.end(),
-                          names) ||
-              (stage.receiver && names(*stage.receiver)))
-            unsupported("LLVM payload field move source is used again");
-        }
-        if (after && block.terminator.value &&
-            block.terminator.value->place == place->id)
-          unsupported("LLVM payload field move source is used again");
-      }
     } else {
       const auto *function = identity.kind == MirBodyKind::Function
                                  ? program.findFunctionInstance(identity.owner)
                                  : nullptr;
-      // A consumed receiver is this body's own object: moving its field
-      // begins the moved value's obligation.
       const bool receiverField =
           place->root == MirPlaceRootKind::This && !place->capture &&
           !place->foreignStorage && place->projections.size() == 1 &&
           place->projections.front().kind == MirProjectionKind::Field &&
           function &&
           function->receiverMutability == ReceiverMutability::Consuming;
-      if ((!wholeEnum(*place) && !wholeClosure(*place) && !receiverField) ||
+      // A consuming receiver or closure keeps its aggregate cleanup.
+      // Relocation clears only the moved slot and starts the value's cleanup.
+      const bool subobject = receiverField || capturedClosure;
+      if ((!wholeEnum(*place) && !wholeClosure(*place) && !subobject) ||
           place->type != type || result.source.type != type || !place->key ||
           !producer.ownership ||
           producer.ownership->kind != OwnershipEventKind::Move ||
@@ -1853,12 +1871,12 @@ private:
         const auto &event = producer.lifecycle.front();
         if (producer.lifecycle.size() != 1 || !event.target ||
             event.conditional || event.failureCleanup ||
-            (receiverField
+            (subobject
                  ? event.kind != MirLifecycleEventKind::Initialize ||
                        event.source
                  : event.kind != MirLifecycleEventKind::Move || !event.source))
           malformed("LLVM payload move lost its exact lifecycle transition");
-        if (!receiverField) {
+        if (!subobject) {
           // Both whole enums and closures can be owned from function
           // entry. A local binding must still start inside this body.
           const auto &from = obligation(event.source, parameter(*place));
@@ -1879,7 +1897,7 @@ private:
           malformed("LLVM payload move value obligation names other storage");
       } else if (canonical && canonical->requiresActiveCleanup) {
         malformed("LLVM active payload move has no lifecycle transition");
-      } else if (!receiverField && storageObligation(*place) &&
+      } else if (!subobject && storageObligation(*place) &&
                  storageObligation(*place)->dropType.requiresActiveCleanup) {
         malformed("LLVM payload move left its source obligation behind");
       }
@@ -2005,8 +2023,8 @@ private:
       result.publishes = FreshHierarchyPublication::Element;
       result.element = elementIndex;
     }
-    if (forwarded && !argument)
-      unsupported("LLVM pack closure requires a prepared argument");
+    if ((forwarded || capturedClosure) && !argument)
+      unsupported("LLVM forwarded closure requires a prepared argument");
     if (argument) {
       const auto *slot = body.findPlace(*publication->destination);
       const auto *prepared =

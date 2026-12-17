@@ -1,0 +1,35 @@
+// A failed argument cleans up a prepared captured closure before its factory's remaining fields.
+//@ run-fail
+//@ stdout: 1
+//@ stdout: 2
+//@ stderr-contains: index_out_of_bounds
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+class Token {
+public:
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { std::println(this.id); }
+};
+
+using Render = std::move_only_function<int(int) &&>;
+
+int consume<F>(F render, int child) {
+  auto saved = Render(std::move(render));
+  return std::move(saved)(child);
+}
+
+int main() {
+  auto cb = Render([token = Token(1)](int n) { return token.id + n; });
+  auto nested = [held = std::move(cb)](int n) { return n; };
+  auto factory = Render([fn = std::move(nested), other = Token(2)](int index) {
+    int[2] values = {1, 2};
+    return consume(std::move(fn), values[index]);
+  });
+  return std::move(factory)(5);
+}
