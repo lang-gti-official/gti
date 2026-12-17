@@ -1,5 +1,6 @@
 #pragma once
 #include "session.h"
+#include <functional>
 #include <llvm/IR/IRBuilder.h>
 #include <map>
 #include <set>
@@ -136,6 +137,16 @@ private:
   void recordShape(const MirPlace &, size_t prefix, const SemanticType &array,
                    llvm::Value *path);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
+  // The fixed arrays a place indexes in the local itself (or a reference
+  // parameter's referent), each with whether its index is past the end.
+  std::vector<std::pair<llvm::Value *, const MirPlace *>>
+  pastArrays(const MirPlace &);
+  // Runs `beyond` for the first array whose index is past its end, else
+  // `inside`, so a check never forms a missing element's address.
+  void
+  branchPast(const std::vector<std::pair<llvm::Value *, const MirPlace *>> &,
+             const std::function<void(const MirPlace &)> &beyond,
+             const std::function<void()> &inside);
   void unpublished(llvm::Value *word);
   void storeFieldPath(MirBlockId, MirInstructionId, SymbolId field,
                       llvm::Value *selected);

@@ -112,6 +112,10 @@ inline constexpr std::uint64_t vacatedPart = std::uint64_t{1} << 63;
 // ConstructObject's size word: the caller runs a constructor first, so a
 // stale local designator answers 0 instead of failing (see the host).
 inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
+// CheckValue's size word for a read whose index is past its array: the
+// address and size are the array's, and only a moved part that encloses
+// the whole array fails, as a moved path prefix does in the evaluator.
+inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
 inline constexpr std::uint64_t rootSymbol = std::uint64_t{1} << 62;
 // On an address's root token: the root binding is a reference, whose own
 // storage is not the object the address names. The object's root is the

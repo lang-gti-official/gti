@@ -627,6 +627,13 @@ struct RequestStorage {
                  : address < range.second && range.first < address + size;
     });
   }
+  // Whether a moved part of the root contains all of [address, address +
+  // size): a moved part enclosing the place, or the place itself.
+  bool coveredBy(const Root &root, Word address, Word size) {
+    return std::ranges::any_of(root.moved, [&](const auto &range) {
+      return range.first <= address && address + size <= range.second;
+    });
+  }
   void restore(Root &root, Word address, Word size) {
     std::erase_if(root.moved, [&](const auto &range) {
       return address <= range.first && range.second <= address + size;
@@ -1741,6 +1748,14 @@ struct RequestStorage {
       return Success;
     case S::CheckWrite:
       if (auto *root = named(depth, token)) {
+        // An index past its array: the array's range, which fails under a
+        // moved part enclosing it or equal to it, and writes nothing.
+        if (type & macro_abi::enclosingArray) {
+          if (!root->live ||
+              coveredBy(*root, value, type & ~macro_abi::enclosingArray))
+            return fail(F::NonConstantReference);
+          return Success;
+        }
         if (!root->live || movedOver(*root, value, type, true))
           return fail(F::NonConstantReference);
         restore(*root, value, type);
@@ -1773,8 +1788,12 @@ struct RequestStorage {
       // value of storage inside a registered root. A named read gives its
       // byte size, so a moved part fails as well.
       if (token) {
-        if (auto *root = named(depth, token);
-            root && (!root->live || (aux && movedOver(*root, value, aux))))
+        const bool enclosing = aux & macro_abi::enclosingArray;
+        const Word size = aux & ~macro_abi::enclosingArray;
+        auto *root = named(depth, token);
+        if (root && (!root->live ||
+                     (size && (enclosing ? coveredBy(*root, value, size)
+                                         : movedOver(*root, value, size)))))
           return fail(F::NonConstantReference);
         return Success;
       }

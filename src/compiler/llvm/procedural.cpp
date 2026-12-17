@@ -596,6 +596,77 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     *selected = base;
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
+std::vector<std::pair<llvm::Value *, const MirPlace *>>
+ProceduralWork::pastArrays(const MirPlace &place) {
+  auto prefix = [&](size_t length) {
+    return std::ranges::find_if(body.places, [&](auto &candidate) {
+      return candidate.root == place.root &&
+             candidate.binding == place.binding &&
+             candidate.loan == place.loan && candidate.value == place.value &&
+             candidate.temporary == place.temporary &&
+             candidate.symbol == place.symbol &&
+             candidate.projections.size() == length &&
+             std::equal(candidate.projections.begin(),
+                        candidate.projections.end(), place.projections.begin());
+    });
+  };
+  // The local's own parts, or a reference parameter's referent: never past
+  // an owner's dereference.
+  size_t at = 0;
+  if (!place.projections.empty() &&
+      place.projections.front().kind == MirProjectionKind::Dereference) {
+    auto root = prefix(0);
+    if (root == body.places.end() || root->type.kind != SemanticType::Reference)
+      return {};
+    at = 1;
+  }
+  std::vector<std::pair<llvm::Value *, const MirPlace *>> past;
+  for (; at < place.projections.size(); ++at) {
+    const auto &part = place.projections[at];
+    if (part.kind == MirProjectionKind::Dereference ||
+        part.kind == MirProjectionKind::RawDereference)
+      break;
+    if (part.kind != MirProjectionKind::Index || !part.index)
+      continue;
+    auto array = prefix(at);
+    if (array == body.places.end() || array->type.kind != SemanticType::Array)
+      continue;
+    const auto domain =
+        constantIntegerDomain(body.findValue(part.index)->info.type);
+    const bool signedIndex = domain && domain->signedValue;
+    auto *wide =
+        ir.CreateIntCast(operands.at(part.index), ir.getInt64Ty(), signedIndex);
+    // A negative index fails while locating, before any check.
+    auto *beyond = ir.CreateICmpUGE(wide, ir.getInt64(array->type.arrayLength));
+    if (signedIndex)
+      beyond = ir.CreateAnd(beyond, ir.CreateNot(ir.CreateIsNeg(wide)));
+    past.emplace_back(beyond, &*array);
+  }
+  return past;
+}
+void ProceduralWork::branchPast(
+    const std::vector<std::pair<llvm::Value *, const MirPlace *>> &past,
+    const std::function<void(const MirPlace &)> &beyond,
+    const std::function<void()> &inside) {
+  if (past.empty()) {
+    inside();
+    return;
+  }
+  auto *fn = ir.GetInsertBlock()->getParent();
+  auto *done = llvm::BasicBlock::Create(ir.getContext(), "past.checked", fn);
+  for (const auto &[test, array] : past) {
+    auto *outside = llvm::BasicBlock::Create(ir.getContext(), "past.end", fn);
+    auto *within = llvm::BasicBlock::Create(ir.getContext(), "past.in", fn);
+    ir.CreateCondBr(test, outside, within);
+    ir.SetInsertPoint(outside);
+    beyond(*array);
+    ir.CreateBr(done);
+    ir.SetInsertPoint(within);
+  }
+  inside();
+  ir.CreateBr(done);
+  ir.SetInsertPoint(done);
+}
 llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
                                             llvm::Value *work) {
   // A negative index fails conversion while locating the slot. The
@@ -653,16 +724,33 @@ void ProceduralWork::read(const MirOperand &arg) {
                                      part.kind == MirProjectionKind::Index;
                             }))) &&
       (plan.elementKey(place->type) || tracked.contains(place->binding))) {
-    llvm::Value *args[] = {
-        ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
-        ir.CreatePtrToInt(memory.address(arg.place), ir.getInt64Ty()),
-        ir.getInt64(plan.elementKey(place->type))};
-    budget.root(rootWords(session, ir, memory, *place))
-        .service(0, args,
-                 ir.getInt64(value && !reachesOwned
-                                 ? session.layouts().get(place->type).size
-                                 : 0),
-                 nullptr, block, op);
+    auto check = [&](MirPlaceId checked, uint64_t size) {
+      llvm::Value *args[] = {
+          ir.getInt64(static_cast<uint64_t>(Storage::CheckValue)),
+          ir.CreatePtrToInt(memory.address(checked), ir.getInt64Ty()),
+          ir.getInt64(plan.elementKey(place->type))};
+      budget.root(rootWords(session, ir, memory, *place))
+          .service(0, args, ir.getInt64(size), nullptr, block, op);
+    };
+    // An index past its fixed array: the evaluator checks the local and
+    // the moved parts enclosing the array, charges the read, and only then
+    // finds the element missing. Check the array, not the missing element,
+    // whose address the load forms (and rejects) after the charge.
+    const uint64_t size =
+        value && !reachesOwned ? session.layouts().get(place->type).size : 0;
+    // An index past its fixed array: the evaluator checks the local and
+    // the moved parts enclosing the array, charges the read, and only then
+    // finds the element missing. Check the array, not the missing element,
+    // whose address the load forms (and rejects) after the charge.
+    branchPast(
+        value ? pastArrays(*place)
+              : std::vector<std::pair<llvm::Value *, const MirPlace *>>{},
+        [&](const MirPlace &array) {
+          // Through a reference the read checks liveness only, as below.
+          check(array.id, (size ? session.layouts().get(array.type).size : 0) |
+                              macro_abi::enclosingArray);
+        },
+        [&] { check(arg.place, size); });
   }
   // A member of a record reached through a raw pointer: after locating
   // the member, the evaluator finds a retired or stale object before it
@@ -820,9 +908,23 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
           return part.kind == MirProjectionKind::Field ||
                  part.kind == MirProjectionKind::Index;
         }))
-      budget.root(rootWords(session, ir, memory, *target))
-          .storage(Storage::CheckWrite, block, op, memory.address(target->id),
-                   session.layouts().get(target->type).size);
+      // An index past its array: the evaluator finds the local or an
+      // enclosing moved part before it finds the element missing.
+      branchPast(
+          pastArrays(*target),
+          [&](const MirPlace &array) {
+            budget.root(rootWords(session, ir, memory, *target))
+                .storage(Storage::CheckWrite, block, op,
+                         memory.address(array.id),
+                         session.layouts().get(array.type).size |
+                             macro_abi::enclosingArray);
+          },
+          [&] {
+            budget.root(rootWords(session, ir, memory, *target))
+                .storage(Storage::CheckWrite, block, op,
+                         memory.address(target->id),
+                         session.layouts().get(target->type).size);
+          });
     if (!llvm::isa<llvm::ConstantInt>(selected) ||
         !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
       auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
