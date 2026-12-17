@@ -1681,7 +1681,11 @@ source verification. The reverse direction matters too. Bodies that mention
 an implementation with checked dependencies or its abstract view cannot
 hide that implementation from the client. The dependency follows callback
 and function pointer formation as well as calls, without counting the
-deferred target's storage effects as an immediate invocation.
+deferred target's storage effects as an immediate invocation. The closure is
+decided by strongly connected component, callees first. A body's own carrier
+flow is solved only when nothing it reaches already requires the inventory. An
+edit asks only about its edited bodies and what they reach. Every other summary
+row then says it requires the inventory.
 
 For an owned initialization, a proof that the exact completed source type
 cannot hold a borrow makes the stored dependency set empty, including in

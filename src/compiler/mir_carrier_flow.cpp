@@ -434,6 +434,37 @@ struct AnalysisContext {
   std::unordered_map<std::tuple<SemanticType, bool, bool>, bool,
                      StoreBorrowKeyHash>
       storeBorrows;
+  // holdsNoBorrow answers, by type, its two modes and whether the caller
+  // records a class-inventory dependency; each also keeps whether the answer
+  // used the inventory. A body asks about the same few types at every
+  // operand, and each answer walks the type's represented graph.
+  struct NoBorrowKeyHash {
+    std::size_t
+    operator()(const std::tuple<SemanticType, bool, bool, bool> &key) const {
+      return StoreBorrowKeyHash{}(std::get<0>(key)) * 8 + std::get<1>(key) * 4 +
+             std::get<2>(key) * 2 + std::get<3>(key);
+    }
+  };
+  struct NoBorrow {
+    bool holdsNone = false;
+    bool usesClassInventory = false;
+  };
+  std::unordered_map<std::tuple<SemanticType, bool, bool, bool>, NoBorrow,
+                     NoBorrowKeyHash>
+      noBorrows;
+  // Unique cleanup recipes by type. Every body's flow asks for the recipes
+  // of the values it destroys, and each derivation scans the class instances.
+  std::unordered_map<SemanticType, std::optional<MirDropType>,
+                     StoreBorrowKeyHash>
+      cleanupTypes;
+  [[nodiscard]] const std::optional<MirDropType> &
+  cleanupType(const SemanticType &type) {
+    auto found = cleanupTypes.find(type);
+    if (found == cleanupTypes.end())
+      found = cleanupTypes.emplace(type, mirUniqueCleanupType(*program, type))
+                  .first;
+    return found->second;
+  }
   // Constructor recursion cannot certify itself as having no outward stores.
   std::set<HirConstructorInstanceId> activeConstructors;
   std::set<HirDestructorInstanceId> activeDestructors;
@@ -1500,9 +1531,10 @@ namespace {
 // such an object) is exactly its class, so a polymorphic class is judged by
 // its own members there; behind a reference or pointer, a derived object may
 // add members.
-bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
-                   bool ownedPolymorphic, bool exactRoot,
-                   bool *usesClassInventory) {
+static bool computeHoldsNoBorrow(AnalysisContext &context,
+                                 const SemanticType &root,
+                                 bool ownedPolymorphic, bool exactRoot,
+                                 bool *usesClassInventory) {
   const auto &program = *context.program;
   std::vector<const SemanticType *> pending{&root};
   std::set<const SemanticType *> visited;
@@ -1703,6 +1735,24 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
     }
   }
   return true;
+}
+
+bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
+                   bool ownedPolymorphic, bool exactRoot,
+                   bool *usesClassInventory) {
+  std::tuple<SemanticType, bool, bool, bool> key{
+      root, ownedPolymorphic, exactRoot, usesClassInventory != nullptr};
+  auto found = context.noBorrows.find(key);
+  if (found == context.noBorrows.end()) {
+    AnalysisContext::NoBorrow answer;
+    answer.holdsNone = computeHoldsNoBorrow(
+        context, root, ownedPolymorphic, exactRoot,
+        usesClassInventory ? &answer.usesClassInventory : nullptr);
+    found = context.noBorrows.emplace(std::move(key), answer).first;
+  }
+  if (usesClassInventory && found->second.usesClassInventory)
+    *usesClassInventory = true;
+  return found->second.holdsNone;
 }
 
 // A value made entirely of inline scalar data cannot carry the checked
@@ -3024,15 +3074,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         [&](const auto &entry) { return dead(entry.first); });
   };
   // Cleanup recipes are queried per instruction on every visit; the types
-  // queried belong to this body, so their addresses identify them here.
-  std::unordered_map<const SemanticType *, std::optional<MirDropType>>
+  // queried belong to this body, so their addresses identify them here. The
+  // context keeps the recipes themselves for every body.
+  std::unordered_map<const SemanticType *, const std::optional<MirDropType> *>
       cleanupRecipes;
   const auto uniqueCleanupType =
       [&](const SemanticType &type) -> const std::optional<MirDropType> & {
-    const auto [found, inserted] = cleanupRecipes.try_emplace(&type);
+    const auto [found, inserted] = cleanupRecipes.try_emplace(&type, nullptr);
     if (inserted)
-      found->second = mirUniqueCleanupType(*program, type);
-    return found->second;
+      found->second = &context.cleanupType(type);
+    return *found->second;
   };
   // A copy through a named receiver field keeps the physical storage loan
   // alongside the owner's contents. Derive this from the selected reference
@@ -5958,6 +6009,31 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
 }
 
 } // namespace
+
+std::vector<mir_detail::NoBorrowAnswer>
+mir_detail::noBorrowAnswers(const MirProgram &program,
+                            const std::vector<NoBorrowQuery> &queries) {
+  AnalysisContext context{.program = &program};
+  std::vector<NoBorrowAnswer> answers;
+  for (const auto &query : queries) {
+    NoBorrowAnswer answer;
+    answer.holdsNone =
+        holdsNoBorrow(context, query.type, false, false,
+                      query.tracked ? &answer.usesClassInventory : nullptr);
+    answers.push_back(answer);
+  }
+  return answers;
+}
+
+std::vector<std::optional<MirDropType>>
+mir_detail::contextCleanupTypes(const MirProgram &program,
+                                const std::vector<SemanticType> &types) {
+  AnalysisContext context{.program = &program};
+  std::vector<std::optional<MirDropType>> recipes;
+  for (const auto &type : types)
+    recipes.push_back(context.cleanupType(type));
+  return recipes;
+}
 
 namespace {
 template <class Callable>
