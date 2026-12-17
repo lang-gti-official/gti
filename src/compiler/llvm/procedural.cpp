@@ -799,7 +799,86 @@ llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
       }
   return work;
 }
-llvm::Value *ProceduralWork::variantAddress(const MirPlace *place) {
+// Whether the elements a reference on the place is read from lie inside
+// their arrays: nullptr when no index precedes the last dereference, and
+// nullopt when an array's length is unknown.
+std::optional<llvm::Value *>
+ProceduralWork::variantWithin(const MirPlace *place) {
+  if (!place)
+    return nullptr;
+  size_t referent = 0;
+  for (size_t i = 0; i < place->projections.size(); ++i)
+    if (place->projections[i].kind == MirProjectionKind::Dereference)
+      referent = i + 1;
+  llvm::Value *within = nullptr;
+  for (size_t i = 0; i < referent; ++i) {
+    const auto &part = place->projections[i];
+    if (part.kind != MirProjectionKind::Index)
+      continue;
+    const auto array = std::ranges::find_if(body.places, [&](auto &candidate) {
+      return candidate.root == place->root &&
+             candidate.binding == place->binding &&
+             candidate.loan == place->loan && candidate.value == place->value &&
+             candidate.temporary == place->temporary &&
+             candidate.symbol == place->symbol &&
+             candidate.projections.size() == i &&
+             std::equal(candidate.projections.begin(),
+                        candidate.projections.end(),
+                        place->projections.begin());
+    });
+    if (array == body.places.end() || array->type.kind != SemanticType::Array)
+      return std::nullopt;
+    llvm::Value *inside = nullptr;
+    if (part.index) {
+      const auto domain =
+          constantIntegerDomain(body.findValue(part.index)->info.type);
+      const bool signedIndex = domain && domain->signedValue;
+      auto *wide = ir.CreateIntCast(operands.at(part.index), ir.getInt64Ty(),
+                                    signedIndex);
+      // A negative index is never below the length as an unsigned word.
+      inside = ir.CreateICmpULT(wide, ir.getInt64(array->type.arrayLength));
+    } else if (part.constantIndex) {
+      inside = ir.getInt1(*part.constantIndex < array->type.arrayLength);
+    } else {
+      return std::nullopt;
+    }
+    within = within ? ir.CreateAnd(within, inside) : inside;
+  }
+  return within;
+}
+// The variant check of an access through a designator: the host
+// re-validates the path and, given the referent's address, the variant of
+// each payload enum on it. A reference read from an element outside its
+// array is not formed: the access fails at that index first, as the
+// evaluator's locate does, so the check is skipped there.
+void ProceduralWork::checkVariant(llvm::Value *selected, const MirPlace *named,
+                                  llvm::Value *fallback) {
+  auto check = [&](bool indexed) {
+    auto *at = variantAddress(named, indexed);
+    if (!at)
+      at = fallback;
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
+        at ? ir.CreatePtrToInt(at, ir.getInt64Ty()) : ir.getInt64(0)};
+    budget.service(0, args, nullptr, nullptr, block, op);
+  };
+  const auto within =
+      plan.checksVariants() ? variantWithin(named) : std::nullopt;
+  if (!within || !*within) {
+    check(false);
+    return;
+  }
+  auto *fn = ir.GetInsertBlock()->getParent();
+  auto *inside = llvm::BasicBlock::Create(ir.getContext(), "variant.in", fn);
+  auto *done = llvm::BasicBlock::Create(ir.getContext(), "variant.done", fn);
+  ir.CreateCondBr(*within, inside, done);
+  ir.SetInsertPoint(inside);
+  check(true);
+  ir.CreateBr(done);
+  ir.SetInsertPoint(done);
+}
+llvm::Value *ProceduralWork::variantAddress(const MirPlace *place,
+                                            bool indexed) {
   if (!plan.checksVariants() || !place ||
       (place->root != MirPlaceRootKind::Binding &&
        place->root != MirPlaceRootKind::Loan &&
@@ -825,9 +904,11 @@ llvm::Value *ProceduralWork::variantAddress(const MirPlace *place) {
     if (kind == MirProjectionKind::Dereference)
       referent = i + 1;
   }
-  // A reference read from an element: forming it reads the element.
+  // A reference read from an element: forming it reads the element, so
+  // only once its indexes are known to lie inside their arrays
+  // (variantWithin).
   for (size_t i = 0; i < referent; ++i)
-    if (place->projections[i].kind == MirProjectionKind::Index)
+    if (place->projections[i].kind == MirProjectionKind::Index && !indexed)
       return nullptr;
   size_t end = referent;
   while (end < place->projections.size() &&
@@ -990,19 +1071,15 @@ void ProceduralWork::read(const MirOperand &arg) {
   if (referent && !(llvm::isa<llvm::ConstantInt>(selected) &&
                     llvm::cast<llvm::ConstantInt>(selected)->isZero())) {
     // With the referent's address, the host also checks that every payload
-    // enum on the path still holds the variant the path selects.
-    auto *at = variantAddress(named);
-    // A reference value is its referent's address.
-    if (!at && !named && plan.checksVariants() &&
-        arg.kind == MirOperandKind::Value &&
-        arg.type.kind == SemanticType::Reference)
-      if (arg.value < operands.size() && operands[arg.value] &&
-          operands[arg.value]->getType()->isPointerTy())
-        at = operands[arg.value];
-    llvm::Value *args[] = {
-        ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
-        at ? ir.CreatePtrToInt(at, ir.getInt64Ty()) : ir.getInt64(0)};
-    budget.service(0, args, nullptr, nullptr, block, op);
+    // enum on the path still holds the variant the path selects. A
+    // reference value is its referent's address.
+    llvm::Value *value = nullptr;
+    if (!named && plan.checksVariants() && arg.kind == MirOperandKind::Value &&
+        arg.type.kind == SemanticType::Reference &&
+        arg.value < operands.size() && operands[arg.value] &&
+        operands[arg.value]->getType()->isPointerTy())
+      value = operands[arg.value];
+    checkVariant(selected, named, value);
   }
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
 }
@@ -1312,11 +1389,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     // host refuses a path through a payload node.
     if (plan.checksVariants() && (procedural::readsDesignator(body, dest) ||
                                   procedural::readsReceiver(body, dest))) {
-      auto *at = variantAddress(body.findPlace(dest.place));
-      llvm::Value *args[] = {
-          ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
-          at ? ir.CreatePtrToInt(at, ir.getInt64Ty()) : ir.getInt64(0)};
-      budget.service(0, args, nullptr, nullptr, block, op);
+      checkVariant(selected, body.findPlace(dest.place));
     }
     // A named field or element write into a registered local: the evaluator
     // checks the local holds a value outside any moved part before rebuilding

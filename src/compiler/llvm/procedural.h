@@ -3,6 +3,7 @@
 #include <functional>
 #include <llvm/IR/IRBuilder.h>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace lang::native_llvm {
@@ -178,7 +179,10 @@ private:
   // The address a reference's designator names, for the variant check of an
   // access through a reference (ProceduralLowering::checksVariants), or
   // null when the unit needs none or the place is not reached through one.
-  llvm::Value *variantAddress(const MirPlace *place);
+  llvm::Value *variantAddress(const MirPlace *place, bool indexed = false);
+  std::optional<llvm::Value *> variantWithin(const MirPlace *place);
+  void checkVariant(llvm::Value *selected, const MirPlace *named,
+                    llvm::Value *fallback = nullptr);
   // An assignment whose destination is reached through a raw pointer:
   // before() reads a compound destination, beforeDestination() writes.
   const MirInstruction *through = nullptr;
