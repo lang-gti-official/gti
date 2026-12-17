@@ -443,6 +443,24 @@ constexpr int h() { mut int x = 1; w(x); return x; }
     req[macro_abi::Detail] = 0;
     return req;
   };
+  // A terminator reading a designator (a switch on a reference).
+  const auto designating = [](const Unit &unit, HirFunctionInstanceId target) {
+    const auto &body = unit->program().findFunctionInstance(target)->body;
+    for (const auto &bb : body.blocks)
+      if (bb.terminator.value &&
+          procedural::readsDesignator(body, *bb.terminator.value))
+        return bb.id;
+    throw std::runtime_error("missing terminator");
+  };
+  // A refusal where native code could not check a path's variants.
+  const auto unchecked = [&](const ProceduralLowering &variants,
+                             HirFunctionInstanceId target, MirBlockId at,
+                             MirInstructionId row) {
+    auto req =
+        failing(variants, target, at, row, Failure::UnsupportedExpression);
+    req[macro_abi::Detail] = macro_abi::UncheckedVariant;
+    return req;
+  };
   const auto terminal = [](const Unit &unit, HirFunctionInstanceId target,
                            bool reads) {
     const auto &body = unit->program().findFunctionInstance(target)->body;
@@ -455,7 +473,8 @@ constexpr int h() { mut int x = 1; w(x); return x; }
 export enum E { none, one(int a) };
 constexpr int t(const E* p) { unsafe { switch (*p) { case E::one(auto& a): return a; default: return 0; } } }
 constexpr void w(mut int& z) { z = 2; }
-constexpr int h() { mut E e = E::one(3); switch (e) { case E::one(mut auto& a): { w(a); break; } default: { break; } } return t(&e); }
+constexpr int n(E& z) { switch (z) { case E::one(auto& a): return a; default: return 0; } }
+constexpr int h() { mut E e = E::one(3); switch (e) { case E::one(mut auto& a): { w(a); break; } default: { break; } } return t(&e) + n(e); }
 )");
   const auto checked = ProceduralLowering::macro(borrowed);
   require(checked.borrowsPayloads() && checked.checksVariants(),
@@ -480,12 +499,30 @@ constexpr int h() { mut E e = E::one(3); switch (e) { case E::one(mut auto& a): 
               failing(checked, writer, wblock, wop, Failure::InvalidOperands))
                   .failure == Failure::InvalidOperands,
           "refused a variant failure at a write through a reference");
+  const auto switcher = find(borrowed, "n");
+  const auto switched = designating(borrowed, switcher);
+  require(driver::decodeProceduralFailure(
+              checked,
+              failing(checked, switcher, switched, 0, Failure::InvalidOperands))
+                  .failure == Failure::InvalidOperands,
+          "refused a variant failure at a terminator reading a reference");
+  for (const auto &req : {unchecked(checked, writer, wblock, wop),
+                          unchecked(checked, switcher, switched, 0)}) {
+    const auto decoded = driver::decodeProceduralFailure(checked, req);
+    require(decoded.failure == Failure::UnsupportedExpression &&
+                decoded.detail == procedural::outsideProfile,
+            "refused an unchecked variant at an access through a reference");
+  }
+  refused(checked,
+          unchecked(checked, reader, terminal(borrowed, reader, false), 0),
+          "an unchecked variant at a terminator reading no reference");
   // The same shapes without a payload borrow (a by-value binding).
   const auto copied = macroUnit(R"(
 export enum E { none, one(int a) };
 constexpr int t(const E* p) { unsafe { switch (*p) { case E::one(a): return a; default: return 0; } } }
 constexpr void w(mut int& z) { z = 2; }
-constexpr int h() { mut int x = 1; w(x); E e = E::one(3); return t(&e) + x; }
+constexpr int n(E& z) { switch (z) { case E::one(a): return a; default: return 0; } }
+constexpr int h() { mut int x = 1; w(x); E e = E::one(3); return t(&e) + x + n(e); }
 )");
   const auto plain = ProceduralLowering::macro(copied);
   require(!plain.borrowsPayloads() && !plain.checksVariants(),
@@ -504,6 +541,16 @@ constexpr int h() { mut int x = 1; w(x); E e = E::one(3); return t(&e) + x; }
   refused(plain,
           failing(plain, copyWriter, cblock, cop, Failure::InvalidOperands),
           "a variant failure at a write in a unit without variant checks");
+  const auto copySwitcher = find(copied, "n");
+  const auto copySwitched = designating(copied, copySwitcher);
+  refused(
+      plain,
+      failing(plain, copySwitcher, copySwitched, 0, Failure::InvalidOperands),
+      "a variant failure at a terminator without variant checks");
+  refused(plain, unchecked(plain, copyWriter, cblock, cop),
+          "an unchecked variant in a unit without variant checks");
+  refused(plain, unchecked(plain, copySwitcher, copySwitched, 0),
+          "an unchecked variant at a terminator without variant checks");
   return 0;
 }
 

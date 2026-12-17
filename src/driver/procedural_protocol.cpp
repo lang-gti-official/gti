@@ -1789,7 +1789,14 @@ struct RequestStorage {
       // still hold the variant the path selects, as the evaluator finds
       // when it projects the path (the enum's bytes are live: the path's
       // roots were checked above). The guards come shallowest first.
-      if (type && !payloadNodes.empty() && !(value & erasedTag)) {
+      // Without the address (or through an erased handle) the variants of
+      // a path through a payload node cannot be checked: refuse it rather
+      // than read a variant the enum may no longer hold.
+      if (!payloadNodes.empty() && (!type || (value & erasedTag))) {
+        for (auto node = selected / stride; node; node = paths.at(node).first)
+          if (payloadNodes.contains(node))
+            return fail(F::UnsupportedExpression, UncheckedVariant);
+      } else if (!payloadNodes.empty()) {
         auto selectedGuards = guardsFor(selected, type);
         if (!selectedGuards)
           return fail(F::UnsupportedExpression, UnrootedAddress);

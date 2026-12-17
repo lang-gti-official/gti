@@ -216,7 +216,10 @@ enum Limit : std::uint64_t {
   UnpublishedPath,
   // An address with no registered root, capture origin or owner that the
   // emitter did not mark as receiver-rooted.
-  UnrootedAddress
+  UnrootedAddress,
+  // Storage::CheckPath: a path through a payload node checked with no
+  // referent address, so its variants cannot be (fails closed).
+  UncheckedVariant
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);

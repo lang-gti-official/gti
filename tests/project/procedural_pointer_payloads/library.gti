@@ -6,6 +6,10 @@ enum class Shape { none, part(Part a), pair(int[3] x, int y) };
 class Holder { public: mut int k = 2; mut Shape s = Shape::part(Part()); constexpr Holder() {} };
 constexpr int* at(mut int& z) { unsafe { return &z; } }
 constexpr bool same(int& a) { return a == 42; }
+class Ref { public: int& r; constexpr Ref(int& z) : r(z) {} constexpr bool get() { return this.r == 42; } };
+class Box { public: mut int k = 42; constexpr Box() {} constexpr bool ok() { return this.k == 42; } constexpr bool chg(mut Wrap* q) { unsafe { *q = Wrap::none; } return this.k == 42; } };
+enum class Wrap { none, box(Box b) };
+enum class Outer { none, in(Shape i, int t) };
 constexpr int pick(const Shape* p) { unsafe { switch (*p) { case Shape::pair(auto& x, auto& y): return x[2] + y; default: return 0; } } }
 constexpr int held(const Holder* p) { unsafe { switch (p->s) { case Shape::pair(auto& x, auto& y): return y + p->k; default: return p->k; } } }
 constexpr bool probe() {

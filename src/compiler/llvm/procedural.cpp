@@ -742,31 +742,45 @@ llvm::Value *ProceduralWork::variantAddress(const MirPlace *place) {
   if (!plan.checksVariants() || !place ||
       (place->root != MirPlaceRootKind::Binding &&
        place->root != MirPlaceRootKind::Loan &&
-       place->root != MirPlaceRootKind::This))
+       place->root != MirPlaceRootKind::This &&
+       place->root != MirPlaceRootKind::Value))
     return nullptr;
-  // The referent of the last reference on the place: the parts below it
-  // stay inside the same variant, and forming them checks nothing early.
+  // A value naming a place (a payload field's borrow) is its address.
+  if (place->root == MirPlaceRootKind::Value && !place->projections.empty())
+    return nullptr;
+  // The referent of the last reference on the place (a reference binding,
+  // a loan, the receiver, or a reference field), and its parts down to the
+  // first index: they lie inside the variants the path selects. An index
+  // may select past its array, so the parts below it are not formed. The
+  // address is only a key the host looks up among the enums it registered;
+  // it never reads or writes through it.
   size_t referent = 0;
   for (size_t i = 0; i < place->projections.size(); ++i) {
     const auto kind = place->projections[i].kind;
     if (kind == MirProjectionKind::RawDereference ||
         kind == MirProjectionKind::RawIndex ||
-        kind == MirProjectionKind::PackElement ||
-        (kind == MirProjectionKind::Field &&
-         plan.referenceField(place->projections[i].field)))
-      return nullptr;
-    if (kind == MirProjectionKind::Index && !referent)
+        kind == MirProjectionKind::PackElement)
       return nullptr;
     if (kind == MirProjectionKind::Dereference)
       referent = i + 1;
   }
-  if (referent)
-    return memory.addressPrefix(place->id, referent);
-  if (place->type.kind == SemanticType::Reference)
+  // A reference read from an element: forming it reads the element.
+  for (size_t i = 0; i < referent; ++i)
+    if (place->projections[i].kind == MirProjectionKind::Index)
+      return nullptr;
+  size_t end = referent;
+  while (end < place->projections.size() &&
+         place->projections[end].kind != MirProjectionKind::Index)
+    ++end;
+  if (end == place->projections.size() &&
+      place->type.kind == SemanticType::Reference)
     return ir.CreateLoad(ir.getPtrTy(), memory.address(place->id));
-  if (place->root != MirPlaceRootKind::Binding && place->projections.empty())
-    return memory.address(place->id);
-  return nullptr;
+  // A local's own parts hold no variant a designator selects.
+  if (!referent && place->root == MirPlaceRootKind::Binding)
+    return nullptr;
+  return end == place->projections.size()
+             ? memory.address(place->id)
+             : memory.addressPrefix(place->id, end);
 }
 void ProceduralWork::read(const MirOperand &arg) {
   llvm::Value *selected = nullptr;
@@ -894,7 +908,18 @@ void ProceduralWork::read(const MirOperand &arg) {
                    nullptr, block, op);
     ++preResolved;
   }
-  const bool referent = procedural::readsDesignator(body, arg);
+  // A loan names the place it borrows.
+  const auto *named = place ? place
+                      : arg.kind == MirOperandKind::Loan &&
+                              body.findLoan(arg.loan) &&
+                              body.findLoan(arg.loan)->source
+                          ? body.findPlace(body.findLoan(arg.loan)->source)
+                          : nullptr;
+  // A place below the receiver reads the receiver's designator, whose path
+  // may cross a payload node.
+  const bool referent =
+      procedural::readsDesignator(body, arg) ||
+      (plan.checksVariants() && procedural::readsReceiver(body, arg));
   // The evaluator re-validates a designator when it locates the place,
   // before it charges for reading the value. A literal zero has neither a
   // captured path nor an erased handle.
@@ -902,7 +927,14 @@ void ProceduralWork::read(const MirOperand &arg) {
                     llvm::cast<llvm::ConstantInt>(selected)->isZero())) {
     // With the referent's address, the host also checks that every payload
     // enum on the path still holds the variant the path selects.
-    auto *at = variantAddress(place);
+    auto *at = variantAddress(named);
+    // A reference value is its referent's address.
+    if (!at && !named && plan.checksVariants() &&
+        arg.kind == MirOperandKind::Value &&
+        arg.type.kind == SemanticType::Reference)
+      if (arg.value < operands.size() && operands[arg.value] &&
+          operands[arg.value]->getType()->isPointerTy())
+        at = operands[arg.value];
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
         at ? ir.CreatePtrToInt(at, ir.getInt64Ty()) : ir.getInt64(0)};
@@ -989,11 +1021,14 @@ void ProceduralWork::borrowPayload(llvm::Value *address, uint64_t size) {
   ir.CreateStore(ir.CreatePtrToInt(address, ir.getInt64Ty()), words);
   ir.CreateStore(ir.getInt64(size),
                  ir.CreateConstGEP1_64(ir.getInt64Ty(), words, 1));
-  auto *borrowed =
-      budget.project(block, op, payloadHeld,
-                     payload->variants.at(*row.enumVariant).payloadTypes.size(),
-                     ((*row.enumVariant + 1) << 16 | *row.payloadIndex) + 1,
-                     ir.CreatePtrToInt(words, ir.getInt64Ty()));
+  // Only a unit that can replace the enum while the field is borrowed
+  // registers the node (its accesses check the variant).
+  auto *borrowed = budget.project(
+      block, op, payloadHeld,
+      payload->variants.at(*row.enumVariant).payloadTypes.size(),
+      ((*row.enumVariant + 1) << 16 | *row.payloadIndex) + 1,
+      plan.checksVariants() ? ir.CreatePtrToInt(words, ir.getInt64Ty())
+                            : nullptr);
   values[*row.result] = borrowed;
   if (row.loan)
     loans[*row.loan] = borrowed;
@@ -1186,12 +1221,14 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     dest.place = *row.destination;
     auto *selected = path(dest, true, true);
     // A write through a reference into a payload enum's variant fails, as
-    // a read does, once the enum holds another variant.
-    if (auto *at = variantAddress(body.findPlace(dest.place));
-        at && procedural::readsDesignator(body, dest)) {
+    // a read does, once the enum holds another variant. With no address the
+    // host refuses a path through a payload node.
+    if (plan.checksVariants() && (procedural::readsDesignator(body, dest) ||
+                                  procedural::readsReceiver(body, dest))) {
+      auto *at = variantAddress(body.findPlace(dest.place));
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
-          ir.CreatePtrToInt(at, ir.getInt64Ty())};
+          at ? ir.CreatePtrToInt(at, ir.getInt64Ty()) : ir.getInt64(0)};
       budget.service(0, args, nullptr, nullptr, block, op);
     }
     // A named field or element write into a registered local: the evaluator
