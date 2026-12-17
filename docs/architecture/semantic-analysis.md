@@ -155,7 +155,7 @@ no HTML spelling selects a compiler path. See
 
 ### Verified procedural host units
 
-On an expansion miss, `HirLowerer::lowerConstantFunction` seeds exactly the
+On a staging miss, `HirLowerer::lowerConstantFunction` seeds exactly the
 demanded entry. Its instance worklist discovers resolved targets, including
 untaken branches, generic substitutions, lifecycle operations and required
 storage. Recursive edges reuse existing instance IDs. The existing body
@@ -173,6 +173,45 @@ can publish a native layout requirement. The caller still owns retry decisions,
 diagnostics policy, the arena, cancellation, hygiene and remaining budgets.
 The interpreter receives the immutable unit and those per-call resources.
 No application analysis, HIR or staging cache participates in execution.
+
+#### Reusing a verified producer
+
+Forced native execution checks the request's in-memory closure first.
+Before constructing the staging worker it can also recover a verified unit
+from `~/.gti-macro-producers-v1/<namespace>/<key>`. The driver uses the
+[saved library store](backend.md#saved-native-procedural-libraries) with a
+separate HMAC domain and the same cache controls. The proof binds the
+compiler image, root declaration and substitution, syntax types, target
+layout and build facts, compile limits, depth, analyzed, pending and visible
+definitions and constructors, and the ordered source and import graph.
+Fingerprinting the parser inputs before token release captures configuration
+selection. Embedded bytes, compiled recipes and checked type and function
+facts also participate. This conservative proof covers new overloads and
+negative lookups. Unrelated source edits can therefore cause extra staging.
+
+An argument written directly in a separate entry module can be omitted
+when the producer cannot see that module, its spelling is contiguous and
+the caller has no configuration or directive ambiguity. Other arguments
+remain covered by the source fingerprint. Earlier tracked file observations
+are inputs because they can affect declarations. Preparation that adds a new
+observation cannot publish under the earlier key. The current invocation
+still executes and makes its own observations.
+
+The authenticated record contains the whole verified MIR graph, concrete
+helper and service mappings, origins, restrictions, object layouts, failure
+tables, preparation steps, warnings and native layout requirement. Its local
+numbers stay within that graph. The codec binds the current snapshot and
+reissues sealed function contracts from the current semantic model. It checks
+the root, syntax types, failure metadata and remaining budget before reuse.
+The ordinary closure path charges preparation and republishes warnings.
+Missing or rejected evidence takes the normal staging path. Both paths
+run native admission and independently look up the linked library.
+
+With `GTI_TRACE_MACRO_UNITS=1`, join `macro-proof` and `macro-library`
+by request. Proof states `hit` and `memory` skip staging. A `miss` or
+`bypass` stages the producer. These counters do not imply expansion replay.
+
+#### Native producer identity and execution
 
 The versioned producer digest covers structural MIR, normalized declaration
 and symbol references, source and failure mappings, resolved imports,

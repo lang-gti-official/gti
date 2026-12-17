@@ -88,9 +88,14 @@ libraryIdentity(const ProceduralLowering &plan, const LibraryEnvironment &env) {
   return key.finish();
 }
 
+inline const std::optional<LibraryEnvironment> &cachedLibraryEnvironment() {
+  static const auto environment = currentLibraryEnvironment();
+  return environment;
+}
+
 inline std::optional<std::string>
 libraryIdentity(const ProceduralLowering &plan) {
-  static const auto environment = currentLibraryEnvironment();
+  const auto &environment = cachedLibraryEnvironment();
   return environment ? libraryIdentity(plan, *environment) : std::nullopt;
 }
 } // namespace lang::driver::worker

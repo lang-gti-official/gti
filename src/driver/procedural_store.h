@@ -193,6 +193,7 @@ public:
   }
 };
 
+enum class Record { Library, Producer };
 class Store final {
   File root;
   std::string secret;
@@ -200,7 +201,7 @@ class Store final {
   std::string label;
   std::string accepted;
   static constexpr std::string_view authority = "gti-native-macro-v1:";
-  bool initialize(std::string_view identity) {
+  bool initialize(std::string_view identity, Record record) {
     if (!validName(identity) || getuid() != geteuid())
       return false;
     struct passwd user{}, *result = nullptr;
@@ -235,7 +236,9 @@ class Store final {
         return false;
       secret = std::move(*bytes);
     }
-    auto base = directory(home.fd, ".gti-macro-libraries-v1");
+    auto base = directory(home.fd, record == Record::Library
+                                       ? ".gti-macro-libraries-v1"
+                                       : ".gti-macro-producers-v1");
     if (base.fd < 0)
       return false;
     // A test can isolate its records but cannot redirect this to a project.
@@ -246,13 +249,15 @@ class Store final {
     if (root.fd < 0)
       return false;
     key = identity;
-    label = std::string(authority) + (space ? space : "default") + ":" + key;
+    label = std::string(record == Record::Library ? authority
+                                                  : "gti-native-producer-v1:") +
+            (space ? space : "default") + ":" + key;
     return true;
   }
 
 public:
-  explicit Store(std::string_view identity) {
-    if (!initialize(identity))
+  explicit Store(std::string_view identity, Record record = Record::Library) {
+    if (!initialize(identity, record))
       root = File();
   }
   bool available() const { return root.fd >= 0; }

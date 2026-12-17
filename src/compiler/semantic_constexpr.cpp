@@ -1441,9 +1441,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           : proceduralVerificationCache;
   const auto cache =
       verificationCache ? verificationCache->stagedDependencies : nullptr;
-  const bool trackVisibility = cache && !context.procedural &&
-                               !expressionRoot && !enclosingDepth &&
-                               !concreteReanalysis();
+  const auto *proofHost = context.procedural && reuseConstantEvaluations
+                              ? macroProofAccess()
+                              : nullptr;
+  const bool trackVisibility =
+      proofHost || (cache && !context.procedural && !expressionRoot &&
+                    !enclosingDepth && !concreteReanalysis());
   std::vector<FunctionId> visibleFunctions;
   std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
@@ -1634,6 +1637,74 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                          compileLimits.constexprSteps -
                                              context.work->steps)
           : nullptr;
+  using Codec = mir_detail::StagedProgramCodec;
+  const auto proofStart = std::chrono::steady_clock::now();
+  const auto proofKey = [&]() -> std::string {
+    if (closure || !proofHost || !closureKey || !info || !function ||
+        !sources || !sourceGraph || proceduralActive.empty() ||
+        (requestSession.layoutAssertionWork &&
+         requestSession.layoutAssertionWork->failure))
+      return {};
+    const auto &k = *closureKey;
+    std::vector<FunctionId> pending;
+    for (const auto &[id, _] : pendingMacroDefinitions)
+      pending.push_back(id);
+    auto inputs = Codec::producerInputs(
+        *sourceGraph, *sources, stagingModel.analysisSeal().target,
+        proceduralActive.back().invocation->capturedArguments().get(),
+        info->sourceUnit, context.procedural->types, std::move(pending), depth);
+    if (inputs.empty())
+      return {};
+    return stagedQueryIdentity({info->sourceUnit,
+                                (*function)->name().position,
+                                k.function,
+                                k.constructor,
+                                k.constructedType,
+                                k.typeArguments,
+                                k.valueArguments,
+                                k.parameterTypes,
+                                k.kind,
+                                k.directInitialization,
+                                k.substitution,
+                                k.arguments,
+                                k.receiver,
+                                concreteReanalysis(),
+                                visibleFunctions,
+                                visibleConstructors,
+                                keyCompleted,
+                                constructors,
+                                compileLimitsIdentity(compileLimits),
+                                std::move(inputs)});
+  }();
+  const char *proofState = closure            ? "memory"
+                           : proofKey.empty() ? "bypass"
+                                              : "miss";
+  if (!proofKey.empty()) {
+    if (auto saved = Codec::load(proofKey, stagingModel, info->id,
+                                 context.procedural->types);
+        saved && context.work->steps <= compileLimits.constexprSteps &&
+        saved->steps <= compileLimits.constexprSteps - context.work->steps) {
+      throwIfCancelled();
+      auto restored = std::make_shared<StagedConstantResults::Closure>();
+      restored->macro = std::move(saved->unit);
+      restored->root = {MirBodyKind::Function, restored->macro->entry()};
+      restored->requiresMir = true;
+      restored->nativeObjectLayout = saved->native;
+      restored->steps = saved->steps;
+      restored->warnings = std::move(saved->warnings);
+      restored->depth = depth;
+      restored->macro->trace();
+      if (onMacroUnit)
+        onMacroUnit(restored->macro);
+      restored->key = *closureKey;
+      restored->measureRetention(std::chrono::steady_clock::now() - proofStart);
+      if (auto held = stagedConstants->reserveClosure(restored))
+        writeBodyDependentCache(
+            [stagedConstants, held] { stagedConstants->recordClosure(*held); });
+      closure = std::move(restored);
+      proofState = "hit";
+    }
+  }
   std::string stagedDetail =
       function ? info->qualifiedName : std::string("constructor");
   for (const auto &[parameter, type] : substitution.types)
@@ -1641,7 +1712,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   stagedDetail += " args=" + std::to_string(arguments.size());
   const PhaseTimeScope stagedScope("constexpr-staged-mir", stagedDetail);
   // Trace-only: extraction and staging time for a procedural request.
-  const auto stageStart = std::chrono::steady_clock::now();
+  const auto stageStart = proofStart;
   if (closure != nullptr) {
     context.work->steps += closure->steps;
     appendStagedWarnings(closure->warnings);
@@ -1654,6 +1725,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
   } else {
     const auto preparationStart = std::chrono::steady_clock::now();
+    // A nested expansion inside preparation can add file dependencies
+    // absent from the pre-staging key. Never publish that incomplete proof.
+    auto *snapshot = proofKey.empty() ? nullptr : sourceGraph->macroInputs();
+    const auto inputCount = snapshot ? snapshot->hostInputs().size() : 0;
     // Reanalysis may reset all body-local scopes and flow. Never run it on
     // this in-progress visitor. A request-local snapshot reuses the ordinary
     // semantic provider and exact declaration identities without lending it
@@ -1915,6 +1990,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
+      if (!proofKey.empty() && lowered->macro &&
+          (!snapshot || snapshot->hostInputs().size() == inputCount)) {
+        auto bytes =
+            Codec::seal({lowered->macro, lowered->steps,
+                         lowered->nativeObjectLayout, lowered->warnings});
+        if (!bytes.empty()) {
+          throwIfCancelled();
+          writeBodyDependentCache(
+              [proofHost, proofKey, bytes = std::move(bytes)] {
+                proofHost->write(proofKey, bytes);
+              });
+        }
+      }
       lowered->key = *closureKey;
       lowered->measureRetention(std::chrono::steady_clock::now() -
                                 preparationStart);
@@ -1956,6 +2044,13 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         if (!requestId)
           requestId = 1;
         auto &unit = *closure->macro;
+        if (executor)
+          std::fprintf(
+              stderr, "macro-proof request=%llu state=%s staged=%u steps=%zu\n",
+              static_cast<unsigned long long>(requestId), proofState,
+              unsigned(std::string_view(proofState) != "hit" &&
+                       std::string_view(proofState) != "memory"),
+              closure->steps);
         auto name = unit.functionName(unit.entry());
         std::fprintf(stderr,
                      "macro-request request=%llu producer=%s name=%.*s "

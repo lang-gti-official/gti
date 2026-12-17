@@ -1,5 +1,6 @@
 // Every host compatibility fact participates, independent of installation path.
 #include "../../src/driver/procedural_identity.h"
+#include "../../src/compiler/mir_staged_program_codec.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -17,6 +18,33 @@ GTI_UNIT_TEST(procedural_identity) {
       root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
       {stdlib / "prelude.gti"}, {}, {stdlib});
   require(result.semanticValid && unit);
+  // Isolate pre-staging inputs from the native library key. The ordinary
+  // interpreter never fingerprints these source units for the AOT driver.
+  SourceGraph graph;
+  const auto inputs = [&](const TargetInfo &target,
+                          std::vector<FunctionId> pending = {},
+                          size_t depth = 1) {
+    return mir_detail::StagedProgramCodec::producerInputs(
+        graph, result.sources, target, nullptr, graph.entryUnit(),
+        unit->syntaxTypes(), std::move(pending), depth);
+  };
+  auto target = TargetInfo::host();
+  const auto baseline = inputs(target);
+  require(!baseline.empty());
+  require(inputs(target, {1, 2}) == inputs(target, {2, 1}));
+  require(inputs(target, {1}) != inputs(target, {2}));
+  require(inputs(target, {}, 2) != baseline);
+  auto changedTarget = target;
+  changedTarget.dataLayout = TargetDataLayout::unsupported();
+  require(inputs(changedTarget) != baseline);
+  changedTarget = target;
+  changedTarget.arch += "x";
+  require(inputs(changedTarget) != baseline);
+  changedTarget = target;
+  ++changedTarget.build.optimization;
+  require(inputs(changedTarget) != baseline);
+  graph = result.sourceGraph;
+  require(inputs(target).empty());
   const auto plan = ProceduralLowering::macro(unit);
   const auto env = currentLibraryEnvironment();
   require(env.has_value());

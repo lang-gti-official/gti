@@ -12,7 +12,8 @@ import sys
 
 namespace = secrets.token_hex(32)
 root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".gti-macro-libraries-v1" / namespace
-assert not root.exists()
+proofs = root.parent.parent / ".gti-macro-producers-v1" / namespace
+assert not root.exists() and not proofs.exists()
 env = dict(os.environ, GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
            GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_CACHE_NAMESPACE=namespace)
 
@@ -30,7 +31,7 @@ def run(name, *args, **settings):
 
 try:
     assert run("off", "build", "--no-cache") == "disabled"
-    assert not root.exists()
+    assert not root.exists() and not proofs.exists()
     with ThreadPoolExecutor(2) as pool:
         states = list(pool.map(run, ("one", "two")))
     assert "miss" in states and set(states) <= {"miss", "hit"}, states
@@ -89,3 +90,4 @@ try:
     assert run("retry") == "miss"
 finally:
     shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(proofs, ignore_errors=True)

@@ -10,7 +10,8 @@ import sys
 
 namespace = secrets.token_hex(32)
 root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".gti-macro-libraries-v1" / namespace
-assert not root.exists()
+proofs = root.parent.parent / ".gti-macro-producers-v1" / namespace
+assert not root.exists() and not proofs.exists()
 seen = set()
 compiler = sys.argv[1]
 library = Path("library.gti")
@@ -69,3 +70,4 @@ try:
     assert edited[0] == edited[1] != first[0] and edited[2] == first[2], edited
 finally:
     shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(proofs, ignore_errors=True)

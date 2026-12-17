@@ -33,6 +33,32 @@ long long micros(Clock::time_point t) {
       .count();
 }
 #if defined(__APPLE__) || defined(__linux__)
+// Producer bytes are authorized only by the private driver, in a
+// different directory and HMAC domain from executable library records.
+std::string proofKey(std::string_view input) {
+  const auto &env = cachedLibraryEnvironment();
+  if (!env || env->image.hash.size() != 64 || input.empty())
+    return {};
+  detail::IdentityBuilder key;
+  key.add("format", "gti-producer-v1");
+  key.add("compiler", env->image.hash);
+  key.add("query", input);
+  return key.finish();
+}
+const MacroProofAccess proofAccess{
+    []() { return cacheEnabled && !std::getenv("GTI_MACRO_DISABLE_CACHE"); },
+    [](std::string_view key) {
+      saved::Store store(proofKey(key), saved::Record::Producer);
+      std::string bytes;
+      if (store.available())
+        store.read(64u << 20, bytes);
+      return bytes;
+    },
+    [](std::string_view key, std::string_view bytes) {
+      saved::Store store(proofKey(key), saved::Record::Producer);
+      if (store.available())
+        store.publish(bytes, {});
+    }};
 constexpr int channel = 3, imageFile = 4;
 struct FD {
   int fd;
@@ -499,7 +525,11 @@ std::optional<int> configure(int argc, char **argv) {
     return workerMain();
   if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
     if (std::string_view(engine) == "aot")
+#if defined(__APPLE__) || defined(__linux__)
+      installProceduralExecutor(forced, &proofAccess);
+#else
       installProceduralExecutor(forced);
+#endif
     else if (std::string_view(engine) != "interpreter") {
       std::fprintf(stderr, "gti: invalid GTI_MACRO_ENGINE\n");
       return 1;

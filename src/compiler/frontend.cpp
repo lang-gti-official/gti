@@ -23,6 +23,7 @@
 #include "mir_carrier_flow.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
+#include "verified_macro_unit.h"
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -1766,6 +1767,8 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                    });
           }))
     macroStore = nullptr;
+  const bool proofInputs =
+      macroProofAccess() && options.reuseConstantEvaluations;
   const auto parseStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-parse");
@@ -1788,7 +1791,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       if (!source)
         return;
       auto &row = kept[index];
-      if (macroStore)
+      if (macroStore || proofInputs)
         row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
       if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
           unit->embeddedFiles.empty() && unit->tokens &&
@@ -1800,7 +1803,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             row.parsed = readParsedBodies(*bytes, *unit, *source);
       }
     };
-    if (macroStore || (options.bodyStore && !options.cache))
+    if (macroStore || proofInputs || (options.bodyStore && !options.cache))
       MirBodyWorkers::run(
           std::min<unsigned>(
               {static_cast<unsigned>(std::max<std::size_t>(order.size(), 1)),
@@ -1829,7 +1832,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               : std::nullopt;
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
-      if (macroStore && bodySource)
+      if ((macroStore || proofInputs) && bodySource)
         unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
       if (!cached) {
         bodyKey = std::move(kept[at].bodyKey);

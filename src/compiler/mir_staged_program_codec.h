@@ -1,10 +1,17 @@
 #pragma once
 
 #include "gti/mir.h"
+#include "verified_macro_unit.h"
 
 #include "mir_body_verification_key.h"
 
 namespace lang::mir_detail {
+struct MacroProof {
+  std::shared_ptr<const VerifiedMacroUnit> unit;
+  std::size_t steps = 0;
+  bool native = false;
+  std::vector<Diagnostic> warnings;
+};
 struct MacroInvocation {
   std::string key;
   HirFunctionInstanceId root = 0;
@@ -14,6 +21,16 @@ struct MacroInvocation {
 // The current HIR supplies the target and failure metadata; sealed intrinsic
 // contracts are reissued by the current semantic model.
 struct StagedProgramCodec {
+  static std::string producerInputs(const SourceGraph &, const SourceManager &,
+                                    const TargetInfo &, const SyntaxCapture *,
+                                    SourceUnitId,
+                                    const VerifiedMacroUnit::SyntaxTypes &,
+                                    std::vector<FunctionId> pending,
+                                    size_t depth);
+  static std::string seal(const MacroProof &);
+  static std::optional<MacroProof> load(std::string_view key,
+                                        const SemanticModel &, FunctionId,
+                                        const VerifiedMacroUnit::SyntaxTypes &);
   static std::string reference(MacroInvocation &);
   static std::optional<MacroInvocation> invocation(std::string_view);
   static std::string encode(const MirProgram &program,
@@ -31,6 +48,8 @@ private:
                                            const SemanticModel &,
                                            const StagedLocals &,
                                            std::uint64_t placeSnapshot);
+  template <class Unit, class Proof, class A>
+  static void producer(Unit &, Proof &, A &);
   template <class Program, class Archive>
   static void contents(Program &program, Archive &archive);
 };

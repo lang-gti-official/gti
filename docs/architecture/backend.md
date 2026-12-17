@@ -4914,8 +4914,8 @@ retained native call chain before applying the same `track_caller` rules
 as the interpreter, including when the panic message is empty. A budget
 failure on that instruction keeps its own location and takes priority.
 
-For each forced invocation the driver stages the producer and looks up a
-saved native library. A miss requires fresh host emission and linking.
+For each forced invocation the compiler restores or stages a verified
+producer. The driver then looks up a saved native library. A miss requires fresh host emission and linking.
 The only permitted external definition is the versioned producer entry.
 The driver and worker inspect the linked image, including dynamic
 dependencies and initializers. Darwin permits the system umbrella.
@@ -4982,7 +4982,7 @@ from a file read during execution. The latter invalidates expansion reuse
 alone.
 
 Missing compatibility evidence yields `key=unavailable` and never authorizes
-reuse. This key is a lookup candidate after complete staging. It proves
+reuse. This key identifies a library candidate once a verified unit is available. It proves
 neither that staging can be skipped nor that any stored bytes are authentic.
 The driver authenticates candidate bytes separately.
 

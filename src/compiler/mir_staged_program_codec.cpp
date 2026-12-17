@@ -1,4 +1,7 @@
 #include "mir_staged_program_codec.h"
+#include "gti/compiled_template_body.h"
+#include "gti/macro_inputs.h"
+#include "gti/source_graph.h"
 #include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
 #include "staged_dependency_results.h"
@@ -42,6 +45,7 @@ CONTAINER(std::unique_ptr, Unique)
 CONTAINER(std::shared_ptr, Shared)
 CONTAINER(std::variant, Variant)
 CONTAINER(std::unordered_set, Set)
+CONTAINER(std::set, Set)
 #undef CONTAINER
 template <class T, std::size_t N> struct ArchiveType<std::array<T, N>> {
   static constexpr auto kind = Shape::Array;
@@ -359,6 +363,17 @@ public:
     record(static_cast<Base &>(v));
     fields(v.body);
   }
+  MIR_RECEIPT_FIELDS(ObjectLayout, size, alignment, valid)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Layout, type, object, native)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Dependency, id, path, package,
+                     relativePath, compilerTrusted, imports)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Origin, value, token)
+  MIR_RECEIPT_FIELDS(RelatedDiagnostic, span, message)
+  MIR_RECEIPT_FIELDS(FixIt, span, replacement, message, preferred,
+                     applicability, repairId)
+  MIR_RECEIPT_FIELDS(Diagnostic, code, phase, severity, group, primary, message,
+                     related, fixes, hints, tags, missing, enumerator,
+                     constructor, local)
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
@@ -458,6 +473,176 @@ StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
     program.target_ = model.analysisSeal().target;
     program.semanticSnapshot_ = archive.snapshot;
     return program;
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
+template <class Unit, class Proof, class A>
+void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
+  // The complete verified graph, including dormant helpers and failure maps.
+  // Symbol numbers are private to this graph. No restored symbol is exported
+  // to the caller or resolved against a different session's local variables.
+  contents(unit.mir, a);
+  auto &[identity, serialization, sources, sites, origins, callers, outcomes] =
+      unit.mir.failureMetadata_;
+  a.fields(identity, serialization, sources, sites, origins, callers, outcomes,
+           unit.root, unit.types, unit.input, unit.layouts, unit.origins,
+           unit.names, unit.services, unit.restrictions, unit.identity,
+           unit.sources, proof.steps, proof.native, proof.warnings);
+}
+
+// Use the complete ordered source and availability environment. This is
+// deliberately stronger than a list of selected callees: a newly visible
+// overload or a previously unsuccessful lookup can change a generic body.
+std::string StagedProgramCodec::producerInputs(
+    const SourceGraph &graph, const SourceManager &sources,
+    const TargetInfo &target, const SyntaxCapture *capture,
+    SourceUnitId definition, const VerifiedMacroUnit::SyntaxTypes &types,
+    std::vector<FunctionId> pending, size_t depth) {
+  try {
+    Archive<false> a;
+    const auto &layout = target.dataLayout;
+    std::ranges::sort(pending);
+    a.fields(target.os, target.vendor, target.arch, target.executionProfile,
+             target.runtimeCapabilities, target.build, layout.supported(),
+             layout.endianness(), layout.pointerWidthBits(), types, pending,
+             depth, graph.entryUnit(), graph.preludeRoots());
+    for (size_t i = 0; i < targetScalarKindCount; ++i)
+      a.fields(layout.scalarLayout(static_cast<TargetScalarKind>(i)));
+    const auto hash = [&](std::string_view bytes) {
+      a.fields(llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size())));
+    };
+    const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
+    a.fields(std::string(validation ? validation : ""),
+             graph.compilationOrder());
+    a.fields(graph.sourceUnits().size());
+    for (const auto &u : graph.sourceUnits()) {
+      const auto path = u.path.string();
+      const auto *source = sources.find(path);
+      if (!source || !u.sourceDigest || !u.syntaxDigest)
+        return {};
+      a.fields(u.id, u.moduleId, path, graph.isCompilerTrusted(u.id),
+               u.packageIdentity, u.packageRelativePath, u.role, u.entry,
+               u.prelude, u.standardLibraryName, u.compiledScalarInterface,
+               u.verifiedPackageBodies, u.recordedBodies,
+               u.verifiedProjectBodies, u.declarationStart, u.declarationCount);
+      a.fields(u.noAmbientStorageDeclarations, u.embeddedFiles.size());
+      for (const auto &file : u.embeddedFiles) {
+        if (!file.bytes)
+          return {};
+        a.fields(file.keyword, file.storageOffset, file.spelling);
+        hash(*file.bytes);
+      }
+      a.fields(bool(u.checkedFunctions), bool(u.checkedTypes));
+      if (u.checkedFunctions) {
+        a.fields(u.checkedFunctions->size());
+        for (const auto &[at, fn] : *u.checkedFunctions)
+          a.fields(at, fn.requiresCThreadRuntime, fn.borrowContract,
+                   fn.nativeEntry, fn.accessesStorage);
+      }
+      if (u.checkedTypes) {
+        a.fields(u.checkedTypes->classes.size());
+        for (const auto &[at, traits] : u.checkedTypes->classes)
+          a.fields(at, traits);
+      }
+      // Only omit a parser-delimited argument in a distinct, unconfigured
+      // entry module. Its spelling cannot declare an overload. Keep the
+      // entire caller in the proof whenever provenance is ambiguous.
+      const bool omit =
+          capture && !u.compiledTemplate && u.configurationTokens.empty() &&
+          !capture->tokens.empty() && u.id == graph.entryUnit() &&
+          !graph.sameModule(u.id, definition) &&
+          !graph.isVisible(definition, u.id) && u.inactiveSpans.empty() &&
+          source->find('#') == std::string::npos &&
+          capture->tokens.front().source.text() == path &&
+          !capture->tokens.front().generated &&
+          !capture->tokens.front().expansion &&
+          capture->start <= source->size() && !capture->text.empty() &&
+          std::string_view(*source).substr(
+              capture->start, capture->text.size()) == capture->text;
+      a.fields(omit);
+      if (omit) {
+        hash(std::string_view(*source).substr(0, capture->start));
+        hash(std::string_view(*source).substr(capture->start +
+                                              capture->text.size()));
+      } else {
+        a.fields(bool(u.compiledTemplate));
+        if (u.compiledTemplate) {
+          hash(*source);
+          hash(encodeTemplateModule(*u.compiledTemplate));
+        } else {
+          if (u.stagedMacroSourceKey.empty())
+            return {};
+          a.fields(u.stagedMacroSourceKey);
+        }
+      }
+    }
+    a.fields(graph.dependencyEdges().size());
+    for (const auto &edge : graph.dependencyEdges())
+      a.fields(edge.source, edge.target, edge.kind, edge.directive,
+               edge.includeSpelling, edge.includeOccurrence);
+    a.fields(graph.imports().size());
+    for (const auto &imp : graph.imports())
+      a.fields(imp.requester, imp.target, imp.spelling, imp.reexport,
+               imp.resolution);
+    // A prior macro may have supplied a constant used by this producer.
+    // Never include observations of the invocation about to execute.
+    if (auto *snapshot = graph.macroInputs()) {
+      for (const auto &input : snapshot->hostInputs())
+        a.fields(input.root.string(), input.path, input.kind, input.digest);
+    }
+    return std::move(a.output);
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
+std::string StagedProgramCodec::seal(const MacroProof &proof) {
+  try {
+    Archive<false> a;
+    a.snapshot = proof.unit->mir.semanticSnapshot();
+    a.placeSnapshot = proof.unit->mir.module().placeDomain.snapshot;
+    producer(*proof.unit, proof, a);
+    return std::move(a.output);
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
+std::optional<MacroProof>
+StagedProgramCodec::load(std::string_view key, const SemanticModel &model,
+                         FunctionId root,
+                         const VerifiedMacroUnit::SyntaxTypes &types) {
+  const auto *host = macroProofAccess();
+  if (!host || key.empty())
+    return {};
+  auto bytes = host->read(key);
+  if (bytes.empty() || bytes.size() > limit)
+    return {};
+  try {
+    Archive<true> a;
+    a.model = &model;
+    a.snapshot = model.analysisSeal().programSnapshot;
+    a.placeSnapshot = a.snapshot;
+    a.input = bytes;
+    auto unit = std::unique_ptr<VerifiedMacroUnit>(
+        new VerifiedMacroUnit(MirProgram{}, 1, types));
+    MacroProof proof;
+    producer(*unit, proof, a);
+    unit->mir.target_ = model.analysisSeal().target;
+    unit->mir.semanticSnapshot_ = a.snapshot;
+    auto *entry = unit->mir.findFunctionInstance(unit->root);
+    if (!a.input.empty() || unit->root != 1 || !entry ||
+        !entry->proceduralFunction ||
+        unit->names.size() != unit->mir.functionInstances().size() ||
+        entry->declaration != root || unit->types != types ||
+        unit->identity.size() != 64 ||
+        !verifyFailureMetadata(unit->mir.failureMetadata_).valid())
+      return {};
+    proof.unit = std::move(unit);
+    return proof;
   } catch (const BadArchive &) {
     return {};
   }

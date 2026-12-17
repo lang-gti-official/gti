@@ -10544,6 +10544,13 @@ invalidations must be distinguishable from unsupported reuse.
    mappings without session pointers. Incomplete evidence forces restaging
    and a second library lookup. Mutate each dependency separately, including
    hidden helpers, config, overloads and target layout.
+   The [pre-staging proof](../architecture/semantic-analysis.md#reusing-a-verified-producer)
+   uses the entire source and availability environment. This can invalidate
+   more proofs than a per-lookup dependency list. `macro_producer_proof`
+   exercises fresh processes and independent library and proof invalidation.
+   `procedural_identity` checks the target, depth and pending declarations.
+   Recheck coverage and unnecessary misses against the integrated Phase 4
+   inventory in 6.5.
 4. **6.4 — Replay validated native expansions.** Rebind caller origins and
    hygiene, validate nested observations against one snapshot, enforce
    current budgets and reproduce charges, diagnostics and caller checks.
