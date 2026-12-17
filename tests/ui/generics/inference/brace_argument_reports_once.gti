@@ -1,0 +1,9 @@
+// A brace argument has no type of its own. It reports that it needs a
+// parameter type, not a second error for the type parameter it would have
+// determined.
+T keep<T>(T value) { return value; }
+
+int main() {
+  auto kept = keep({});  //~ ERROR GTI-S2015
+  return 0;
+}

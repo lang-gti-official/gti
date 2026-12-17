@@ -1,0 +1,8 @@
+import "rec.gti";
+
+int other() { return 2; }
+int main() {
+    Count count{};
+    if (even(false)) { return 4; }
+    return apply(3) + outside() + observe(count);
+}
