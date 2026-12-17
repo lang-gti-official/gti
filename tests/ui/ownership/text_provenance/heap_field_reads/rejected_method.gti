@@ -1,0 +1,17 @@
+// A view method result through a smart pointer still borrows the text's owner.
+import std.string;
+import std.memory;
+class B {
+public:
+  mut std::string_view v = "";
+  constexpr B() {}
+};
+int field_method() {
+  mut std::string x = std::string("abc");
+  mut auto h = std::make_unique<B>();
+  h->v = x.view();
+  std::string_view e = h->v.substr(0, 1);
+  x = std::string("zz");  //~ ERROR GTI-S2017 Cannot assign to storage while an overlapping borrow may still be live
+  return int(e.size());
+}
+int main() { return field_method(); }

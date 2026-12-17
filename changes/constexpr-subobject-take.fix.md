@@ -1,0 +1,1 @@
+Constant evaluation now reports taking an element or field out of its enclosing object (for example `std::take_at(&a[1])`) as unsupported where the take happens, instead of failing later with a misleading type error. Constant evaluation keeps one lifetime per whole object.

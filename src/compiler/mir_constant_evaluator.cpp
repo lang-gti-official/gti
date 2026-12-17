@@ -3032,10 +3032,20 @@ private:
           const auto before = readPlace(frame, *instruction.destination);
           if (!before)
             return fail(frame, before.failure);
+          // A compound update computes in its arithmetic domain (the promoted
+          // type for a narrow integer) and converts back with a checked
+          // conversion, exactly as the separated load/compute/assign form.
+          const auto &domain = instruction.info.updateArithmeticType.type();
+          const SemanticType arithmetic = domain == SemanticType::Unknown
+                                              ? instruction.info.type
+                                              : observedType(domain);
           evaluated = evaluateConstantBinary(
               *operatorToken(instruction.operation), *before.value,
-              arguments.front(), constantIntegerDomain(instruction.info.type),
-              semanticFloatFormat(instruction.info.type));
+              arguments.front(), constantIntegerDomain(arithmetic),
+              semanticFloatFormat(arithmetic));
+          if (evaluated && arithmetic != instruction.info.type)
+            evaluated = convertConstantToType(
+                *evaluated.value, observedType(instruction.info.type));
         } else {
           evaluated = convertValue(arguments.front(),
                                    observedType(instruction.info.type));
@@ -3583,6 +3593,12 @@ private:
         const auto resolved = resolvePointer(arguments[0], 0, slot, true);
         if (resolved.failure != ConstantEvaluationFailure::None)
           return fail(frame, resolved.failure);
+        // Constant evaluation tracks one lifetime per root object, so an
+        // element or field cannot be taken out of it on its own.
+        if (!slot.path.empty())
+          return fail(frame, ConstantEvaluationFailure::UnsupportedType,
+                      "Constant evaluation cannot take an element or field "
+                      "out of its enclosing object.");
         auto &held = storage(slot);
         if (!held)
           return fail(frame, ConstantEvaluationFailure::NonConstantReference);
