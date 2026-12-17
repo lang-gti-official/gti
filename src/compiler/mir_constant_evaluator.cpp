@@ -3751,9 +3751,7 @@ private:
       if (*instruction.result < frame.valueReferences.size())
         frame.valueReferences[*instruction.result] = reference;
     }
-    if (instruction.result && evaluated.value && !reference &&
-        (Kind == MirInstructionKind::Call ||
-         Kind == MirInstructionKind::Construct)) {
+    if (instruction.result && evaluated.value && !reference) {
       if (const MirPlaceId slot = hiddenSlot(frame.body, instruction)) {
         const auto published = writePlace(frame, slot, *evaluated.value, true);
         if (!published)
@@ -4555,7 +4553,8 @@ private:
   // operand lives in the one hidden Temporary slot that carries its value
   // obligation through the CFG merge. MIR retargets its producer there or
   // arms the obligation on the producer's Invoke success edge; either way the
-  // producer publishes its result into that slot. Index each slot by the
+  // producer, of whatever kind (a call, a construction, an arithmetic
+  // result), publishes its result into that slot. Index each slot by the
   // producer the shared materialization query resolves.
   MirPlaceId hiddenSlot(const MirBody &body, const MirInstruction &producer) {
     auto [slots, inserted] = hiddenSlots.try_emplace(&body);
@@ -4569,9 +4568,7 @@ private:
         const auto *source =
             findMirTemporaryMaterialization(body, *place, obligation.value)
                 .producer;
-        if (source != nullptr &&
-            (source->kind == MirInstructionKind::Call ||
-             source->kind == MirInstructionKind::Construct))
+        if (source != nullptr)
           slots->second.emplace(source->id, place->id);
       }
     }
