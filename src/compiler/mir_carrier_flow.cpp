@@ -1512,9 +1512,10 @@ void forEachMirSuccessor(const MirTerminator &end, Visit &&visit) {
 // liveness, the body's tables and the call summaries the analysis holds.
 // The analysis only adds summaries and never changes one it handed out. A
 // block that no changed block can reach keeps its state while the tables
-// still begin with what the last query read. The initial state names every temporary, static
-// symbol and loan of the body; what a later query adds to it holds the same
-// initial fact in every settled block, because no settled block names it.
+// still begin with what the last query read. The initial state names every
+// temporary, static symbol and loan of the body; what a later query adds to it
+// holds the same initial fact in every settled block, because no settled block
+// names it.
 struct MirPrefixFlowCache::Impl {
   // Invalid until a query completes; then the snapshot below is its input.
   bool valid = false;

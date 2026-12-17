@@ -1,5 +1,4 @@
 #include "gti/mir_constant_evaluator.h"
-#include "gti/preparation_census.h"
 #include "gti/failure.h"
 #include "gti/lowered_program.h"
 #include "gti/macro_inputs.h"
@@ -7,6 +6,7 @@
 #include "gti/mir_procedural.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/mir_verifier.h"
+#include "gti/preparation_census.h"
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
@@ -5083,7 +5083,8 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
         }
       } else {
         const PhaseTimeScope phase("staged-program-restore");
-        const prep::Scope census("staged-restore", prep::hex(std::hash<std::string>{}(key)));
+        const prep::Scope census("staged-restore",
+                                 prep::hex(std::hash<std::string>{}(key)));
         auto program = mir_detail::StagedProgramCodec::decode(
             *entry, hir, metadata, model, locals);
         if (program && program->valid() &&

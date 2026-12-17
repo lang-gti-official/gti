@@ -1,5 +1,4 @@
 #include "gti/mir.h"
-#include "preparation_identity.h"
 #include "gti/mir_dominance.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
@@ -16,6 +15,7 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include "preparation_identity.h"
 #include <cstdlib>
 
 #include <algorithm>
@@ -13614,8 +13614,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr) {
   countWork(WorkKind::MirBodyVerification);
-  const prep::Scope censusUnit("mir-body-verify",
-                               prep::mirBodyIdentity(program, body.kind, owner));
+  const prep::Scope censusUnit(
+      "mir-body-verify", prep::mirBodyIdentity(program, body.kind, owner));
   const mir_detail::MirBodyReadScope readScope(body);
   std::string functionKey;
   if (!observations && body.kind == MirBodyKind::Function && reuse &&

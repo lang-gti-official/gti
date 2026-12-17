@@ -13,16 +13,15 @@
 
 namespace lang::prep {
 
-inline std::string ownerTypeHash(const HirProgram &program,
-                                 std::size_t owner,
+inline std::string ownerTypeHash(const HirProgram &program, std::size_t owner,
                                  std::vector<SemanticType> types) {
   if (owner && owner <= program.classInstances().size())
     types.push_back(program.classInstances()[owner - 1].type);
   return hex(typesHash(types));
 }
 
-inline std::string hirBodyIdentity(const HirProgram &program,
-                                   MirBodyKind kind, std::size_t owner) {
+inline std::string hirBodyIdentity(const HirProgram &program, MirBodyKind kind,
+                                   std::size_t owner) {
   if (!enabled())
     return {};
   switch (kind) {
@@ -30,9 +29,9 @@ inline std::string hirBodyIdentity(const HirProgram &program,
     if (owner && owner <= program.functionInstances().size()) {
       const auto &f = program.functionInstances()[owner - 1];
       const std::string where =
-          f.source ? at(f.source->name().source.text(),
-                        f.source->name().position)
-                   : "decl" + std::to_string(f.declaration);
+          f.source
+              ? at(f.source->name().source.text(), f.source->name().position)
+              : "decl" + std::to_string(f.declaration);
       return "fn " + where + "#" +
              ownerTypeHash(program, f.owner.value_or(0), f.typeArguments);
     }
@@ -69,8 +68,8 @@ inline std::string hirBodyIdentity(const HirProgram &program,
          std::to_string(owner);
 }
 
-inline std::string mirBodyIdentity(const MirProgram *program,
-                                   MirBodyKind kind, std::size_t owner) {
+inline std::string mirBodyIdentity(const MirProgram *program, MirBodyKind kind,
+                                   std::size_t owner) {
   if (!enabled())
     return {};
   if (program && kind == MirBodyKind::Function && owner &&
@@ -79,8 +78,7 @@ inline std::string mirBodyIdentity(const MirProgram *program,
     auto types = f.typeArguments;
     if (f.owner && *f.owner <= program->classInstances().size())
       types.push_back(program->classInstances()[*f.owner - 1].type);
-    return "fn d" + std::to_string(f.declaration) + "#" +
-           hex(typesHash(types));
+    return "fn d" + std::to_string(f.declaration) + "#" + hex(typesHash(types));
   }
   if (program && kind == MirBodyKind::Constructor && owner &&
       owner <= program->constructorInstances().size()) {
@@ -94,11 +92,13 @@ inline std::string mirBodyIdentity(const MirProgram *program,
       owner <= program->destructorInstances().size()) {
     const auto &d = program->destructorInstances()[owner - 1];
     if (d.owner && d.owner <= program->classInstances().size())
-      return "dtor#" + hex(typesHash({program->classInstances()[d.owner - 1].type}));
+      return "dtor#" +
+             hex(typesHash({program->classInstances()[d.owner - 1].type}));
   }
   if (program && kind == MirBodyKind::Lambda && owner &&
       owner <= program->lambdaInstances().size())
-    return "lambda " + std::to_string(program->lambdaInstances()[owner - 1].declaration) +
+    return "lambda " +
+           std::to_string(program->lambdaInstances()[owner - 1].declaration) +
            "#" + hex(typesHash({program->lambdaInstances()[owner - 1].type}));
   return "kind" + std::to_string(static_cast<int>(kind)) + ":" +
          std::to_string(owner);
