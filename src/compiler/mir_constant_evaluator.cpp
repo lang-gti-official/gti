@@ -6,6 +6,7 @@
 #include "gti/mir_procedural.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/mir_verifier.h"
+#include "gti/preparation_census.h"
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
@@ -5051,6 +5052,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   mir_detail::StagedLocals locals;
   const auto key = [&] {
     const PhaseTimeScope phase("staged-program-input-key");
+    const prep::Scope census("staged-input-key", "");
     auto key = mir_detail::stagedInputKey(hir, metadata, graph, model, locals);
     if (!procedural && !key.empty())
       key.insert(0, StagedMacroStore::constantKeyPrefix);
@@ -5066,7 +5068,12 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     *reference = mir_detail::StagedProgramCodec::reference(invocation);
   }
   if (!key.empty()) {
-    if (const auto entry = store->read(key)) {
+    std::optional<std::string> entry;
+    {
+      const prep::Scope census("staged-store-read", "");
+      entry = store->read(key);
+    }
+    if (entry) {
       if (*entry == pendingHint) {
         if (canRetryPending) {
           // The same incomplete HIR previously failed ordinary lowering. The
@@ -5076,6 +5083,8 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
         }
       } else {
         const PhaseTimeScope phase("staged-program-restore");
+        const prep::Scope census("staged-restore",
+                                 prep::hex(std::hash<std::string>{}(key)));
         auto program = mir_detail::StagedProgramCodec::decode(
             *entry, hir, metadata, model, locals);
         if (program && program->valid() &&
@@ -5100,6 +5109,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     store->writeRetryHint(key, pendingHint);
   if (result && !key.empty()) {
     const PhaseTimeScope phase("staged-program-encode");
+    const prep::Scope census("staged-encode", "");
     auto bytes = mir_detail::StagedProgramCodec::encode(result->program(),
                                                         model, locals);
     if (!bytes.empty())

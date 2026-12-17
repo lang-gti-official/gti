@@ -4670,12 +4670,29 @@ Carrier analysis may reuse converged helper-call summaries within one
 `MirCarrierAnalysis` session over an immutable program. Lowering uses a session
 for the previous immutable program snapshot across its body-construction and
 loan-end passes. The new output program is separate. Detached bodies are
-analysed afresh on every query, including partially lowered join prefixes.
+analysed afresh on every query; a partially lowered join prefix reuses only
+its own previous query, as below.
 During a prefix query the lowerer has exclusive access to the unfinished body.
 It temporarily seals open blocks as unreachable and rebuilds the use index
 for liveness, then restores the open blocks and the previous index on exit.
-This avoids copying the entire body for each join. Only the immutable
-snapshot's callee summaries are reused. Each newly reached
+This avoids copying the entire body for each join. A body's lowerer keeps
+its last prefix solve (`MirPrefixFlowCache`): each block's incoming state, the
+blocks and value liveness it read, and the body's tables. When it has a
+carrier analysis, whose summaries never change once handed out, the next query
+settles every block that no changed, new or liveness-changed block can reach.
+It starts the solve from those settled blocks that feed unsettled ones. Lowering
+rewrites earlier table entries (loans, places, values and constant
+substitutions) as well as appending, so each query compares the tables with
+the last query's copies; any difference solves the whole body. Settled states
+gain the initial facts of the new
+temporaries, statics and loans, and a settled block that already names one of
+those roots forces a whole solve. A query that cannot prove its inputs
+unchanged, such as a changed table entry or a changed liveness mode, also
+solves the whole body. Under `GTI_COMPILER_VALIDATION`, or the trace-only
+`GTI_PREPARATION_COMPARE=1` that runs no other self-check, every such query is
+solved whole as well; a different answer is an internal compiler error, and the
+trace switch prints how many queries it compared.
+Only the immutable snapshot's callee summaries are reused. Each newly reached
 helper graph reaches its fixed point before publication; cached unknown facts
 remain unknown. The session ends with its lowering or verification pass and must
 be rebuilt after any mutation to that immutable program snapshot. Standalone

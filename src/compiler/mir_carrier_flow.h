@@ -331,6 +331,7 @@ noBorrowAnswers(const MirProgram &program,
 contextCleanupTypes(const MirProgram &program,
                     const std::vector<SemanticType> &types);
 } // namespace mir_detail
+class MirPrefixFlowCache;
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
@@ -384,10 +385,11 @@ private:
   friend MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
                                              const MirProgram *program,
                                              bool includeBlockEntries);
-  friend MirCarrierFlow
-  deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
-                             const MirProgram *program,
-                             MirCarrierAnalysis *analysis);
+  friend MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody &prefix,
+                                                   MirBlockId target,
+                                                   const MirProgram *program,
+                                                   MirCarrierAnalysis *analysis,
+                                                   MirPrefixFlowCache *cache);
   struct Impl;
   std::unique_ptr<Impl> implementation;
 };
@@ -407,13 +409,38 @@ public:
 // Populate the transient body's SSA use index when carrier flow uses liveness.
 void indexMirCarrierFlowUses(MirBody &body);
 
+// The last prefix solve of one unfinished body, kept by its lowerer between
+// queries. A later query of the same body settles every block that no block
+// changed since can reach, and solves only the rest. Under
+// GTI_COMPILER_VALIDATION each such query is also solved whole and the two
+// answers must agree.
+class MirPrefixFlowCache {
+public:
+  MirPrefixFlowCache();
+  ~MirPrefixFlowCache();
+  MirPrefixFlowCache(const MirPrefixFlowCache &) = delete;
+  MirPrefixFlowCache &operator=(const MirPrefixFlowCache &) = delete;
+  struct Impl;
+
+private:
+  friend MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody &, MirBlockId,
+                                                   const MirProgram *,
+                                                   MirCarrierAnalysis *,
+                                                   MirPrefixFlowCache *);
+  std::unique_ptr<Impl> implementation;
+};
+
 // Exclusively borrow the unfinished body and restore its frontiers and use
 // index on exit. Solve the entire CFG, returning entry roots only for the
-// requested block when it is reachable and the fixed point converges.
+// requested block when it is reachable and the fixed point converges. Only
+// the entry roots are the answer; other fields of the result are not.
+// With a cache, the solve reuses what the cache's last query of this body
+// settled.
 [[nodiscard]] MirCarrierFlow
 deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                            const MirProgram *program = nullptr,
-                           MirCarrierAnalysis *analysis = nullptr);
+                           MirCarrierAnalysis *analysis = nullptr,
+                           MirPrefixFlowCache *cache = nullptr);
 
 // While alive on this thread, deriveMirCarrierFlow over the analysis's
 // program reuses its call summaries, and each flow of one of the program's

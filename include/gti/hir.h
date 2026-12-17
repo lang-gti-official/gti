@@ -1253,6 +1253,17 @@ struct HirLoweringResult {
   // Function, constructor and destructor instances whose bodies were omitted
   // under `HirLoweringScope::omitLibraryOnlyBodies`.
   std::size_t omittedInstanceBodies = 0;
+  // Constant closures only: each completed function or constructor the
+  // lowering asked about, and whether it was in the completed set. These are
+  // the only completion facts a constant closure's HIR depends on.
+  struct ConstantCompletionRead {
+    bool constructor = false;
+    std::size_t id = 0;
+    bool completed = false;
+    friend bool operator==(const ConstantCompletionRead &,
+                           const ConstantCompletionRead &) = default;
+  };
+  std::vector<ConstantCompletionRead> constantCompletionReads;
   // Constant lowering only: a construct of a well-formed closure that the
   // staged constant profile excludes, and why. Contexts with no compatibility
   // evaluator report it as the reason compile-time evaluation failed.

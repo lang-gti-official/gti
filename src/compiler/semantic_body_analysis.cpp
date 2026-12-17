@@ -8,6 +8,23 @@
 
 namespace lang {
 
+namespace {
+// Census identity of the body analysis now starting (trace only).
+std::string censusBodyIdentity(const FunctionDecl &stmt,
+                               const TypeSubstitution &substitution) {
+  if (!prep::enabled())
+    return {};
+  std::vector<std::pair<GenericParameterId, SemanticType>> sorted(
+      substitution.begin(), substitution.end());
+  std::ranges::sort(sorted, {}, &decltype(sorted)::value_type::first);
+  std::vector<SemanticType> types;
+  for (auto &entry : sorted)
+    types.push_back(entry.second);
+  return prep::at(stmt.name().source.text(), stmt.name().position) + "#" +
+         prep::hex(prep::typesHash(types));
+}
+} // namespace
+
 bool validTestCaseLabel(std::string_view label) {
   return !label.empty() && label.size() <= 256 &&
          !source_text::firstInvalidUtf8(label) &&
@@ -4772,6 +4789,8 @@ bool SemanticVisitor::Impl::analyzeApplicationReturn(const FunctionDecl &stmt) {
   const auto cached = applicationBodies->lookup(key);
   if (!cached || cached->size() != tree.size()) {
     countWork(WorkKind::SemanticFunctionBody);
+    const prep::Scope censusUnit(
+        "semantic-body", censusBodyIdentity(stmt, instanceTypeSubstitution));
     const auto before = diagnostics.size();
     analyze(stmt.body()->statements());
     if (diagnostics.size() != before)
@@ -4971,6 +4990,8 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
       diagnostics.size() != bodyDiagnosticStart ||
       !analyzeApplicationReturn(stmt)) {
     countWork(WorkKind::SemanticFunctionBody);
+    const prep::Scope censusUnit(
+        "semantic-body", censusBodyIdentity(stmt, instanceTypeSubstitution));
     analyze(statements);
   }
   if (explainMissingReturnAfterBody && functionInfo != nullptr)
@@ -16472,6 +16493,7 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
                             "available verified MIR field schedule.");
   }
   noteConstexprAvailabilityObserved();
+  noteStagedAvailabilityRead(declaration, true);
   if (declaration == nullptr || !declaration->isConstexpr() ||
       !constexprConstructorsAnalyzed.contains(declaration)) {
     return constexprFailure(
@@ -17565,6 +17587,7 @@ auto SemanticVisitor::Impl::evaluateConstexprCall(
   }
   (void)requireBody(declaration);
   noteConstexprAvailabilityObserved();
+  noteStagedAvailabilityRead(declaration, false);
   if (!constexprDefinitionsAnalyzed.contains(declaration) ||
       !declaredBeforeCurrent(declaration)) {
     return constexprFailure(

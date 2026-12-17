@@ -726,6 +726,7 @@ add_library(
   "src/compiler/background_release.cpp"
   "src/compiler/source_prefetch.cpp"
   "src/compiler/standard_library.cpp"
+  "src/compiler/preparation_census.cpp"
   "src/compiler/support.cpp"
   "src/compiler/target.cpp"
   "src/compiler/token.cpp"

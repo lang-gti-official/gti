@@ -14,6 +14,7 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include "preparation_identity.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -876,6 +877,8 @@ public:
   bool deriveEndsFromMir = false;
   const MirProgram *retainingProgram = nullptr;
   MirCarrierAnalysis *retainingAnalysis = nullptr;
+  // The last carrier-flow solve of `output`, for the next join or loop exit.
+  MirPrefixFlowCache prefixFlowCache;
   std::span<const mir_detail::MirFunctionSummary> summaries;
   mir_detail::OwnedContentInputs ownedContents;
   const mir_detail::MirFunctionSummary *
@@ -1857,8 +1860,9 @@ private:
       if (!std::all_of(loans.groups.begin(), loans.groups.end(), joinable))
         return false;
       if (!joinFlow)
-        joinFlow = deriveMirPrefixCarrierFlow(output, current, retainingProgram,
-                                              retainingAnalysis);
+        joinFlow =
+            deriveMirPrefixCarrierFlow(output, current, retainingProgram,
+                                       retainingAnalysis, &prefixFlowCache);
       const auto entry = joinFlow->entryRoots.find(current);
       if (entry == joinFlow->entryRoots.end())
         return false;
@@ -2033,7 +2037,7 @@ private:
       return;
     restoreRetainedLoans();
     const auto flow = deriveMirPrefixCarrierFlow(
-        output, current, retainingProgram, retainingAnalysis);
+        output, current, retainingProgram, retainingAnalysis, &prefixFlowCache);
     const auto entry = flow.entryRoots.find(current);
     if (entry == flow.entryRoots.end())
       return;
@@ -23920,6 +23924,8 @@ MirBody MirLowerer::lowerBody(
     bool compilerTrusted, const MirClassInstance *constructorOwner,
     const HirDestructorInstance *destructor) const {
   countWork(WorkKind::MirBody);
+  const prep::Scope censusUnit("mir-body",
+                               prep::hirBodyIdentity(program, kind, owner));
   if (verification)
     verification->recordRoundBody(false);
   mir_detail::BodyFailureInputs effectInputs(

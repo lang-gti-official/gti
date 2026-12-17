@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -207,6 +208,67 @@ void testForwardDataflowRepeatedScheduling() {
           result.updateCounts[2] == limit + 1,
       "repeated FIFO scheduling preserves exact updates and converges across "
       "queue storage boundaries");
+}
+
+// A solve that starts from settled blocks reaches the whole solve's states.
+// Blocks 1-2 precede a loop 3 <-> 4 with an early exit 4 -> 6 and a nested
+// loop 5 -> 5; each block adds its own ID to a set.
+void testForwardDataflowFromSettledBlocks() {
+  lang::MirBody body;
+  body.entry = 1;
+  using lang::MirTerminatorKind;
+  body.blocks = {
+      {.id = 1, .terminator = {.kind = MirTerminatorKind::Goto, .target = 2}},
+      {.id = 2, .terminator = {.kind = MirTerminatorKind::Goto, .target = 3}},
+      {.id = 3,
+       .terminator = {.kind = MirTerminatorKind::Branch,
+                      .target = 4,
+                      .elseTarget = 7}},
+      {.id = 4,
+       .terminator = {.kind = MirTerminatorKind::Branch,
+                      .target = 5,
+                      .elseTarget = 6}},
+      {.id = 5,
+       .terminator = {.kind = MirTerminatorKind::Branch,
+                      .target = 5,
+                      .elseTarget = 3}},
+      {.id = 6, .terminator = {.kind = MirTerminatorKind::Return}},
+      {.id = 7, .terminator = {.kind = MirTerminatorKind::Return}},
+  };
+  using Ids = std::set<lang::MirBlockId>;
+  const auto transfer = [](const lang::MirBlock &block, Ids state) {
+    state.insert(block.id);
+    std::vector<lang::MirForwardDataflowEdge<Ids>> edges;
+    const auto &end = block.terminator;
+    if (end.kind == MirTerminatorKind::Goto)
+      edges.push_back({.target = end.target, .ordinal = 0, .state = state});
+    if (end.kind == MirTerminatorKind::Branch) {
+      edges.push_back({.target = end.target, .ordinal = 0, .state = state});
+      edges.push_back({.target = end.elseTarget, .ordinal = 1, .state = state});
+    }
+    return edges;
+  };
+  const auto merge = [](Ids &target, const Ids &incoming,
+                        lang::MirDataflowMergeContext) {
+    const auto before = target.size();
+    target.insert(incoming.begin(), incoming.end());
+    return target.size() != before;
+  };
+  const lang::MirForwardDataflowOptions options{.widenAfterUpdates = 0,
+                                                .reversePostorder = true};
+  const auto whole =
+      lang::runMirForwardDataflow(body, Ids{}, transfer, merge, options);
+  // Settle the blocks before the loop: only block 2 has an unsettled
+  // successor, so it alone is seeded.
+  std::vector<bool> settled{true, true, false, false, false, false, false};
+  std::vector<std::pair<lang::MirBlockId, Ids>> seeds{{2, *whole.incoming[1]}};
+  const auto from = lang::runMirForwardDataflowFrom(
+      body, std::move(seeds), settled, transfer, merge, options);
+  bool same = whole.converged() && from.converged() && !from.incoming[0];
+  for (std::size_t index = 2; index < body.blocks.size(); ++index)
+    same = same && from.incoming[index] == whole.incoming[index];
+  expect(same && whole.incoming[2] == Ids({1, 2, 3, 4, 5}),
+         "a solve from settled blocks reaches the whole solve's loop states");
 }
 
 void testForwardDataflowScheduling() {
@@ -1559,6 +1621,7 @@ int32_t main() { return selected(true) == 1 ? 0 : 1; }
 
 int main() {
   testForwardDataflowScheduling();
+  testForwardDataflowFromSettledBlocks();
   testForwardDataflowRepeatedScheduling();
   testCanonicalEvidenceSets();
   testNaturalLoopAndInduction();

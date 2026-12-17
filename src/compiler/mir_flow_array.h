@@ -38,6 +38,23 @@ public:
       own(index / ChunkSize)[index % ChunkSize] = value;
   }
 
+  // Lengthens the array to `larger` elements; the new ones are value-
+  // initialized. Existing chunks stay shared. Only for an array filled with
+  // T{} at construction, whose unused chunk tail is therefore T{} too.
+  void grow(std::size_t larger) {
+    if (larger <= count)
+      return;
+    const std::size_t chunks = (larger + ChunkSize - 1) / ChunkSize;
+    if (!shared)
+      shared = std::make_shared<Spine>();
+    if (chunks > shared->size()) {
+      auto blank = std::make_shared<Chunk>();
+      blank->fill(T{});
+      ownSpine().resize(chunks, blank);
+    }
+    count = larger;
+  }
+
   // Joins every element of an array of the same size and reports whether any
   // changed. `combine` must be idempotent: shared chunks are left alone.
   template <class Combine>
@@ -103,6 +120,8 @@ public:
     if (id / 64 < words.size())
       words.set(id / 64, words[id / 64] & ~(std::uint64_t{1} << (id % 64)));
   }
+  // Raises the limit to what SharedIdSet(limit) would have, adding no IDs.
+  void grow(std::size_t limit) { words.grow(limit / 64 + 1); }
   // Both sets must have the same limit.
   bool unionWith(const SharedIdSet &other) {
     return words.join(other.words, [](std::uint64_t left, std::uint64_t right) {

@@ -1,4 +1,5 @@
 #include "gti/mir_procedural.h"
+#include "gti/preparation_census.h"
 #pragma once
 
 #include "gti/semantic_analyzer.h"
@@ -25,6 +26,7 @@
 #include "semantic_reflection_traits.h"
 #include "semantic_spelling.h"
 #include "source_text.h"
+#include "staged_availability_reads.h"
 #include "staged_closure_journal.h"
 
 #include <cassert>
@@ -2317,6 +2319,9 @@ private:
   // recordLimitExhaustion and describeLimitExhaustion), never by matching
   // failure text.
   struct StagedConstantResults {
+    // What a preparation read of the completion state (see
+    // staged_availability_reads.h).
+    using AvailabilityReads = StagedAvailabilityReads;
     struct Key {
       FunctionId function = 0;
       ConstructorId constructor = 0;
@@ -2333,10 +2338,18 @@ private:
       GenericSubstitution substitution;
       std::vector<ConstantValue> arguments;
       std::optional<ConstantValue> receiver;
+      // Whether a concrete reanalysis is open. The completion state is
+      // checked through AvailabilityReads instead.
       std::size_t environment = 0;
     };
+    // Whether an entry recorded with `reads` (and, when they are not exact,
+    // the whole environment `environment`) is valid here.
+    using AvailabilityCheck =
+        std::function<bool(const AvailabilityReads &, std::size_t)>;
     struct Result {
       Key key;
+      AvailabilityReads reads;
+      std::size_t wholeEnvironment = 0;
       ConstantValue value;
       // A successful void execution (an immediate void statement).
       bool voidCompletion = false;
@@ -2379,10 +2392,12 @@ private:
     [[nodiscard]] std::size_t environment(std::vector<std::uintptr_t> identity);
     [[nodiscard]] static std::size_t hash(const Key &key);
     [[nodiscard]] static bool same(const Key &left, const Key &right);
-    [[nodiscard]] const Result *find(const Key &key) const;
+    [[nodiscard]] const Result *find(const Key &key,
+                                     const AvailabilityCheck &holds) const;
     void record(Result result);
     [[nodiscard]] std::shared_ptr<const Closure>
-    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps);
+    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps,
+                const AvailabilityCheck &holds);
     std::shared_ptr<ClosureReservation>
     reserveClosure(std::shared_ptr<const Closure> closure);
     void recordClosure(ClosureReservation &reservation);
@@ -2473,6 +2488,8 @@ private:
       const std::optional<ConstantValue> &receiver, const Token &callSite,
       ConstexprInterpreter &context, const Expr *expressionRoot = nullptr);
   // The reuse key of a staged evaluation, or none when it cannot be reused.
+  // `wholeEnvironment` receives the interned whole completion state, which
+  // an entry with inexact reads must match.
   [[nodiscard]] std::optional<StagedConstantResults::Key> stagedConstantKey(
       const std::variant<const FunctionDecl *, ResolvedConstructionInfo>
           &target,
@@ -2480,7 +2497,21 @@ private:
       const GenericSubstitution &substitution,
       const std::optional<ConstantValue> &receiver,
       std::vector<FunctionId> completed,
-      std::vector<ConstructorId> constructors);
+      std::vector<ConstructorId> constructors, std::size_t &wholeEnvironment);
+  // Records, while a staged preparation is open on this thread, that a
+  // decision read whether this definition or constructor is available.
+  static void noteStagedAvailabilityRead(const Stmt *declaration,
+                                         bool constructor);
+  // The preparations open on this thread, innermost last, each collecting
+  // what it reads (see StagedConstantResults::AvailabilityReads).
+  struct StagedReadRecorder {
+    std::vector<std::pair<const Stmt *, bool>> declarations;
+    std::vector<std::pair<bool, std::size_t>> completions;
+    bool exact = true;
+  };
+  static std::vector<StagedReadRecorder> &stagedReadRecorders();
+  // This visitor's view of a declaration's completion and visibility.
+  [[nodiscard]] StagedDeclarationView stagedDeclarationView() const;
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;

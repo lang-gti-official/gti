@@ -250,6 +250,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       }
     }
     (void)requireBody(&definition);
+    noteStagedAvailabilityRead(&definition, false);
     if (function && constexprDefinitionsAnalyzed.contains(&definition))
       return true;
     reject("The procedural definition must complete semantic analysis before "
@@ -629,6 +630,36 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       if (reused && !cache->find(programKey).empty())
         cache->retain(programKey, cache->find(programKey));
     }
+    if (prep::enabled()) {
+      std::string why;
+      if (restored)
+        why = packaged ? "reuse-package" : "reuse-dependency";
+      else if (reused)
+        why = relocated ? "reuse-portable" : "reuse-exact";
+      else {
+        why = "run";
+        if (!reuseConstantEvaluations)
+          why += " no-reuse";
+        if (!portable)
+          why += " not-portable";
+        if (macroExpansionDepth != 1)
+          why += " nested";
+        if (proceduralWork->stagingDepth)
+          why += " in-staging";
+        if (definition.name().generated || definition.name().expansion)
+          why += " generated-definition";
+        if (effects && !effects->invalidInstances.empty())
+          why += " invalid-instances";
+        if (!cache)
+          why += " no-table";
+        else if (eligible && !packaged && !independent)
+          why += " definition-not-fixed";
+        if (independent || packaged)
+          why += " table-miss";
+      }
+      prep::count("macro-invocation",
+                  std::string(definition.name().lexeme) + " " + why);
+    }
     if (reused) {
       if (workMetrics)
         ++workMetrics->proceduralExpansionReuses;
@@ -777,6 +808,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             *proceduralVerificationCache, semanticModel, function->id,
             programKey, attempt, limits, context.proceduralNativeLayout,
             proceduralReplays);
+        prep::count("macro-program-replay", replay ? "hit" : "miss");
         if (replay) {
           context.proceduralNativeLayout |= nativeLayout;
           if (context.proceduralNativeLayout)

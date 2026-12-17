@@ -2,6 +2,7 @@
 #include "gti/ast_clone.h"
 #include "gti/background_release.h"
 #include "gti/instance_identities.h"
+#include "gti/preparation_census.h"
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
@@ -1634,6 +1635,20 @@ bool Frontend::appendTestDispatcher(
 
 Frontend::Frontend(FrontendOptions options) : options(std::move(options)) {}
 
+namespace {
+std::string censusLabel(const std::filesystem::path &entry,
+                        const FrontendOptions &options,
+                        const FrontendResult &result) {
+  if (!prep::enabled())
+    return {};
+  return entry.string() +
+         " stop=" + std::to_string(static_cast<int>(options.stopAfter)) +
+         " trusted=" + std::to_string(static_cast<int>(options.trustedBodies)) +
+         " audit=" + std::to_string(static_cast<int>(options.rawPointerAudit)) +
+         " units=" + std::to_string(result.sourceGraph.sourceUnits().size());
+}
+} // namespace
+
 FrontendResult Frontend::analyze(
     const std::filesystem::path &entryPath,
     std::optional<std::string> entrySource,
@@ -1706,6 +1721,8 @@ Frontend::analyzeLoaded(const std::filesystem::path &entryPath,
 
 FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                                         FrontendResult result) const {
+  const prep::AnalysisScope census(censusLabel(entryPath, options, result));
+  const prep::Scope analysisUnit("analysis", entryPath.string());
   // Named import completion reads the loader's module registry and source
   // spans. It needs no parsed bodies or semantic facts from this graph.
   if (options.completionOffset &&
@@ -2054,6 +2071,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                                      FrontendResult result,
                                      const DiagnosticCheckpoint &observer,
                                      bool predictedDispatcher) const {
+  const prep::AnalysisScope census(censusLabel(entryPath, options, result));
+  const prep::Scope analysisUnit("checked-analysis", entryPath.string());
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
@@ -2775,6 +2794,13 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       });
       hir.borrowChecked->setHiddenImplementations(std::move(prefix));
     }
+    if (prep::enabled())
+      for (const auto &[view, rows] : hidden)
+        for (const auto &row : rows)
+          prep::count("hidden-implementation",
+                      shapes[view - 1].substr(0, 12) + " " +
+                          row.first.substr(0, 12) +
+                          (row.second ? " borrow-free" : " may-carry"));
     hir.program.setHiddenImplementations(std::move(hidden));
   }
   if (options.workMetrics != nullptr) {

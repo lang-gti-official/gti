@@ -1,6 +1,7 @@
 #include "gti/driver/compilation.h"
 
 #include "gti/background_release.h"
+#include "gti/preparation_census.h"
 
 #include "application_records.h"
 #include "compilation_pipeline.h"
@@ -702,13 +703,20 @@ compileToSelectedBackend(const CompilationRequest &request,
   auto compile = request.withDefinitionClosure();
   auto packageCode = inputs.packageCode;
   if (records) {
+    std::optional<prep::InstructionScope> loadScope("records-load");
     if (records->load(inputs)) {
+      loadScope.reset();
+      std::optional<prep::InstructionScope> editedScope("compile-edited");
       if (auto result =
               detail::compileEdited(compile, inputs, progress, *records))
         return std::move(*result);
     }
+    loadScope.reset();
+    std::optional<prep::InstructionScope> analysisScope("fallback-analysis");
     auto frontend =
         detail::analyzeForArtifact(compile, std::move(inputs), progress);
+    analysisScope.reset();
+    const prep::InstructionScope generateScope("fallback-generate-and-save");
     LlvmBaseDefinitions definitions;
     auto options = llvmBackendOptions(compile);
     options.unitCache = unitCache;
@@ -747,17 +755,23 @@ detail::compileEdited(const CompilationRequest &request,
              std::nullopt;
     current = inputs;
     current.sourceGraph.attachApplicationEntries(records.entries());
-    // Kept only for the comparison of an accepted edit.
-    frontend =
-        analyzeForArtifact(request,
-                           detail::compareEdits() ? CompilationInputs(current)
-                                                  : std::move(current),
-                           progress);
+    {
+      const prep::InstructionScope roundScope("edited-analysis-" +
+                                              std::to_string(round));
+      // Kept only for the comparison of an accepted edit.
+      frontend =
+          analyzeForArtifact(request,
+                             detail::compareEdits() ? CompilationInputs(current)
+                                                    : std::move(current),
+                             progress);
+    }
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
       return records.miss("an edited function has errors or other warnings"),
              std::nullopt;
     const PhaseTimeScope timeScope("gti-match-records");
+    const prep::InstructionScope matchScope("edited-match-" +
+                                            std::to_string(round));
     replacement = records.replacement(frontend);
     if (!replacement && !records.widened())
       return std::nullopt;

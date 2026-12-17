@@ -1,7 +1,9 @@
 #include "mir_carrier_flow.h"
+#include "gti/preparation_census.h"
 
 #include "gti/application_functions.h"
 #include "gti/instance_identities.h"
+#include "gti/lowered_program.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
@@ -11,6 +13,7 @@
 #include "mir_function_summary.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
+#include <cstdio>
 #include <cstdlib>
 
 #include <limits>
@@ -606,7 +609,8 @@ struct EntrySelection {
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary = false,
                           EntrySelection entries = {},
-                          const std::vector<bool> *closureContents = nullptr);
+                          const std::vector<bool> *closureContents = nullptr,
+                          MirPrefixFlowCache::Impl *warm = nullptr);
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context);
 MirRetainingStoreEffects
@@ -1505,7 +1509,230 @@ bool passiveObject(const MirProgram &program, const SemanticType &type) {
   return semanticTraits(type).drop == DropKind::Trivial;
 }
 
+// Calls `visit` with each block a terminator can pass control to.
+template <class Visit>
+void forEachMirSuccessor(const MirTerminator &end, Visit &&visit) {
+  switch (end.kind) {
+  case MirTerminatorKind::Goto:
+  case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
+    visit(end.target);
+    break;
+  case MirTerminatorKind::Branch:
+  case MirTerminatorKind::Invoke:
+    visit(end.target);
+    visit(end.elseTarget);
+    break;
+  case MirTerminatorKind::Switch:
+    visit(end.target);
+    for (const auto &target : end.switchTargets)
+      visit(target.target);
+    break;
+  default:
+    break;
+  }
+}
+
 } // namespace
+
+// See MirPrefixFlowCache. What the last prefix solve of one body read, and
+// the incoming state it reached at each block. A block's state depends on
+// the initial state, the blocks that reach it, their contents and value
+// liveness, the body's tables and the call summaries the analysis holds.
+// The analysis only adds summaries and never changes one it handed out. A
+// block that no changed block can reach keeps its state while the tables
+// still begin with what the last query read. The initial state names every
+// temporary, static symbol and loan of the body; what a later query adds to it
+// holds the same initial fact in every settled block, because no settled block
+// names it.
+struct MirPrefixFlowCache::Impl {
+  // Invalid until a query completes; then the snapshot below is its input.
+  bool valid = false;
+  const MirProgram *program = nullptr;
+  const void *context = nullptr;
+  MirBodyKind kind = MirBodyKind::Function;
+  bool hasCallerLocation = false;
+  bool compilerTrustedSynchronization = false;
+  bool async = false;
+  bool asyncResume = false;
+  PlaceDomain placeDomain;
+  MirBlockId entry = 0;
+  SemanticType returnType = SemanticType::Void;
+  std::vector<MirBlock> blocks;
+  std::vector<MirAwaitLocation> awaitLocations;
+  std::vector<MirPlace> places;
+  std::vector<MirLoan> loans;
+  std::vector<MirFullExpression> fullExpressions;
+  std::vector<MirCleanupBoundary> cleanupBoundaries;
+  std::vector<MirDropObligation> dropObligations;
+  std::vector<MirFailureRecord> failureRecords;
+  std::vector<MirProgramConstantSubstitution> programConstantSubstitutions;
+  std::vector<MirRangeIteration> rangeIterations;
+  std::vector<MirReferentStore> referentStores;
+  std::vector<MirValue> values;
+  // Value liveness, as deriveFlow prunes with it. Empty when it does not.
+  bool pruning = false;
+  std::vector<std::vector<MirValueId>> liveIn;
+  std::vector<std::vector<MirValueId>> carried;
+  std::vector<bool> alwaysLive;
+  // The initial roots of the last query, and per query what it added.
+  FlatMap<Root, Fact> initialRoots;
+  FlatMap<Root, Fact> initialExpired;
+  struct Version {
+    std::vector<Root> added;
+    std::size_t loans = 0;
+  };
+  std::vector<Version> versions;
+  // Per block, its incoming state (none: unreached) and the query that
+  // computed it.
+  struct Entry {
+    std::optional<State> state;
+    std::size_t version = 0;
+  };
+  std::vector<Entry> states;
+
+  template <class T>
+  static bool samePrefix(const std::vector<T> &cached,
+                         const std::vector<T> &current) {
+    return cached.size() <= current.size() &&
+           std::equal(cached.begin(), cached.end(), current.begin());
+  }
+  template <class T>
+  static void extend(std::vector<T> &cached, const std::vector<T> &current) {
+    cached.insert(cached.end(), current.begin() + cached.size(), current.end());
+  }
+
+  // Whether everything but the blocks still reads as it did. Lowering
+  // rewrites earlier loans, places, values and constant substitutions as it
+  // learns more, so this compares contents: it is a real check, never only a
+  // self-check.
+  [[nodiscard]] bool sameInputs(const MirBody &body,
+                                const AnalysisContext &analysis) const {
+    return valid && program == analysis.program && context == &analysis &&
+           kind == body.kind && hasCallerLocation == body.hasCallerLocation &&
+           compilerTrustedSynchronization ==
+               body.compilerTrustedSynchronization &&
+           async == body.async && asyncResume == body.asyncResume &&
+           placeDomain == body.placeDomain && entry == body.entry &&
+           returnType == body.returnType &&
+           blocks.size() <= body.blocks.size() &&
+           samePrefix(awaitLocations, body.awaitLocations) &&
+           samePrefix(places, body.places) && samePrefix(loans, body.loans) &&
+           samePrefix(fullExpressions, body.fullExpressions) &&
+           samePrefix(cleanupBoundaries, body.cleanupBoundaries) &&
+           samePrefix(dropObligations, body.dropObligations) &&
+           samePrefix(failureRecords, body.failureRecords) &&
+           samePrefix(programConstantSubstitutions,
+                      body.programConstantSubstitutions) &&
+           samePrefix(rangeIterations, body.rangeIterations) &&
+           samePrefix(referentStores, body.referentStores) &&
+           samePrefix(values, body.values);
+  }
+
+  // Adds what later queries added to the initial state to a state computed
+  // by query `from`. False if the state already names one of those roots:
+  // then a settled block wrote it, and its initial fact is not what it holds.
+  [[nodiscard]] bool bringUpToDate(State &state, std::size_t from) const {
+    for (std::size_t version = from + 1; version < versions.size(); ++version)
+      for (const auto &root : versions[version].added) {
+        if (state.roots.contains(root) || state.expiredRoots.contains(root))
+          return false;
+        if (const auto held = initialRoots.find(root);
+            held != initialRoots.end())
+          state.roots.emplace(root, held->second);
+        if (const auto expired = initialExpired.find(root);
+            expired != initialExpired.end())
+          state.expiredRoots.emplace(root, expired->second);
+      }
+    const std::size_t before = versions[from].loans;
+    if (before != loans.size()) {
+      // A loan no settled block produces is unavailable there.
+      state.unavailable.grow(loans.size());
+      state.ended.grow(loans.size());
+      for (std::size_t id = before + 1; id <= loans.size(); ++id)
+        if (!loans[id - 1].entry)
+          state.unavailable.insert(id);
+    }
+    return true;
+  }
+
+  // Begins a new query of `body` and records its initial roots. False if the
+  // last query's results cannot be reused, and then nothing is recorded.
+  [[nodiscard]] bool advance(const MirBody &body,
+                             const AnalysisContext &analysis,
+                             const State &initial) {
+    if (!sameInputs(body, analysis))
+      return false;
+    // Every root the last initial state had keeps its initial fact.
+    for (const auto &[cached, current] :
+         {std::pair{&initialRoots, &initial.roots},
+          std::pair{&initialExpired, &initial.expiredRoots}})
+      for (const auto &[root, fact] : *cached) {
+        const auto now = current->find(root);
+        if (now == current->end() || now->second != fact)
+          return false;
+      }
+    Version version{.loans = body.loans.size()};
+    for (const auto &[root, fact] : initial.roots)
+      if (!initialRoots.contains(root))
+        version.added.push_back(root);
+    for (const auto &[root, fact] : initial.expiredRoots)
+      if (!initialExpired.contains(root) && !initial.roots.contains(root))
+        version.added.push_back(root);
+    versions.push_back(std::move(version));
+    initialRoots = initial.roots;
+    initialExpired = initial.expiredRoots;
+    extend(awaitLocations, body.awaitLocations);
+    extend(places, body.places);
+    extend(loans, body.loans);
+    extend(fullExpressions, body.fullExpressions);
+    extend(cleanupBoundaries, body.cleanupBoundaries);
+    extend(dropObligations, body.dropObligations);
+    extend(failureRecords, body.failureRecords);
+    extend(programConstantSubstitutions, body.programConstantSubstitutions);
+    extend(rangeIterations, body.rangeIterations);
+    extend(referentStores, body.referentStores);
+    extend(values, body.values);
+    return true;
+  }
+
+  // Forget everything and record `body` as the input of a whole solve.
+  void restart(const MirBody &body, const AnalysisContext &analysis,
+               const State &initial) {
+    valid = false;
+    program = analysis.program;
+    context = &analysis;
+    kind = body.kind;
+    hasCallerLocation = body.hasCallerLocation;
+    compilerTrustedSynchronization = body.compilerTrustedSynchronization;
+    async = body.async;
+    asyncResume = body.asyncResume;
+    placeDomain = body.placeDomain;
+    entry = body.entry;
+    returnType = body.returnType;
+    blocks.clear();
+    awaitLocations = body.awaitLocations;
+    places = body.places;
+    loans = body.loans;
+    fullExpressions = body.fullExpressions;
+    cleanupBoundaries = body.cleanupBoundaries;
+    dropObligations = body.dropObligations;
+    failureRecords = body.failureRecords;
+    programConstantSubstitutions = body.programConstantSubstitutions;
+    rangeIterations = body.rangeIterations;
+    referentStores = body.referentStores;
+    values = body.values;
+    initialRoots = initial.roots;
+    initialExpired = initial.expiredRoots;
+    versions.assign(1, Version{.loans = body.loans.size()});
+    states.clear();
+  }
+};
+
+MirPrefixFlowCache::MirPrefixFlowCache() : implementation(new Impl) {}
+MirPrefixFlowCache::~MirPrefixFlowCache() = default;
 
 bool mirStaticTextStorage(const MirProgram &program, std::size_t symbol) {
   if (symbol == 0)
@@ -2708,7 +2935,8 @@ bool declaresViewSink(const MirFunctionInstance &callee,
 
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary, EntrySelection entries,
-                          const std::vector<bool> *closureContents) {
+                          const std::vector<bool> *closureContents,
+                          MirPrefixFlowCache::Impl *warm) {
   const auto *program = context.program;
   MirCarrierFlow result;
   if (!body.findBlock(body.entry)) {
@@ -5962,15 +6190,99 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     }
     return edges;
   };
-  const auto solved = runMirForwardDataflow(
-      body, std::move(initial), transfer,
-      [](State &into, const State &from, const MirDataflowMergeContext &) {
-        return join(into, from);
-      },
-      {.widenAfterUpdates = 0, .reversePostorder = true});
+  // A prefix query with a cache solves only the blocks that something the
+  // last query did not see can reach; the rest keep their cached states.
+  // Only the requested block's entry roots are then the answer.
+  const std::size_t blockCount = body.blocks.size();
+  const bool pruning = !liveIn.empty();
+  std::vector<bool> settled;
+  std::vector<std::pair<MirBlockId, State>> seeds;
+  std::optional<State> settledTarget;
+  bool warmStart = false;
+  if (warm && !entries.all) {
+    warmStart = warm->advance(body, context, initial) &&
+                warm->pruning == pruning &&
+                alwaysLive.size() >= warm->alwaysLive.size() &&
+                std::equal(warm->alwaysLive.begin(), warm->alwaysLive.end(),
+                           alwaysLive.begin());
+    if (warmStart) {
+      std::vector<MirBlockId> pending;
+      settled.assign(blockCount, true);
+      for (std::size_t index = 0; index < blockCount; ++index) {
+        const MirBlockId id = index + 1;
+        const bool changed = index >= warm->blocks.size() ||
+                             index >= warm->states.size() ||
+                             body.blocks[index] != warm->blocks[index] ||
+                             (pruning && (liveIn[id] != warm->liveIn[id] ||
+                                          carried[id] != warm->carried[id]));
+        if (changed) {
+          settled[index] = false;
+          pending.push_back(id);
+        }
+      }
+      while (!pending.empty()) {
+        const MirBlockId id = pending.back();
+        pending.pop_back();
+        forEachMirSuccessor(
+            body.blocks[id - 1].terminator, [&](MirBlockId next) {
+              if (next != 0 && next <= blockCount && settled[next - 1]) {
+                settled[next - 1] = false;
+                pending.push_back(next);
+              }
+            });
+      }
+      if (!settled[body.entry - 1])
+        seeds.emplace_back(body.entry, initial);
+      for (std::size_t index = 0; warmStart && index < blockCount; ++index) {
+        if (!settled[index] || !warm->states[index].state)
+          continue;
+        bool frontier = false;
+        forEachMirSuccessor(
+            body.blocks[index].terminator, [&](MirBlockId next) {
+              frontier = frontier || (next != 0 && next <= blockCount &&
+                                      !settled[next - 1]);
+            });
+        const bool target = entries.block == index + 1;
+        if (!frontier && !target)
+          continue;
+        State current = *warm->states[index].state;
+        warmStart = warm->bringUpToDate(current, warm->states[index].version);
+        if (target)
+          settledTarget = current;
+        if (frontier)
+          seeds.emplace_back(index + 1, std::move(current));
+      }
+    }
+    if (!warmStart) {
+      warm->restart(body, context, initial);
+      settled.clear();
+      seeds.clear();
+      settledTarget.reset();
+    }
+    std::size_t kept = 0;
+    for (const bool block : settled)
+      kept += block;
+    prep::count("mir-prefix-block-settled", prep::innermostIdentity(),
+                prep::Reason::Auto, kept);
+    prep::count("mir-prefix-block-solved", prep::innermostIdentity(),
+                prep::Reason::Auto, blockCount - kept);
+  }
+  const auto mergeStates = [](State &into, const State &from,
+                              const MirDataflowMergeContext &) {
+    return join(into, from);
+  };
+  const MirForwardDataflowOptions solveOptions{.widenAfterUpdates = 0,
+                                               .reversePostorder = true};
+  auto solved =
+      warmStart ? runMirForwardDataflowFrom(body, std::move(seeds), settled,
+                                            transfer, mergeStates, solveOptions)
+                : runMirForwardDataflow(body, std::move(initial), transfer,
+                                        mergeStates, solveOptions);
   if (solved.converged()) {
     const auto recordEntry = [&](MirBlockId block) {
-      const auto &state = solved.incoming[block - 1];
+      const auto &state = settledTarget && block == entries.block
+                              ? settledTarget
+                              : solved.incoming[block - 1];
       if (!state)
         return;
       result.entryRoots.emplace(
@@ -5982,6 +6294,24 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         recordEntry(index + 1);
     } else if (entries.block && entries.block <= solved.incoming.size()) {
       recordEntry(entries.block);
+    }
+  }
+  if (warm && !entries.all) {
+    warm->valid = solved.converged();
+    if (warm->valid) {
+      const std::size_t version = warm->versions.size() - 1;
+      warm->states.resize(blockCount);
+      warm->blocks.resize(blockCount);
+      for (std::size_t index = 0; index < blockCount; ++index) {
+        if (warmStart && settled[index])
+          continue;
+        warm->states[index] = {std::move(solved.incoming[index]), version};
+        warm->blocks[index] = body.blocks[index];
+      }
+      warm->pruning = pruning;
+      warm->liveIn = std::move(liveIn);
+      warm->carried = std::move(carried);
+      warm->alwaysLive = std::move(alwaysLive);
     }
   }
   result.complete = result.complete && solved.converged();
@@ -6991,8 +7321,10 @@ void MirBodyWorkers::run(
   SharedCallEffects shared{.parent = parent ? &parent->implementation->context
                                             : nullptr};
   std::atomic<std::size_t> next = 0;
+  const auto census = prep::captureThread();
   const auto run = [&](unsigned i) {
     auto &lane = lanes[i];
+    const prep::AdoptThread adopt(census);
     try {
       std::optional<MirCarrierAnalysisScope> scope;
       if (parent) {
@@ -7120,11 +7452,17 @@ std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                      const HirProgram &hir, const MirProgram &program,
                      const PersistentInstanceIdentities &ids) {
+  // Trace-only: why no inventory could be formed.
+  const auto none =
+      [](const char *reason) -> std::optional<ApplicationInventory> {
+    prep::count("application-inventory-none", reason);
+    return std::nullopt;
+  };
   const bool partial = omittedEntry(program);
   AnalysisContext context{.program = &program};
   const auto &choices = context.selections();
   if (!choices.complete)
-    return std::nullopt;
+    return none("selections-incomplete");
   const auto shapes = applicationClassShapes(model, hir);
   ApplicationInventory result;
   // The set of address-taken bodies is a whole-program input too; see
@@ -7132,7 +7470,7 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
   // adapters in the edited fragment.
   const auto *entry = graph.findUnit(graph.entryUnit());
   if (!entry)
-    return std::nullopt;
+    return none("no-entry");
   for (const auto address : enumerateMirBodyAddresses(program)) {
     const auto *body = findMirBody(program, address);
     if (!body)
@@ -7145,7 +7483,7 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
           continue;
         const auto id = *inst.functionPointerLambdaTarget;
         if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
-          return std::nullopt;
+          return none("lambda-unnamed");
         const auto *source = hir.lambdaInstances()[id - 1].source;
         if (partial && (!source || source->bracket().generated ||
                         source->bracket().expansion))
@@ -7166,7 +7504,7 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
     if (!view.abstract && !view.polymorphic)
       continue;
     if (!view.id || view.id > shapes.size() || shapes[view.id - 1].empty())
-      return std::nullopt;
+      return none("view-unshaped");
     auto &entries = result.implementations[shapes[view.id - 1]];
     // What the analysis assumed omitted code still creates.
     if (const auto *hidden = choices.hiddenOf(view.id))
@@ -7175,12 +7513,32 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
         found != choices.concrete.end())
       for (auto id : found->second) {
         if (!id || id > shapes.size() || shapes[id - 1].empty())
-          return std::nullopt;
+          return none("implementation-unshaped");
         const auto *type = program.findClassInstance(id);
         if (!type)
-          return std::nullopt;
+          return none("implementation-missing");
         entries.emplace(shapes[id - 1],
                         holdsNoBorrow(context, type->type, false, true));
+        if (prep::enabled() && id <= hir.classInstances().size() &&
+            view.id <= hir.classInstances().size()) {
+          const auto name = [&](HirClassInstanceId instance) {
+            const auto *source = hir.classInstances()[instance - 1].source;
+            return source ? std::string(source->name().lexeme) +
+                                std::string(source->name().source.text())
+                                    .substr(std::string(
+                                                source->name().source.text())
+                                                .rfind('/') +
+                                            1)
+                          : std::string("?");
+          };
+          prep::count("application-inventory-shape",
+                      shapes[view.id - 1].substr(0, 12) + " " + name(view.id) +
+                          " / " + shapes[id - 1].substr(0, 12) + " " +
+                          name(id) +
+                          (holdsNoBorrow(context, type->type, false, true)
+                               ? " borrow-free"
+                               : " may-carry"));
+        }
       }
   }
   return result;
@@ -7479,7 +7837,10 @@ void indexMirCarrierFlowUses(MirBody &body) {
 
 MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                                           const MirProgram *program,
-                                          MirCarrierAnalysis *analysis) {
+                                          MirCarrierAnalysis *analysis,
+                                          MirPrefixFlowCache *cache) {
+  const prep::Scope censusUnit("mir-prefix-carrier-flow",
+                               prep::innermostIdentity());
   // The lowerer exclusively owns this unfinished body. Temporarily seal
   // its open exits and rebuild the use index, which can be stale even when
   // its size is right. Nothing else in the body changes during this query.
@@ -7503,7 +7864,26 @@ MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
   AnalysisContext local{.program = program};
   auto &context = analysis ? analysis->implementation->context : local;
   solveCallEffects(prefix, context);
-  return deriveFlow(prefix, context, false, {.block = target});
+  // Call summaries a settled block read must not change between queries. An
+  // analysis keeps every summary it hands out, so they cannot; a fresh local
+  // context might derive one again from a program that changed meanwhile.
+  auto *warm =
+      cache && (analysis || !program) ? cache->implementation.get() : nullptr;
+  auto flow =
+      deriveFlow(prefix, context, false, {.block = target}, nullptr, warm);
+  if (warm && (loweredProgramSealValidation() || prep::compareIncremental())) {
+    const auto whole = deriveFlow(prefix, context, false, {.block = target});
+    prep::noteIncrementalComparison("carrier-prefix-flow");
+    if (whole.entryRoots != flow.entryRoots) {
+      std::fprintf(stderr,
+                   "internal compiler error: the incremental carrier flow at "
+                   "block %zu of an unfinished body differs from its whole "
+                   "solve\n",
+                   static_cast<std::size_t>(target));
+      std::abort();
+    }
+  }
+  return flow;
 }
 
 MirRetainingStoreEffects

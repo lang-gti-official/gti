@@ -229,11 +229,20 @@ canonicalEdge(const MirBlock &block, MirBlockId target, std::size_t ordinal) {
 // guarantee bounded ascent.
 // The solver owns scheduling, executable-edge tracking, widening cadence, and
 // convergence limits, while clients retain authority over their typed domain.
+//
+// runMirForwardDataflowFrom starts from already-settled blocks instead of the
+// entry. `seeds` give the incoming state of each block the solve starts at, and
+// `settled` marks blocks whose incoming state is already final: edges into
+// them are executable but never merged, so they are never visited unless
+// seeded. Every block reachable from an unsettled block must be unsettled,
+// and an unsettled block reachable only through settled ones must be reached
+// from a seed. Then the result over the unsettled blocks is the fixed point
+// the whole solve would reach, given the settled states are part of it.
 template <typename State, typename Transfer, typename Merge>
-[[nodiscard]] MirForwardDataflowResult<State>
-runMirForwardDataflow(const MirBody &body, State entryState,
-                      Transfer &&transfer, Merge &&merge,
-                      MirForwardDataflowOptions options = {}) {
+[[nodiscard]] MirForwardDataflowResult<State> runMirForwardDataflowFrom(
+    const MirBody &body, std::vector<std::pair<MirBlockId, State>> seeds,
+    const std::vector<bool> &settled, Transfer &&transfer, Merge &&merge,
+    MirForwardDataflowOptions options = {}) {
   MirForwardDataflowResult<State> result;
   result.incoming.resize(body.blocks.size());
   result.updateCounts.resize(body.blocks.size());
@@ -246,23 +255,38 @@ runMirForwardDataflow(const MirBody &body, State entryState,
       return result;
     }
   }
+  for (const auto &[block, state] : seeds) {
+    (void)state;
+    if (block == 0 || block > body.blocks.size()) {
+      return result;
+    }
+  }
+  const auto isSettled = [&](MirBlockId block) {
+    return block <= settled.size() && settled[block - 1];
+  };
 
-  result.incoming[body.entry - 1] = std::move(entryState);
-  std::deque<mir_dataflow_detail::WorkItem> worklist{{body.entry}};
+  std::deque<mir_dataflow_detail::WorkItem> worklist;
   // Reverse-postorder mode keeps its pending blocks ordered by position.
   const std::vector<std::size_t> order =
       options.reversePostorder
           ? mir_dataflow_detail::reversePostorderIndex(body)
           : std::vector<std::size_t>{};
   std::set<std::pair<std::size_t, MirBlockId>> ordered;
-  if (options.reversePostorder) {
-    worklist.clear();
-    ordered.insert({order[body.entry - 1], body.entry});
-  }
   std::vector<bool> queued(body.blocks.size(), false);
   std::vector<std::vector<MirDataflowEdgeId>> sourceExecutable(
       body.blocks.size());
-  queued[body.entry - 1] = true;
+  for (auto &[block, state] : seeds) {
+    result.incoming[block - 1] = std::move(state);
+    if (queued[block - 1]) {
+      continue;
+    }
+    if (options.reversePostorder) {
+      ordered.insert({order[block - 1], block});
+    } else {
+      worklist.push_back({block});
+    }
+    queued[block - 1] = true;
+  }
   const std::size_t iterationLimit =
       options.iterationLimit == 0
           ? std::max<std::size_t>(128, body.blocks.size() * 64)
@@ -334,6 +358,9 @@ runMirForwardDataflow(const MirBody &body, State entryState,
       if (insertion == result.executableEdges.end() || *insertion != identity) {
         result.executableEdges.insert(insertion, identity);
       }
+      if (isSettled(edge.target)) {
+        continue;
+      }
 
       std::optional<State> &target = result.incoming[edge.target - 1];
       bool changed = false;
@@ -364,6 +391,21 @@ runMirForwardDataflow(const MirBody &body, State entryState,
 
   result.status = MirDataflowStatus::Converged;
   return result;
+}
+
+// The solve from the entry block's state.
+template <typename State, typename Transfer, typename Merge>
+[[nodiscard]] MirForwardDataflowResult<State>
+runMirForwardDataflow(const MirBody &body, State entryState,
+                      Transfer &&transfer, Merge &&merge,
+                      MirForwardDataflowOptions options = {}) {
+  std::vector<std::pair<MirBlockId, State>> seeds;
+  if (body.entry != 0 && body.entry <= body.blocks.size()) {
+    seeds.emplace_back(body.entry, std::move(entryState));
+  }
+  return runMirForwardDataflowFrom(body, std::move(seeds), {},
+                                   std::forward<Transfer>(transfer),
+                                   std::forward<Merge>(merge), options);
 }
 
 } // namespace lang
