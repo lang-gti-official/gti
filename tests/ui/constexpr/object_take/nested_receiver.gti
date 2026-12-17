@@ -1,0 +1,25 @@
+// Constant evaluation refuses taking a field of a nested receiver out of it.
+import std.memory;
+class Inner {
+public:
+  mut int x = 0;
+  constexpr Inner() {}
+  constexpr int grab() mut {
+    unsafe {
+      auto n = std::take_at(&this.x);
+      return n;
+    }
+  }
+};
+class Outer {
+public:
+  mut Inner i{};
+  constexpr Outer() {}
+  constexpr int grab() mut { return this.i.grab(); }
+};
+constexpr int take() {
+  mut Outer p{};
+  p.i.x = 42;
+  return p.grab();
+}
+constexpr int value = take();  //~ ERROR GTI-S2057 Constant evaluation cannot take an element or field out of its enclosing object

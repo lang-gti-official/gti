@@ -1,0 +1,55 @@
+// Two or three reads of a view field in one expression, through a smart
+// pointer, a raw pointer or a reference.
+//@ run-pass
+import std.string;
+import std.memory;
+class Hv {
+public:
+  mut std::string_view v = "";
+  constexpr Hv() {}
+};
+int owned_size_first() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  return int(h->v.size()) + (h->v[1] == 'b' ? 0 : 1);
+}
+int owned_index_first() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  return (h->v[1] == 'b' ? 0 : 1) + int(h->v.size());
+}
+int owned_three_reads() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  return (h->v[0] == 'a' ? 2 : 1) + int(h->v.size()) +
+         (h->v[1] == 'b' ? 0 : 1);
+}
+int raw_pointer() {
+  std::string s = std::string("abcdef");
+  mut Hv local{};
+  local.v = s.view();
+  unsafe {
+    Hv* p = &local;
+    return int(p->v.size()) + (p->v[1] == 'b' ? 0 : 1);
+  }
+}
+int through_reference(mut Hv& r) {
+  return int(r.v.size()) + (r.v[1] == 'b' ? 0 : 1);
+}
+int reference() {
+  std::string s = std::string("abcdef");
+  mut Hv local{};
+  local.v = s.view();
+  return through_reference(local);
+}
+int main() {
+  if (owned_size_first() != 6) return 1;
+  if (owned_index_first() != 6) return 2;
+  if (owned_three_reads() != 8) return 3;
+  if (raw_pointer() != 6) return 4;
+  if (reference() != 6) return 5;
+  return 0;
+}

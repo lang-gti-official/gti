@@ -1,0 +1,1 @@
+Reading a view field twice in one expression through a smart pointer (`int(h->v.size()) + (h->v[1] == 'b' ? 0 : 1)`) compiles again. Since the previous release it failed with GTI-S2017 "Cannot read storage while an overlapping mutable borrow may still be live".

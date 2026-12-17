@@ -514,9 +514,6 @@ struct AnalysisContext {
   // store it makes is known.
   using OuterTargets = std::optional<std::vector<Root>>;
   std::map<HirFunctionInstanceId, Cached<OuterTargets>> functionTargets;
-  // Targets a worker lane settled for a function that no later change can
-  // affect, kept for publication once the lane ends.
-  std::map<HirFunctionInstanceId, OuterTargets> settledTargets;
   std::map<HirDestructorInstanceId, Cached<OuterTargets>> destructorTargets;
   std::map<HirLambdaId, Cached<OuterTargets>> lambdaTargets;
   // What a lambda's results hold: nothing (false), or only what
@@ -2176,6 +2173,25 @@ OuterTargets functionCallTargets(const MirFunctionInstance *callee,
   if (id && id <= context.settledSummaries.size())
     if (const auto &settled = context.settledSummaries[id - 1].storeTargets)
       return *settled;
+  // A worker lane reads the call effects its parent solved, so the parent's
+  // targets hold for it too. Derive them there, once for all lanes, under the
+  // lock that already serializes those solves.
+  if (auto *shared = context.shared) {
+    OuterTargets result;
+    {
+      std::lock_guard lock(shared->mutex);
+      if (shared->failure)
+        std::rethrow_exception(shared->failure);
+      try {
+        result = functionCallTargets(callee, id, *shared->parent);
+      } catch (...) {
+        shared->failure = std::current_exception();
+        throw;
+      }
+    }
+    context.read(id);
+    return result;
+  }
   return cachedTargets(callee, id, context.activeStores,
                        context.functionTargets, context);
 }
@@ -7086,18 +7102,6 @@ void MirBodyWorkers::run(
   if (failed)
     std::rethrow_exception(failed->failure);
 
-  // Keep what each lane settled about finished callees for publication.
-  if (parent)
-    for (auto &lane : lanes) {
-      const auto &from = lane.analysis->implementation->context;
-      if (from.observedPendingBody)
-        continue;
-      for (const auto &[id, cached] : from.functionTargets)
-        if (from.unchangedSince(cached.generation, cached.reads))
-          parent->implementation->context.settledTargets.emplace(id,
-                                                                 cached.value);
-    }
-
   // Later program contracts consume the same body flows as serial checking.
   // Detached caller bodies may change or disappear and are never retained.
   if (parent && input == Input::Program) {
@@ -7139,8 +7143,6 @@ void MirCarrierAnalysis::publishPredecessors(
     if (function && function->body.entry)
       summaries[id - 1].storeTargets = value;
   };
-  for (const auto &[id, value] : context.settledTargets)
-    settle(id, value);
   for (const auto &[id, cached] : context.functionTargets)
     if (context.unchangedSince(cached.generation, cached.reads))
       settle(id, cached.value);
