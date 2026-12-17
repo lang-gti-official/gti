@@ -1009,8 +1009,10 @@ private:
       }
       if (operand.kind == MirOperandKind::Move &&
           (operand.type.kind == SemanticType::Array ||
-           operand.type.kind == SemanticType::UniqueOwner))
+           operand.type.kind == SemanticType::UniqueOwner)) {
         lifetimes.moved(ir, source, operand.type);
+        retireWhole(operand, source);
+      }
       return value;
     }
     throw BackendUnsupportedError(
@@ -2578,7 +2580,7 @@ private:
           skipIf(ir.CreateLoad(ir.getInt1Ty(), it->second), "cleanup.present");
       if ((item.type.kind == SemanticType::Class && !item.destructor &&
            plan->movedWhole(item.type)) ||
-          plan->movedElement(item.type))
+          plan->movedElement(item.type) || plan->movedField(item.type))
         skipIf(ir.CreateIsNotNull(frame.storage(
                    macro_abi::Storage::CheckWhole, current->id, instruction.id,
                    storage, session.layouts().get(item.type).size)),
@@ -2730,7 +2732,18 @@ private:
     // path, as in the evaluator: its cleanup is charged once and skipped.
     const bool element =
         procedural::elementPart(*place) && plan->movedElement(place->type);
-    if (!receiver && !element)
+    // A field moved out of the receiver is retired by its path, in the
+    // frame that owns the receiver: the field's later cleanup, in any
+    // frame, is charged once and skipped.
+    const bool field = place->root == MirPlaceRootKind::This &&
+                       !place->projections.empty() &&
+                       std::ranges::all_of(place->projections,
+                                           [](const auto &part) {
+                                             return part.kind ==
+                                                    MirProjectionKind::Field;
+                                           }) &&
+                       plan->movedField(place->type);
+    if (!receiver && !element && !field)
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
         .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,
