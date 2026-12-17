@@ -16566,7 +16566,10 @@ private:
       valid = false;
       return;
     }
-    emitPlaceDependencies(value.operands.front());
+    // The update reads and writes its operand's place without loading the
+    // operand itself, so the operand's own selection check (a fixed-array
+    // element's bound) completes at a checked prefix before the read.
+    emitPlaceDependencies(value.operands.front(), true);
     const MirOperation operation = modifierOperation(value);
     const MirPlaceId destination = placeForValue(value.operands.front());
     if (operation == MirOperation::None || destination == 0) {
