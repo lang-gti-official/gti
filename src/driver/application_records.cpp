@@ -1137,160 +1137,157 @@ ApplicationRecords::replacement(const FrontendResult &built) {
     }
     return miss("the dynamic call targets could not be proved unchanged"),
            std::nullopt;
-    // Omitted indirect calls were proved against the recorded targets.
-    const auto targets =
-        indirectTargets(built.sourceGraph, hir, built.mir, ids);
-    if (!indirect_ || !targets || !indirect_->covers(*targets))
-      return miss("the indirect call targets could not be proved unchanged"),
-             std::nullopt;
-    for (const auto id : edited.functions) {
-      const auto &row = hir.functionInstances()[id - 1];
-      if (ids.functions[id - 1].empty())
-        return miss("an edited function cannot be named"), std::nullopt;
-      const SourceName name(row.source->name().source.text(),
-                            row.source->name().position);
-      // A function that the program does not reach is not recorded, but those
-      // that use it are checked.
-      const bool recorded = bodies_.contains(
-          {unsigned(MirBodyKind::Function), ids.functions[id - 1]});
-      const bool entry = row.entryKind != ProgramEntryKind::None;
-      const auto was = functions_.find(ids.functions[id - 1]);
-      const auto is = now.functions.find(id);
-      // Nothing calls the entry.
-      bool same = recorded && was != functions_.end() &&
-                  is != now.functions.end() &&
-                  sameApplicationFacts(was->second, is->second, entry);
-      if (entry && !same)
-        return miss("the program's entry changed"), std::nullopt;
-      const auto *info = built.semantics.findFunction(*row.source);
-      if (!entry && recorded && row.typeArguments.empty()) {
-        const auto checked = checked_.find(name);
-        auto after =
-            info ? compiled_module::checkedFunction(*info) : std::nullopt;
-        if (after && checked != checked_.end())
-          after->nativeEntry = checked->second.nativeEntry;
-        same = same && after && checked != checked_.end() &&
-               info->callableParameters.empty() && *after == checked->second;
-      }
-      // Dispatch tables call a method as it was.
-      const std::pair key(MirBodyKind::Function, std::size_t{id});
-      if (const auto found = raised.find(key);
-          row.virtualMethod && found != raised.end() &&
-          raises(built.mir, key.first, key.second) != found->second)
-        return miss("what a virtual function can do changed"), std::nullopt;
-      // An indirect call or adapter in omitted code does not name its target,
-      // so no user can be recompiled: it was proved against the recorded
-      // effects, storage, retention and failures.
-      if ((indirect_->pointerFunctions.contains(ids.functions[id - 1]) ||
-           indirect_->adapterFunctions.contains(ids.functions[id - 1])) &&
-          (!same ||
-           (raised.contains(key) &&
-            raises(built.mir, key.first, key.second) != raised.at(key))))
-        return miss("what a function called through a pointer can do changed"),
-               std::nullopt;
-      // So are the lambdas it defines. One it no longer forms cannot be
-      // reached.
-      const auto owner = name.first + ":" + std::to_string(name.second);
-      if (const auto was = indirect_->lambdaOwners.find(owner);
-          was != indirect_->lambdaOwners.end() &&
-          targets->lambdaOwners.contains(owner)) {
-        const auto facts =
-            ownedLambdaFacts(targets->ownedLambdas.at(owner), now);
-        if (was->second.empty() || facts != was->second)
-          return miss("what a lambda called through a pointer can do changed"),
-                 std::nullopt;
-      }
-      if (!same && !affectUsers(*row.source))
-        return std::nullopt;
-    }
-    const auto held = [&](const auto &editedIds, MirBodyKind kind,
-                          const std::vector<std::string> &names,
-                          const auto &facts) {
-      return std::ranges::all_of(editedIds, [&](const auto id) {
-        const auto was = bodies_.find({unsigned(kind), names[id - 1]});
-        const auto is = facts.find(id);
-        return was != bodies_.end() && is != facts.end() &&
-               is->second == was->second.facts;
-      });
-    };
-    if (!held(edited.constructors, MirBodyKind::Constructor, ids.constructors,
-              now.constructors) ||
-        !held(edited.destructors, MirBodyKind::Destructor, ids.destructors,
-              now.destructors))
-      return miss("what a constructor or destructor does changed"),
-             std::nullopt;
-    if (!holds) {
-      if (!expandUnrecorded())
-        return std::nullopt;
-      widened_ = edited_.size() != before;
-      if (widened_)
-        return std::nullopt;
-    }
-    // A body that is not compiled again must be called as it was.
-    for (const auto &[key, before] : raised)
-      if (!result.bodies.contains(key) &&
-          raises(built.mir, key.first, key.second) != before)
-        return miss("code that uses an edited function cannot be found"),
-               std::nullopt;
-    for (const auto &[name, symbol] : storageIn(built, ids))
-      if (const auto found = storage_.find(name); found != storage_.end())
-        result.storage.emplace(symbol, found->second);
-    return result;
   }
-
-  std::vector<Diagnostic> ApplicationRecords::warnings(
-      std::vector<Diagnostic> found) const {
-    std::vector<Diagnostic> result;
-    for (auto row : warnings_) {
-      // False if it was about an edited body.
-      const auto place = [&](SourceSpan &span) {
-        const auto file = remains_.find(span.source);
-        if (file == remains_.end())
-          return true;
-        const auto found =
-            std::ranges::find_if(file->second, [&](const MovedSource &part) {
-              return part.start <= span.start && span.end <= part.end;
-            });
-        if (found == file->second.end())
-          return false;
-        span.start += static_cast<std::size_t>(found->bytes);
-        span.end += static_cast<std::size_t>(found->bytes);
-        span.line += static_cast<int>(found->lines);
-        return true;
-      };
-      bool kept = place(row.primary);
-      for (auto &related : row.related)
-        kept = kept && place(related.span);
-      for (auto &fix : row.fixes)
-        kept = kept && place(fix.span);
-      if (kept)
-        result.push_back(std::move(row));
+  // Omitted indirect calls were proved against the recorded targets.
+  const auto targets = indirectTargets(built.sourceGraph, hir, built.mir, ids);
+  if (!indirect_ || !targets || !indirect_->covers(*targets))
+    return miss("the indirect call targets could not be proved unchanged"),
+           std::nullopt;
+  for (const auto id : edited.functions) {
+    const auto &row = hir.functionInstances()[id - 1];
+    if (ids.functions[id - 1].empty())
+      return miss("an edited function cannot be named"), std::nullopt;
+    const SourceName name(row.source->name().source.text(),
+                          row.source->name().position);
+    // A function that the program does not reach is not recorded, but those
+    // that use it are checked.
+    const bool recorded = bodies_.contains(
+        {unsigned(MirBodyKind::Function), ids.functions[id - 1]});
+    const bool entry = row.entryKind != ProgramEntryKind::None;
+    const auto was = functions_.find(ids.functions[id - 1]);
+    const auto is = now.functions.find(id);
+    // Nothing calls the entry.
+    bool same = recorded && was != functions_.end() &&
+                is != now.functions.end() &&
+                sameApplicationFacts(was->second, is->second, entry);
+    if (entry && !same)
+      return miss("the program's entry changed"), std::nullopt;
+    const auto *info = built.semantics.findFunction(*row.source);
+    if (!entry && recorded && row.typeArguments.empty()) {
+      const auto checked = checked_.find(name);
+      auto after =
+          info ? compiled_module::checkedFunction(*info) : std::nullopt;
+      if (after && checked != checked_.end())
+        after->nativeEntry = checked->second.nativeEntry;
+      same = same && after && checked != checked_.end() &&
+             info->callableParameters.empty() && *after == checked->second;
     }
-    // Some functions that were not edited are checked again.
-    for (auto &row : found)
-      if (std::ranges::find(result, row) == result.end())
-        result.push_back(std::move(row));
-    std::ranges::stable_sort(result, {}, [](const Diagnostic &row) {
-      return std::tie(row.primary.source, row.primary.start);
+    // Dispatch tables call a method as it was.
+    const std::pair key(MirBodyKind::Function, std::size_t{id});
+    if (const auto found = raised.find(key);
+        row.virtualMethod && found != raised.end() &&
+        raises(built.mir, key.first, key.second) != found->second)
+      return miss("what a virtual function can do changed"), std::nullopt;
+    // An indirect call or adapter in omitted code does not name its target,
+    // so no user can be recompiled: it was proved against the recorded
+    // effects, storage, retention and failures.
+    if ((indirect_->pointerFunctions.contains(ids.functions[id - 1]) ||
+         indirect_->adapterFunctions.contains(ids.functions[id - 1])) &&
+        (!same || (raised.contains(key) &&
+                   raises(built.mir, key.first, key.second) != raised.at(key))))
+      return miss("what a function called through a pointer can do changed"),
+             std::nullopt;
+    // So are the lambdas it defines. One it no longer forms cannot be
+    // reached.
+    const auto owner = name.first + ":" + std::to_string(name.second);
+    if (const auto was = indirect_->lambdaOwners.find(owner);
+        was != indirect_->lambdaOwners.end() &&
+        targets->lambdaOwners.contains(owner)) {
+      const auto facts = ownedLambdaFacts(targets->ownedLambdas.at(owner), now);
+      if (was->second.empty() || facts != was->second)
+        return miss("what a lambda called through a pointer can do changed"),
+               std::nullopt;
+    }
+    if (!same && !affectUsers(*row.source))
+      return std::nullopt;
+  }
+  const auto held = [&](const auto &editedIds, MirBodyKind kind,
+                        const std::vector<std::string> &names,
+                        const auto &facts) {
+    return std::ranges::all_of(editedIds, [&](const auto id) {
+      const auto was = bodies_.find({unsigned(kind), names[id - 1]});
+      const auto is = facts.find(id);
+      return was != bodies_.end() && is != facts.end() &&
+             is->second == was->second.facts;
     });
-    return result;
+  };
+  if (!held(edited.constructors, MirBodyKind::Constructor, ids.constructors,
+            now.constructors) ||
+      !held(edited.destructors, MirBodyKind::Destructor, ids.destructors,
+            now.destructors))
+    return miss("what a constructor or destructor does changed"), std::nullopt;
+  if (!holds) {
+    if (!expandUnrecorded())
+      return std::nullopt;
+    widened_ = edited_.size() != before;
+    if (widened_)
+      return std::nullopt;
   }
+  // A body that is not compiled again must be called as it was.
+  for (const auto &[key, before] : raised)
+    if (!result.bodies.contains(key) &&
+        raises(built.mir, key.first, key.second) != before)
+      return miss("code that uses an edited function cannot be found"),
+             std::nullopt;
+  for (const auto &[name, symbol] : storageIn(built, ids))
+    if (const auto found = storage_.find(name); found != storage_.end())
+      result.storage.emplace(symbol, found->second);
+  return result;
+}
 
-  bool ApplicationRecords::recordable(const std::vector<Diagnostic> &rows) {
-    return std::ranges::all_of(rows, isRecordable);
+std::vector<Diagnostic>
+ApplicationRecords::warnings(std::vector<Diagnostic> found) const {
+  std::vector<Diagnostic> result;
+  for (auto row : warnings_) {
+    // False if it was about an edited body.
+    const auto place = [&](SourceSpan &span) {
+      const auto file = remains_.find(span.source);
+      if (file == remains_.end())
+        return true;
+      const auto found =
+          std::ranges::find_if(file->second, [&](const MovedSource &part) {
+            return part.start <= span.start && span.end <= part.end;
+          });
+      if (found == file->second.end())
+        return false;
+      span.start += static_cast<std::size_t>(found->bytes);
+      span.end += static_cast<std::size_t>(found->bytes);
+      span.line += static_cast<int>(found->lines);
+      return true;
+    };
+    bool kept = place(row.primary);
+    for (auto &related : row.related)
+      kept = kept && place(related.span);
+    for (auto &fix : row.fixes)
+      kept = kept && place(fix.span);
+    if (kept)
+      result.push_back(std::move(row));
   }
+  // Some functions that were not edited are checked again.
+  for (auto &row : found)
+    if (std::ranges::find(result, row) == result.end())
+      result.push_back(std::move(row));
+  std::ranges::stable_sort(result, {}, [](const Diagnostic &row) {
+    return std::tie(row.primary.source, row.primary.start);
+  });
+  return result;
+}
 
-  bool ApplicationRecords::miss(std::string_view reason) {
-    outcome_ = "compiled every function, because ";
-    outcome_ += reason;
-    return false;
-  }
+bool ApplicationRecords::recordable(const std::vector<Diagnostic> &rows) {
+  return std::ranges::all_of(rows, isRecordable);
+}
 
-  std::vector<std::string> ApplicationRecords::link(std::string object) {
-    outcome_ = "compiled only " + std::to_string(edited_.size()) +
-               (edited_.size() == 1 ? " edited function" : " edited functions");
-    objects_.push_back(std::move(object));
-    return std::move(objects_);
-  }
+bool ApplicationRecords::miss(std::string_view reason) {
+  outcome_ = "compiled every function, because ";
+  outcome_ += reason;
+  return false;
+}
+
+std::vector<std::string> ApplicationRecords::link(std::string object) {
+  outcome_ = "compiled only " + std::to_string(edited_.size()) +
+             (edited_.size() == 1 ? " edited function" : " edited functions");
+  objects_.push_back(std::move(object));
+  return std::move(objects_);
+}
 
 } // namespace lang::driver::detail
