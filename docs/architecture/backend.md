@@ -5582,9 +5582,11 @@ until construction succeeds. The wrapper can invoke that complete environment
 in place through a direct field of `this`, including a retained receiver in
 a consuming wrapper. Its captures still use the same layout, relocation and
 cleanup checks as a standalone closure.
-A once-callable closure can move a whole owned derived capture into a
-prepared argument. The capture index, symbol, type and mode must identify
-the owned slot in that lambda. Its environment retains aggregate cleanup
+A once-callable closure can move a whole owned derived object or a captured
+closure into a prepared by-value argument. For a nested closure, generated
+relocation moves its owned fields and preserves existing borrow references.
+The capture index, symbol, type and mode must identify the owned slot in
+the consuming lambda. Its environment retains aggregate cleanup
 while the moved value starts a separate obligation. If a later argument
 fails, cleanup destroys the moved value and the remaining live captures
 exactly once.

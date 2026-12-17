@@ -1,0 +1,16 @@
+// Moving a nested callback into a parameter ends the outer closure's ownership of that capture.
+import std.functional;
+import std.utility;
+
+using Render = std::move_only_function<int() &&>;
+int consume<F>(F render) { return std::move(render)(); }
+
+int main() {
+  auto owner = Render([]() { return 3; });
+  auto nested = [held = std::move(owner)]() { return 7; };
+  auto outer = [fn = std::move(nested)]() -> int {
+    int result = consume(std::move(fn));
+    return result + consume(std::move(fn));  //~ ERROR GTI-S2018
+  };
+  return std::move(outer)();
+}
