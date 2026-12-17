@@ -1,0 +1,102 @@
+// A text call on an element of an array or vector of views of several owners runs and returns that owner's text: directly, chained, at a run-time index, in a nested array, on a copied element, relayed, in a generic function, a lambda and a constructor, with the same owner twice, and with a literal.
+//@ run-pass
+//@ stdout: direct ab cd
+//@ stdout: chain b d
+//@ stdout: runtime cd ab
+//@ stdout: nested ef gh
+//@ stdout: copied ab cd
+//@ stdout: stored ab passed 2 returned cd
+//@ stdout: same ab ab
+//@ stdout: literal li cd
+//@ stdout: vector ab cd
+//@ stdout: generic cd lambda 2
+//@ stdout: constructor 3
+//@ stdout: class 2
+//@ stdout: scope ab assigned ab
+import std.format;
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Sized {
+public:
+  int n;
+  Sized(std::string_view[2]& a, uint64_t i) : n(int(a[i].substr(0, 3).size())) {}
+};
+
+class Holder {
+public:
+  std::string& text;
+  Holder(std::string& text) : text(text) {}
+  std::string& get() { return this.text; }
+};
+
+int length(std::string_view text) { return int(text.size()); }
+std::string_view second(std::string_view[2]& a) { return a[1]; }
+T relay<T>(T value) { return value; }
+
+int main(int argc, std::vector<std::string> argv) {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  std::string w{"efghij"};
+  std::string v{"ghijkl"};
+  std::string_view[2] a = {x.view(), y.view()};
+  std::string_view d0 = a[0].substr(0, 2);
+  std::string_view d1 = a[1].substr(0, 2);
+  std::println("direct {} {}", d0, d1);
+  std::string_view c0 = a[0].substr(0, 4).substr(1, 1);
+  std::string_view c1 = a[1].substr(0, 4).substr(1, 1);
+  std::println("chain {} {}", c0, c1);
+  uint64_t k = uint64_t(argc);
+  std::string_view r0 = a[k].substr(0, 2);
+  std::string_view r1 = a[k - 1u64].substr(0, 2);
+  std::println("runtime {} {}", r0, r1);
+  std::string_view[2][2] grid = {{x.view(), y.view()}, {w.view(), v.view()}};
+  std::string_view n0 = grid[1][0].substr(0, 2);
+  std::string_view n1 = grid[k][k].substr(0, 2);
+  std::println("nested {} {}", n0, n1);
+  std::string_view e0 = a[0];
+  std::string_view e1 = a[1];
+  std::string_view p0 = e0.substr(0, 2);
+  std::string_view p1 = e1.substr(0, 2);
+  std::println("copied {} {}", p0, p1);
+  std::string_view kept = a[0].substr(0, 2);
+  int passed = length(a[1].substr(0, 2));
+  std::string_view returned = second(a).substr(0, 2);
+  std::println("stored {} passed {} returned {}", kept, passed, returned);
+  std::string_view[2] same = {x.view(), x.view()};
+  std::string_view s0 = same[0].substr(0, 2);
+  std::string_view s1 = same[1].substr(0, 2);
+  std::println("same {} {}", s0, s1);
+  std::string_view[2] mixed = {"literal", y.view()};
+  std::string_view m0 = mixed[0].substr(0, 2);
+  std::string_view m1 = mixed[1].substr(0, 2);
+  std::println("literal {} {}", m0, m1);
+  mut std::vector<std::string_view> list{};
+  list.push_back(x.view());
+  list.push_back(y.view());
+  std::string_view le = list[1u64];
+  std::string_view l0 = list[0u64].substr(0, 2);
+  std::string_view l1 = le.substr(0, 2);
+  std::println("vector {} {}", l0, l1);
+  auto pick = [](std::string_view[2]& views) -> int {
+    return int(views[0].substr(0, 2).size());
+  };
+  std::string_view relayed = relay(a[1]).substr(0, 2);
+  std::println("generic {} lambda {}", relayed, pick(a));
+  Sized sized = Sized(a, 1u64);
+  std::println("constructor {}", sized.n);
+  Holder[2] holders = {Holder(x), Holder(y)};
+  Holder held = holders[0];
+  std::println("class {}", held.get().size() - 4u64);
+  mut std::string_view r = "";
+  {
+    std::string_view[2] inner = {x.view(), y.view()};
+    r = inner[0].substr(0, 2);
+  }
+  mut std::string_view[2] slots = {x.view(), y.view()};
+  std::string_view s = slots[0].substr(0, 2);
+  slots[0] = w.view();
+  std::println("scope {} assigned {}", r, s);
+  return 0;
+}

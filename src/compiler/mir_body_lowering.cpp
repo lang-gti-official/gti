@@ -12369,6 +12369,54 @@ private:
       return leaf->kind == SemanticType::StringView ||
              leaf->kind == SemanticType::CString;
     };
+    // The stored groups a text supplier holds. A reference or call result
+    // reborrows a binding, whose own stored groups are the text's owners.
+    const auto heldTextGroups = [&](HirValueId supplier) {
+      std::set<MirLoanId> held;
+      const BindingLoanSet direct = loansForValue(supplier);
+      std::vector<MirLoanId> pending(direct.groups.begin(),
+                                     direct.groups.end());
+      std::set<MirLoanId> seen;
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        const MirLoan *loan = output.findLoan(id);
+        if (loan == nullptr || !seen.insert(id).second)
+          continue;
+        const MirPlace *source = output.findPlace(loan->source);
+        const auto carried = loan->kind != MirLoanKind::Stored &&
+                                     source != nullptr &&
+                                     source->root == MirPlaceRootKind::Binding
+                                 ? bindingLoans.find(source->binding)
+                                 : bindingLoans.end();
+        if (carried == bindingLoans.end() || carried->second.groups.empty()) {
+          held.insert(id);
+          continue;
+        }
+        pending.insert(pending.end(), carried->second.groups.begin(),
+                       carried->second.groups.end());
+      }
+      return held;
+    };
+    // A text value whose supplier holds text of several owners (an element
+    // of an array of views, or a copy of one) borrows each of those owners,
+    // not the place it was read from.
+    const auto severalTextOwners = [&] {
+      const auto suppliers =
+          value.borrowArguments.empty()
+              ? std::vector<std::size_t>{value.borrowArgument}
+              : value.borrowArguments;
+      return std::any_of(suppliers.begin(), suppliers.end(),
+                         [&](std::size_t index) {
+                           return index < arguments.size() &&
+                                  index < value.parameterTypes.size() &&
+                                  (value.parameterTypes[index].kind ==
+                                       SemanticType::StringView ||
+                                   value.parameterTypes[index].kind ==
+                                       SemanticType::CString) &&
+                                  heldTextGroups(arguments[index]).size() > 1;
+                         });
+    };
     std::optional<std::vector<MirLoanDependency>> inlineSources;
     if (!call.noNormalBorrowResult &&
         value.borrowOrigin == BorrowOriginKind::Argument &&
@@ -12383,7 +12431,8 @@ private:
                                type.arguments.size() == 1 &&
                                type.arguments.front().kind ==
                                    SemanticType::Array);
-                     }))) {
+                     }) ||
+         severalTextOwners())) {
       const auto suppliers =
           value.borrowArguments.empty()
               ? std::vector<std::size_t>{value.borrowArgument}
@@ -12400,7 +12449,7 @@ private:
           supported = false;
           break;
         }
-        for (const auto id : loansForValue(arguments[index]).groups) {
+        for (const auto id : heldTextGroups(arguments[index])) {
           const auto *held = output.findLoan(id);
           if (!held || held->kind != MirLoanKind::Stored || held->parent ||
               held->storedDependency || held->lifecycleBound ||
