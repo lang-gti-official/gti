@@ -1,0 +1,29 @@
+// A compound operator call on an element selected below the array checks the index before the call.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: GTI-R0007
+//@ stderr-contains: index_out_of_bounds
+class N {
+public:
+  mut int v = 1;
+  constexpr N() {}
+  constexpr N(int k) : v(k) {}
+  constexpr void operator+=(int k) mut { this.v = this.v + k; }
+  constexpr int operator+(int k) { return this.v + k; }
+};
+class W {
+public:
+  mut int before = 100;
+  mut N[2] e = {N(), N()};
+  mut N[2][2] grid = {{N(), N()}, {N(), N()}};
+  mut int after = 200;
+  constexpr W() {}
+};
+// A run-time index the compiler does not fold.
+int index(int k) { return k; }
+int main() {
+  mut W w{};
+  int k = index(-1);
+  w.e[k] += 4;
+  return w.before + w.after;
+}
