@@ -494,6 +494,41 @@ constexpr int h() { mut H x{}; replace(x); local(); holder(); owner(); return x.
   const auto held = site("holder", MirInstructionKind::Drop);
   (void)driver::decodeProceduralFailure(life, cleanup(held, 1));
   refused(life, cleanup(held, 0), "a level with no destructor of its own");
+  // The evaluator keeps no storage for a pack of references: entering a
+  // body that binds one fails at its entry, with no detail. A body without
+  // such a pack never fails there.
+  {
+    const auto packs = macroUnit(R"(
+constexpr int pk2(int& x, int& y) { return x + y; }
+constexpr int pk<Args...>(Args&... z) { return pk2(z...); }
+constexpr int one(int& x) { return x; }
+constexpr int h() { mut int a = 3; mut int b = 4; return one(a) + pk(a, b); }
+)");
+    const auto plan = ProceduralLowering::macro(packs);
+    const auto at = [&](std::string_view name) {
+      const auto callee = find(packs, name);
+      auto req = packet(
+          plan, callee,
+          packs->program().findFunctionInstance(callee)->body.entry, 0, 10, 40);
+      req[macro_abi::Failure] = uint64_t(Failure::UnsupportedType);
+      req[macro_abi::Detail] = 0;
+      return req;
+    };
+    const auto bound = driver::decodeProceduralFailure(plan, at("pk"));
+    require(bound.failure == Failure::UnsupportedType && bound.detail.empty() &&
+                bound.entered && bound.instruction == 0,
+            "refused a pack of references at its body's entry");
+    refused(plan, at("one"), "an entry type failure without a pack");
+    auto inside = at("pk");
+    inside[macro_abi::Instruction] = 1;
+    refused(plan, inside, "a pack failure inside its body");
+    auto detailed = at("pk");
+    detailed[macro_abi::Detail] = macro_abi::ArgumentBudget;
+    refused(plan, detailed, "a pack failure with a detail");
+    auto deep = at("pk");
+    deep[macro_abi::DepthLimit] = deep[macro_abi::Depth];
+    refused(plan, deep, "a pack failure at the call-depth limit");
+  }
   // An owner's pointee starts a new, empty path.
   refused(life, cleanup(site("owner", MirInstructionKind::Drop), 1),
           "a unique owner's pointee");

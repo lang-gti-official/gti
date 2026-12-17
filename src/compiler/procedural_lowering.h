@@ -260,6 +260,10 @@ public:
   static bool localAccess(const MirInstruction &);
   bool refusesCall(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
+  // Whether the body binds a parameter pack with a reference element. The
+  // evaluator keeps no storage for one: entering the body fails at its
+  // entry, after the arguments are checked and before the pack is bound.
+  bool refusesPackBinding(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
   // Whether a value of this type can contain an object whose address is
   // taken somewhere in the unit, so take, construct or destroy can change
