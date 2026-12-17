@@ -4204,8 +4204,8 @@ auto SemanticVisitor::Impl::noteDependentTextReturn(const ExprPtr &value)
       !dependencies.front().conditions.empty())
     return;
   const auto &dependency = dependencies.front();
-  // The owner is a read-only reference formal's referent, which outlives
-  // the call; a view of any local stays rejected.
+  // The owner is a caller-supplied text view or a read-only reference
+  // formal's referent. A view of body-local storage stays rejected.
   const auto &parameters = function->bodyDeclaration()->parameters();
   std::optional<std::size_t> formal;
   for (std::size_t index = 0;
@@ -4213,9 +4213,13 @@ auto SemanticVisitor::Impl::noteDependentTextReturn(const ExprPtr &value)
        ++index) {
     const SemanticType &parameter = function->parameterTypes[index];
     const Symbol *symbol = resolve(parameters[index].name);
-    if (parameter.kind == SemanticType::Reference &&
-        parameter.referenceAccess == AccessMode::ReadOnly && symbol &&
-        symbol->parameterDeclaration == &parameters[index] &&
+    // A by-value text view is itself a caller-supplied borrow. A read-only
+    // reference formal supplies its referent's text by the same contract.
+    if ((parameter.kind == SemanticType::StringView ||
+         parameter.kind == SemanticType::CString ||
+         (parameter.kind == SemanticType::Reference &&
+          parameter.referenceAccess == AccessMode::ReadOnly)) &&
+        symbol && symbol->parameterDeclaration == &parameters[index] &&
         toolingSymbolFor(*symbol) == dependency.place.root)
       formal = index;
   }
@@ -13804,6 +13808,11 @@ auto SemanticVisitor::Impl::metaQueryConstant(
           subject.kind == SemanticType::Class ? classInfo(subject) : nullptr;
       return ConstantValue{owner && owner->polymorphic};
     }
+    case 24:
+      return ConstantValue{
+          subject.kind == SemanticType::Reference ||
+          containsBorrowedState(subject) ||
+          mayRetainText(subject, TextStorageCheck::StoredValue)};
     default:
       return std::nullopt;
     }

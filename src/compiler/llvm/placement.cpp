@@ -31,12 +31,15 @@ bool relocatesIntoResult(IntrinsicKind intrinsic) {
 
 bool isFreshObjectProducer(const MirProgram &program,
                            const MirInstruction &producer) {
-  // A closure returned by value is published by its callee in the result
-  // destination like a class result.
+  // Closures and payload enums returned by value use the same result
+  // destination as class results. Integral enums have no payload storage.
+  const auto &type = producer.info.type;
+  const bool aggregateCall =
+      producer.kind == MirInstructionKind::Call &&
+      (type.kind == SemanticType::Lambda ||
+       (type.kind == SemanticType::Enum && program.findPayloadEnum(type)));
   if (producer.tombstone || !producer.result || producer.destination ||
-      (producer.info.type.kind != SemanticType::Class &&
-       !(producer.info.type.kind == SemanticType::Lambda &&
-         producer.kind == MirInstructionKind::Call)) ||
+      (type.kind != SemanticType::Class && !aggregateCall) ||
       producer.info.category != ValueCategory::Value)
     return false;
   // A construction's loan is the borrow its new object stores; the object
@@ -357,9 +360,10 @@ freshObjectStorage(const MirProgram &program, MirBodyAddress address,
         return {};
     return FreshObjectStorage::Element;
   }
-  // A closure may also be constructed directly in a by-value argument's
-  // prepared storage; other aggregates publish only into final storage.
-  if (aggregate && target && producer.operation != MirOperation::Closure)
+  // A closure or fresh payload alternative can be constructed directly
+  // in a prepared argument. Require the same exact slot and cleanup below.
+  if (aggregate && target && producer.operation != MirOperation::Closure &&
+      producer.operation != MirOperation::PayloadConstruct)
     return {};
   if (target && target->place && !target->aggregate && !target->returned) {
     // A by-value argument constructed directly in its prepared storage.
@@ -744,8 +748,16 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
     return inspect(owner, [&]() -> std::optional<bool> {
       if (sharedOwnerRepresentation(program, *owner))
         return false;
-      if (uninitializedStorageRepresentation(program, *owner))
-        return self(self, owner->type.arguments.front());
+      if (uninitializedStorageRepresentation(program, *owner)) {
+        // A reservation has the layout of T but no live T to transfer.
+        // Preserve structural presence and reject unknown inline storage.
+        // Operations on a live object in the slot are checked against T.
+        const auto payload = self(self, owner->type.arguments.front());
+        if (!payload)
+          return std::nullopt;
+        sawPassive |= *payload;
+        return false;
+      }
       if (owner->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer) {
         if (!mir_detail::functionPointerSignature(program, selected) ||
@@ -1847,9 +1859,9 @@ private:
                  : event.kind != MirLifecycleEventKind::Move || !event.source))
           malformed("LLVM payload move lost its exact lifecycle transition");
         if (!receiverField) {
-          const auto &from =
-              obligation(event.source, type.kind == SemanticType::Lambda &&
-                                           parameter(*place));
+          // Both whole enums and closures can be owned from function
+          // entry. A local binding must still start inside this body.
+          const auto &from = obligation(event.source, parameter(*place));
           if (from.kind != MirDropObligationKind::Binding ||
               from.place != place->id || from.binding != place->binding ||
               !recipe(from))
@@ -1877,6 +1889,7 @@ private:
     // closure is the task a managed-thread spawn relocates into its box.
     const MirInstruction *publication = nullptr;
     bool task = false;
+    bool construct = false;
     bool argument = false;
     bool element = false;
     std::size_t elementIndex = 0;
@@ -1902,9 +1915,21 @@ private:
               stage.operands.size() == 2 && !stage.destination &&
               !stage.receiver && stage.scopedThreadTasks.empty())
             task = true;
-          // A moved closure passed on by value relocates into the exact
+          // Object construction takes the moved value's cleanup and
+          // relocates it from its own temporary into the supplied address.
+          else if (type.kind == SemanticType::Enum && !extraction &&
+                   stage.kind == MirInstructionKind::Call &&
+                   stage.intrinsic == IntrinsicKind::ObjectConstruct &&
+                   !stage.constructorTarget && !stage.receiver && index == 1 &&
+                   stage.constructorKind == ConstructorKind::Ordinary &&
+                   stage.operands.size() == 2 &&
+                   nativeObjectConstructionShape(program, stage) &&
+                   stage.parameterTypes[0].arguments.front() == type)
+            construct = true;
+          // A moved closure or whole enum can relocate into the exact
           // prepared slot of its by-value parameter.
-          else if (type.kind == SemanticType::Lambda &&
+          else if ((type.kind == SemanticType::Lambda ||
+                    (type.kind == SemanticType::Enum && !extraction)) &&
                    stage.kind == MirInstructionKind::CallInput &&
                    stage.callInputKind == HirCallInputKind::MoveValue &&
                    stage.callInputRole == MirCallInputRole::Argument &&
@@ -1953,15 +1978,15 @@ private:
     }
     if (!publication && !returned)
       unsupported("LLVM payload relocation has no fresh local publication");
-    if (task) {
-      // The moved closure waits in its own value storage until the spawn
-      // relocates it into the runtime task box with its generated relocation;
-      // the spawn takes over its value obligation.
+    if (task || construct) {
+      // The consumer must take over the unique temporary obligation.
       if (!result.valueDrop || !handedObligation(result.valueDrop, publication))
-        unsupported("LLVM thread task transfer must hand its value "
+        unsupported("LLVM consuming transfer must hand its value "
                     "obligation to the spawn");
       result.publication = publication;
-      result.publishes = FreshHierarchyPublication::Task;
+      result.publishes = construct
+                             ? FreshHierarchyPublication::ObjectConstruction
+                             : FreshHierarchyPublication::Task;
     }
     if (element) {
       // The outer closure takes the moved value's obligation as its own.
@@ -2024,14 +2049,15 @@ private:
       result.destination = slot->id;
       result.publishes = FreshHierarchyPublication::Argument;
     }
-    const auto *destination = task || argument || element || returned
-                                  ? nullptr
-                                  : body.findPlace(*publication->destination);
+    const bool local =
+        !task && !construct && !argument && !element && !returned;
+    const auto *destination =
+        !local ? nullptr : body.findPlace(*publication->destination);
     // A closure moved into a constructor's own field publishes there.
     // Its rollback obligation owns cleanup until construction completes.
     const bool field = destination && type.kind == SemanticType::Lambda &&
                        constructorField(*publication, *destination, type);
-    if (!task && !argument && !element && !returned && !field &&
+    if (local && !field &&
         (!destination || destination->root != MirPlaceRootKind::Binding ||
          !destination->binding || destination->capture ||
          destination->foreignStorage || !destination->projections.empty() ||
@@ -2041,7 +2067,7 @@ private:
          parameter(*destination)))
       unsupported("LLVM payload relocation destination is not a fresh whole "
                   "local");
-    if (!task && !argument && !element && !returned &&
+    if (local &&
         (publication->result || publication->receiver || publication->loan ||
          (publication->constructorInitializer && !field) ||
          publication->constructorTarget || publication->functionTarget ||
@@ -2054,7 +2080,7 @@ private:
          publication->replacementCleanup || publication->replacementPair ||
          !publication->definedFailure.empty()))
       unsupported("LLVM transfer publication has additional effects");
-    if (!task && !argument && !element && !returned) {
+    if (local) {
       const auto *published = storageObligation(*destination, field);
       const auto &events = publication->lifecycle;
       if (events.empty() ? published || result.valueDrop
@@ -2639,6 +2665,30 @@ planFreshHierarchyTransfer(const MirProgram &program, const MirBody &body,
   return FreshTransferQuery(program, body).plan(producer);
 }
 
+bool takesMovedPayload(const MirProgram &program, const MirBody &body,
+                       const MirInstruction &construction) {
+  if (construction.intrinsic != IntrinsicKind::ObjectConstruct ||
+      construction.constructorKind != ConstructorKind::Ordinary ||
+      construction.operands.size() != 2 ||
+      construction.operands[1].type.kind != SemanticType::Enum)
+    return false;
+  const auto value = construction.operands[1].value;
+  for (const auto &block : body.blocks)
+    for (const auto &producer : block.instructions)
+      if (producer.result == value &&
+          isFreshHierarchyTransferProducer(producer)) {
+        try {
+          const auto plan = planFreshHierarchyTransfer(program, body, producer);
+          return plan.publishes ==
+                     FreshHierarchyPublication::ObjectConstruction &&
+                 plan.publication == &construction;
+        } catch (const BackendUnsupportedError &) {
+          return false;
+        }
+      }
+  return false;
+}
+
 Placement::Placement(const MirBody &body) { collect(nullptr, body); }
 
 Placement::Placement(const MirProgram &program, const MirBody &body) {
@@ -2678,6 +2728,8 @@ Placement::Placement(const MirProgram &program, const MirBody &body) {
                transfer->publishes != FreshHierarchyPublication::Receiver &&
                transfer->publishes != FreshHierarchyPublication::Replacement &&
                transfer->publishes != FreshHierarchyPublication::Task &&
+               transfer->publishes !=
+                   FreshHierarchyPublication::ObjectConstruction &&
                transfer->publishes != FreshHierarchyPublication::Exchange)
         bind(*stage.result, {.place = transfer->destination});
     }
@@ -2690,13 +2742,16 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
   // A payload construction always produces a payload enum, and a closure its
   // environment, which live in memory even where no program classifies the
   // type.
-  // A call returning a closure by value produces an environment in memory too.
-  const auto payloadAggregate = [](const MirInstruction &stage) {
+  // The body-only admission scan also needs candidate slots for enum
+  // call results. Only the typed producer check can confirm a payload
+  // enum. Emission has the program and uses storesAddress for that case.
+  const auto payloadAggregate = [program](const MirInstruction &stage) {
     return (stage.kind == MirInstructionKind::Compute &&
             (stage.operation == MirOperation::PayloadConstruct ||
              stage.operation == MirOperation::Closure)) ||
            (stage.kind == MirInstructionKind::Call &&
-            stage.info.type.kind == SemanticType::Lambda &&
+            (stage.info.type.kind == SemanticType::Lambda ||
+             (!program && stage.info.type.kind == SemanticType::Enum)) &&
             stage.info.category == ValueCategory::Value);
   };
   for (const auto &block : body.blocks)

@@ -1,0 +1,52 @@
+// Safe counterparts stay accepted: static text and borrow-free payloads in
+// any container, and a user generic owner whose text outlives it.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.vector;
+
+enum Pay { Text(std::string_view text), Count(int32_t count), None };
+interface Shape { int32_t area(); };
+struct Labelled : public Shape {
+  Pay pay;
+  Labelled(Pay pay) : pay(pay) {}
+  int32_t area() override {
+    switch (this.pay) {
+    case Pay::Text(text): return int32_t(text.size());
+    case Pay::Count(count): return count;
+    case Pay::None: return 0;
+    }
+  }
+};
+struct Slot<T> {
+  mut T value;
+  Slot(T value) : value(value) {}
+  void set(T next) mut { this.value = next; }
+};
+
+int32_t measure(Pay& pay) {
+  switch (pay) {
+  case Pay::Text(text): return int32_t(text.size());
+  case Pay::Count(count): return count;
+  case Pay::None: return 0;
+  }
+}
+
+int main() {
+  mut std::vector<Pay> values{};
+  values.push_back(Pay::Text("ab"));
+  values.emplace_back(Pay::Count(1));
+  values.resize(3u64, Pay::None);
+  mut std::vector<std::unique_ptr<Shape>> shapes{};
+  shapes.push_back(std::upcast_unique<Shape, Labelled>(
+      std::make_unique<Labelled>(Pay::Text("abc"))));
+  std::string text = std::string("abc");
+  mut Slot<Pay> slot = Slot<Pay>(Pay::None);
+  {
+    slot.set(Pay::Text(text.view()));
+  }
+  int32_t total = measure(values[0u64]) + measure(values[1u64]) +
+                  measure(values[2u64]) + shapes[0u64]->area() +
+                  measure(slot.value);
+  return total == 9 ? 0 : 1;
+}
