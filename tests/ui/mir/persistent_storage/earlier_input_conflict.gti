@@ -1,0 +1,7 @@
+// The staged input stays protected while a later argument can still reach the call.
+thread_local mut int counter = 1;
+int change(int x) { counter = x; return x; }
+int read(int& input, int value) { return input + value; }
+int main() {
+  return read(counter, change(2));  //~ ERROR GTI-S2045
+}
