@@ -2748,9 +2748,34 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
   const CheckedPackageEntries *previous = nullptr;
   for (const SourceUnit &unit : result.sourceGraph.sourceUnits())
     for (const auto &entries : unit.packageEntries)
-      if (entries && entries->application && !entries->implementations.empty())
+      if (entries && entries->application &&
+          (!entries->implementations.empty() ||
+           !entries->pointerFunctions.empty()))
         previous = entries.get();
-  if (previous != nullptr) {
+  // So may an indirect call reach each function whose address it takes.
+  if (previous != nullptr && !previous->pointerFunctions.empty()) {
+    const auto names =
+        persistentInstanceIdentities(semantic.model(), hir.program).functions;
+    HirProgram::AssumedPointerTargets assumed;
+    std::set<std::string> found;
+    for (std::size_t index = 0; index < names.size(); ++index)
+      if (previous->pointerFunctions.contains(names[index]) &&
+          found.insert(names[index]).second)
+        assumed.functions.insert(index + 1);
+    assumed.incomplete = found.size() != previous->pointerFunctions.size();
+    assumed.recorded = previous->pointerFunctions;
+    if (hir.borrowChecked) {
+      auto prefix = assumed;
+      std::erase_if(prefix.functions, [&](const auto id) {
+        return id > hir.borrowChecked->functionInstances().size();
+      });
+      prefix.incomplete = prefix.incomplete ||
+                          prefix.functions.size() != assumed.functions.size();
+      hir.borrowChecked->setAssumedPointerTargets(std::move(prefix));
+    }
+    hir.program.setAssumedPointerTargets(std::move(assumed));
+  }
+  if (previous != nullptr && !previous->implementations.empty()) {
     const auto shapes = applicationClassShapes(semantic.model(), hir.program);
     const std::set<std::string> present(shapes.begin(), shapes.end());
     HirProgram::HiddenImplementations hidden;

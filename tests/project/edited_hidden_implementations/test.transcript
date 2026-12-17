@@ -69,7 +69,7 @@ $ gti run
 $ python3 edit.py "return make_names() + use(plain) + helper(0);" "auto fn = std::function_ptr<int(int)>(helper);@@  return make_names() + use(plain) + fn(0);"
 $ gti run --verbose
 ? 4
-stderr: compiled every function, because the dynamic call targets could not be proved unchanged
+stderr: compiled every function, because the indirect call targets could not be proved unchanged
 !stderr: gti edit compare
 // A borrow error that only the hidden implementation causes is still found.
 $ cp base.gti src/main.gti

@@ -4602,9 +4602,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // (this object) or a global, as at a construction (L-OWN-02 phase 4).
       const bool modeledBase = [&] {
         if (instruction.kind != MirInstructionKind::InitializeBase ||
-            !program || !instruction.constructorTarget ||
-            !instruction.destination)
+            !program || !instruction.destination)
           return false;
+        // A generated default base constructor with no initializer schedule
+        // has no body and no inputs: it stores nothing anywhere. Its exact
+        // nominal policy proves no schedule was omitted, as for a generated
+        // default construction. A scheduled one has a constructor target.
+        if (!instruction.constructorTarget) {
+          const auto *place = body.findPlace(*instruction.destination);
+          const auto *base = place
+                                 ? findMirClassByType(*program, place->type,
+                                                      MirClassTypeMatch::Unique)
+                                 : nullptr;
+          return base && instruction.operands.empty() &&
+                 instruction.parameterTypes.empty() &&
+                 base->defaultConstructor == SpecialMemberStatus::Generated &&
+                 !base->generatedDefaultRequiresSchedule;
+        }
         const auto *base =
             program->findConstructorInstance(*instruction.constructorTarget);
         if (!base || instruction.operands.size() != base->parameterTypes.size())
@@ -7375,9 +7389,9 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
     return none("selections-incomplete");
   const auto shapes = applicationClassShapes(model, hir);
   ApplicationInventory result;
-  // The set of address-taken bodies is a whole-program input too. Never
-  // reason about an indirect call with hidden targets. Admit only already
-  // known, dependency-defined lambda adapters in the edited fragment.
+  // The set of address-taken bodies is a whole-program input too; see
+  // indirectTargets. Admit only already known, dependency-defined lambda
+  // adapters in the edited fragment.
   const auto *entry = graph.findUnit(graph.entryUnit());
   if (!entry)
     return none("no-entry");
@@ -7389,38 +7403,24 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
       for (const auto &inst : block.instructions) {
         if (inst.tombstone)
           continue;
-        if (partial &&
-            (inst.functionPointerFunctionTarget ||
-             inst.intrinsic == IntrinsicKind::FunctionPointerInvoke)) {
-          if (prep::enabled()) {
-            std::string where = std::to_string(static_cast<int>(address.kind));
-            if (address.kind == MirBodyKind::Function && address.owner &&
-                address.owner <= hir.functionInstances().size())
-              if (const auto *info = model.findFunction(
-                      hir.functionInstances()[address.owner - 1].declaration))
-                where += " " + info->qualifiedName;
-            prep::count("application-inventory-pointer",
-                        where + (inst.functionPointerFunctionTarget
-                                     ? " address-taken"
-                                     : " indirect-call"));
-          }
-          return none("pointer-in-partial");
-        }
         if (!inst.functionPointerLambdaTarget)
           continue;
         const auto id = *inst.functionPointerLambdaTarget;
         if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
           return none("lambda-unnamed");
         const auto *source = hir.lambdaInstances()[id - 1].source;
-        if (partial &&
-            (!source || source->bracket().generated ||
-             source->bracket().expansion ||
-             std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
-               return (unit.role != SourceUnitRole::Application ||
-                       unit.packageIdentity != entry->packageIdentity) &&
-                      unit.path.string() == source->bracket().source.text();
-             })))
-          return none("lambda-outside-dependency");
+        if (partial && (!source || source->bracket().generated ||
+                        source->bracket().expansion))
+          return std::nullopt;
+        // Indirect targets record the application's own lambdas by the
+        // function that defines them.
+        if (source &&
+            std::ranges::any_of(graph.sourceUnits(), [&](const auto &unit) {
+              return unit.role == SourceUnitRole::Application &&
+                     unit.packageIdentity == entry->packageIdentity &&
+                     unit.path.string() == source->bracket().source.text();
+            }))
+          continue;
         result.pointerTargets.insert(ids.lambdas[id - 1]);
       }
   }
@@ -7462,6 +7462,106 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                           (holdsNoBorrow(context, type->type, false, true)
                                ? " borrow-free"
                                : " may-carry"));
+        }
+      }
+  }
+  return result;
+}
+
+std::optional<IndirectTargets>
+indirectTargets(const SourceGraph &graph, const HirProgram &hir,
+                const MirProgram &program,
+                const PersistentInstanceIdentities &ids) {
+  IndirectTargets result;
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry)
+    return std::nullopt;
+  // The application function whose body defines a lambda: an edit replaces
+  // the lambda with it.
+  const auto owner =
+      [&](const HirLambda &lambda) -> std::optional<std::string> {
+    if (!lambda.source)
+      return std::nullopt;
+    const auto &bracket = lambda.source->bracket();
+    const auto path = bracket.source.text();
+    if (std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
+          return unit.role == SourceUnitRole::Application &&
+                 unit.packageIdentity == entry->packageIdentity &&
+                 unit.path.string() == path;
+        }))
+      return std::string();
+    const FunctionDecl *best = nullptr;
+    for (const auto &row : hir.functionInstances()) {
+      if (!row.source || !row.source->body())
+        continue;
+      const auto &extent = row.source->body()->extent();
+      if (extent && extent->source == path &&
+          extent->start <= bracket.position && bracket.position < extent->end &&
+          (!best || extent->start > best->body()->extent()->start))
+        best = row.source;
+    }
+    if (!best)
+      return std::nullopt;
+    return std::string(best->name().source.text()) + ":" +
+           std::to_string(best->name().position);
+  };
+  const auto function = [&](HirFunctionInstanceId id,
+                            std::set<std::string> &into) {
+    if (!id || id > ids.functions.size() || ids.functions[id - 1].empty())
+      return false;
+    into.insert(ids.functions[id - 1]);
+    return true;
+  };
+  const auto lambda = [&](HirLambdaId id) {
+    if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty() ||
+        id > hir.lambdaInstances().size())
+      return false;
+    const auto defined = owner(hir.lambdaInstances()[id - 1]);
+    if (!defined)
+      return false;
+    if (defined->empty()) {
+      result.pointerLambdas.insert(ids.lambdas[id - 1]);
+    } else {
+      result.lambdaOwners[*defined];
+      result.ownedLambdas[*defined].push_back(id);
+    }
+    return true;
+  };
+  // An edited program cannot analyse an indirect call while a recorded
+  // target has no instance in it.
+  const bool incomplete = program.assumedPointerTargets().incomplete;
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const auto *body = findMirBody(program, address);
+    if (!body)
+      continue;
+    for (const auto &block : body->blocks)
+      for (const auto &inst : block.instructions) {
+        if (inst.tombstone)
+          continue;
+        if (incomplete &&
+            inst.intrinsic == IntrinsicKind::FunctionPointerInvoke)
+          return std::nullopt;
+        if (inst.functionPointerFunctionTarget &&
+            !function(*inst.functionPointerFunctionTarget,
+                      result.pointerFunctions))
+          return std::nullopt;
+        if (inst.functionPointerLambdaTarget &&
+            !lambda(*inst.functionPointerLambdaTarget))
+          return std::nullopt;
+        if (inst.nativeCallbackAdapter) {
+          const auto *callback =
+              program.findNativeCallbackAdapter(*inst.nativeCallbackAdapter);
+          if (!callback || !function(callback->target, result.adapterFunctions))
+            return std::nullopt;
+        }
+        if (inst.threadTaskAdapter) {
+          const auto *task =
+              program.findThreadTaskAdapter(*inst.threadTaskAdapter);
+          if (!task ||
+              (task->functionTarget &&
+               !function(*task->functionTarget, result.adapterFunctions)) ||
+              (task->lambdaTarget && !lambda(*task->lambdaTarget)))
+            return std::nullopt;
         }
       }
   }

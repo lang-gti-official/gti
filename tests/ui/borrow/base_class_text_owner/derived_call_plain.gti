@@ -1,0 +1,32 @@
+// A view an object with a base class holds keeps its owner when a non-virtual
+// method returns it (issue 1086).
+import std.string;
+
+class Shape {
+public:
+  Shape() = default;
+};
+
+class Named : public Shape {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view label() { return text; }
+};
+
+mut std::string_view saved = "";
+
+void remember(Named& shape) { saved = shape.label(); }
+
+void build() {
+  std::string local = std::string("a heap string that is long enough");
+  mut Named named{local.view()};
+  mut Named& shape = named;
+  remember(shape); //~ ERROR GTI-S2045
+}
+
+int main() {
+  build();
+  return int(saved.size());
+}

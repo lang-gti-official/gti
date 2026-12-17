@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -33,8 +35,9 @@ namespace {
 
 } // namespace
 
-std::string canonicalMirText(std::string text,
-                             const PersistentInstanceIdentities &ids) {
+std::string
+canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
+                 const std::function<std::string(std::size_t)> &lambdaType) {
   static const std::map<std::string, int> instances = {
       {"function", 0},
       {"function-pointer-function", 0},
@@ -45,14 +48,68 @@ std::string canonicalMirText(std::string text,
       {"function-pointer-lambda", 3},
       {"instance", 4},
       {"dispatch-class", 4}};
-  static const std::set<std::string> renumbered = {
-      "hir-value",    "hir-statement", "call-site",
-      "caller-site",  "symbol",        "source",
-      "statement",    "hir",           "domain",
-      "site",         "binding",       "full-expression",
-      "failure-site", "failure-sites", "root",
-      "roots",        "carriers",      "constructor-initializer"};
+  // HIR values, statements and bindings are numbered across the program, so
+  // an edited program, which omits bodies, numbers them differently. Each is
+  // renumbered in the order the text meets it, one numbering per kind, so
+  // that two mentions of one id stay one. These are every place the MIR
+  // printer writes one:
+  // - with a prefix, anywhere: `v<N>` a value (and MirValueId provenance,
+  //   numbered alike in both programs), `s<N>` a statement, `b<N>` a binding;
+  // - a bare number or list after these keys;
+  // - `;arguments=[...]`, a constructor initializer's values.
+  static const std::map<std::string, char> hirIds = {
+      {"hir-value", 'v'}, {"call-site", 'v'}, {"end-hir", 'v'},
+      {"roots", 'v'},     {"statement", 's'}, {"hir-statement", 's'},
+      {"core", 's'},      {"binding", 'b'},   {"carriers", 'b'},
+      {"field", 'b'}};
+  // Other ids that the two programs number differently.
+  static const std::set<std::string> renumbered = {"caller-site",
+                                                   "symbol",
+                                                   "source",
+                                                   "hir",
+                                                   "domain",
+                                                   "site",
+                                                   "full-expression",
+                                                   "failure-site",
+                                                   "failure-sites",
+                                                   "root",
+                                                   "constructor-initializer"};
   std::map<std::string, std::map<std::string, std::size_t>> seen;
+  const auto hirId = [&](char kind, const std::string &digits) {
+    auto &order = seen[std::string(1, kind)];
+    return std::string(1, kind) + "#" +
+           std::to_string(
+               order.try_emplace(digits, order.size()).first->second);
+  };
+  {
+    std::string prefixed;
+    for (std::size_t index = 0; index < text.size();) {
+      const char c = text[index];
+      const bool boundary =
+          index == 0 ||
+          !(std::isalnum(static_cast<unsigned char>(text[index - 1])) ||
+            text[index - 1] == '-' || text[index - 1] == '_' ||
+            text[index - 1] == '#' || text[index - 1] == '%' ||
+            text[index - 1] == '"');
+      auto digits = index + 1;
+      while (digits < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[digits])))
+        ++digits;
+      if ((c == 'v' || c == 's' || c == 'b') && boundary &&
+          digits > index + 1 &&
+          (digits == text.size() ||
+           !(std::isalpha(static_cast<unsigned char>(text[digits])) ||
+             text[digits] == '_'))) {
+        const auto number = text.substr(index + 1, digits - index - 1);
+        prefixed += number == "0" ? std::string(1, c) + "0" : hirId(c, number);
+        index = digits;
+        continue;
+      }
+      prefixed += c;
+      ++index;
+    }
+    text = std::move(prefixed);
+  }
   std::string out;
   std::size_t at = 0;
   while (at < text.size()) {
@@ -73,9 +130,13 @@ std::string canonicalMirText(std::string text,
       ++end;
     out.append(text, at, equals + 1 - at);
     const std::string key = text.substr(start, equals - start);
+    const auto kind = hirIds.find(key);
+    const bool initializerArguments =
+        key == "arguments" && start > 0 && text[start - 1] == ';';
     // A list of allocation-order ids.
-    if (renumbered.contains(key) && equals + 1 < text.size() &&
-        text[equals + 1] == '[') {
+    if ((renumbered.contains(key) || kind != hirIds.end() ||
+         initializerArguments) &&
+        equals + 1 < text.size() && text[equals + 1] == '[') {
       const auto close = text.find(']', equals);
       auto &order = seen[key];
       std::string item;
@@ -87,8 +148,12 @@ std::string canonicalMirText(std::string text,
           continue;
         }
         if (!item.empty())
-          out += "#" + std::to_string(
-                           order.try_emplace(item, order.size()).first->second);
+          out +=
+              kind != hirIds.end() ? hirId(kind->second, item)
+              : initializerArguments
+                  ? hirId('v', item)
+                  : "#" + std::to_string(order.try_emplace(item, order.size())
+                                             .first->second);
         item.clear();
         out += text[index];
       }
@@ -105,19 +170,21 @@ std::string canonicalMirText(std::string text,
     // A class instance outside a type; within one, `class` is the
     // declaration, which both programs number alike.
     const bool classInstance =
-        (key == "pointee" ||
+        (key == "pointee" || key == "unique-pointee" ||
          (key == "class" && start > 1 &&
           (text[start - 1] == ' ' ||
            (text[start - 1] == ';' && text[start - 2] == ')')))) &&
         number && *number != 0;
-    // HIR values are numbered across the program.
-    const bool hirValue = value.size() > 1 && value[0] == 'v' &&
-                          std::all_of(value.begin() + 1, value.end(),
-                                      [](char c) { return std::isdigit(c); });
-    if (hirValue) {
-      auto &order = seen["v"];
-      out += "v#" + std::to_string(
-                        order.try_emplace(value, order.size()).first->second);
+
+    // Within a type, `lambda` is the semantic lambda, numbered as analysis
+    // meets it.
+    const bool typeLambda = key == "lambda" && start > 0 &&
+                            text[start - 1] == ';' && number && *number != 0 &&
+                            lambdaType;
+    if (typeLambda) {
+      out += "<" + lambdaType(*number) + ">";
+    } else if (kind != hirIds.end() && number && *number != 0) {
+      out += hirId(kind->second, value);
     } else if (classInstance) {
       out += *number <= ids.classes.size()
                  ? "<" + ids.classes[*number - 1] + ">"
@@ -187,26 +254,109 @@ void compareAcceptedEdit(const CompilationRequest &request,
     for (const auto &[view, hidden] : part.hir.hiddenImplementations())
       for (const auto &row : hidden)
         assumed.emplace(shapes.at(view - 1), row.first);
+    // Every function whose address the whole program takes is one the edit
+    // knew an indirect call may reach: taken in it, or assumed.
+    const auto partTargets =
+        indirectTargets(part.sourceGraph, part.hir, part.mir, partIds);
+    const auto allTargets =
+        indirectTargets(all.sourceGraph, all.hir, all.mir, allIds);
+    if (!partTargets || !allTargets)
+      editDiffers("whether indirect call targets can be named");
+    for (const auto &function : allTargets->pointerFunctions)
+      if (!partTargets->pointerFunctions.contains(function) &&
+          !part.hir.assumedPointerTargets().recorded.contains(function))
+        editDiffers("the indirect call target " + function);
+    // What the last complete build recorded of each view. Without a record
+    // the edit cannot use a view's implementations: a function whose check
+    // depends on them has no facts and is compiled with its users.
+    const std::map<std::string, std::map<std::string, bool>> *recorded =
+        nullptr;
+    for (const auto &unit : part.sourceGraph.sourceUnits())
+      for (const auto &entries : unit.packageEntries)
+        if (entries && entries->application)
+          recorded = &entries->implementations;
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);
         if (found == allInventory->implementations.end())
           editDiffers("the presence of view " + view);
+        const bool known = recorded && recorded->contains(view);
         for (const auto &[type, borrowFree] : found->second)
-          if (const auto same = entries.find(type);
-              same == entries.end() || same->second != borrowFree)
-            editDiffers("implementation " + type + " of view " + view);
+          if (const auto same = entries.find(type); same == entries.end()) {
+            if (known)
+              editDiffers("the edit lacks implementation " + type +
+                          " of view " + view);
+          } else if (same->second != borrowFree)
+            editDiffers("whether implementation " + type + " of view " + view +
+                        " can carry a checked borrow");
         for (const auto &row : entries)
           if (!found->second.contains(row.first) &&
               !assumed.contains({view, row.first}))
-            editDiffers("implementation " + row.first + " of view " + view);
+            editDiffers("the edit adds implementation " + row.first +
+                        " of view " + view);
       }
   }
   // The verified MIR of each compiled body. Program-wide numbering differs
   // between the two programs: instance references are compared by their
   // persistent identity, and allocation-order ids by first occurrence.
-  const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
-  const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
+  // A lambda's identity counts it among those its creator's body forms,
+  // which an omitted creator does not; name it by its source and parameters.
+  // A lambda checked in an imported package has no record in this model; its
+  // instance still names its source.
+  const auto semanticLambda = [](const FrontendResult &result) {
+    auto sources = std::make_shared<std::map<std::size_t, std::string>>();
+    for (const auto &lambda : result.hir.lambdaInstances())
+      if (lambda.source)
+        sources->emplace(lambda.type.lambdaId,
+                         std::string(lambda.source->bracket().source.text()) +
+                             ":" +
+                             std::to_string(lambda.source->bracket().position));
+    return [&result, sources](std::size_t id) -> std::string {
+      if (const auto *info = result.semantics.findLambda(LambdaId(id));
+          info && info->declaration)
+        return std::string(info->declaration->bracket().source.text()) + ":" +
+               std::to_string(info->declaration->bracket().position);
+      if (const auto found = sources->find(id); found != sources->end())
+        return found->second;
+      return "unknown lambda " + std::to_string(id);
+    };
+  };
+  // One source lambda has an instance per enclosing generic instance: tell
+  // them apart by their type, naming declarations, which both programs number
+  // alike, and lambdas by source.
+  const auto named = [&](const FrontendResult &result) {
+    auto ids = persistentInstanceIdentities(result.semantics, result.hir);
+    const auto lambdaName = semanticLambda(result);
+    const auto typeKey = [&](const auto &self,
+                             const SemanticType &type) -> std::string {
+      std::string key = std::to_string(static_cast<int>(type.kind)) + "." +
+                        std::to_string(type.classId) + "." +
+                        std::to_string(type.enumId) + "." +
+                        std::to_string(type.functionId) + "." +
+                        std::to_string(type.arrayLength) + "." +
+                        std::to_string(static_cast<int>(type.referenceAccess));
+      if (type.lambdaId)
+        key += ".<" + lambdaName(type.lambdaId) + ">";
+      key += "(";
+      for (const auto &argument : type.arguments)
+        key += self(self, argument) + ",";
+      // The enclosing generic instance's arguments.
+      const auto &context = type.lambdaContext.arguments();
+      for (const auto *types : {&context.classTypes, &context.functionTypes}) {
+        key += "[";
+        for (const auto &argument : *types)
+          key += self(self, argument) + ",";
+        key += "]";
+      }
+      return key + ")";
+    };
+    for (const auto &lambda : result.hir.lambdaInstances())
+      if (lambda.source && lambda.id <= ids.lambdas.size())
+        ids.lambdas[lambda.id - 1] = typeKey(typeKey, lambda.type);
+    return ids;
+  };
+  const auto partIds = named(part);
+  const auto allIds = named(all);
   const auto table = [](const PersistentInstanceIdentities &ids,
                         MirBodyKind kind) -> const std::vector<std::string> * {
     switch (kind) {
@@ -227,24 +377,30 @@ void compareAcceptedEdit(const CompilationRequest &request,
     }
   };
   std::size_t compared = 0;
+  std::size_t unreached = 0;
   for (const auto &[kind, owner] : replacement.bodies) {
     const auto *partNames = table(partIds, kind);
     const auto *allNames = table(allIds, kind);
     if (!partNames || !owner || owner > partNames->size() ||
         (*partNames)[owner - 1].empty())
       editDiffers("an edited body without a persistent identity");
+    // A whole build does not lower a body its program does not reach; the
+    // diagnostics above still cover it.
     const auto match = std::ranges::find(*allNames, (*partNames)[owner - 1]);
-    if (match == allNames->end())
-      editDiffers("an edited body's identity");
+    if (match == allNames->end()) {
+      ++unreached;
+      continue;
+    }
     const auto *partBody = findMirBody(part.mir, {kind, owner});
     const auto *allBody = findMirBody(
         all.mir,
         {kind, static_cast<std::size_t>(match - allNames->begin()) + 1});
     if (!partBody || !allBody)
       editDiffers("whether an edited body exists");
-    const auto partText =
-        canonicalMirText(MirPrinter().print(*partBody), partIds);
-    const auto allText = canonicalMirText(MirPrinter().print(*allBody), allIds);
+    const auto partText = canonicalMirText(MirPrinter().print(*partBody),
+                                           partIds, semanticLambda(part));
+    const auto allText = canonicalMirText(MirPrinter().print(*allBody), allIds,
+                                          semanticLambda(all));
     if (partText != allText) {
       if (const char *trace = std::getenv("GTI_EDIT_COMPARE_DUMP")) {
         std::ofstream(std::string(trace) + "/edit-compare-part.mir")
@@ -260,6 +416,11 @@ void compareAcceptedEdit(const CompilationRequest &request,
                "gti edit compare: %zu edited bodies, diagnostics and "
                "inventory equal a whole build\n",
                compared);
+  if (unreached != 0)
+    std::fprintf(stderr,
+                 "gti edit compare: %zu edited bodies a whole build does not "
+                 "reach\n",
+                 unreached);
 }
 
 } // namespace lang::driver::detail

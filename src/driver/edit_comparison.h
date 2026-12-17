@@ -4,6 +4,7 @@
 #include "gti/instance_identities.h"
 #include "gti/llvm_backend.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -26,7 +27,9 @@ void compareAcceptedEdit(const CompilationRequest &request,
 // Printed MIR with program-wide numbering made comparable between two
 // programs: instance references become their persistent identities, and
 // allocation-order ids are numbered by first occurrence.
-[[nodiscard]] std::string
-canonicalMirText(std::string text, const PersistentInstanceIdentities &);
+// `lambdaType` names a semantic lambda, which a type refers to.
+[[nodiscard]] std::string canonicalMirText(
+    std::string text, const PersistentInstanceIdentities &,
+    const std::function<std::string(std::size_t)> &lambdaType = {});
 
 } // namespace lang::driver::detail

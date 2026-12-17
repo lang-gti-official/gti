@@ -1,0 +1,23 @@
+// A string viewed by an object with a base class cannot change while the
+// object still holds the view.
+import std.string;
+
+class Shape {
+public:
+  Shape() = default;
+};
+
+class Named : public Shape {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view label() { return text; }
+};
+
+int main() {
+  mut std::string local = std::string("a heap string that is long enough");
+  Named named{local.view()};
+  local = std::string("another heap string that is long enough"); //~ ERROR GTI-S2017
+  return int(named.label().size());
+}

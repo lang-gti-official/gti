@@ -109,6 +109,8 @@ private:
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
   std::optional<ApplicationInventory> inventory_;
+  // Nothing if the last complete build could not name them.
+  std::optional<IndirectTargets> indirect_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;

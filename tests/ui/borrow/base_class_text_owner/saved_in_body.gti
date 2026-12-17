@@ -1,0 +1,25 @@
+// A view read from an object with a base class cannot be saved in a global
+// by the function that owns the viewed string.
+import std.string;
+
+class Shape {
+public:
+  Shape() = default;
+};
+
+class Named : public Shape {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view label() { return text; }
+};
+
+mut std::string_view saved = "";
+
+int main() {
+  std::string local = std::string("a heap string that is long enough");
+  Named named{local.view()};
+  saved = named.label(); //~ ERROR GTI-S2045
+  return int(saved.size());
+}
