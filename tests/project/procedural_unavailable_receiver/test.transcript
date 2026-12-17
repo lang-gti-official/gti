@@ -1,0 +1,4 @@
+// Staging keeps the receiver access of a callee whose body constant
+// evaluation cannot run (here a method that is not constexpr), so a
+// procedural closure stages and fails only if the call is reached.
+$ python3 run.py "$GTI"
