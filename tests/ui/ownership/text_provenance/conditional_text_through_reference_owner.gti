@@ -1,0 +1,9 @@
+// A view made through a reference in a conditional arm still borrows the referenced owner.
+import std.string;
+import std.optional;
+int test(bool c) {
+  mut std::optional<std::string> r = std::string("yz");
+  std::string_view v = c ? "x" : r->view();
+  r.reset();  //~ ERROR GTI-S2017
+  return int(v.size());
+}
