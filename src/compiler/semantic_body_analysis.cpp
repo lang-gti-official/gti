@@ -12579,31 +12579,36 @@ auto SemanticVisitor::Impl::checkLambda(
     }
   }
   if (generic && !environment && deductions.empty()) {
-    auto probe = unevaluatedExpressionWorker();
-    auto query =
-        std::make_shared<RequestSessionContext::LambdaSignatureQuery>();
-    query->source = &expr;
-    query->id = id;
-    probe->requestSession.lambdaQuery = query;
-    probe->instanceAnalysisActive = instanceAnalysisActive;
-    probe->instanceBaseModel = instanceBaseModel;
-    probe->instanceTypeSubstitution = instanceTypeSubstitution;
-    probe->instanceValueSubstitution = instanceValueSubstitution;
-    // The fork inherits flow after the prefix of the current statement.
-    // Only this first replay can revisit moves already applied to that flow.
-    probe->lambdaReplayEvents =
-        semanticModel.ownershipEventExpressions().subspan(
-            lambdaStatementEventStart);
-    auto remaining = lambdaStatementTail;
-    for (const auto &statement : lambdaStatementTail) {
-      probe->lambdaStatementTail = remaining;
-      remaining = remaining.subspan(1);
-      probe->analyze(statement);
-      probe->lambdaReplayEvents = {};
-      if (!query->arguments.empty())
-        break;
-    }
-    deductions = std::move(query->arguments);
+    // A macro in a replayed argument may need a deferred constexpr helper.
+    // Let the owner complete it and replay with fresh flow before accepting
+    // the signature, just as for a typed macro's argument probe.
+    deductions = withBodyDemands([&] {
+      auto probe = unevaluatedExpressionWorker();
+      auto query =
+          std::make_shared<RequestSessionContext::LambdaSignatureQuery>();
+      query->source = &expr;
+      query->id = id;
+      probe->requestSession.lambdaQuery = query;
+      probe->instanceAnalysisActive = instanceAnalysisActive;
+      probe->instanceBaseModel = instanceBaseModel;
+      probe->instanceTypeSubstitution = instanceTypeSubstitution;
+      probe->instanceValueSubstitution = instanceValueSubstitution;
+      // The fork inherits flow after the prefix of the current statement.
+      // Only this first replay can revisit moves already applied to that flow.
+      probe->lambdaReplayEvents =
+          semanticModel.ownershipEventExpressions().subspan(
+              lambdaStatementEventStart);
+      auto remaining = lambdaStatementTail;
+      for (const auto &statement : lambdaStatementTail) {
+        probe->lambdaStatementTail = remaining;
+        remaining = remaining.subspan(1);
+        probe->analyze(statement);
+        probe->lambdaReplayEvents = {};
+        if (!query->arguments.empty())
+          break;
+      }
+      return std::move(query->arguments);
+    });
     if (deductions.size() != expr.parameters().size()) {
       report(expr.bracket(),
              "Cannot deduce generic lambda parameters from a call of matching "
