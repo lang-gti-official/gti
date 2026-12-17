@@ -3803,3 +3803,18 @@ production behavior.
 | Profiles that name GTI declarations | Reuse delivered source-line maps and lowered identities for one symbol/declaration sidecar, then test instantiated functions, lambdas, cleanup and synthetic glue. Do not parse generated names as authority. |
 | Larger build/edit and native-boundary evidence | One stable redistributable integration workload or protocol harness with exact overlays, acquisition/cache policy and tool identities. Keep runtime, compile latency and no-op reuse as separate observations. |
 | General optimization infrastructure | Select from the current RT/MIR proof goals, not an old minimum-speedup gate; record operation costs, bounded replay/invalidation and representative optimized acceptance. |
+
+
+### Early dependency reuse reconciliation (2026-12-17)
+
+PR #836's `VerifiedUnitQueries` / `DependencyBodies` prototype predates the
+function-level edit records introduced by `57f1fdb83`. The current
+`ApplicationRecords` path already binds unchanged functions without checking
+or lowering their bodies and reuses their native definitions. Reintroducing
+the old serialized-MIR path would create overlapping reuse authorities.
+
+The reconciliation keeps the prototype's published commits in history and
+ports its four project regressions to the current path: dependency call
+graphs and cycles, generic argument domains, borrow rejection, changed leaves,
+and authenticated-record corruption. Execution and rejection assertions stay
+intact; positive edited-function counts replace obsolete restoration counters.

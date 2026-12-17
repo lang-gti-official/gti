@@ -169,6 +169,14 @@ capable. Lazy staging means an unexecuted call of either kind produces no
 diagnostic. A `static_assert` that reads a non-constexpr binding, such as a
 parameter, additionally hints at `if (!condition) { std::panic("..."); }`.
 
+A closure that staging cannot prepare is not an execution failure. Constant
+lowering names a construct the staged profile excludes (currently a lambda
+expression anywhere in the closure) with its location; staging still returns
+no result, so contexts with the AST compatibility evaluator fall back to it and
+report what it finds. A procedural macro has no such fallback: `GTI-S2124`
+then states the exclusion, with an "Evaluation stopped here." note at the
+construct, rather than only reporting that the closure could not be staged.
+
 `GTI-S2012` rejects zero-argument class/struct construction when no constructor
 was explicitly declared for it. The construction site is primary; a related
 span names the type declaration, and the hint suggests supplying required
@@ -659,6 +667,11 @@ and checked operation families require their own failure-integration evidence;
 the completed Q-FAIL-01 consumer is not proof of every proposed boundary.
 
 ## Production Rules
+
+Generic call recovery distinguishes failed arguments from deferred contextual
+arguments. A failed argument does not add an inference cascade, but an array
+argument still waiting for its element type retains `GTI-S2023` when no type
+can be inferred. Unknown alone is not evidence of a diagnosed error.
 
 `GTI-S2018` rejects unique allocation of an object containing checked borrowed
 state. The private owner cannot retain external lifetime dependencies, so the

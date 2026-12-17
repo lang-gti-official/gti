@@ -9,6 +9,13 @@
 #include <iterator>
 #include <string>
 
+// These programs test which checks can be proved, whatever the program's size.
+static lang::MirClosedCallSafetyAnalysis
+analyzeFully(const lang::MirProgram &program) {
+  return lang::analyzeMirClosedCallSafetyChecks(program,
+                                                lang::MirSafetyEffort::Full);
+}
+
 int main() {
   const auto root = std::filesystem::path(__FILE__).parent_path();
   std::ifstream file(root / "fixtures/optimizer_prefix_relocation.gti");
@@ -65,7 +72,7 @@ int main() { mut Shell value{}; value = std::move(value); return 0; }
     std::cerr << "self replacement must retain its ownership rejection\n";
     return 1;
   }
-  const auto analysis = lang::analyzeMirClosedCallSafetyChecks(frontend.mir);
+  const auto analysis = analyzeFully(frontend.mir);
   if (!analysis.converged) {
     std::cerr << "relocation contextual analysis did not converge\n";
     return 1;
@@ -106,7 +113,7 @@ int main() { mut Shell value{}; value = std::move(value); return 0; }
       std::cerr << d.code << ": " << d.message << '\n';
     return 1;
   }
-  const auto equalAnalysis = lang::analyzeMirClosedCallSafetyChecks(equal.mir);
+  const auto equalAnalysis = analyzeFully(equal.mir);
   if (!equalAnalysis.converged ||
       countDischarges(equal, equalAnalysis, "changed_store") != 0 ||
       countDischarges(equal, equalAnalysis, "raw_store") != 0 ||
@@ -120,8 +127,7 @@ int main() { mut Shell value{}; value = std::move(value); return 0; }
         "equal-scalar-isolated.gti",
         equalSource.substr(0, equalSource.find("int main")) +
             "int main() { return int32_t(" + name + "()); }");
-    const auto isolatedAnalysis =
-        lang::analyzeMirClosedCallSafetyChecks(isolated.mir);
+    const auto isolatedAnalysis = analyzeFully(isolated.mir);
     if (!isolated.canGenerateCode() || !isolatedAnalysis.converged ||
         countDischarges(isolated, isolatedAnalysis, name) != 1) {
       std::cerr << "equal scalar isolated postcondition failed: " << name
@@ -234,7 +240,7 @@ int main() { mut Shell value{}; value = std::move(value); return 0; }
         return false;
       }
     }
-    const auto analysis = lang::analyzeMirClosedCallSafetyChecks(fixture.mir);
+    const auto analysis = analyzeFully(fixture.mir);
     const auto count = countDischarges(fixture, analysis, "fresh_probe");
     bool hasProbeMultiply = false;
     for (const auto &function : fixture.hir.functionInstances()) {
@@ -960,8 +966,7 @@ void ambiguous_parameters(mut MutableDescriptor& first, MutableDescriptor& secon
       "import \"../std/detail/memory_capabilities.gti\"; " +
           freshSource.substr(0, freshSource.find("int main")) +
           "int main() { return mutable_same_receiver_probe(); }");
-  const auto sameReceiverAnalysis =
-      lang::analyzeMirClosedCallSafetyChecks(sameReceiver.mir);
+  const auto sameReceiverAnalysis = analyzeFully(sameReceiver.mir);
   if (!sameReceiver.canGenerateCode() || !sameReceiverAnalysis.converged ||
       countDischarges(sameReceiver, sameReceiverAnalysis,
                       "mutable_same_receiver_probe") != 0) {
@@ -978,8 +983,7 @@ void ambiguous_parameters(mut MutableDescriptor& first, MutableDescriptor& secon
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  const auto returnedWriteAnalysis =
-      lang::analyzeMirClosedCallSafetyChecks(returnedWrite.mir);
+  const auto returnedWriteAnalysis = analyzeFully(returnedWrite.mir);
   if (!returnedWriteAnalysis.converged ||
       countDischarges(returnedWrite, returnedWriteAnalysis,
                       "mutated_reference_probe") != 0) {
@@ -1012,8 +1016,7 @@ void ambiguous_parameters(mut MutableDescriptor& first, MutableDescriptor& secon
     std::cerr << "overlapping mutable carrier transfer lost its rejection\n";
     return 1;
   }
-  const auto endpointAnalysis =
-      lang::analyzeMirClosedCallSafetyChecks(endpoints.mir);
+  const auto endpointAnalysis = analyzeFully(endpoints.mir);
   if (!endpointAnalysis.converged)
     return 1;
   std::ifstream crossFile(root / "fixtures/optimizer_prefix_cross_field.gti");
@@ -1025,7 +1028,7 @@ void ambiguous_parameters(mut MutableDescriptor& first, MutableDescriptor& secon
       std::cerr << d.code << ": " << d.message << '\n';
     return 1;
   }
-  const auto crossAnalysis = lang::analyzeMirClosedCallSafetyChecks(cross.mir);
+  const auto crossAnalysis = analyzeFully(cross.mir);
   if (!crossAnalysis.converged ||
       countDischarges(cross, crossAnalysis, "cross_field_failure",
                       lang::MirOperation::Add) != 0) {
@@ -1384,8 +1387,7 @@ int main() {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  const auto processAnalysis =
-      lang::analyzeMirClosedCallSafetyChecks(process.mir);
+  const auto processAnalysis = analyzeFully(process.mir);
   const auto processProofs = [&](const std::string &name) {
     std::size_t count = 0;
     for (const auto &function : process.hir.functionInstances()) {
@@ -1472,8 +1474,7 @@ int main() {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  const auto repeatedAnalysis =
-      lang::analyzeMirClosedCallSafetyChecks(repeated.mir);
+  const auto repeatedAnalysis = analyzeFully(repeated.mir);
   if (countDischarges(repeated, repeatedAnalysis,
                       "synchronized_receiver_postcondition") != 0) {
     std::cerr << "synchronizing receiver call synthesized an unproved "

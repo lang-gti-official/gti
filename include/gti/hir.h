@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/ast.h"
+#include "gti/class_type_index.h"
 #include "gti/concurrency.h"
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
@@ -1079,6 +1080,11 @@ public:
     return classes;
   }
 
+  [[nodiscard]] std::vector<HirClassInstance>::const_iterator
+  findClassByType(const SemanticType &type) const {
+    return classesByType_.find(classes, type);
+  }
+
   [[nodiscard]] const std::vector<HirEnum> &enumDeclarations() const {
     return enums;
   }
@@ -1199,6 +1205,7 @@ private:
   std::vector<HirEnum> enums;
   std::vector<SymbolRecord> concreteSymbols;
   std::vector<HirClassInstance> classes;
+  ClassTypeIndex classesByType_;
   // Installed only during executable discovery. These object receipts are
   // never serialized as staged HIR or inherited by editor omissions.
   std::unordered_map<HirFunctionInstanceId, HirPackageEntry> packageEntries_;
@@ -1253,6 +1260,14 @@ struct HirLoweringResult {
   // Function, constructor and destructor instances whose bodies were omitted
   // under `HirLoweringScope::omitLibraryOnlyBodies`.
   std::size_t omittedInstanceBodies = 0;
+  // Constant lowering only: a construct of a well-formed closure that the
+  // staged constant profile excludes, and why. Contexts with no compatibility
+  // evaluator report it as the reason compile-time evaluation failed.
+  struct ConstantRejection {
+    Token location;
+    std::string reason;
+  };
+  std::optional<ConstantRejection> constantRejection;
 
   [[nodiscard]] bool valid() const {
     return requiredSemanticBodies.empty() &&

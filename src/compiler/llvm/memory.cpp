@@ -563,9 +563,7 @@ bool nativeObjectConstructionShape(const MirProgram &program,
                       target->parameterTypes.begin());
   }
   if (type.kind == SemanticType::Class) {
-    const auto found = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &owner) { return owner.type == type; });
+    const auto found = program.findClassByType(type);
     if (found == program.classInstances().end())
       return false;
     if (instruction.constructorKind == ConstructorKind::Ordinary)
@@ -616,9 +614,7 @@ bool nativeUniqueConstructionShape(const MirProgram &program,
            instruction.operands.size() == instruction.parameterTypes.size() &&
            (instruction.operands.empty() ||
             instruction.parameterTypes[0] == type);
-  const auto found = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &owner) { return owner.type == type; });
+  const auto found = program.findClassByType(type);
   if (found == program.classInstances().end() || found->abstract ||
       found->kind == ClassKind::Interface)
     return false;

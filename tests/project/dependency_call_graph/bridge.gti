@@ -1,0 +1,6 @@
+export module bridge;
+import "leaf.gti";
+
+export int& relay(int& input) { return select_value(input); }
+export void write(mut int& input) { set_value(input); }
+export int compute(int& input) { return relay(input) + sentinel(); }

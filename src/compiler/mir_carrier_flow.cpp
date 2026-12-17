@@ -599,11 +599,15 @@ struct EntrySelection {
   bool all = false;
   MirBlockId block = 0;
 };
+// A flow that is of use only if every effect in the body is known. It stops at
+// the first one that is not.
+enum class FlowEffects { Any, Complete };
 
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary = false,
                           EntrySelection entries = {},
-                          const std::vector<bool> *closureContents = nullptr);
+                          const std::vector<bool> *closureContents = nullptr,
+                          FlowEffects wanted = FlowEffects::Any);
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context);
 MirRetainingStoreEffects
@@ -1394,7 +1398,8 @@ bool privateDestructor(HirDestructorInstanceId target,
       !context.enter(context.activeDestructors, target))
     return false;
   SummaryReads reads(context, true);
-  const auto cleanup = deriveFlow(destructor->body, context);
+  const auto cleanup = deriveFlow(destructor->body, context, false, {}, nullptr,
+                                  FlowEffects::Complete);
   context.activeDestructors.erase(target);
   const auto remember = [&](bool admitted) {
     reads.remember(context.privateCleanups, target, admitted);
@@ -1433,7 +1438,8 @@ bool localConstructor(const MirConstructorInstance &constructor,
       !context.enter(context.activeConstructors, constructor.id))
     return false;
   SummaryReads reads(context, true);
-  const auto construction = deriveFlow(constructor.body, context);
+  const auto construction = deriveFlow(constructor.body, context, false, {},
+                                       nullptr, FlowEffects::Complete);
   context.activeConstructors.erase(constructor.id);
   const auto remember = [&](bool admitted) {
     reads.remember(context.localConstructions, constructor.id, admitted);
@@ -1487,12 +1493,11 @@ bool passiveObject(const MirProgram &program, const SemanticType &type) {
            !type.arrayLengthParameterId &&
            passiveObject(program, type.arguments.front());
   if (type.kind == SemanticType::Class) {
-    for (const auto &owner : program.classInstances())
-      if (owner.type == type)
-        return owner.compilerCapability == CompilerCapabilityTypeKind::None &&
-               !owner.requiresActiveCleanup && !owner.destructor &&
-               owner.destructorStatus == SpecialMemberStatus::Generated;
-    return false;
+    const auto owner = program.findClassByType(type);
+    return owner != program.classInstances().end() &&
+           owner->compilerCapability == CompilerCapabilityTypeKind::None &&
+           !owner->requiresActiveCleanup && !owner->destructor &&
+           owner->destructorStatus == SpecialMemberStatus::Generated;
   }
   if (type.kind == SemanticType::Enum || type.kind == SemanticType::Lambda ||
       type.kind == SemanticType::Unknown ||
@@ -2130,7 +2135,8 @@ bool dropsNoStoreDestination(AnalysisContext &context, const MirBody &body,
 
 using OuterTargets = AnalysisContext::OuterTargets;
 OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
-  const auto flow = deriveFlow(body, context);
+  const auto flow =
+      deriveFlow(body, context, false, {}, nullptr, FlowEffects::Complete);
   if (!flow.effectsComplete)
     return std::nullopt;
   std::vector<Root> targets;
@@ -2724,7 +2730,8 @@ bool declaresViewSink(const MirFunctionInstance &callee,
 
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary, EntrySelection entries,
-                          const std::vector<bool> *closureContents) {
+                          const std::vector<bool> *closureContents,
+                          FlowEffects wanted) {
   const auto *program = context.program;
   MirCarrierFlow result;
   if (!body.findBlock(body.entry)) {
@@ -3124,7 +3131,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             mappedCopyStorageLoans.emplace(loan->id, owner->id);
         }
 
-  const auto transfer = [&](const MirBlock &current, State state) {
+  const auto transfer =
+      [&](const MirBlock &current,
+          State state) -> std::vector<MirForwardDataflowEdge<State>> {
     const auto *block = &current;
     const auto id = current.id;
     // Only these parts of the pre-invoke state feed the failure edge.
@@ -3163,6 +3172,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       }
     };
     for (const auto &instruction : block->instructions) {
+      if (wanted == FlowEffects::Complete && !result.effectsComplete)
+        return {};
       if (instruction.tombstone)
         continue;
       const auto incompleteEffects = [&] {
@@ -6811,17 +6822,41 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     scan(functions.at(id)->body, id);
   }
 
-  std::deque<HirFunctionInstanceId> pending;
-  std::set<HirFunctionInstanceId> queued;
-  for (const auto &[id, function] : functions)
-    if (function) {
-      pending.push_back(id);
-      queued.insert(id);
+  // Solve a function after the ones it calls. Otherwise it is solved again as
+  // each of their relations grows.
+  std::map<HirFunctionInstanceId, std::vector<HirFunctionInstanceId>> callees;
+  for (const auto &[callee, from] : callers)
+    if (functions.contains(callee))
+      for (const auto caller : from)
+        callees[caller].push_back(callee);
+  std::map<HirFunctionInstanceId, std::size_t> order;
+  std::vector<HirFunctionInstanceId> solveOrder;
+  std::vector<std::pair<HirFunctionInstanceId, std::size_t>> path;
+  std::set<HirFunctionInstanceId> entered;
+  for (const auto &[start, function] : functions) {
+    if (entered.insert(start).second)
+      path.emplace_back(start, 0);
+    while (!path.empty()) {
+      const auto id = path.back().first;
+      const auto &next = callees[id];
+      if (path.back().second == next.size()) {
+        order.emplace(id, solveOrder.size());
+        solveOrder.push_back(id);
+        path.pop_back();
+      } else if (const auto callee = next[path.back().second++];
+                 entered.insert(callee).second) {
+        path.emplace_back(callee, 0);
+      }
     }
+  }
+
+  std::set<std::size_t> pending;
+  for (const auto &[id, function] : functions)
+    if (function)
+      pending.insert(order.at(id));
   while (!pending.empty()) {
-    const auto id = pending.front();
-    pending.pop_front();
-    queued.erase(id);
+    const auto id = solveOrder[*pending.begin()];
+    pending.erase(pending.begin());
     auto &current = context.callEffects.at(id);
     auto next = deriveEffects(*functions.at(id), context);
     // Unknown remains absorbing for permission, while known obligations
@@ -6853,8 +6888,7 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     current = std::move(next);
     context.changed(id);
     for (const auto caller : callers[id])
-      if (queued.insert(caller).second)
-        pending.push_back(caller);
+      pending.insert(order.at(caller));
   }
 }
 } // namespace
@@ -6979,6 +7013,10 @@ const MirClassInstance *findMirClassByType(const MirProgram &program,
       return *row;
     });
   }
+  if (match == MirClassTypeMatch::First) {
+    const auto found = program.findClassByType(type);
+    return found == program.classInstances().end() ? nullptr : &*found;
+  }
   return search(program.classInstances(), std::identity{});
 }
 
@@ -6989,9 +7027,8 @@ std::uint64_t activeMirCarrierSession(const MirProgram &program) {
 
 unsigned MirBodyWorkers::count(std::size_t functions, unsigned jobs) {
   // The last groups of a program have few bodies, but its largest.
-  return std::min<unsigned>(
-      std::clamp(jobs, 1u, 8u),
-      static_cast<unsigned>(std::max<std::size_t>(functions / 3, 1)));
+  return static_cast<unsigned>(
+      std::clamp<std::size_t>(functions, 1, std::clamp(jobs, 1u, 8u)));
 }
 
 void MirBodyWorkers::run(
