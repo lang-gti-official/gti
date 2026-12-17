@@ -1,0 +1,78 @@
+// An update of a field or element of one fixed-array element compiles and runs after a sibling element, or a sibling field, has been moved out, and after the moved element is assigned again.
+//@ run-pass
+//@ stdout: field 9 2 1 3
+//@ stdout: element 11 11 14 3 4
+//@ stdout: local 9 4
+//@ stdout: reassigned 9 4 -4
+//@ stdout: sibling field 9 5 0
+//@ stdout: loop 9 12
+import std.format;
+import std.string;
+import std.vector;
+
+class R {
+public:
+  mut int[2] v = {3, 4};
+  mut int n = 1;
+  mut std::string s{};
+  R() = default;
+};
+
+class G {
+public:
+  mut R[2] rs = {R(), R()};
+  G() = default;
+};
+
+int take(R r) { return r.v[0]; }
+
+int main(int argc, std::vector<std::string> argv) {
+  int k = argc - 1;
+
+  mut G a{};
+  [[discard]] take(std::move(a.rs[0]));
+  a.rs[1].n += 8;
+  mut G b{};
+  [[discard]] take(std::move(b.rs[0]));
+  b.rs[1].n++;
+  int old = b.rs[1].n++;
+  std::println("field {} {} {} {}", a.rs[1].n, old, b.rs[1].v[0] - 2,
+               b.rs[1].n);
+
+  mut G c{};
+  [[discard]] take(std::move(c.rs[0]));
+  c.rs[1].v[0] += 8;
+  c.rs[1].v[k + 1] += 7;
+  int before = c.rs[1].v[k]++;
+  ++c.rs[1].v[k];
+  std::println("element {} {} {} {} {}", c.rs[1].v[1], c.rs[1].v[k + 1],
+               c.rs[1].v[0] + 1, before - 8, c.rs[1].v[1] - 7);
+
+  mut R[2] l = {R(), R()};
+  [[discard]] take(std::move(l[0]));
+  l[1].n += 8;
+  l[1].v[k]++;
+  std::println("local {} {}", l[1].n, l[1].v[0]);
+
+  mut R[2] r = {R(), R()};
+  [[discard]] take(std::move(r[1]));
+  r[1] = R();
+  r[1].n += 8;
+  r[1].v[k]++;
+  r[0].n -= 5;
+  std::println("reassigned {} {} {}", r[1].n, r[1].v[0], r[0].n);
+
+  mut G d{};
+  std::string moved = std::move(d.rs[0].s);
+  d.rs[0].n += 8;
+  d.rs[0].v[k] += 2;
+  std::println("sibling field {} {} {}", d.rs[0].n, d.rs[0].v[0], moved.size());
+
+  mut G e{};
+  [[discard]] take(std::move(e.rs[0]));
+  for (mut int i = 0; i < 2; i++) {
+    e.rs[1].v[i] *= 3;
+  }
+  std::println("loop {} {}", e.rs[1].v[0], e.rs[1].v[1]);
+  return 0;
+}
