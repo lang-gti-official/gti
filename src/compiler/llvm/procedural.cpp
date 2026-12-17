@@ -197,7 +197,9 @@ void ProceduralWork::recordShape(const MirPlace &place, size_t prefix,
     return;
   auto *held = ir.CreateLoad(ir.getInt64Ty(), slot(1));
   ir.CreateStore(path, slot(1));
-  auto *cell = budget.root(rootWords(session, ir, memory, place))
+  // Through a reference or loan the array is the referent's: the host
+  // roots it there when it knows the referent (Storage::Local).
+  auto *cell = budget.root(addressRootWords(session, ir, memory, place))
                    .storage(Storage::Local, block, op,
                             memory.addressPrefix(place.id, prefix), key);
   ir.CreateStore(held, slot(1));
@@ -1265,6 +1267,10 @@ addressRootWords(Session &session, llvm::IRBuilder<> &ir, Places &memory,
   auto words = rootWords(session, ir, memory, place);
   if (!words.first && place.root == MirPlaceRootKind::This)
     return {ir.getInt64(macro_abi::rootReceiver), nullptr};
+  // Through a loan the address is in the loan's referent, which the host
+  // finds by its capture, owner or region slot, never by this frame.
+  if (!words.first && place.root == MirPlaceRootKind::Loan)
+    return {ir.getInt64(macro_abi::rootBorrowed), nullptr};
   if (words.first &&
       memory.rootOf(place).second.kind == SemanticType::Reference)
     words.first =

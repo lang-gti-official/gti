@@ -1590,7 +1590,11 @@ struct RequestStorage {
       const bool through = (borrowedRoot || receiverRoot) && !origin && !owned;
       const auto holder = through ? ownerHolding(value) : std::nullopt;
       const auto slot = through && !holder ? slotHolding(value) : std::nullopt;
-      if (borrowedRoot && !origin && !owned && !holder && !slot)
+      // Through a reference the root is the referent's: its capture, its
+      // owner's object or its region slot. A referent the host cannot place
+      // (a local the frame never lent) keeps the reference's own
+      // registration, where addresses formed through it are adopted.
+      if (borrowedRoot && !origin && !owned && !holder && !slot && !token)
         return fail(F::UnsupportedExpression);
       const Word root =
           origin   ? origin->root
