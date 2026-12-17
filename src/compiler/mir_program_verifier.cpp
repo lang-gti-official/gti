@@ -416,8 +416,8 @@ dependentTextCallPublication(const MirInstruction &instruction,
          type.kind == SemanticType::CString;
 }
 
-// A function returning a value that views the referent of one read-only
-// reference formal at one text path of its result (L-OWN-02).
+// A function returning a value that views one caller-supplied text formal,
+// either a by-value view or a read-only reference, at one result text path.
 [[nodiscard]] bool
 dependentTextReturnSummary(const MirProgram &program,
                            const MirFunctionInstance &instance) {
@@ -433,9 +433,11 @@ dependentTextReturnSummary(const MirProgram &program,
       mapping.access != AccessMode::ReadOnly || mapping.globalRoot != 0 ||
       !mapping.resultConditions.empty() || !mapping.sourceConditions.empty() ||
       parameter >= instance.parameterTypes.size() ||
-      instance.parameterTypes[parameter].kind != SemanticType::Reference ||
-      instance.parameterTypes[parameter].referenceAccess !=
-          AccessMode::ReadOnly)
+      !(instance.parameterTypes[parameter].kind == SemanticType::StringView ||
+        instance.parameterTypes[parameter].kind == SemanticType::CString ||
+        (instance.parameterTypes[parameter].kind == SemanticType::Reference &&
+         instance.parameterTypes[parameter].referenceAccess ==
+             AccessMode::ReadOnly)))
     return false;
   return mir_detail::directTextPath(program, instance.returnType,
                                     mapping.resultFields);
@@ -10031,6 +10033,12 @@ verifyMirAsyncReturn(const MirProgram &program,
     {
       const SemanticType &parameter =
           instance.parameterTypes[instance.returnBorrowParameter];
+      if (dependentTextResult) {
+        // The checked summary names one exact text path in the result and
+        // one read-only text source formal. The result is not itself a
+        // reference or text view, so the carrier tests below do not apply.
+        break;
+      }
       if (textFieldResult) {
         // A field of a class formal holds the caller's text, so the callee
         // has no entry loan for it.

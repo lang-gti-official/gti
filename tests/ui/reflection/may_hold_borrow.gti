@@ -1,0 +1,20 @@
+// Storage policy detects checked borrows inside enum payloads and fields.
+import std.meta;
+import std.string;
+
+enum Borrowed { Text(std::string_view text), Empty };
+enum Nested { Inner(Borrowed value), Empty };
+enum Owned { Text(std::string text), Empty };
+struct Record { std::string_view text; };
+
+static_assert(std::meta::may_hold_borrow<std::string_view>());
+static_assert(std::meta::may_hold_borrow<Borrowed>());
+static_assert(std::meta::is_borrow_free<Borrowed>());
+static_assert(std::meta::may_hold_borrow<Nested>());
+static_assert(std::meta::may_hold_borrow<Record>());
+static_assert(std::meta::type<Borrowed>().may_hold_borrow());
+static_assert(!std::meta::may_hold_borrow<int32_t>());
+static_assert(!std::meta::may_hold_borrow<Owned>());
+static_assert(!std::meta::may_hold_borrow<int32_t*>());
+
+int main() { return 0; }

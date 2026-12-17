@@ -13,9 +13,9 @@ namespace detail {
 unsafe constexpr void relocate_within_owned_at<T, Owner>(T* destination, T* source,
                                                mut Owner& owner)
     requires layout_queryable<T> && move_constructible<T> {
-  if constexpr (std::relocatable<T> && !std::meta::is_text<T>()) {
-    // Text is bitwise relocatable but can carry a value-level owner. Keep
-    // its relocation on the tracked path rather than treating it as raw data.
+  if constexpr (std::relocatable<T> && !std::meta::may_hold_borrow<T>()) {
+    // This value carries no checked owner dependency, so raw relocation is
+    // equivalent to the tracked transfer for its storage.
     unsafe { std::relocate_at(destination, source); }
   } else {
     mut std::uninitialized<T> temporary{};
@@ -423,7 +423,7 @@ public:
   }
   unsafe constexpr void append_value_unchecked(T value) mut requires std::move_constructible<T> {
     unsafe {
-      if constexpr (std::relocatable<T> && !std::meta::is_text<T>()) {
+      if constexpr (std::relocatable<T> && !std::meta::may_hold_borrow<T>()) {
         std::detail::construct_value_at(this.buffer.address() + this.live, std::move(value));
       } else {
         std::initialize_owned_at(this.buffer.address() + this.live, this, std::move(value));
@@ -463,9 +463,9 @@ public:
   unsafe constexpr void relocate_to_unchecked(mut prefix_slots<T, Lease>& destination) mut
       requires std::move_constructible<T> {
     unsafe {
-      if constexpr (std::relocatable<T> && !std::meta::is_text<T>()) {
-        // This contract excludes checked borrowed content. Keep the bulk
-        // transfer and its length postcondition for these ordinary objects.
+      if constexpr (std::relocatable<T> && !std::meta::may_hold_borrow<T>()) {
+        // Borrow-free values retain the bulk transfer and its length
+        // postcondition for these ordinary objects.
         this.buffer.relocate_to(destination.buffer, this.live);
       } else {
         for (mut uint64_t index = 0; index < this.live;
@@ -844,7 +844,7 @@ public:
 #endif
 private:
   constexpr bool grow_bytes(uint64_t count) mut {
-    if constexpr (std::bitwise_relocatable<T> && !std::meta::is_text<T>()) {
+    if constexpr (std::bitwise_relocatable<T> && !std::meta::may_hold_borrow<T>()) {
       if (count <= this.data.capacity()) { return true; }
       if (!this.data.buffer.lease.supports_byte_growth()) { return false; }
       std::layout object = std::layout_of<T>();

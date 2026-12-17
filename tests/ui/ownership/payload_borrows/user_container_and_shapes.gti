@@ -1,0 +1,59 @@
+// The rule follows what a value is made of, not a container or one enum:
+// a user generic container, a nested enum, a generic enum, a view as the
+// second payload and a struct inside a payload all keep the borrow.
+import std.string;
+import std.vector;
+
+struct Bag<std::vector_element T> {
+  mut std::vector<T> items{};
+  Bag() = default;
+  void add(T item) mut { this.items.push_back(item); }
+};
+
+enum Inner { Text(std::string_view text), Empty };
+enum Outer { Wrapped(Inner inner), None };
+enum Maybe<T> { Some(T value), Nothing };
+enum Pair { Both(int32_t count, std::string_view text), Neither };
+struct Held {
+  std::string_view text;
+  Held(std::string_view text) : text(text) {}
+};
+enum Boxed { Holding(Held held), Missing };
+
+int32_t user_bag() {
+  mut Bag<Pair> bag{};
+  {
+    std::string text = std::string("borrowed text");
+    bag.add(Pair::Both(2, text.view()));
+  }
+  return int32_t(bag.items.size());  //~ ERROR GTI-S2017
+}
+
+int32_t nested() {
+  mut std::vector<Outer> values{};
+  {
+    std::string text = std::string("borrowed text");
+    values.push_back(Outer::Wrapped(Inner::Text(text.view())));
+  }
+  return int32_t(values.size());  //~ ERROR GTI-S2017
+}
+
+int32_t generic() {
+  mut std::vector<Maybe<std::string_view>> values{};
+  {
+    std::string text = std::string("borrowed text");
+    values.push_back(Maybe<std::string_view>::Some(text.view()));
+  }
+  return int32_t(values.size());  //~ ERROR GTI-S2017
+}
+
+int32_t struct_payload() {
+  mut std::vector<Boxed> values{};
+  {
+    std::string text = std::string("borrowed text");
+    values.push_back(Boxed::Holding(Held(text.view())));
+  }
+  return int32_t(values.size());  //~ ERROR GTI-S2017
+}
+
+int main() { return user_bag() + nested() + generic() + struct_payload(); }

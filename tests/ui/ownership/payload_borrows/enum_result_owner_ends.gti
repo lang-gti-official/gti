@@ -1,0 +1,13 @@
+// A returned enum payload cannot outlive the text owner supplied to its helper.
+import std.string;
+
+enum Tok { Word(std::string_view text), End };
+
+Tok one(std::string_view source) { return Tok::Word(source); }
+
+Tok bad() {
+  std::string source = std::string("borrowed text");
+  return one(source.view());  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

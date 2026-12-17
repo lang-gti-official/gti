@@ -6255,6 +6255,21 @@ deriveSourceEffects(const MirBody &input,
         visiting.pop_back();
         return held && known;
       }
+    // A retained group from a by-value text formal protects the caller's
+    // text, even when this body's physical view binding ends at the return.
+    // Only the exact checked entry and named formal can establish that
+    // relation; a local view or unknown result cannot supply it.
+    if (!viewParts && loan &&
+        mir_detail::callerOwnedTextContents(body, *loan)) {
+      const auto *source = body.findPlace(loan->source);
+      Root formal{MirPlaceRootKind::Binding, source->binding};
+      if (boundary(formal) &&
+          mirRetainingParameterIndex(body, parameterTypes, parameterBindings,
+                                     formal)) {
+        result.push_back(formal);
+        return true;
+      }
+    }
     // An entry's stored dependency is what its formal refers to holds.
     if (!loan || (loan->storedDependency && !loan->entry) ||
         std::find(visiting.begin(), visiting.end(), id) != visiting.end())

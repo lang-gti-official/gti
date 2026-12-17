@@ -1,0 +1,19 @@
+// A payload enum stored in a vector must retain its text owner.
+import std.string;
+import std.vector;
+
+enum Pay { Text(std::string_view text), None };
+
+int main() {
+  mut std::vector<Pay> items{};
+  {
+    std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789-long-enough-to-heap");
+    items.push_back(Pay::Text(text.view()));
+  }
+  std::string other = std::string("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ");
+  switch (items[0u64]) {  //~ ERROR GTI-S2017
+    case Pay::Text(value): return value[0u64] == 'a' ? 97 : (value[0u64] == 'Z' ? 90 : 1);
+    case Pay::None: return 0;
+  }
+  return 0;  //~ WARN GTI-S2095
+}

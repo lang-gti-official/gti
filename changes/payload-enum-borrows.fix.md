@@ -1,0 +1,1 @@
+Track borrows held by payload enums and nested aggregates through source-defined containers and unique allocations, rejecting uses after their owners end while keeping safe tokenizer-style vectors usable.
