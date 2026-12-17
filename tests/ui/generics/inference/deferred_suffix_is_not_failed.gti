@@ -1,0 +1,5 @@
+// A value deferred behind a brace argument is not a failed argument that can hide an unrelated missing type.
+int read<T>(int values[2], int index) { return values[index]; }
+int main() {
+  return read({1, 2}, 0); //~ ERROR GTI-S2023
+}
