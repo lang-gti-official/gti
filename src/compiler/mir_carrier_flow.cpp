@@ -6259,7 +6259,7 @@ deriveSourceEffects(const MirBody &input,
     // text, even when this body's physical view binding ends at the return.
     // Only the exact checked entry and named formal can establish that
     // relation; a local view or unknown result cannot supply it.
-    if (!viewParts && loan &&
+    if (!viewParts && body.returnType.kind == SemanticType::Class && loan &&
         mir_detail::callerOwnedTextContents(body, *loan)) {
       const auto *source = body.findPlace(loan->source);
       Root formal{MirPlaceRootKind::Binding, source->binding};

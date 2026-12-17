@@ -3558,9 +3558,11 @@ record containing an optional string may therefore be vector elements and may
 be cloned when their explicit clone contract permits it. Shared borrowed
 payloads, including dynamic `std::string_view` values, payload enums holding
 text views, and records containing shared references, retain their external
-owners through checked storage. `std::meta::may_hold_borrow<T>()` makes the
-source-defined storage select tracked operations for any type that can hold a
-checked borrow; borrow-free elements keep the raw relocation path.
+owners through checked storage. `std::meta::may_hold_borrow<T>()` reports
+the structural possibility of such a dependency. The vector's storage uses
+that fact to select tracked operations for payload enums; text retains its
+existing tracked path, and other aggregate storage retains its existing
+policy with MIR checks for unresolved stores.
 Deleted-move elements remain rejected. The storage field makes the vector
 itself move-only, so transfer uses `std::move` and an ordinary copy is rejected.
 No frontend or backend phase
