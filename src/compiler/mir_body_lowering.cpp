@@ -16423,6 +16423,29 @@ private:
     return schedule;
   }
 
+  // A read-only reference parameter borrows an update's or a built-in store's
+  // value as a temporary: HIR gives that value a temporary obligation. Load,
+  // Modify and Assign begin no lifetime, so when the value has one the update
+  // defines a fresh value and this Identity defines the expression's value,
+  // after the store, and begins its lifetime.
+  [[nodiscard]] bool materializedUpdateResult(const HirValue &value) {
+    return value.info.type.kind != SemanticType::Void &&
+           dropObligationForValue(value.id) != 0;
+  }
+
+  void emitUpdateResultTemporary(const HirValue &value, MirValueId produced) {
+    MirInstruction forward{.kind = MirInstructionKind::Compute,
+                           .hirValue = value.id,
+                           .result = mirValueFor(value),
+                           .operands = {{.kind = MirOperandKind::Value,
+                                         .value = produced,
+                                         .type = value.info.type}},
+                           .operation = MirOperation::Identity,
+                           .info = value.info};
+    (void)initializeValueLifecycle(forward, value);
+    (void)appendInstruction(std::move(forward));
+  }
+
   // Emits read -> checked operation -> commit for one eligible place update.
   // `result` names the MIR value the HIR value denotes: the pre-update read
   // for a postfix form, the committed operand otherwise.
@@ -16432,7 +16455,9 @@ private:
       const OrderedCompoundSchedule &schedule,
       UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None,
       MirValueId preparedRead = 0) {
-    const MirValueId canonical = mirValueFor(value);
+    const bool materialized = materializedUpdateResult(value);
+    const MirValueId canonical =
+        materialized ? appendValue(value.id, value.info) : mirValueFor(value);
     const MirValueId readValue = preparedRead != 0 ? preparedRead
                                  : postfix ? canonical
                                            : appendValue(value.id, value.info);
@@ -16496,6 +16521,8 @@ private:
                        .type = value.info.type}},
          .operation = MirOperation::Assign,
          .info = value.info});
+    if (materialized && !terminated())
+      emitUpdateResultTemporary(value, canonical);
     emittedValues.insert(value.id);
   }
 
@@ -16607,13 +16634,20 @@ private:
                                   postfix, false, *schedule);
       return;
     }
+    const bool materialized = materializedUpdateResult(value);
+    const std::optional<MirValueId> modified =
+        materialized
+            ? std::optional<MirValueId>{appendValue(value.id, value.info)}
+            : resultFor(value);
     (void)appendInstruction({.kind = MirInstructionKind::Modify,
                              .hirValue = value.id,
-                             .result = resultFor(value),
+                             .result = modified,
                              .destination = destination,
                              .operation = operation,
                              .definedFailure = value.definedFailure,
                              .info = value.info});
+    if (materialized && !terminated())
+      emitUpdateResultTemporary(value, *modified);
     emittedValues.insert(value.id);
   }
 
@@ -17450,16 +17484,21 @@ private:
                                  .hirValue = value->id,
                                  .loan = reserved->second});
       }
-      MirInstruction assign{.kind = MirInstructionKind::Assign,
-                            .hirValue = value->id,
-                            .result = resultFor(*value),
-                            .destination = destination,
-                            .operands = std::move(operands),
-                            .operation = assignOperation,
-                            .definedFailure = overloadedBorrowStore
-                                                  ? localDefinedFailure(value)
+      // A class result with a copy of its destination is that copy.
+      const bool materialized =
+          !hasAssignmentResultCopy(*value) && materializedUpdateResult(*value);
+      MirInstruction assign{
+          .kind = MirInstructionKind::Assign,
+          .hirValue = value->id,
+          .result = materialized ? std::optional<MirValueId>{appendValue(
+                                       value->id, value->info)}
+                                 : resultFor(*value),
+          .destination = destination,
+          .operands = std::move(operands),
+          .operation = assignOperation,
+          .definedFailure = overloadedBorrowStore ? localDefinedFailure(value)
                                                   : value->definedFailure,
-                            .info = value->info};
+          .info = value->info};
       MirInstructionId preparation = 0;
       const MirPlace *replacementPlace = output.findPlace(destination);
       // A thread-local destination's first-use outcomes belong to the
@@ -17538,7 +17577,10 @@ private:
                                    .target = target});
         }
       }
+      const MirValueId stored = materialized ? *assign.result : 0;
       const auto assignment = appendInstruction(std::move(assign));
+      if (materialized && !terminated())
+        emitUpdateResultTemporary(*value, stored);
       if ((assignOperation == MirOperation::Assign ||
            assignOperation == MirOperation::None) &&
           !value->operands.empty())
