@@ -16477,6 +16477,44 @@ private:
   // Emits read -> checked operation -> commit for one eligible place update.
   // `result` names the MIR value the HIR value denotes: the pre-update read
   // for a postfix form, the committed operand otherwise.
+  // An ordered update commits to the place it has just read, so for
+  // ownership the commit is an assignment to an available place. Where some
+  // part of the destination's root moves in this body, the root's lifetime is
+  // tracked, and the commit carries the Reinitialize event a plain assignment
+  // to that place records. It names only the destination, so it revives
+  // nothing else.
+  [[nodiscard]] std::optional<OwnershipEvent>
+  orderedCommitOwnership(MirPlaceId destination) {
+    const MirPlace *place = output.findPlace(destination);
+    if (place == nullptr || !place->key || !place->key->valid())
+      return std::nullopt;
+    const auto rootOf = [](PlaceKey key) {
+      key.projections.clear();
+      return key;
+    };
+    if (!movedOwnershipRoots) {
+      movedOwnershipRoots.emplace();
+      for (const HirValue &candidate : source.values) {
+        if (!candidate.ownership ||
+            (candidate.ownership->kind != OwnershipEventKind::Move &&
+             candidate.ownership->kind != OwnershipEventKind::ConsumeReceiver))
+          continue;
+        PlaceKey root = rootOf(candidate.ownership->place);
+        if (root.valid() &&
+            std::find(movedOwnershipRoots->begin(), movedOwnershipRoots->end(),
+                      root) == movedOwnershipRoots->end())
+          movedOwnershipRoots->push_back(std::move(root));
+      }
+    }
+    if (std::find(movedOwnershipRoots->begin(), movedOwnershipRoots->end(),
+                  rootOf(*place->key)) == movedOwnershipRoots->end())
+      return std::nullopt;
+    return OwnershipEvent{.kind = OwnershipEventKind::Reinitialize,
+                          .place = *place->key,
+                          .before = OwnershipStateSet::Available,
+                          .after = OwnershipStateSet::Available};
+  }
+
   void emitOrderedCompoundSchedule(
       const HirValue &value, MirPlaceId destination, MirOperation operation,
       MirOperand sourceOperand, bool postfix, bool commitResult,
@@ -16546,7 +16584,8 @@ private:
                        .value = committedValue,
                        .type = value.info.type}},
          .operation = MirOperation::Assign,
-         .info = value.info});
+         .info = value.info,
+         .ownership = orderedCommitOwnership(destination)});
     emittedValues.insert(value.id);
   }
 
@@ -23880,6 +23919,7 @@ private:
   std::optional<std::pair<HirValueId, std::string>> firstRejection;
   const FailureMetadata &failureMetadata;
   const HirBody &source;
+  std::optional<std::vector<PlaceKey>> movedOwnershipRoots;
   // Every root of the source body's full expressions, gathered on first use.
   mutable std::optional<std::unordered_set<HirValueId>> fullExpressionRoots;
   std::optional<FullExpressionBoundaries> fullExpressionBoundaries;
