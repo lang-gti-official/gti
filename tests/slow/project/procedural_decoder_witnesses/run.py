@@ -92,6 +92,17 @@ WITNESSES = {
         FOO + "export class H { public: mut Foo f = Foo(1); constexpr H() {} };",
         "mut H h{}; h.f = Foo(2); return h.f.x + 40;", "steps",
         {"CleanupPath": [45]}, [(44, 46)]),
+    # A constructor publishes each mutable reference parameter into its
+    # field at entry, the k-th charging k, wherever the field is laid out;
+    # each later field store charges the fields already held plus one.
+    "entry_publication": (
+        "export class R3 { int z; mut int& a; int k; mut int& b; int& c; public: constexpr R3(mut int& x, mut int& y, int& w) : z(2), a(x), k(7), b(y), c(w) {} constexpr int get() mut { a = a + 1; b = b + k; return a + b + c + z; } };",
+        "mut int x = 8; mut int y = 9; int w = 10; mut R3 h = R3(x, y, w); int v = h.get(); return v + x + y - 20;", "steps",
+        {"Field": [19, 21, 22, 26, 27, 28]}, [(18, 29)]),
+    "field_order": (
+        "export class H { int k; mut int& r; int m; public: constexpr H(mut int& x) : k(1), r(x), m(2) {} constexpr int get() mut { r = r + k; return r + m; } };",
+        "mut int a = 5; mut H h = H(a); int v = h.get(); return v + a + 28;", "steps",
+        {"Field": [9, 13, 14]}, [(8, 15)]),
     "region": (
         "import std.vector;",
         "mut std::vector<int> v{}; v.reserve(3u64); v.push_back(42); "

@@ -364,6 +364,8 @@ void ProceduralWork::enter(const FunctionAbi &abi,
   // Every stored reference carrier starts unpublished; its publication
   // below or by a stored Borrow replaces the mark with the referent's path.
   if (address.kind == MirBodyKind::Constructor) {
+    storedFields = ir.CreateAlloca(ir.getInt64Ty());
+    ir.CreateStore(ir.getInt64(0), storedFields);
     const auto *ctor = plan.mir().findConstructorInstance(address.owner);
     const auto &owner = *plan.mir().findClassInstance(ctor->owner);
     for (const auto &field : owner.declaredFields)
@@ -392,6 +394,17 @@ void ProceduralWork::enter(const FunctionAbi &abi,
         storeFieldPath(block, 0, loan.storedField, selected);
     }
 }
+// A constructor stores each field once, and the evaluator charges each
+// store as the fields its receiver already holds plus one, in the order the
+// stores run (writePlace and publishStoredField): an entry publication
+// comes first whatever the field's place in the layout. The count is the
+// frame's, so it follows whichever path the body takes.
+void ProceduralWork::chargeFieldStore(MirBlockId at, MirInstructionId row) {
+  auto *count = ir.CreateAdd(ir.CreateLoad(ir.getInt64Ty(), storedFields),
+                             ir.getInt64(1));
+  budget.debit(at, row, count, FieldBudget);
+  ir.CreateStore(count, storedFields);
+}
 // Publishes a constructor's stored reference field: charges it as the
 // evaluator's field store and writes the referent's path into its carrier.
 // Every physical reference field is published so, by a stored Borrow or an
@@ -412,7 +425,7 @@ void ProceduralWork::storeFieldPath(MirBlockId at, MirInstructionId row,
     return;
   const auto index = session.layouts().fieldIndex(owner.type, field);
   budget.debit(at, row, 1, ValueBudget);
-  budget.debit(at, row, index + 1, FieldBudget);
+  chargeFieldStore(at, row);
   auto *ptr = ir.CreateStructGEP(session.layouts().get(owner.type).storage,
                                  self, index);
   ir.CreateStore(
@@ -1120,7 +1133,10 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
   if (field) {
     auto &target = *body.findPlace(*row.destination);
     budget.debit(id, row.id, exact(target.type, field), ValueBudget);
-    budget.debit(id, row.id, row.constructorInitializer, FieldBudget);
+    if (storedFields)
+      chargeFieldStore(id, row.id);
+    else
+      budget.debit(id, row.id, row.constructorInitializer, FieldBudget);
   }
   for (auto &arg : row.operands)
     if (arg.kind == MirOperandKind::Move) {

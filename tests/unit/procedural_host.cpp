@@ -504,6 +504,54 @@ constexpr int h() { mut H x{}; replace(x); local(); holder(); owner(); return x.
     old[macro_abi::Site] = 0;
     refused(life, old, "an unsupported construct naming a cleanup level");
   }
+
+  // A constructor publishes its mutable reference parameters into their
+  // fields at entry, the k-th charging k (the fields its receiver already
+  // holds, plus one), wherever the field sits in the layout.
+  const auto entries = macroUnit(R"(
+export class R2 { int k; mut int& a; int m; mut int& b; public: constexpr R2(mut int& x, mut int& y) : k(1), a(x), m(2), b(y) {} };
+constexpr int h() { mut int x = 1; mut int y = 2; R2 r = R2(x, y); return x; }
+)");
+  const auto two = ProceduralLowering::macro(entries);
+  const auto entry = [&](uint64_t remaining) {
+    const auto caller = find(entries, "h");
+    const auto &body = entries->program().findFunctionInstance(caller)->body;
+    for (const auto &bb : body.blocks)
+      for (const auto &row : bb.instructions)
+        if (row.constructorTarget) {
+          const auto *ctor = entries->program().findConstructorInstance(
+              *row.constructorTarget);
+          std::vector<uint64_t> req(
+              macro_abi::syntaxWords(macro_abi::maxSyntaxDepth()), 0);
+          const auto outer = call(two, two.root(), caller);
+          const std::array<uint64_t, 3> inner{
+              two.frame({MirBodyKind::Function, caller}), bb.id, row.id};
+          std::copy(outer.begin(), outer.end(),
+                    req.begin() + macro_abi::SyntaxWords);
+          std::copy(inner.begin(), inner.end(),
+                    req.begin() + macro_abi::SyntaxWords + 3);
+          req[macro_abi::StepLimit] = 40;
+          req[macro_abi::DepthLimit] = 512;
+          req[macro_abi::Steps] = 40 - remaining;
+          req[macro_abi::Depth] = 2;
+          req[macro_abi::Failure] =
+              uint64_t(ConstantEvaluationFailure::ResourceLimit);
+          req[macro_abi::Owner] =
+              two.frame({MirBodyKind::Constructor, *row.constructorTarget});
+          req[macro_abi::Block] = ctor->body.entry;
+          req[macro_abi::Detail] = macro_abi::FieldBudget;
+          return req;
+        }
+    throw std::runtime_error("missing constructor call");
+  };
+  for (uint64_t remaining : {0, 1}) {
+    const auto published =
+        driver::decodeProceduralFailure(two, entry(remaining));
+    require(published.failure == Failure::ResourceLimit &&
+                published.exhaustedLimit == &CompileLimits::constexprSteps,
+            "refused an entry publication's field charge");
+  }
+  refused(two, entry(2), "an entry field charge above its publications");
   return 0;
 }
 

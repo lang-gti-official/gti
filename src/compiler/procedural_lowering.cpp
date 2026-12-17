@@ -1276,6 +1276,24 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
   if (!isMacro())
     return result;
   auto &body = *findMirBody(mir(), id);
+  // A constructor charges each field store as the fields it already holds
+  // plus one. Its entry publications run first, the k-th charging k; a
+  // later store can hold no more than those and the initializers before it,
+  // nor more than the class declares.
+  const MirClassInstance *owner = nullptr;
+  size_t published = 0;
+  if (id.kind == MirBodyKind::Constructor) {
+    owner =
+        mir().findClassInstance(mir().findConstructorInstance(id.owner)->owner);
+    for (const auto &loan : body.loans)
+      if (loan.entry && loan.kind == MirLoanKind::Stored && loan.storedField)
+        if (auto field = std::ranges::find_if(
+                owner->declaredFields,
+                [&](auto &item) { return item.symbol == loan.storedField; });
+            field != owner->declaredFields.end() &&
+            field->type.kind == SemanticType::Reference)
+          ++published;
+  }
   auto input = [&](const MirOperand &arg) {
     auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
     if (arg.kind == MirOperandKind::Loan || arg.kind == MirOperandKind::Value ||
@@ -1297,6 +1315,8 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
     if (block == body.entry &&
         std::ranges::any_of(body.loans, [](auto &loan) { return loan.entry; }))
       result.value = result.path = true;
+    if (block == body.entry)
+      result.bulk = std::max(result.bulk, published);
     auto &term = body.findBlock(block)->terminator;
     if (term.value)
       input(*term.value);
@@ -1357,7 +1377,8 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       op->constructorInitializer && op->destination &&
       body.findPlace(*op->destination)->root == MirPlaceRootKind::This) {
     result.value = true;
-    result.bulk = op->constructorInitializer;
+    result.bulk = std::min(published + op->constructorInitializer,
+                           owner->declaredFields.size());
   }
   return result;
 }
