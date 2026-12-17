@@ -2995,7 +2995,9 @@ private:
              instruction.callInputKind ==
                  HirCallInputKind::MutableTemporaryBorrow ||
              (instruction.callInputRole == MirCallInputRole::Receiver &&
-              instruction.callInputKind == HirCallInputKind::MoveValue))) {
+              (instruction.callInputKind == HirCallInputKind::MoveValue ||
+               instruction.callInputKind ==
+                   HirCallInputKind::RetainedReceiver)))) {
           Location location;
           const auto located =
               locateOperand(frame, instruction.operands.front(), location);
@@ -3007,6 +3009,9 @@ private:
             location.access = AccessMode::ReadOnly;
           // The receiver stage forwards one already-materialized object;
           // it is not a second owning object with independent field state.
+          // A retained receiver, such as `std::move(this.f).m()`, is the
+          // owner's place itself, so what the call moves out of it is
+          // retired there and the owner's drop skips it.
           reference = std::move(location);
         } else if (instruction.info.type.kind == SemanticType::Reference &&
                    instruction.operands.front().place) {
