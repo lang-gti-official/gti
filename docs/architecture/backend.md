@@ -4962,6 +4962,30 @@ launch and send, time to readiness (including loading), loading,
 execution, receipt and total process/transport overhead excluding load
 and execution. The intervals overlap.
 
+#### Native procedural library identity
+
+Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with forced AOT to emit one
+`macro-library-key` record per admitted invocation before object emission.
+Join it to the native trace by request and producer. The request number
+does not participate in the key. The trace is opt-in so ordinary builds
+do not pay for a compiler image digest or a second target machine.
+
+The driver hashes framed fields for the entry symbol (including the verified
+producer digest and root), grammar, ordered services and literals, worker
+protocol and syntax ABI. The compiler image digest covers the embedded
+worker services and cost implementation. The host backend contributes its
+LLVM version, object schema, CPU features, ABI, target layout and code
+generation settings. The application target is already in the producer.
+Compiler installation paths, caller tokens, fresh handles, observed files
+and per-call budgets are excluded. A file baked into the producer differs
+from a file read during execution. The latter invalidates expansion reuse
+alone.
+
+Missing compatibility evidence yields `key=unavailable` and never authorizes
+reuse. This key is a lookup candidate after complete staging. It proves
+neither that staging can be skipped nor that any stored bytes are authentic.
+There is no persistent reader or writer at this milestone.
+
 ### LLVM Target, Layout And Execution ABI
 
 The native scalar-atomic core represents the identity-bound private atomic

@@ -1,4 +1,5 @@
 #include "procedural_worker.h"
+#include "procedural_identity.h"
 #include "procedural_protocol.h"
 #include <atomic>
 #include <cstdio>
@@ -273,6 +274,13 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   auto plan = ProceduralLowering::macro(unit);
   if (steps == UINT64_MAX || plan.services().size() > maxEdges)
     throw std::runtime_error("unsupported worker budget or service count");
+  if (std::getenv("GTI_TRACE_MACRO_LIBRARY_KEYS")) {
+    const auto key = libraryIdentity(plan);
+    std::fprintf(stderr, "macro-library-key request=%llu producer=%s key=%s\n",
+                 static_cast<unsigned long long>(requestId),
+                 unit->producerIdentity().c_str(),
+                 key ? key->c_str() : "unavailable");
+  }
   auto object =
       ProceduralObject::emit(plan, inspection ? &inspection->ir : nullptr);
   auto emission = micros(start);
