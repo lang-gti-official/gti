@@ -67,4 +67,6 @@ compare("receiver", "mut Wrap w = Wrap::box(Box()); switch (w) { case Wrap::box(
 compare("receiver-other", "mut Wrap w = Wrap::box(Box()); mut Wrap* q = &w; switch (w) { case Wrap::box(mut auto& b): return b.chg(q); default: return false; }", 69, 5)
 compare("nested-switch", "mut Outer o = Outer::in(Shape::pair({1, 2, 3}, 42), 6); mut Outer* q = &o; switch (o) { case Outer::in(auto& i, auto& t): { unsafe { *q = Outer::none; } switch (i) { case Shape::pair(auto& x, auto& y): return y == 42; default: return false; } } default: return false; }", 78, 5)
 compare("mutable-binding", "mut Shape s = Shape::pair({1, 2, 3}, 42); mut Shape* q = &s; switch (s) { case Shape::pair(_, mut auto& y): { unsafe { *q = Shape::none; } mut int& z = y; z = 5; return false; } default: return false; }", 59, 5)
+compare("reference-element", "mut Shape s = Shape::pair({1, 2, 3}, 42); mut Shape* q = &s; mut int k = 1; switch (s) { case Shape::pair(auto& x, auto& y): { Ref[2] f = {Ref(x[0]), Ref(y)}; unsafe { *q = Shape::none; } return f[k].r == 42; } default: return false; }", 157, 5)
+compare("reference-element-same", "mut Shape s = Shape::pair({1, 2, 3}, 42); mut int k = 1; switch (s) { case Shape::pair(auto& x, auto& y): { Ref[2] f = {Ref(x[0]), Ref(y)}; return f[k].r == 42; } default: return false; }", 192)
 library.write_text(original)
