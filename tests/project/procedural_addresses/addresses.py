@@ -86,3 +86,9 @@ compare("method-referent", "mut Box b{}; unsafe { Box* p=&b; return (*p).get()==
 compare("part-referent", "mut Outer o{}; unsafe { Outer* p=&o; return boxed(p->in)==42; }", 139)
 compare("past-referent", "mut Box b{}; int k=3; unsafe { Box* p=&b; return (*p).v[k]==42; }", 57, 5)
 compare("dead-referent", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut Outer o{}; unsafe { p=&o; } } unsafe { return boxed(p->in)==42; }", 146, 3)
+
+# An object its owner destroyed: a member read or a part borrow through a
+# pointer into it fails right after the dereference's own step.
+original = original.replace("import std.syntax;", "import std.syntax;\nimport std.memory;")
+compare("released-member", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut std::unique_ptr<Outer> h=std::make_unique<Outer>(); unsafe { p=&(*h); } } unsafe { return p->a==42; }", 191, 3)
+compare("released-part", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut std::unique_ptr<Outer> h=std::make_unique<Outer>(); unsafe { p=&(*h); } } unsafe { return boxed(p->in)==42; }", 191, 3)

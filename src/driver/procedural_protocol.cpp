@@ -1877,6 +1877,13 @@ struct RequestStorage {
       }
       const Word access = aux & (UINT32_MAX ^ macro_abi::resolveDesignator);
       auto it = cells.find(base(value));
+      // A designator into an object its owner destroyed: the evaluator
+      // finds the released allocation right after the dereference's own
+      // step, before selecting any member, and no address is answered.
+      if (it != cells.end() && !rootFor(it->second)) {
+        p[Steps] -= std::min(members, p[Steps]);
+        return fail(F::NonConstantReference);
+      }
       // aux 1: an earlier resolve of this access already charged the path.
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
