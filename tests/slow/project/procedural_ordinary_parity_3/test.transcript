@@ -1,3 +1,4 @@
-// The last third of procedural_ordinary_parity's cases.
+// Part 3 of 13 of procedural_ordinary_parity (the other cases; run.py says how
+// they are shared).
 slow
-$ python3 run.py "$GTI" 3/3
+$ python3 run.py "$GTI" 3/13
