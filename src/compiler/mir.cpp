@@ -10949,11 +10949,14 @@ bool requiresMirFailureControlFlow(const MirInstruction &instruction) {
   // Forming a checked reference evaluates its indexed place without loading
   // the referent. Failure must propagate before any reference is published;
   // it is not a terminal containment boundary merely because it is a Borrow.
+  // A reborrow through a reference (a Loan operand) selects its element the
+  // same way.
   if (instruction.kind == MirInstructionKind::Borrow && instruction.loan &&
       instruction.operands.size() == 1 && instruction.lifecycle.empty() &&
       !instruction.result && !instruction.destination &&
       (instruction.operands.front().kind == MirOperandKind::BorrowRead ||
-       instruction.operands.front().kind == MirOperandKind::BorrowWrite) &&
+       instruction.operands.front().kind == MirOperandKind::BorrowWrite ||
+       instruction.operands.front().kind == MirOperandKind::Loan) &&
       instruction.info.category == ValueCategory::Place &&
       instruction.definedFailure.propagation == FailurePropagationKind::None &&
       !instruction.definedFailure.localOrigins.empty() &&

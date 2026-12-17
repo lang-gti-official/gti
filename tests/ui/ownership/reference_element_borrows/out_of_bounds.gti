@@ -1,0 +1,20 @@
+// A run-time index selecting an element through a reference is checked
+// before the element reference exists.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: GTI-R0007
+//@ stderr-contains: index_out_of_bounds
+class S {
+public:
+  mut int[3] v = {4, 5, 6};
+  constexpr S() {}
+};
+int f(mut S& s, int k) {
+  mut int& z = s.v[k];
+  z = 9;
+  return s.v[1];
+}
+int main() {
+  mut S t{};
+  return f(t, 7);
+}
