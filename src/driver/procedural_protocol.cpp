@@ -656,6 +656,9 @@ struct RequestStorage {
     Word slot = 0, epoch = 0;
   };
   std::map<Word, Root> roots;
+  // Roots of owned objects their owner destroyed: kept only so pointers
+  // into them still compare by allocation. Never accessed, never scanned.
+  std::set<Word> retired;
   // Each region slot's root, by slot designator.
   std::map<Word, Word> slotRoots;
   // Whether [address, address + size) overlaps a moved part of the root,
@@ -763,7 +766,8 @@ struct RequestStorage {
   std::optional<std::tuple<Word, Word, Word>> place(Word id) const {
     const auto *e = element(id);
     auto it = cells.find(e ? e->cell : id);
-    if (it == cells.end() || !roots.contains(it->second.root))
+    if (it == cells.end() || (!roots.contains(it->second.root) &&
+                              !retired.contains(it->second.root)))
       return std::nullopt;
     const auto &cell = it->second;
     return std::tuple{
@@ -1157,6 +1161,9 @@ struct RequestStorage {
       if (auto it = rootIds.find(rootKey(0, 0, value)); it != rootIds.end()) {
         forget(it->second);
         roots.erase(it->second);
+        // Its designators still name this allocation for comparison, as
+        // the evaluator's heap pointers do; a new object gets a new root.
+        retired.insert(it->second);
         rootIds.erase(it);
       }
       return Success;
@@ -2215,8 +2222,10 @@ struct RequestStorage {
           it = roots.erase(it);
         } else
           ++it;
-      if (!depth)
+      if (!depth) {
         slotRoots.clear();
+        retired.clear();
+      }
       for (auto it = rootIds.begin(); it != rootIds.end();)
         if (!roots.contains(it->second))
           it = rootIds.erase(it);
