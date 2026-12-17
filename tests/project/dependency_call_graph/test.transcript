@@ -4,14 +4,14 @@ $ gti run --verbose
 $ sh -c "sed 's/return compute/return extra() + compute/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 11
-stderr: restored 6 dependency bodies before lowering (6 before primary body analysis)
+stderr: compiled only 1 edited function
 $ gti run --no-cache
 ? 11
 $ cp main.gti valid.gti
 $ sh -c "sed 's/write(input);/write(input); input = 2147483647;/;s/extra() + compute/compute/' valid.gti > main.gti"
 $ gti run --verbose
 ? 70
-stderr: restored 6 dependency bodies before lowering
+stderr: compiled only 1 edited function
 stderr: integer_overflow in addition
 stderr: bridge.gti
 $ sh -c "sed 's/return extra/write(input); return extra/' valid.gti > main.gti"
@@ -43,6 +43,6 @@ $ mv original.gti leaf.gti
 $ sh -c "sed 's/input = 7/input = 9/' leaf.gti > next && mv next leaf.gti"
 $ gti run --verbose
 ? 13
-!stderr: restored 6 dependency bodies
+stderr: compiled only 2 edited functions
 $ gti run --no-cache
 ? 13

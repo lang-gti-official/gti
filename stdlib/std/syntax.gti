@@ -10,6 +10,12 @@ export @compiler_type("syntax_span") struct span {};
 export @compiler_type("syntax_binding") struct binding {};
 export @compiler_type("syntax_decoded_string") struct decoded_string {};
 
+export @compiler_type("syntax_source") struct source {};
+export std::string_view raw_text(source input);
+export tokens interpolations(source input);
+export tokens lex(source input, uint64_t begin, uint64_t end);
+export span raw_span(source input, uint64_t begin, uint64_t end);
+
 export uint64_t size(tokens input);
 export std::string_view text(tokens input);
 export std::string_view kind(tokens input, uint64_t index);

@@ -1,0 +1,8 @@
+manifest-version = 1
+[package]
+name = "gti-std"
+version = "1.0.0"
+[targets.std]
+kind = "gti-library"
+root = "src/instances.gti"
+library-profile = "package"

@@ -1,0 +1,16 @@
+// A subscript store whose right side passes the target element by read-only reference and returns a class is accepted.
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+Pixel keep(Pixel& value) { return value; }
+
+int main() {
+  mut std::vector<Pixel> values{};
+  values.push_back(Pixel());
+  values[0] = keep(values[0]);
+  return 0;
+}

@@ -135,7 +135,7 @@ public:
   }
 };
 
-class resource_vector_mut_iterator<std::storage_element T, std::memory_resource R, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class resource_vector_mut_iterator<std::storage_element T, std::memory_resource R, uint64_t Reverse = 0> {
   // Capture before retaining the exclusive source loan. Element mutation
   // cannot change this bound; reads remain checked against actual live slots.
   size_t final_position;

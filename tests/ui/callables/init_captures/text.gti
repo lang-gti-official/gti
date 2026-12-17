@@ -1,0 +1,29 @@
+// A capture may hold text that a named view borrows, or that borrows nothing; text an expression borrows needs a name.
+import std.string;
+
+int32_t accepted() {
+  mut std::string owner{"abc"};
+  std::string_view view = owner.view();
+  auto call = [named = view, literal = "xyz", size = owner.view().size(), own = owner.clone()]() -> int32_t {
+    return int32_t(named.size() + literal.size() + size + own.size());
+  };
+  int32_t total = call();
+  owner.append("d");
+  return total;
+}
+
+int32_t unnamed() {
+  std::string owner{"abc"};
+  auto call = [text = owner.view()]() -> int32_t { return int32_t(text.size()); };  //~ ERROR GTI-S2045
+  return call();
+}
+
+int32_t captured() {
+  std::string owner{"abc"};
+  std::string_view view = owner.view();
+  auto name = [view]() -> std::string_view { return view; };
+  auto call = [text = name()]() -> int32_t { return int32_t(text.size()); };  //~ ERROR GTI-S2045
+  return call();
+}
+
+int main() { return accepted() + unnamed() + captured(); }

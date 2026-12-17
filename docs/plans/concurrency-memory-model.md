@@ -412,8 +412,9 @@ exists.
 Interior mutation is available only through a type whose semantics establish
 it. An atomic exposes value-returning atomic operations rather than `mut T&`.
 A mutex is held through an immutable shared binding; successful lock creates a
-guard-tied exclusive access capability. A single-thread cell remains not
-share-capable.
+guard-tied exclusive access capability. A single-thread cell
+(`std::ref_cell<T>`, [ADR 034](../decisions/034-single-thread-ref-cell.md)) is
+not share-capable.
 
 ### Process-Wide Static Storage
 

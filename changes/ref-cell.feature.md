@@ -1,0 +1,1 @@
+Add `std::ref_cell<T>` (`import std.ref_cell;`) for values that several owners change on one thread. `borrow()` and `borrow_mut()` work on a read-only cell and check the borrow rules while the program runs; `try_borrow()` and `try_borrow_mut()` report a conflict instead of failing.

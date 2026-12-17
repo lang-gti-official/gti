@@ -1,0 +1,56 @@
+// A pattern may borrow a payload that holds a reference.
+//@ run-pass
+import std.utility;
+
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+  int& ref() { return this.value; }
+};
+
+class Writer {
+public:
+  mut int& value;
+  Writer(mut int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+enum Viewed { none, some(View view) };
+enum Written { none, some(Writer writer) };
+
+Viewed view(int& value) {
+  View result{value};
+  return Viewed::some(std::move(result));
+}
+
+Written write(mut int& value) { return Written::some(Writer(value)); }
+
+int main() {
+  mut int value = 4;
+  mut int sum = 0;
+  {
+    auto viewed = view(value);
+    switch (viewed) {
+      case Viewed::none: return 1;
+      case Viewed::some(auto& view):
+        sum = view.get() + view.ref() + view.value;
+        break;
+    }
+    auto written = write(value);
+    switch (written) {
+      case Written::none: return 2;
+      case Written::some(auto& writer):
+        sum = sum + writer.get();
+        break;
+    }
+  }
+  Viewed none = Viewed::none;
+  switch (none) {
+    case Viewed::none: break;
+    case Viewed::some(auto& view): return view.get();
+  }
+  value = 1;
+  return sum - 16;
+}

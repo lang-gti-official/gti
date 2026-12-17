@@ -31,6 +31,7 @@ class FrontendCache;
 class HirExpressionCache;
 class ParsedBodyStore;
 class MirVerificationCache;
+class StagedDependencyCache;
 struct TestCatalogHint;
 class SemanticPreambleCache;
 } // namespace lang
@@ -260,6 +261,8 @@ struct CompilationInputs {
   std::vector<std::string> packageFunctionReceipts;
   std::vector<std::string> packageHirExpressions;
   std::map<std::string, std::string> packageStagedPrograms;
+  std::map<SourceUnitId, std::shared_ptr<StagedDependencyCache>>
+      packageExpansions;
   std::shared_ptr<LlvmPackageCode> packageCode;
   // Invocation-local state owned by the incremental project build.
   detail::VerifiedUnitQueries *unitQueries = nullptr;
@@ -353,12 +356,17 @@ compileToCpp(const CompilationRequest &request, CompilationInputs inputs,
 compileToSelectedBackend(const CompilationRequest &request,
                          ProgressObserver *progress = nullptr);
 
+namespace detail {
+class ApplicationRecords;
+}
+
+// With `records`, it compiles only what they lack, or else replaces them.
 [[nodiscard]] CompilationResult
 compileToSelectedBackend(const CompilationRequest &request,
                          CompilationInputs inputs,
                          ProgressObserver *progress = nullptr,
                          LlvmCodegenUnitCache *unitCache = nullptr,
-                         LlvmRuntimeTextPlan *runtimeText = nullptr);
+                         detail::ApplicationRecords *records = nullptr);
 
 [[nodiscard]] CompilationResult
 compileToNativeHeader(const CompilationRequest &request,

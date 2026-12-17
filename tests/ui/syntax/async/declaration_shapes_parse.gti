@@ -1,0 +1,22 @@
+// The async specifier parses on free, member, static, generic and
+// out-of-class functions, and prefix await composes with prefix '?'.
+//@ parse-pass
+struct Reply {
+  int32_t code;
+};
+async int32_t answer() { return 42; }
+async void report() {
+  int32_t value = await answer();
+  int32_t doubled = await answer() + await answer();
+}
+async T forward<T>(T value) { return await value; }
+struct Client {
+  async Reply fetch(int32_t id);
+  static async int32_t count() { return ?await answer(); }
+  virtual async void reset() {}
+};
+async Reply Client::fetch(int32_t id) {
+  Reply reply{.code = await id};
+  return reply;
+}
+async int main() { return await answer(); }

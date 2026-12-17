@@ -229,12 +229,14 @@ auto SemanticVisitor::Impl::currentReturnBorrowContract() const
                         : nullptr,
       .parameterTypes = &function->parameterTypes,
       .lambda = false,
-      // A callable pattern's result over a still-symbolic pack names lanes
-      // only a concrete instance expands; that instance checks the relay.
+      // A callable pattern's result, or one whose region a still-symbolic
+      // pack supplies, names lanes only a concrete instance expands; that
+      // instance checks the relay.
       .deferred = function->bodyDeclaration() != nullptr &&
                   containsOpenTypeParameter(function->returnType) &&
-                  patternResultContract(*function->bodyDeclaration(),
-                                        function->returnType)};
+                  (patternResultContract(*function->bodyDeclaration(),
+                                         function->returnType) ||
+                   packSuppliesResultRegion(*function))};
 }
 
 auto SemanticVisitor::Impl::callableParameterContract(
@@ -329,14 +331,15 @@ auto SemanticVisitor::Impl::callableSignatureRequirement(const Call &call) const
   return result;
 }
 
-auto SemanticVisitor::Impl::symbolicCallableResultTypes(
-    const SemanticType &receiver, std::span<const SemanticType> arguments) const
-    -> std::vector<SemanticType> {
+auto SemanticVisitor::Impl::symbolicCallableResults(
+    const Call &invocation, const SemanticType &receiver,
+    std::span<const SemanticType> arguments) const
+    -> std::vector<SymbolicCallableResult> {
   // Project only the result of a structural invocation. Different alternatives
   // may require different argument ownership; those are not interchangeable
   // invocation permissions. Every alternative must establish the same result,
   // and concrete call analysis still checks its exact access/ownership rules.
-  using Results = std::vector<SemanticType>;
+  using Results = std::vector<SymbolicCallableResult>;
   std::size_t budget = 2048;
   const auto referent = [](const SemanticType &type) -> const SemanticType & {
     return type.kind == SemanticType::Reference && type.arguments.size() == 1
@@ -344,9 +347,9 @@ auto SemanticVisitor::Impl::symbolicCallableResultTypes(
                : type;
   };
   const auto append = [](Results &to, const Results &from) {
-    for (const auto &type : from)
-      if (std::find(to.begin(), to.end(), type) == to.end())
-        to.push_back(type);
+    for (const auto &result : from)
+      if (std::find(to.begin(), to.end(), result) == to.end())
+        to.push_back(result);
   };
   std::function<Results(const AppliedConceptRequirement &, unsigned)> leaf;
   std::function<Results(std::span<const AppliedConceptRequirement>,
@@ -372,8 +375,8 @@ auto SemanticVisitor::Impl::symbolicCallableResultTypes(
     if (node.kind == ConstraintExpressionKind::Conjunction) {
       append(left, right);
     } else {
-      std::erase_if(left, [&](const auto &type) {
-        return std::find(right.begin(), right.end(), type) == right.end();
+      std::erase_if(left, [&](const auto &result) {
+        return std::find(right.begin(), right.end(), result) == right.end();
       });
     }
     return left;
@@ -427,13 +430,46 @@ auto SemanticVisitor::Impl::symbolicCallableResultTypes(
       if (!boundReceiver ||
           referent(item.arguments[*boundReceiver]) != receiver)
         return {};
+      std::vector<std::size_t> bindings;
       for (std::size_t index = 0; index < arguments.size(); ++index) {
         const auto bound = binding(call->arguments()[index]);
         if (!bound ||
             referent(item.arguments[*bound]) != referent(arguments[index]))
           return {};
+        bindings.push_back(*bound);
       }
-      return {item.arguments[query.parameters().size()]};
+      SymbolicCallableResult result{
+          .type = item.arguments[query.parameters().size()]};
+      if (result.type.kind != SemanticType::Reference)
+        return {result};
+      // A reference result borrows the one argument its region names. A
+      // requirement that takes an argument by mutable reference proves nothing
+      // about an invocation that can only read it, and a region naming the
+      // callable itself has no argument to borrow.
+      if (!query.borrowedFrom())
+        return {};
+      for (std::size_t index = 0; index < bindings.size(); ++index) {
+        const SemanticType &parameter = item.arguments[bindings[index]];
+        const ExpressionInfo *argument =
+            semanticModel.findExpression(*invocation.arguments()[index]);
+        if (parameter.kind == SemanticType::Reference &&
+            parameter.referenceAccess == AccessMode::Mutable &&
+            (argument == nullptr ||
+             argument->category != ValueCategory::Place ||
+             argument->access != AccessMode::Mutable))
+          return {};
+        if (query.bindings()[bindings[index]].lexeme !=
+            query.borrowedFrom()->lexeme)
+          continue;
+        // A read-only result over a mutable argument would leave that argument
+        // readable while it is live; it has no symbolic contract here.
+        if (result.borrowArgument ||
+            parameter.kind != SemanticType::Reference ||
+            parameter.referenceAccess != result.type.referenceAccess)
+          return {};
+        result.borrowArgument = index;
+      }
+      return result.borrowArgument ? Results{result} : Results{};
     }
     if (item.conceptId == 0 || item.conceptId > concepts.size())
       return {};
@@ -482,6 +518,11 @@ auto SemanticVisitor::Impl::symbolicCallableResultTypes(
 auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
     const Call &call, const SemanticType &calleeType,
     const std::vector<SemanticType> &argumentTypes) -> void {
+  const auto referent = [](const SemanticType &type) -> const SemanticType & {
+    return type.kind == SemanticType::Reference && type.arguments.size() == 1
+               ? type.arguments.front()
+               : type;
+  };
   const bool consuming = isExplicitMoveReceiver(call.callee());
   const Variable *variable = directCallableParameterVariable(call.callee());
   const Symbol *symbol =
@@ -506,7 +547,8 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
   const bool storedReceiver =
       receiverSymbol != nullptr &&
       (receiverSymbol->kind == SymbolKind::Field ||
-       receiverSymbol->kind == SymbolKind::LocalVariable) &&
+       receiverSymbol->kind == SymbolKind::LocalVariable ||
+       receiverSymbol->kind == SymbolKind::LambdaCapture) &&
       receiverInfo != nullptr &&
       receiverInfo->category == ValueCategory::Place &&
       receiverInfo->type.kind == SemanticType::TypeParameter;
@@ -518,13 +560,19 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
   // expression without an expected result type. Concrete reanalysis still
   // selects and validates the actual callable and its ownership contract.
   const auto requiredResults =
-      symbolicCallableResultTypes(calleeType, argumentTypes);
+      symbolicCallableResults(call, calleeType, argumentTypes);
+  // A requirement's reference result is exact, including the argument it
+  // borrows: the context only binds, reads or reborrows that place.
+  std::optional<std::size_t> borrowArgument;
   if (requiredResults.size() == 1 &&
-      requiredResults.front().kind != SemanticType::Reference &&
-      !containsBorrowedState(requiredResults.front()) &&
-      !containsLambdaType(requiredResults.front()))
-    returnType = requiredResults.front();
-  if (contextualCallableResult && contextualCallableResult->call == &call) {
+      (!containsBorrowedState(referent(requiredResults.front().type)) ||
+       (isAsyncTaskType(requiredResults.front().type) && !consuming)) &&
+      !containsLambdaType(requiredResults.front().type)) {
+    returnType = requiredResults.front().type;
+    borrowArgument = requiredResults.front().borrowArgument;
+  }
+  if (!borrowArgument && contextualCallableResult &&
+      contextualCallableResult->call == &call) {
     returnType = contextualCallableResult->type;
     inferResultFromInstantiation =
         contextualCallableResult->inferResultFromInstantiation;
@@ -550,6 +598,11 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       // result-origin contract. The enclosing body names the parameter the
       // relayed result borrows; each concrete instance verifies that the
       // selected callable's origin reaches exactly that parameter.
+    } else if (contextualCallableResult->awaited ||
+               (isAsyncTaskType(returnType) && !consuming)) {
+      // What a task borrows until it is awaited, the callable and its
+      // arguments, is checked in each concrete instance. A consumed callable
+      // cannot lend itself to a task that outlives the call.
     } else if (returnType.kind == SemanticType::Reference ||
                containsBorrowedState(returnType) ||
                containsLambdaType(returnType)) {
@@ -563,8 +616,12 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
               "this context requires '" +
               typeSpelling(returnType) + "'.");
       diagnostic.hints.emplace_back(
-          "Reference, tracked borrowed-state, and lambda results require an "
-          "escape-aware ownership contract that is not available yet.");
+          returnType.kind == SemanticType::Reference
+              ? "State the reference result and the argument it borrows in a "
+                "requirement, as in 'requires(F& call, mut T&<a> value) { { "
+                "call(value) } -> mut U&<a>; }'."
+              : "Tracked borrowed-state and lambda results require an "
+                "escape-aware ownership contract that is not available yet.");
       diagnostics.emplace_back(std::move(diagnostic));
       valid = false;
     }
@@ -575,7 +632,8 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
        calleeType.kind != SemanticType::TypeParameter)) {
     report(call.paren(),
            "A deferred callable must be a named generic parameter, local "
-           "binding, or field whose exact type is checked at instantiation.",
+           "binding, capture, or field whose exact type is checked at "
+           "instantiation.",
            "GTI-S2046");
     valid = false;
   }
@@ -611,19 +669,19 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
 
   if (storedReceiver || ownedReceiverProjection) {
     semanticModel.recordDeferredCallableCall(
-        call,
-        DeferredCallableCallInfo{
-            .genericParameter = calleeType.genericParameterId,
-            .returnType = returnType,
-            .parameterTypes = argumentTypes,
-            .access = receiverInfo->access,
-            .capability =
-                consuming ? CallableInvocationCapability::Once
-                          : callableInvocationCapability(receiverInfo->access),
-            .boundary = std::nullopt,
-            .receiverBinding = storedReceiver ? receiverSymbol->id : 0,
-            .ownedReceiverProjection = ownedReceiverProjection,
-            .inferResultFromInstantiation = inferResultFromInstantiation});
+        call, DeferredCallableCallInfo{
+                  .genericParameter = calleeType.genericParameterId,
+                  .returnType = returnType,
+                  .parameterTypes = argumentTypes,
+                  .access = receiverInfo->access,
+                  .capability = consuming ? CallableInvocationCapability::Once
+                                          : callableInvocationCapability(
+                                                receiverInfo->access),
+                  .boundary = std::nullopt,
+                  .receiverBinding = storedReceiver ? receiverSymbol->id : 0,
+                  .ownedReceiverProjection = ownedReceiverProjection,
+                  .inferResultFromInstantiation = inferResultFromInstantiation,
+                  .borrowArgument = borrowArgument});
     currentType = callExpressionType(returnType);
     return;
   }
@@ -651,7 +709,8 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
                 .parameterTypes = argumentTypes,
                 .access = access,
                 .capability = capability,
-                .inferResultFromInstantiation = inferResultFromInstantiation});
+                .inferResultFromInstantiation = inferResultFromInstantiation,
+                .borrowArgument = borrowArgument});
   semanticModel.recordCallableRequirement(
       *function->declaration,
       CallableParameterContract{
@@ -809,8 +868,63 @@ auto SemanticVisitor::Impl::validateCallableCapability(
 auto SemanticVisitor::Impl::analyzeLambdaCall(
     const Call &call, const SemanticType &calleeType,
     const std::vector<SemanticType> &argumentTypes) -> void {
-  const LambdaInfo *lambda = semanticModel.findLambda(calleeType.lambdaId);
-  if (lambda == nullptr) {
+  if (auto query = requestSession.lambdaQuery;
+      query && query->id == calleeType.lambdaId &&
+      query->source->parameters().size() == argumentTypes.size()) {
+    if (query->arguments.empty())
+      query->arguments = argumentTypes;
+    currentType = SemanticType::Void;
+    return;
+  }
+  auto lambda = lambdaInfoFor(calleeType);
+  if (requestSession.lambdaQuery && lambda && lambda->declaration &&
+      lambda->parameterTypes.empty() && !argumentTypes.empty() &&
+      lambda->declaration->parameters().size() == argumentTypes.size()) {
+    // A different generic call can supply an argument to the queried call.
+    // Resolve it in this same isolated worker without scanning the tail again.
+    checkLambda(*lambda->declaration, nullptr, {}, argumentTypes);
+    const auto *typed = semanticModel.findLambda(*lambda->declaration);
+    currentType =
+        typed ? callExpressionType(typed->returnType) : SemanticType::Unknown;
+    return;
+  }
+  if (lambda && !requestSession.lambdaQuery &&
+      lambda->parameterTypes.size() == argumentTypes.size() &&
+      (!lambda->declaration ||
+       lambda->declaration->parameters().size() == argumentTypes.size())) {
+    for (std::size_t i = 0; i < argumentTypes.size(); ++i) {
+      if (i >= lambda->inferredParameters.size() ||
+          !lambda->inferredParameters[i])
+        continue;
+      const auto &formal = lambda->parameterTypes[i];
+      const auto &underlying = formal.kind == SemanticType::Reference
+                                   ? formal.arguments.front()
+                                   : formal;
+      // A forwarding pack is checked lane by lane by concreteCallArguments
+      // below. It is never a single argument type for deduction.
+      if (argumentTypes[i] == underlying ||
+          argumentTypes[i].kind == SemanticType::TypePack ||
+          argumentTypes[i] == SemanticType::Unknown)
+        continue;
+      if (!lambda->declaration ||
+          lambda->lexicalFunction != currentFunctionDeclaration ||
+          lambda->ownerClass != currentClass.value_or(0)) {
+        report(call.paren(),
+               "Cannot specialize a generic lambda outside its declaring "
+               "function.",
+               "GTI-S2027");
+        currentType = SemanticType::Unknown;
+        return;
+      }
+      lambda = specializeLambda(*lambda, argumentTypes);
+      if (!lambda) {
+        currentType = SemanticType::Unknown;
+        return;
+      }
+      break;
+    }
+  }
+  if (!lambda) {
     report(call.paren(), "Unknown lambda value.", "GTI-S2027");
     currentType = SemanticType::Unknown;
     return;
@@ -820,13 +934,35 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
       lambda->capability == CallableInvocationCapability::Mutable
           ? AccessMode::Mutable
           : AccessMode::ReadOnly;
-  if (access == AccessMode::Mutable && !isMutableObject(call.callee())) {
+  // A moved or fresh closure belongs to this expression alone.
+  const ExpressionInfo *calleeInfo =
+      call.callee() ? semanticModel.findExpression(*call.callee()) : nullptr;
+  const bool ownedCallee =
+      calleeInfo != nullptr && calleeInfo->category == ValueCategory::Value;
+  if (access == AccessMode::Mutable && !ownedCallee &&
+      !isMutableObject(call.callee())) {
     report(expressionToken(call.callee()),
-           "A callback with an exclusive mutable capture requires mutable "
-           "access to the callback.",
+           "A callback with a mutable capture requires mutable access to the "
+           "callback.",
            "GTI-S2046");
     valid = false;
   }
+  // A generic callable parameter's own contract reports a repeated call.
+  if (lambda->capability == CallableInvocationCapability::Once &&
+      !ownedCallee && !callableSignatureRequirement(call)) {
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2046", DiagnosticPhase::Semantics, expressionToken(call.callee()),
+        "This lambda moves out of a capture, so it can be called only once.");
+    diagnostic.hints.emplace_back(
+        "Consume it with std::move(value)(...), which makes it unavailable "
+        "afterwards.");
+    diagnostics.emplace_back(std::move(diagnostic));
+    valid = false;
+  }
+  valid = validateCallReceiverAvailable(semanticPlace(call.callee()),
+                                        expressionToken(call.callee()),
+                                        expressionToken(call.callee())) &&
+          valid;
   const auto receiver = loanPlace(call.callee());
   if (access == AccessMode::Mutable)
     recordMutableBindingUse(receiver.root);
@@ -900,17 +1036,23 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
                                    call.paren(), receiver, access);
   valid = validateCallableReturn(call, lambda->returnType) && valid;
   valid = validateCallableCapability(call, lambda->capability) && valid;
+  if (lambda->async)
+    valid = validateAsyncLambdaCallee(call) && valid;
   if (valid) {
-    semanticModel.recordLambdaCall(
-        call,
-        ResolvedLambdaCallInfo{.lambda = lambda->id,
-                               .returnType = lambda->returnType,
-                               .parameterTypes = lambda->parameterTypes,
-                               .capability = lambda->capability,
-                               .boundary = boundary,
-                               .borrowOrigin = lambda->returnBorrowOrigin,
-                               .borrowArgument = lambda->returnBorrowParameter,
-                               .borrowAccess = lambda->returnBorrowAccess});
+    ResolvedLambdaCallInfo resolved{
+        .type = lambda->type,
+        .returnType = lambda->returnType,
+        .parameterTypes = lambda->parameterTypes,
+        .capability = lambda->capability,
+        .boundary = boundary,
+        .borrowOrigin = lambda->returnBorrowOrigin,
+        .borrowArgument = lambda->returnBorrowParameter,
+        .borrowAccess = lambda->returnBorrowAccess,
+        .capturedTextResult = lambda->capturedTextResult};
+    if (lambda->async)
+      recordAsyncLambdaCall(call, calleeType, lambda->returnBorrowAccess,
+                            resolved);
+    semanticModel.recordLambdaCall(call, std::move(resolved));
   }
   currentType =
       valid ? callExpressionType(lambda->returnType) : SemanticType::Unknown;
@@ -1098,9 +1240,14 @@ auto SemanticVisitor::Impl::analyzeFunctionItemCall(
                             .borrowOrigin = target->returnBorrowOrigin,
                             .borrowArgument = target->returnBorrowParameter,
                             .borrowAccess = target->returnBorrowAccess,
+                            .borrowArguments = target->returnBorrowParameters,
                             .borrowPlace = target->returnBorrowPlace,
                             .dispatch = CallDispatch::Static,
                             .receiverMode = CallReceiverMode::None};
+  if (isAsyncTaskType(target->returnType)) {
+    narrowTaskSuppliers(call, resolved);
+    checkTaskLambdaArguments(call);
+  }
   for (std::size_t index = 0; index < call.arguments().size(); ++index) {
     const auto *construction =
         semanticModel.findContextualConstruction(*call.arguments()[index]);
@@ -1417,7 +1564,7 @@ auto SemanticVisitor::Impl::firstConstraintFailure(
     const std::vector<GenericParameterInfo> &parameters,
     const std::vector<SemanticType> &arguments) const
     -> std::optional<ConstraintFailure> {
-  if (deferringTypeAliasConstraints) {
+  if (deferringTypeAliasConstraints || deferringNominalDefaultConstraints) {
     return std::nullopt;
   }
   std::size_t argumentIndex = 0;
@@ -1541,6 +1688,7 @@ auto SemanticVisitor::Impl::expandStructuralRequirements(
           .memberName = pattern.memberName,
           .mutableReceiver = pattern.mutableReceiver,
           .requiresUnsafe = pattern.requiresUnsafe,
+          .consumingOperands = pattern.consumingOperands,
           .borrowSource = pattern.borrowSource,
           .freeCallQuery = pattern.freeCallQuery,
           .freeCallScope = pattern.freeCallScope};
@@ -1588,6 +1736,7 @@ auto SemanticVisitor::Impl::expandStructuralRequirements(
     return left.kind == right.kind && left.arguments == right.arguments &&
            left.memberName == right.memberName &&
            left.mutableReceiver == right.mutableReceiver &&
+           left.consumingOperands == right.consumingOperands &&
            left.borrowSource == right.borrowSource &&
            left.requiresUnsafe == right.requiresUnsafe &&
            left.freeCallQuery == right.freeCallQuery &&
@@ -1764,6 +1913,7 @@ auto SemanticVisitor::Impl::activeStructuralRequirements() const
     for (const auto &narrow : result) {
       if (narrow.kind != broad.kind || narrow.memberName != broad.memberName ||
           narrow.mutableReceiver != broad.mutableReceiver ||
+          narrow.consumingOperands != broad.consumingOperands ||
           (narrow.requiresUnsafe && !broad.requiresUnsafe) ||
           narrow.arguments.size() != broad.arguments.size() ||
           narrow.arguments[0] != broad.arguments[0] ||
@@ -3046,11 +3196,12 @@ auto SemanticVisitor::Impl::inferTypeArguments(
     const SemanticType &pattern, const SemanticType &argument,
     const std::vector<GenericParameterInfo> &parameters,
     GenericSubstitution &substitution, const Token &argumentToken,
-    const ExprPtr *expression) -> bool {
+    const ExprPtr *expression, const GenericSubstitution *prescribed) -> bool {
   GenericParameterId conflict = 0;
   bool valueConflict = false;
   if (tryInferTypeArguments(pattern, argument, parameters, substitution,
-                            expression, &conflict, &valueConflict)) {
+                            expression, &conflict, &valueConflict,
+                            prescribed)) {
     return true;
   }
   const GenericParameterInfo *parameter =
@@ -3158,13 +3309,12 @@ auto SemanticVisitor::Impl::applyFunctionTypeArguments(
         implicitArgumentNonDeduced(function.parameterTypes[index],
                                    argumentTypes[index]))
       continue;
-    valid = inferTypeArguments(substituteType(function.parameterTypes[index],
-                                              explicitSubstitution),
-                               argumentTypes[index],
-                               function.record().genericParameters,
-                               substitution, expressionToken(arguments[index]),
-                               &arguments[index]) &&
-            valid;
+    valid =
+        inferTypeArguments(function.parameterTypes[index], argumentTypes[index],
+                           function.record().genericParameters, substitution,
+                           expressionToken(arguments[index]), &arguments[index],
+                           &explicitSubstitution) &&
+        valid;
   }
 
   valid = applyGenericDefaults(function.record().genericParameters,
@@ -3238,8 +3388,14 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
     const SemanticType &pattern, const SemanticType &argument,
     const std::vector<GenericParameterInfo> &parameters,
     GenericSubstitution &substitution, const ExprPtr *expression,
-    GenericParameterId *conflictingParameter,
-    bool *conflictingValueParameter) const -> bool {
+    GenericParameterId *conflictingParameter, bool *conflictingValueParameter,
+    const GenericSubstitution *prescribed) const -> bool {
+  const auto prescribedType = [&](GenericParameterId id) {
+    return prescribed != nullptr && prescribed->types.contains(id);
+  };
+  const auto prescribedValue = [&](GenericParameterId id) {
+    return prescribed != nullptr && prescribed->values.contains(id);
+  };
   if (pattern.kind == SemanticType::Reference &&
       pattern.arguments.size() == 1) {
     const SemanticType &referent = argument.kind == SemanticType::Reference &&
@@ -3248,7 +3404,7 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
                                        : argument;
     return tryInferTypeArguments(pattern.arguments[0], referent, parameters,
                                  substitution, expression, conflictingParameter,
-                                 conflictingValueParameter);
+                                 conflictingValueParameter, prescribed);
   }
   const GenericParameterInfo *typeParameter =
       pattern.kind == SemanticType::TypeParameter
@@ -3263,7 +3419,8 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
       substitution.types.emplace(pattern.genericParameterId, argument);
       return true;
     }
-    if (found->second != argument) {
+    if (found->second != argument &&
+        !prescribedType(pattern.genericParameterId)) {
       if (conflictingParameter != nullptr) {
         *conflictingParameter = pattern.genericParameterId;
       }
@@ -3300,7 +3457,8 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
             substitution.values.find(pattern.arrayLengthParameterId);
         if (found == substitution.values.end()) {
           substitution.values.emplace(pattern.arrayLengthParameterId, value);
-        } else if (found->second != value) {
+        } else if (found->second != value &&
+                   !prescribedValue(pattern.arrayLengthParameterId)) {
           if (conflictingParameter != nullptr) {
             *conflictingParameter = pattern.arrayLengthParameterId;
           }
@@ -3316,7 +3474,7 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
       return tryInferTypeArguments(pattern.arguments.front(),
                                    argument.arguments.front(), parameters,
                                    substitution, nullptr, conflictingParameter,
-                                   conflictingValueParameter);
+                                   conflictingValueParameter, prescribed);
     }
     return true;
   }
@@ -3356,7 +3514,8 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
       continue;
     const auto [found, inserted] =
         substitution.values.emplace(parameter->id, actual);
-    if (!inserted && found->second != actual) {
+    if (!inserted && found->second != actual &&
+        !prescribedValue(parameter->id)) {
       if (conflictingParameter)
         *conflictingParameter = parameter->id;
       if (conflictingValueParameter)
@@ -3387,7 +3546,7 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
     if (!tryInferTypeArguments(pattern.arguments[index],
                                argument.arguments[index], parameters,
                                substitution, nullptr, conflictingParameter,
-                               conflictingValueParameter)) {
+                               conflictingValueParameter, prescribed)) {
       return false;
     }
   }
@@ -3578,6 +3737,7 @@ auto SemanticVisitor::Impl::tryInstantiateFunction(
       }
     }
   }
+  const GenericSubstitution explicitSubstitution = substitution;
   const std::size_t count =
       std::min(fixedParameterCount(candidate), argumentTypes.size());
   for (std::size_t index = 0; index < count; ++index) {
@@ -3589,7 +3749,8 @@ auto SemanticVisitor::Impl::tryInstantiateFunction(
         index < expressions.size() ? &expressions[index] : nullptr;
     if (!tryInferTypeArguments(
             candidate.parameterTypes[index], argumentTypes[index],
-            candidate.record().genericParameters, substitution, expression)) {
+            candidate.record().genericParameters, substitution, expression,
+            nullptr, nullptr, &explicitSubstitution)) {
       return false;
     }
   }
@@ -3824,8 +3985,8 @@ auto SemanticVisitor::Impl::containsExactType(
   }
   if (type.kind == SemanticType::Class && type.classId != 0 &&
       type.classId <= classes.size() &&
-      classInfo(type.classId).compilerType ==
-          CompilerTypeKind::MetaCallableReturnType) {
+      callableProjection(classInfo(type.classId).compilerType) !=
+          ComputedTypeProjectionKind::None) {
     // A query's operand is not stored in its result. Concrete substitution
     // rewrites the projection before escape/use checks; an open projection
     // must not falsely claim to return the callable environment itself.
@@ -3838,7 +3999,7 @@ auto SemanticVisitor::Impl::containsExactType(
                      });
 }
 
-auto SemanticVisitor::Impl::callableReturnSubjectUnsupported(
+auto SemanticVisitor::Impl::callableSubjectUnsupported(
     const SemanticType &subject) -> bool {
   return subject != SemanticType::Unknown &&
          !containsOpenTypeParameter(subject) && !subject.hasLambdaShape() &&
@@ -3846,26 +4007,26 @@ auto SemanticVisitor::Impl::callableReturnSubjectUnsupported(
          subject.kind != SemanticType::FunctionSignature;
 }
 
-auto SemanticVisitor::Impl::containsUnsupportedCallableReturn(
+auto SemanticVisitor::Impl::containsUnsupportedCallableProjection(
     const SemanticType &type) const -> bool {
   if (type.kind == SemanticType::Class && type.classId != 0 &&
       type.classId <= classes.size() &&
-      classInfo(type.classId).compilerType ==
-          CompilerTypeKind::MetaCallableReturnType &&
+      callableProjection(classInfo(type.classId).compilerType) !=
+          ComputedTypeProjectionKind::None &&
       type.arguments.size() == 1 &&
-      callableReturnSubjectUnsupported(type.arguments.front())) {
+      callableSubjectUnsupported(type.arguments.front())) {
     return true;
   }
   return std::any_of(type.arguments.begin(), type.arguments.end(),
                      [&](const SemanticType &argument) {
-                       return containsUnsupportedCallableReturn(argument);
+                       return containsUnsupportedCallableProjection(argument);
                      });
 }
 
 auto SemanticVisitor::Impl::signatureReflectsUnsupportedCallable(
     const CallableCandidate &function) const -> bool {
   const auto unsupported = [&](const SemanticType &type) {
-    return containsUnsupportedCallableReturn(type);
+    return containsUnsupportedCallableProjection(type);
   };
   return unsupported(function.returnType) ||
          std::any_of(function.parameterTypes.begin(),
@@ -3878,7 +4039,7 @@ auto SemanticVisitor::Impl::signatureReflectsUnsupportedCallable(
                      });
 }
 
-auto SemanticVisitor::Impl::reportUnsupportedCallableReturn(
+auto SemanticVisitor::Impl::reportUnsupportedCallableProjection(
     const CallableCandidate &declared, const CallableCandidate &instantiated,
     const Token &site) -> bool {
   if (signatureReflectsUnsupportedCallable(declared) ||
@@ -3889,13 +4050,13 @@ auto SemanticVisitor::Impl::reportUnsupportedCallableReturn(
   // rejected here rather than by every use of that type inside the callee.
   Diagnostic diagnostic = makeDiagnostic(
       "GTI-S2023", DiagnosticPhase::Semantics, site,
-      "Callable return-type reflection requires a function signature, a "
+      "Callable reflection requires a function signature, a "
       "selected function item, a native function pointer, or a lambda type; "
       "it does not select an overloaded operator().");
   if (instantiated.declaration != nullptr)
-    diagnostic.related.push_back(
-        {tokenSpan(instantiated.declaration->name()),
-         "The selected function's signature reflects its callable's result."});
+    diagnostic.related.push_back({tokenSpan(instantiated.declaration->name()),
+                                  "The selected function's signature reflects "
+                                  "an unsupported callable."});
   diagnostics.emplace_back(std::move(diagnostic));
   return true;
 }
@@ -3952,7 +4113,7 @@ auto SemanticVisitor::Impl::containsDisallowedCallableCaptureState(
       // when this class itself is nested inside another reviewed wrapper.
       const auto &arguments = owner.exactSpecializationPrimary != 0
                                   ? owner.exactTypeArguments
-                                  : type.arguments;
+                                  : type.arguments.items();
       for (const SemanticType &argument : arguments) {
         if (containsDisallowedCallableCaptureState(argument, visiting, false,
                                                    false)) {
@@ -4254,6 +4415,17 @@ auto SemanticVisitor::Impl::ownedTransportMatchesConcrete(
   if (contract.ownedTransport->kind == CallableOwnedTransportKind::Value)
     return contract.ownedTransport->field == 0 && destination == callableType;
   if (contract.ownedTransport->kind == CallableOwnedTransportKind::ThreadTask) {
+    // A task or result that still names an open type parameter, such as a
+    // generic callable class wrapping a generic task, is decided by each
+    // concrete instance's reanalysis; the generic definition cannot know its
+    // transfer capability. A denial that holds whatever the parameters are,
+    // such as a reference capture, is still reported here.
+    if (containsOpenTypeParameter(callableType) ||
+        containsOpenTypeParameter(destination)) {
+      return contract.ownedTransport->field == 0 &&
+             !typeTraits(callableType).containsBorrowedState &&
+             !containsDisallowedCallableCaptureState(callableType);
+    }
     const SemanticTypeTraits traits = typeTraits(callableType);
     return contract.ownedTransport->field == 0 &&
            isTransferableThreadResult(destination) &&
@@ -5021,8 +5193,10 @@ auto SemanticVisitor::Impl::validateConfinedCallableArguments(
     const FunctionInfo *target = semanticModel.findFunction(candidate.id);
     if (target == nullptr && instanceBaseModel != nullptr)
       target = instanceBaseModel->findFunction(candidate.id);
-    if (target != nullptr)
-      requireCallFacts(*target);
+    if (target != nullptr) {
+      ensureBodyAnalyzed(*target);
+      (void)requireBody(target->bodyDeclaration());
+    }
   }
   bool valid = true;
   for (std::size_t index = 0; index < argumentTypes.size(); ++index) {
@@ -5090,6 +5264,9 @@ auto SemanticVisitor::Impl::validateConfinedCallableArguments(
       if ((!byValueCallableBoundary && !borrowedCallableBoundary) ||
           candidate.declaration == nullptr ||
           !candidate.bodyDeclaration()->body() || targetContract == nullptr) {
+        // The proof may be missing only because the body is deferred.
+        if (targetContract == nullptr)
+          noteBodyNeed(candidate.bodyDeclaration());
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2046", DiagnosticPhase::Semantics,
             expressionToken(arguments[index]),
@@ -5866,6 +6043,11 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
       return false;
     }
   }
+  if (member != nullptr && !function.staticMember &&
+      !validateCallReceiverAvailable(semanticPlace(member->object()),
+                                     expressionToken(member->object()),
+                                     member->name()))
+    return false;
   const AccessMode selectedReceiverAccess =
       receiverAllowsMutation(function.receiverMutability)
           ? AccessMode::Mutable
@@ -5885,7 +6067,13 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
     if (production) {
       transientReceiver = true;
       receiverPlace = std::move(production->place);
+      const ResolvedOperatorInfo *arrow =
+          member->access().kind == TokenKind::ARROW
+              ? semanticModel.findOperator(*member)
+              : nullptr;
       if (temporaryReceiver ||
+          (arrow != nullptr &&
+           arrow->receiverMode == CallReceiverMode::FreshTemporaryMutable) ||
           function.receiverMutability == ReceiverMutability::Consuming) {
         // Neither mutating a materialized carrier shell nor consuming a
         // fresh carrier upgrades a stored shared dependency into exclusive
@@ -5946,6 +6134,14 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
   if (function.staticMember) {
     // Object-qualified static access is diagnosed while resolving Get.
     return true;
+  }
+
+  if (member != nullptr && member->access().kind == TokenKind::ARROW &&
+      function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
+      temporaryCarrierArrow(*member)) {
+    // The result would borrow the temporary, which no result loan can carry.
+    reportMutableReceiverFailure(member->object(), paren, function, "Method");
+    return false;
   }
 
   if (member != nullptr && receiverMode == CallReceiverMode::Value) {
@@ -6236,12 +6432,13 @@ auto SemanticVisitor::Impl::argumentResultUses(
   return uses;
 }
 
-auto SemanticVisitor::Impl::symbolicReadMemberReturnType(
-    const SemanticType &receiver, std::string_view member) const
-    -> std::optional<SemanticType> {
+auto SemanticVisitor::Impl::symbolicMemberReturnType(
+    const SemanticType &receiver, std::string_view member,
+    bool includeConsuming) const -> std::optional<SemanticType> {
   std::optional<SemanticType> result;
   for (const auto &requirement : activeStructuralRequirements()) {
     if (requirement.kind != StructuralConstraintKind::ReadMember ||
+        (!includeConsuming && requirement.consumingOperands) ||
         requirement.memberName != member || requirement.arguments.size() < 2 ||
         requirement.arguments[0] != receiver) {
       continue;
@@ -6285,6 +6482,7 @@ auto SemanticVisitor::Impl::readMemberRequirementSatisfied(
     for (const auto &requirement : activeStructuralRequirements()) {
       if (requirement.kind == StructuralConstraintKind::ReadMember &&
           requirement.memberName == member && !requirement.borrowSource &&
+          !requirement.consumingOperands &&
           requirement.mutableReceiver == mutableReceiver &&
           (requiresUnsafe || !requirement.requiresUnsafe) &&
           requirement.arguments.size() == parameters.size() + 2 &&
@@ -6530,7 +6728,8 @@ auto SemanticVisitor::Impl::symbolicOperatorRequirements(
       break;
 
     case StructuralConstraintKind::ReadMember:
-      if (requirement.memberName == operatorFunctionName(kind) &&
+      if (!requirement.consumingOperands &&
+          requirement.memberName == operatorFunctionName(kind) &&
           requirement.arguments.size() == argumentTypes.size() + 2 &&
           requirement.arguments[0] == receiverType) {
         bool same = true;
@@ -6998,7 +7197,7 @@ auto SemanticVisitor::Impl::resolveOperator(
       continue;
     }
     const bool allowFreshTemporary =
-        kind == OverloadedOperator::Call ||
+        kind == OverloadedOperator::Call || kind == OverloadedOperator::Arrow ||
         candidate.receiverMutability == ReceiverMutability::ReadOnly;
     const CallReceiverMode receiverMode =
         receiverState
@@ -7308,6 +7507,13 @@ auto SemanticVisitor::Impl::resolveOperator(
     diagnostics.emplace_back(std::move(diagnostic));
     return std::nullopt;
   }
+  if (receiverState
+          ? !validateCallReceiverAvailable(receiverState->place, token, token)
+          : !isExplicitMoveReceiver(receiver) &&
+                !validateCallReceiverAvailable(semanticPlace(receiver),
+                                               expressionToken(receiver),
+                                               expressionToken(receiver)))
+    return std::nullopt;
   const bool temporaryReceiver =
       selectedReceiverMode == CallReceiverMode::FreshTemporaryRead ||
       selectedReceiverMode == CallReceiverMode::FreshTemporaryMutable;
@@ -7364,7 +7570,8 @@ auto SemanticVisitor::Impl::resolveOperator(
   AccessMode operatorBorrowAccess = selected.returnBorrowAccess;
   std::optional<std::vector<std::size_t>> contractBorrowParameters;
   if (selected.declaration != nullptr &&
-      selected.returnType.kind == SemanticType::Reference &&
+      (selected.returnType.kind == SemanticType::Reference ||
+       isAsyncTaskType(selected.returnType)) &&
       (hasExplicitBorrowContract(*selected.declaration) ||
        patternResultContract(*selected.declaration, selected.returnType))) {
     // The selected instance's expanded lanes decide which pack elements a
@@ -7375,11 +7582,13 @@ auto SemanticVisitor::Impl::resolveOperator(
         selected.ownerClass, selected.staticMember);
     if (selected.returnBorrowOrigin == BorrowOriginKind::None ||
         (contract.origin == selected.returnBorrowOrigin &&
-         contract.origin == BorrowOriginKind::Argument)) {
+         contract.origin == BorrowOriginKind::Argument) ||
+        isAsyncTaskType(selected.returnType)) {
       operatorBorrowOrigin = contract.origin;
       operatorBorrowParameter = contract.parameter;
       operatorBorrowAccess = contract.access;
-      if (contract.origin == BorrowOriginKind::Argument)
+      if (contract.origin == BorrowOriginKind::Argument ||
+          isAsyncTaskType(selected.returnType))
         contractBorrowParameters = contract.parameters;
     }
   }
@@ -7440,6 +7649,9 @@ auto SemanticVisitor::Impl::resolveOperator(
           operatorBorrowFields = complete->dependencies;
       }
   }
+  if (receiver && operatorBorrowOrigin == BorrowOriginKind::Receiver &&
+      isAsyncTaskType(selected.returnType))
+    checkTaskReceiver(receiver);
   ResolvedOperatorInfo resolved{
       .function = selected.id,
       .declaration = selected.declaration,
@@ -7475,6 +7687,22 @@ auto SemanticVisitor::Impl::resolveOperator(
                                   ? AccessMode::Mutable
                                   : AccessMode::ReadOnly);
       }()};
+  if (const Call *call =
+          kind == OverloadedOperator::Call ? exprAs<Call>(&site) : nullptr;
+      call != nullptr && isAsyncTaskType(selected.returnType)) {
+    ResolvedCallInfo task{.function = selected.id,
+                          .declaration = selected.declaration,
+                          .returnType = selected.returnType,
+                          .parameterTypes = selected.parameterTypes,
+                          .borrowOrigin = resolved.borrowOrigin,
+                          .borrowArgument = resolved.borrowArgument,
+                          .borrowArguments = resolved.borrowArguments};
+    narrowTaskSuppliers(*call, task);
+    resolved.borrowOrigin = task.borrowOrigin;
+    resolved.borrowArgument = task.borrowArgument;
+    resolved.borrowArguments = std::move(task.borrowArguments);
+    checkTaskLambdaArguments(*call);
+  }
   RawInvocation rawInvocation{
       .resolved = {.function = selected.id,
                    .declaration = selected.declaration,
@@ -8003,35 +8231,68 @@ auto SemanticVisitor::Impl::callArgumentGeometry(const Call &call)
   return geometry;
 }
 
+auto SemanticVisitor::Impl::recordProceduralUse(const Token &site) -> void {
+  // A requires-expression selects a signature without executing it.
+  if (expressionRequirementDepth != 0)
+    return;
+  if (currentConstructorDeclaration &&
+      currentConstructorDeclaration->isConstexpr()) {
+    // A constructor with an otherwise ordinary signature is also callable
+    // at runtime. Only a syntax-bearing owner or input confines it to staging.
+    const auto *ctor =
+        semanticModel.findConstructor(*currentConstructorDeclaration);
+    if (ctor &&
+        (semanticModel.containsProceduralSyntax(
+             SemanticType::classType(ctor->owner)) ||
+         std::any_of(ctor->parameterTypes.begin(), ctor->parameterTypes.end(),
+                     [&](const auto &type) {
+                       return semanticModel.containsProceduralSyntax(type);
+                     }) ||
+         std::any_of(instanceTypeSubstitution.begin(),
+                     instanceTypeSubstitution.end(), [&](const auto &entry) {
+                       return semanticModel.containsProceduralSyntax(
+                           entry.second);
+                     })))
+      return;
+  }
+  if (!currentFunctionDeclaration ||
+      (!currentFunctionDeclaration->isConstexpr() &&
+       !currentFunctionDeclaration->isProceduralMacro())) {
+    report(site,
+           "Syntax operations require a procedural macro or constexpr helper.",
+           "GTI-S2124");
+  } else if (const auto *owner =
+                 semanticModel.findFunction(*currentFunctionDeclaration);
+             owner && !owner->proceduralOnly) {
+    auto updated = *owner;
+    updated.proceduralOnly = true;
+    semanticModel.record(*currentFunctionDeclaration, std::move(updated));
+  }
+}
+
 auto SemanticVisitor::Impl::recordSelectedCallOccurrence(
     const Call &call, ResolvedCallInfo resolved) -> void {
   // A statement template has a source-level selection for editor queries,
   // not an executable call/parameter boundary. Its expanded calls own effects.
   const FunctionInfo *target = semanticModel.findFunction(resolved.function);
   const auto syntaxType = [&](const SemanticType &type) {
-    const auto *owner = classInfo(type);
-    return owner && owner->compilerType >= CompilerTypeKind::SyntaxTokens;
+    return semanticModel.containsProceduralSyntax(type);
   };
   const bool syntaxUse =
-      syntaxIntrinsic(resolved.intrinsic) ||
-      (target && (target->proceduralOnly || syntaxType(target->returnType) ||
-                  std::any_of(target->parameterTypes.begin(),
-                              target->parameterTypes.end(), syntaxType)));
-  if (syntaxUse) {
-    if (!currentFunctionDeclaration ||
-        (!currentFunctionDeclaration->isConstexpr() &&
-         !currentFunctionDeclaration->isProceduralMacro())) {
-      report(
-          call.paren(),
-          "Syntax operations require a procedural macro or constexpr helper.",
-          "GTI-S2124");
-    } else if (const auto *owner =
-                   semanticModel.findFunction(*currentFunctionDeclaration)) {
-      auto updated = *owner;
-      updated.proceduralOnly = true;
-      semanticModel.record(*currentFunctionDeclaration, std::move(updated));
-    }
-  }
+      compilerTypeClasses.contains(CompilerTypeKind::SyntaxTokens) &&
+      (syntaxIntrinsic(resolved.intrinsic) || syntaxType(resolved.returnType) ||
+       std::any_of(resolved.typeArguments.begin(), resolved.typeArguments.end(),
+                   syntaxType) ||
+       std::any_of(resolved.parameterTypes.begin(),
+                   resolved.parameterTypes.end(), syntaxType) ||
+       (target && (target->proceduralOnly ||
+                   (target->ownerClass &&
+                    syntaxType(SemanticType::classType(target->ownerClass))) ||
+                   syntaxType(target->returnType) ||
+                   std::any_of(target->parameterTypes.begin(),
+                               target->parameterTypes.end(), syntaxType))));
+  if (syntaxUse)
+    recordProceduralUse(call.paren());
   if (target == nullptr || !target->macroExpansion)
     recordRawBorrowCall(call, resolved);
   const Token token =
@@ -8345,10 +8606,15 @@ auto SemanticVisitor::Impl::recordResolvedCall(
     concreteDeclaration->returnedTextReference =
         textReferenceReturnSummary(*concreteDeclaration, textRelayOwner);
   }
-  // Resolve the moved-parameter and restoration contracts before reading
-  // them, independent of source order.
-  if (declarationInfo != nullptr)
-    requireCallFacts(*declarationInfo);
+  // Whether the callee returns a moved parameter is a body-derived fact; ask
+  // for the body first so the answer is the same whatever the source order.
+  // ensureBodyAnalyzed also advances the lexical pass to an application
+  // body; requireBody is the readiness contract for a deferred or held-back
+  // trusted body, and records a need where this context cannot complete it.
+  if (declarationInfo != nullptr) {
+    ensureBodyAnalyzed(*declarationInfo);
+    (void)requireBody(declarationInfo->bodyDeclaration());
+  }
   // Restoration authority is a checked-body fact, not part of the sealed
   // overload signature. Refresh it after an on-demand body, and materialize
   // the selected concrete referent's field dependencies at this call.
@@ -8359,6 +8625,12 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   if (restoreDeclaration != nullptr && !function.virtualMethod)
     checkBodyFactRead(restoreDeclaration->bodyDeclaration(), function.id,
                       "a call record");
+  // So is what the task of a synchronous function borrows. A call that cannot
+  // wait for the body takes the signature's contract, which then stays it.
+  if (restoreDeclaration != nullptr && relaysTask(*restoreDeclaration) &&
+      !restoreDeclaration->taskInputs && !instanceAnalysisActive)
+    requestSession.pinnedTaskContracts.insert(
+        restoreDeclaration->bodyDeclaration());
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredFields;
   if (!function.virtualMethod && restoreDeclaration != nullptr &&
@@ -8382,8 +8654,10 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   bool genericContract = false;
   if (declarationInfo != nullptr && declarationInfo->declaration != nullptr &&
       declarationInfo->bodyDeclaration() != nullptr &&
-      containsOpenTypeParameter(declarationInfo->returnType) &&
+      (containsOpenTypeParameter(declarationInfo->returnType) ||
+       declarationInfo->isAsync || relaysTask(*declarationInfo)) &&
       (hasExplicitBorrowContract(*declarationInfo->bodyDeclaration()) ||
+       relaysTask(*declarationInfo) ||
        patternResultContract(*declarationInfo->bodyDeclaration(),
                              function.returnType))) {
     const GenericReturnBorrowContract contract = genericReturnBorrowContract(
@@ -8533,7 +8807,17 @@ auto SemanticVisitor::Impl::recordResolvedCall(
         construction->declaration->isConsteval())
       resolved.checkedArguments.emplace_back(index, *construction);
   }
+  if (declarationInfo != nullptr &&
+      (declarationInfo->isAsync || relaysTask(*declarationInfo))) {
+    narrowTaskSuppliers(call, resolved);
+    checkTaskLambdaArguments(call);
+  }
   semanticModel.record(call, resolved);
+  if (const auto *member = exprAs<Get>(call.callee().get());
+      member != nullptr &&
+      resolved.borrowOrigin == BorrowOriginKind::Receiver &&
+      isAsyncTaskType(resolved.returnType))
+    checkTaskReceiver(member->object());
   // A callee that returns an argument in a text field of its fresh result
   // publishes that argument's owner at this call (L-OWN-02). Its relays are
   // body facts, read after the body demand above.

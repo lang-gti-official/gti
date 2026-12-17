@@ -1,0 +1,56 @@
+// A request never removes a result: cancelling a task that finished before
+// the request, with or without having suspended, is a no-op, and awaiting the
+// returned task produces the task's own value. Its locals were destroyed
+// once, when it returned, and the request runs no code of the task.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's cancellation order, wake times and destructor counts
+//@ run-pass
+//@ stdout: eager returns
+//@ stdout: drop eager
+//@ stdout: late returns
+//@ stdout: drop late
+//@ stdout: eager 5
+//@ stdout: late 7
+import std.async;
+
+class Tracked {
+  std::string_view name;
+public:
+  Tracked(std::string_view name) : name(name) {}
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.name);
+  }
+};
+
+async int32_t eager() {
+  Tracked local{"eager"};
+  std::println("eager returns");
+  return 5;
+}
+
+async int32_t late() {
+  Tracked local{"late"};
+  await std::async::yield_now();
+  std::println("late returns");
+  return 7;
+}
+
+async int32_t parent() {
+  auto first = eager();
+  auto second = late();
+  await std::async::yield_now();
+  await std::async::yield_now();
+  int32_t a = await std::async::cancel(std::move(first));
+  int32_t b = await std::async::cancel(std::move(second));
+  std::print("eager ");
+  std::println(a);
+  std::print("late ");
+  std::println(b);
+  return a == 5 && b == 7 ? 0 : 1;
+}
+
+int main() {
+  return std::async::run(parent());
+}

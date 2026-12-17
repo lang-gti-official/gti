@@ -1,0 +1,20 @@
+// Generates the program's greeting with a function from a build dependency.
+import codegen;
+import std.filesystem;
+import std.fstream;
+import std.string;
+import std.string_view;
+
+expected<void, std::io_errc> write(std::string_view path, std::string& text) {
+    mut auto file = ?std::ofstream::open(path);
+    file << text.view();
+    return file.close();
+}
+
+int main() {
+    std::filesystem::path generated{"generated"};
+    if (!std::filesystem::remove_all(generated)) return 2;
+    if (!std::filesystem::create_directory(generated)) return 3;
+    auto text = codegen::greeting_module("hello from codegen");
+    return write("generated/greeting.gti", text) ? 0 : 4;
+}

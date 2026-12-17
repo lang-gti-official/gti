@@ -1,0 +1,10 @@
+// A guard cannot outlive a temporary shared_ptr handle.
+import std.memory;
+import std.ref_cell;
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<int>>(1);
+  auto weak = cell.downgrade();
+  auto guard = weak.lock()->borrow_mut();  //~ ERROR GTI-S2045
+  return *guard;
+}

@@ -1,0 +1,13 @@
+// A group's registry token is a field of compiler-private type: application
+// source cannot name it, so it can neither take the token out of a group nor
+// end the group's obligation without awaiting it (GTI-S2058).
+import std.async;
+
+async int32_t steal() {
+  mut std::async::task_group<int32_t> group{};
+  auto token = std::move(group.token);  //~ ERROR GTI-S2058 //~ ERROR GTI-S2018
+  await std::move(group);
+  return 0;
+}
+
+int main() { return std::async::run(steal()); }

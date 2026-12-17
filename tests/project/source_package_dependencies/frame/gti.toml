@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "frame"
+version = "1.0.0"
+[dependencies]
+leaf = { path = "../leaf" }
+[targets.frame]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"

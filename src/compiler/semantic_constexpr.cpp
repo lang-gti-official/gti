@@ -5,6 +5,7 @@
 #include "gti/mir_constant_evaluator.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/staged_dependency_cache.h"
+#include "mir_staged_program_codec.h"
 #include "mir_verification_session.h"
 #include "staged_dependency_results.h"
 #include "staged_mir_program.h"
@@ -141,8 +142,8 @@ struct StagedHash {
     if (const auto *integer = std::get_if<ConstantInteger>(&value)) {
       add(integer->magnitude);
       add(integer->negative);
-    } else if (const auto *text = std::get_if<std::string>(&value)) {
-      add(std::hash<std::string>{}(*text));
+    } else if (const auto *text = constantText(value)) {
+      add(std::hash<std::string_view>{}(*text));
     } else if (const auto *flag = std::get_if<bool>(&value)) {
       add(*flag);
     } else if (const auto *enumerator = std::get_if<ConstantEnum>(&value)) {
@@ -194,6 +195,9 @@ public:
                          ValidateResult validate)
       : facts(facts), acquire(std::move(acquire)),
         validate(std::move(validate)) {}
+  std::size_t genericInstanceLimit() const override {
+    return facts.genericInstanceLimit();
+  }
   SemanticTypeTraits traitsFor(const SemanticType &type) const override {
     return facts.traitsFor(type);
   }
@@ -542,6 +546,13 @@ void SemanticVisitor::Impl::SemanticCatalog::forEachSymbol(Visit visit) {
       visit(enumerator.symbol);
 }
 
+std::size_t SemanticVisitor::Impl::SemanticCatalog::TypeHash::operator()(
+    const SemanticType &type) const {
+  StagedHash hash;
+  hash.type(type);
+  return hash.value;
+}
+
 void SemanticVisitor::Impl::SemanticCatalog::seal() {
   assert(!sealed);
   forEachSymbol([](Symbol &symbol) { symbol.overloads.freeze(); });
@@ -552,6 +563,7 @@ void SemanticVisitor::Impl::SemanticCatalog::seal() {
         return owner.requiresConcurrentProfile();
       });
   sealedShape = std::make_shared<const std::vector<std::size_t>>(shape());
+  typeFacts = std::make_shared<typename decltype(typeFacts)::element_type>();
   sealed = true;
 }
 
@@ -660,6 +672,8 @@ auto SemanticVisitor::Impl::SemanticCatalog::clone(CallableCopy mode) const
     copy.sealedShape =
         share ? sealedShape
               : std::make_shared<const std::vector<std::size_t>>(*sealedShape);
+  if (share)
+    copy.typeFacts = typeFacts;
   if (!share)
     copy.rebindCallables();
   return copy;
@@ -783,8 +797,12 @@ std::size_t tableBytes(const std::vector<T> &...tables) {
   return ((tables.capacity() * sizeof(T)) + ...);
 }
 
-template <typename Variant>
-std::size_t textBytes(const std::optional<Variant> &value) {
+std::size_t textBytes(const std::optional<ConstantValue> &value) {
+  const auto *text = value ? std::get_if<ConstantText>(&*value) : nullptr;
+  return text ? text->retainedBytes() : 0;
+}
+
+std::size_t textBytes(const std::optional<Literal> &value) {
   const auto *text = value ? std::get_if<std::string>(&*value) : nullptr;
   return text ? text->capacity() : 0;
 }
@@ -1348,9 +1366,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       expressionEntry         ? stagingModel.findFunction(*expressionEntry)
       : function && *function ? stagingModel.findFunction(**function)
                               : nullptr;
+  // A private procedural declaration in another file of the same logical
+  // module is available through membership once its body demand completes.
+  // This exception is confined to the selected macro root. Ordinary constexpr
+  // calls keep their lexical declaration order.
+  const bool moduleMacro =
+      context.procedural && function && *function &&
+      (*function)->isProceduralMacro() && info && sourceGraph &&
+      currentSourceUnit != info->sourceUnit &&
+      sourceGraph->sameModule(currentSourceUnit, info->sourceUnit);
   if ((function && !expressionRoot &&
        (info == nullptr || !constexprDefinitionsAnalyzed.contains(*function) ||
-        !declaredBeforeCurrent(*function))) ||
+        (!moduleMacro && !declaredBeforeCurrent(*function)))) ||
       (construction && !construction->generatedDefault &&
        (!constexprConstructorsAnalyzed.contains(construction->declaration) ||
         !declaredBeforeCurrent(construction->declaration)))) {
@@ -1454,6 +1481,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!requestSession.stagedConstants) {
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+    requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
         proceduralVerificationCache;
   }
@@ -1692,7 +1720,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       return std::nullopt;
     }
-    // A procedural closure can reach deferred standard-library definitions
+    // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges
     // and rebuilds HIR with the normal body checks. A worker, a held-back
@@ -1705,8 +1733,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         auto found = pendingMacroDefinitions.find(instance.declaration);
         if (found == pendingMacroDefinitions.end() ||
             bodies->state(found->second) != BodyState::Deferred ||
-            !deferredBodyIndex.contains(found->second) ||
-            !sourceGraph->isCompilerTrusted(instance.sourceUnit))
+            !deferredBodyIndex.contains(found->second))
           continue;
         noteBodyNeed(found->second);
         requested = true;
@@ -1768,6 +1795,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       mir_detail::VerificationSession reuse(
           stored ? stagedConstants->proceduralVerificationCache.get() : &facts,
           measured ? &*measured : nullptr, projectMacro);
+      // The macro still executes once on its owning thread. Only independent
+      // MIR bodies share the project's existing worker budget.
+      if (projectMacro)
+        reuse.bodyJobs = stagedConstants->proceduralBodyJobs;
       // A known unlowerable closure can wait for its current body needs.
       // Only this macro path retries without interpreting MIR diagnostics.
       const auto &bodyContext = requestSession.bodyContext;
@@ -1786,10 +1817,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               ? StagedMirProgram::prepareCached(
                     hir.program, metadata.metadata, *sourceGraph, stagingModel,
                     *stagedConstants->proceduralVerificationCache, reuse,
-                    canRetryPending, projectMacro, mirErrors)
+                    canRetryPending, projectMacro, mirErrors,
+                    projectMacro ? &context.procedural->programReference
+                                 : nullptr)
               : StagedMirProgram::lower(hir.program, metadata.metadata, &reuse,
                                         mirErrors);
       if (measured) {
+        workMetrics->stagedMirVerificationWorkers =
+            std::max(workMetrics->stagedMirVerificationWorkers,
+                     measured->mirVerificationWorkers);
         workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
         workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;
       }
@@ -1876,6 +1912,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // Layout queries and raw-region typing use the frontend's checked target
   // layout, the same facts a sizeof/alignof query observes.
   bool nativeObjectLayout = closure->nativeObjectLayout;
+  auto invocation =
+      context.procedural && !context.procedural->programReference.empty()
+          ? mir_detail::StagedProgramCodec::invocation(
+                context.procedural->programReference)
+          : std::nullopt;
   limits.objectLayout =
       [this, &nativeObjectLayout](
           const SemanticType &type) -> std::optional<ObjectLayout> {
@@ -1894,6 +1935,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (context.procedural) {
       auto execution = closure->staged->evaluateProcedural(
           root.owner, *context.procedural, limits);
+      context.procedural->programReference.clear();
+      if (invocation && execution.expression && execution.execution &&
+          !execution.diagnostic && closure->warnings.empty() &&
+          !enclosingDepth && !context.callDepth && !expressionRoot &&
+          storageDependencies.empty() && !requestSession.layoutAssertionWork) {
+        context.restoredProceduralProgram = closure->staged->restored();
+        invocation->steps = closure->steps;
+        invocation->nativeLayout = closure->nativeObjectLayout;
+        invocation->root = root.owner;
+        context.procedural->programReference =
+            mir_detail::StagedProgramCodec::reference(*invocation);
+      }
       context.proceduralNativeLayout = nativeObjectLayout;
       context.proceduralResult = std::move(execution.expression);
       context.proceduralDiagnostic = std::move(execution.diagnostic);
@@ -1987,14 +2040,46 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     if (mirBody != nullptr && hirBody != nullptr) {
       if (const auto *block = mirBody->findBlock(blockId)) {
+        const auto located = [&](HirValueId id) -> std::optional<Token> {
+          const auto *value = hirBody->findValue(id);
+          if (value != nullptr && value->source != nullptr)
+            return expressionToken(*value->source);
+          return std::nullopt;
+        };
+        const auto statementLocated =
+            [&](HirStatementId id) -> std::optional<Token> {
+          const auto *statement = hirBody->findStatement(id);
+          if (statement == nullptr)
+            return std::nullopt;
+          if (statement->condition)
+            if (auto token = located(*statement->condition))
+              return token;
+          if (statement->value)
+            return located(*statement->value);
+          return std::nullopt;
+        };
+        // Instruction 0 is the block's terminator. A failure there, such as
+        // step exhaustion on a loop's back edge, names the terminator's own
+        // expression or statement, else the last located instruction of its
+        // block, else the statement of the block a jump continues to (a
+        // loop's condition), rather than the requesting call site.
+        if (instructionId == 0) {
+          if (auto token = located(block->terminator.hirValue))
+            return token;
+          if (auto token = statementLocated(block->terminator.hirStatement))
+            return token;
+          for (auto instruction = block->instructions.rbegin();
+               instruction != block->instructions.rend(); ++instruction)
+            if (auto token = located(instruction->hirValue))
+              return token;
+          if (block->terminator.kind == MirTerminatorKind::Goto)
+            if (const auto *next = mirBody->findBlock(block->terminator.target))
+              return statementLocated(next->terminator.hirStatement);
+          return std::nullopt;
+        }
         for (const auto &instruction : block->instructions) {
-          if (instruction.id == instructionId) {
-            const auto *value = hirBody->findValue(instruction.hirValue);
-            if (value != nullptr && value->source != nullptr) {
-              return expressionToken(*value->source);
-            }
-            break;
-          }
+          if (instruction.id == instructionId)
+            return located(instruction.hirValue);
         }
       }
     }
@@ -2051,7 +2136,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // it, with the library location kept as a note (the same policy as
   // concrete-instance diagnostics).
   const Token location =
-      sourceLocation(result.body, result.block, result.instruction)
+      (result.entered
+           ? sourceLocation(result.body, result.block, result.instruction)
+           : std::nullopt)
           .value_or(callSite);
   auto failure =
       constexprFailure(location, result.failure, std::move(result.detail));

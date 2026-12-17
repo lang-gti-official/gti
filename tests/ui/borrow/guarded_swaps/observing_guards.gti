@@ -1,0 +1,38 @@
+// Values swapped through two guards whose cleanup reads what they guard
+// hold what the guarded objects held, not the other guard's hold.
+//@ run-pass
+//@ stdout: 1
+//@ stdout: 0
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Shelf {
+public:
+  mut std::vector<std::string_view> items{};
+  Shelf() = default;
+};
+
+class Guard {
+  mut Shelf& shelf;
+
+public:
+  Guard(mut Shelf& shelf) : shelf(shelf) {}
+  ~Guard() { std::println(this.shelf.items.size()); }
+  mut Shelf& get() mut { return this.shelf; }
+};
+
+void exchange(mut Shelf& first, mut Shelf& second) {
+  mut Guard left{first};
+  mut Guard right{second};
+  std::swap(left.get().items, right.get().items);
+}
+
+int main() {
+  mut Shelf first{};
+  mut Shelf second{};
+  first.items.push_back("one");
+  exchange(first, second);
+  return int(second.items.size()) - 1;
+}

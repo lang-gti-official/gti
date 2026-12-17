@@ -1,0 +1,115 @@
+==================
+Template inside a source group
+==================
+{ <ui::Card data-id="42" disabled {...props}>Don't miss Café https://demo/ {count.get()}</ui::Card> }
+
+---
+
+(source_file
+  (markup_template
+    (markup_element
+      (markup_start_tag
+        (markup_name)
+        (markup_attribute
+          (markup_attribute_name)
+          (string_literal))
+        (markup_attribute
+          (markup_attribute_name))
+        (markup_spread
+          (primary_expression
+            (identifier))))
+      (markup_text)
+      (markup_text)
+      (markup_text)
+      (markup_text)
+      (markup_expression
+        (call_expression
+          (member_expression
+            (primary_expression
+              (identifier))
+            (identifier))
+          (argument_list)))
+      (markup_end_tag
+        (markup_name)))))
+
+==================
+Template with a GTI lambda and conditional children
+==================
+{ <><button onClick={[id]() { save(id); }}>Save</button>{id > 1 ? <A/> : <B/>}</> }
+
+---
+
+(source_file
+  (markup_template
+    (markup_element
+      (markup_start_tag)
+      (markup_element
+        (markup_start_tag
+          (markup_name)
+          (markup_attribute
+            (markup_attribute_name)
+            (markup_expression
+              (primary_expression
+                (lambda_expression
+                  (lambda_capture_list
+                    (lambda_capture
+                      (identifier)))
+                  (parameter_clause)
+                  (block
+                    (expression_statement
+                      (call_expression
+                        (primary_expression
+                          (identifier))
+                        (argument_list
+                          (primary_expression
+                            (identifier)))))))))))
+        (markup_text)
+        (markup_end_tag
+          (markup_name)))
+      (markup_expression
+        (markup_conditional
+          (binary_expression
+            (primary_expression
+              (identifier))
+            (primary_expression
+              (literal
+                (integer_literal))))
+          (markup_element
+            (markup_self_closing_tag
+              (markup_name)))
+          (markup_element
+            (markup_self_closing_tag
+              (markup_name)))))
+      (markup_end_tag))))
+
+==================
+Template prose keeps slashes and escaped braces
+==================
+{ <div> // [unbalanced ( naïve \{text\} { /* note */ } {flag ? "one" : "two"}</div> }
+
+---
+
+(source_file
+  (markup_template
+    (markup_element
+      (markup_start_tag
+        (markup_name))
+      (markup_text)
+      (markup_text)
+      (markup_text)
+      (markup_text)
+      (markup_text)
+      (markup_expression
+        (comment))
+      (markup_expression
+        (conditional_expression
+          (primary_expression
+            (identifier))
+          (primary_expression
+            (literal
+              (string_literal)))
+          (primary_expression
+            (literal
+              (string_literal)))))
+      (markup_end_tag
+        (markup_name)))))

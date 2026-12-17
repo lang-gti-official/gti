@@ -1,0 +1,16 @@
+// A projected accessor borrow through a local alias still protects the container.
+import std.vector;
+
+struct Row {
+  int item;
+  Row(int item) : item(item) {}
+};
+
+int main() {
+  mut std::vector<Row> rows{};
+  rows.emplace_back(42);
+  auto& path = rows;
+  auto& item = path[0].item;
+  rows.clear(); //~ ERROR GTI-S2017
+  return item;
+}

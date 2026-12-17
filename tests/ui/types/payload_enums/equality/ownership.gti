@@ -1,0 +1,47 @@
+// Payload enum equality borrows both operands: move-only and reference fields compare in place.
+//@ run-pass
+import std.memory;
+
+class Handle {
+  int id;
+public:
+  Handle(int id) : id(id) {}
+  Handle(Handle& other) = delete;
+  Handle(Handle&& other) = default;
+  bool operator==(Handle& other) { return this.id == other.id; }
+};
+
+enum class Owner { none, handle(Handle handle) };
+enum class Borrow { none, value(int& value), exclusive(mut int& value) };
+enum class Pointer { none, address(const int* address) };
+
+bool same(Owner& left, Owner& right) { return left == right; }
+
+int main() {
+  Owner one = Owner::handle(Handle(1));
+  Owner other = Owner::handle(Handle(1));
+  if (!(one == other) || one != other || one == Owner::none) { return 1; }
+  if (!same(one, Owner::handle(Handle(1))) || same(one, Owner::handle(Handle(2)))) { return 2; }
+  Owner moved = std::move(one);
+  if (moved != other) { return 3; }
+
+  // A reference field compares its referents, as two references do.
+  int x = 5;
+  int y = 5;
+  int z = 6;
+  Borrow a = Borrow::value(x);
+  Borrow b = Borrow::value(y);
+  Borrow c = Borrow::value(z);
+  Borrow none = Borrow::none;
+  if (!(a == b) || a == c || a == none) { return 4; }
+  mut int w = 5;
+  {
+    Borrow d = Borrow::exclusive(w);
+    if (!(d == d) || d == a) { return 5; }
+  }
+  w = 7;
+
+  Pointer p = Pointer::address(&x);
+  if (!(p == Pointer::address(&x)) || p == Pointer::address(&y)) { return 6; }
+  return 0;
+}

@@ -1,0 +1,5 @@
+import framework;
+int main() {
+  ui::Holder<int> holder{};
+  return holder.size() - 3;
+}

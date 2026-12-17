@@ -1,0 +1,13 @@
+// An inline requirement proves a moved receiver with an ordinary integer argument.
+import std.utility;
+struct Row {
+    Row() = default;
+    Row child(int value) && { return std::move(this); }
+};
+P append<P>(P parent, int value)
+    requires requires(P p, int x) {
+        { std::move(p).child(x) } -> P;
+    } {
+    return std::move(parent).child(value);
+}
+int main() { auto result = append(Row(), 1); return 0; }

@@ -1,0 +1,14 @@
+// Inference does not undo a move into a branch-local adapter.
+import std.utility;
+concept Empty<F> = requires(F& callback) { { callback() } -> void; };
+void apply<G>(G g) { g(1); }
+void wrap<F>(F f) {
+  if constexpr (Empty<F>) {
+    apply([f = std::move(f)](int x) { f(); });
+    f();  //~ ERROR GTI-S2018
+  }
+}
+int main() {
+  wrap([]() {});
+  return 0;
+}

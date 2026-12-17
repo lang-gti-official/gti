@@ -1,0 +1,17 @@
+// A subscript store cannot move a non-copyable element out of the same container to compute its right side.
+import std.string;
+import std.vector;
+
+struct Named {
+  mut std::string name;
+  Named() = default;
+};
+
+Named keep(Named value) { return value; }
+
+int main() {
+  mut std::vector<Named> values{};
+  values.push_back(Named());
+  values[0] = keep(std::move(values[0])); //~ ERROR GTI-S2018
+  return 0;
+}

@@ -1,0 +1,18 @@
+// An erased implementation can carry checked text through an owning container.
+import std.memory;
+import std.string;
+import std.vector;
+interface Slot { uint64_t size(); };
+struct Names : public Slot {
+  mut std::vector<std::string_view> values{};
+  Names(std::string_view name) { this.values.push_back(name); }
+  uint64_t size() override { return this.values[0].size(); }
+};
+std::shared_ptr<Slot> copy(std::shared_ptr<Slot>& handle) { return handle.clone(); }
+int main() {
+  mut std::string owner{"text"};
+  auto handle = std::upcast_shared<Slot, Names>(std::make_shared<Names>(owner.view()));
+  auto clone = copy(handle);  //~ ERROR GTI-S2017
+  owner.clear();
+  return int(clone->size());
+}

@@ -1,0 +1,3 @@
+module api;
+int first = view! { a b c };
+int read() { return first; }

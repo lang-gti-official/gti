@@ -1,4 +1,5 @@
 #include "gti/driver/manifest.h"
+#include "gti/build_inputs.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/semver.h"
@@ -483,6 +484,18 @@ void parseNativeInputs(Settings &settings, const toml::table &table,
                        std::string_view source,
                        std::vector<Diagnostic> &diagnostics) {
   NativeInputs &inputs = settings.inputs;
+  std::vector<SourceSpan> spans;
+  settings.forwardDefines =
+      stringArray(table, "forward-defines", context, sourceName, source,
+                  diagnostics, &spans);
+  for (std::size_t i = 0; i < settings.forwardDefines.size(); ++i) {
+    const auto &name = settings.forwardDefines[i];
+    if (!isConfigurationFlagName(name) || name.starts_with("GTI_BUILD_"))
+      diagnostics.push_back(buildDiagnostic(
+          "GTI-B1005", spans[i],
+          "Native forward-defines requires an ordinary identifier outside the "
+          "reserved GTI_BUILD_ namespace."));
+  }
   inputs.includeDirectories = containedPaths(
       table, "include-dirs", packageRoot, context, "directory", sourceName,
       source, settings.includeDirectoryDeclarations, diagnostics);
@@ -620,10 +633,10 @@ ProjectNativeSettings parseNativeSettings(
     std::string_view context, std::string_view sourceName,
     std::string_view source, std::vector<Diagnostic> &diagnostics) {
   static const std::vector<std::string_view> nativeFields{
-      "include-dirs", "c-sources",    "c-standard", "c-compile-args",
-      "cpp-sources",  "library-dirs", "link-files", "libraries",
-      "frameworks",   "compile-args", "link-args",  "raw-args",
-      "platforms"};
+      "include-dirs", "c-sources",      "c-standard", "c-compile-args",
+      "cpp-sources",  "library-dirs",   "link-files", "libraries",
+      "frameworks",   "compile-args",   "link-args",  "raw-args",
+      "platforms",    "forward-defines"};
   validateFields(table, nativeFields, context, sourceName, source, diagnostics);
 
   ProjectNativeSettings settings;
@@ -646,10 +659,10 @@ ProjectNativeSettings parseNativeSettings(
   }
 
   const std::vector<std::string_view> platformFields{
-      "os",         "vendor",         "arch",        "include-dirs",
-      "c-sources",  "c-compile-args", "cpp-sources", "library-dirs",
-      "link-files", "libraries",      "frameworks",  "compile-args",
-      "link-args",  "raw-args"};
+      "os",         "vendor",         "arch",           "include-dirs",
+      "c-sources",  "c-compile-args", "cpp-sources",    "library-dirs",
+      "link-files", "libraries",      "frameworks",     "compile-args",
+      "link-args",  "raw-args",       "forward-defines"};
   settings.platforms.reserve(platforms->size());
   for (const toml::node &platformNode : *platforms) {
     const toml::table *platformTable = platformNode.as_table();
@@ -994,17 +1007,18 @@ std::vector<ProjectDependency>
 parseDependencies(const toml::table &document,
                   const std::filesystem::path &packageRoot,
                   std::string_view sourceName, std::string_view source,
-                  std::vector<Diagnostic> &diagnostics) {
+                  std::vector<Diagnostic> &diagnostics,
+                  std::string_view field = "dependencies") {
   std::vector<ProjectDependency> dependencies;
-  const toml::node *node = document.get("dependencies");
+  const toml::node *node = document.get(field);
   if (node == nullptr) {
     return dependencies;
   }
   const toml::table *table = node->as_table();
   if (table == nullptr) {
-    diagnostics.push_back(
-        buildDiagnostic("GTI-B1004", sourceSpan(sourceName, source, *node),
-                        "Manifest field 'dependencies' must be a table."));
+    diagnostics.push_back(buildDiagnostic(
+        "GTI-B1004", sourceSpan(sourceName, source, *node),
+        "Manifest field '" + std::string(field) + "' must be a table."));
     return dependencies;
   }
 
@@ -1025,8 +1039,10 @@ parseDependencies(const toml::table &document,
           range ? range : dependencyTable->get("version")->value<std::string>();
       const SourceSpan span = sourceSpan(sourceName, source, dependencyNode);
       std::string registry = "official", package = alias;
-      bool valid = requirement &&
-                   PackageVersionRequirement::parse(*requirement).has_value();
+      bool valid =
+          requirement &&
+          (PackageVersionRequirement::parse(*requirement).has_value() ||
+           validRegistryTag(*requirement));
       if (dependencyTable) {
         validateFields(*dependencyTable, {"version", "registry", "package"},
                        "registry dependency", sourceName, source, diagnostics);
@@ -1047,8 +1063,9 @@ parseDependencies(const toml::table &document,
         diagnostics.push_back(buildDiagnostic(
             "GTI-B1710", span,
             "Registry dependency '" + alias +
-                "' needs a valid package/registry name and a caret, tilde or "
-                "exact SemVer requirement (for example '^0.2.1')."));
+                "' needs a valid package/registry name and a SemVer "
+                "requirement "
+                "or package tag (for example '^0.2.1' or 'latest-beta')."));
         continue;
       }
       dependencies.push_back(
@@ -1828,7 +1845,8 @@ ProjectManifest::ProjectManifest(
     std::optional<ProjectWorkspaceManifest> workspace,
     ProjectBuildSettings build,
     std::vector<ProjectBindgenImport> bindgenImports,
-    std::vector<ProjectToolchain> toolchains, ProjectLimitSettings limits)
+    std::vector<ProjectToolchain> toolchains, ProjectLimitSettings limits,
+    std::vector<ProjectDependency> buildDependencies)
     : manifestPath(std::move(path)), rootPath(manifestPath.parent_path()),
       packageIdentity(std::move(package)), projectTargets(std::move(targets)),
       buildProfiles(std::move(profiles)),
@@ -1837,7 +1855,8 @@ ProjectManifest::ProjectManifest(
       projectBuildSettings(std::move(build)),
       projectBindgenImports(std::move(bindgenImports)),
       projectToolchains(std::move(toolchains)),
-      projectLimits(std::move(limits)) {}
+      projectLimits(std::move(limits)),
+      packageBuildDependencies(std::move(buildDependencies)) {}
 
 std::string_view projectTargetKindName(ProjectTargetKind kind) {
   switch (kind) {
@@ -1885,6 +1904,10 @@ const std::vector<ProjectProfile> &ProjectManifest::profiles() const {
 
 const std::vector<ProjectDependency> &ProjectManifest::dependencies() const {
   return packageDependencies;
+}
+const std::vector<ProjectDependency> &
+ProjectManifest::buildDependencies() const {
+  return packageBuildDependencies;
 }
 
 const std::optional<ProjectWorkspaceManifest> &
@@ -2037,6 +2060,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
   }
 
   const std::string sourceName = pathString(manifestPath);
+  BuildInputs::note(manifestPath);
   std::ifstream input(manifestPath, std::ios::binary);
   if (!input && !textOverride) {
     result.status = ManifestLoadStatus::IoFailure;
@@ -2071,9 +2095,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
   toml::table document = std::move(parsed).table();
   validateFields(document,
                  {"manifest-version", "package", "targets", "profiles",
-                  "dependencies", "workspace", "build", "bindgen", "toolchains",
-                  "limits", "modules", "module-implementations",
-                  "module-discovery"},
+                  "dependencies", "build-dependencies", "workspace", "build",
+                  "bindgen", "toolchains", "limits", "modules",
+                  "module-implementations", "module-discovery"},
                  "top-level manifest", sourceName, source, result.diagnostics);
 
   if (const toml::node *version =
@@ -2571,6 +2595,11 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
 
   std::vector<ProjectDependency> dependencies = parseDependencies(
       document, packageRoot, sourceName, source, result.diagnostics);
+  // Packages the package's GTI build program imports. They are resolved and
+  // locked with the rest of the graph but never join the program it builds.
+  std::vector<ProjectDependency> buildDependencies =
+      parseDependencies(document, packageRoot, sourceName, source,
+                        result.diagnostics, "build-dependencies");
   std::optional<ProjectWorkspaceManifest> workspace = parseWorkspace(
       document, packageRoot, sourceName, source, result.diagnostics);
   std::vector<ProjectBindgenImport> bindgenImports =
@@ -2938,6 +2967,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
           if (registered != package.modules.end()) {
             parsedTarget.libraryModule = registered->first;
           } else {
+            BuildInputs::note(parsedTarget.root);
             std::ifstream file(parsedTarget.root, std::ios::binary);
             Lexer lexer;
             const auto header = parseModuleHeader(
@@ -3160,6 +3190,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
         std::filesystem::canonical(package.sourceRoot / "main.gti", error);
     if (!error && pathIsWithin(packageRoot, main) &&
         std::filesystem::is_regular_file(main, error)) {
+      BuildInputs::note(main);
       std::ifstream file(main, std::ios::binary);
       Lexer lexer;
       if (file &&
@@ -3209,7 +3240,18 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
     if (!package.defaultLibrary && module == package.modules.end() &&
         libraries == 1 && only->compiledFunctions.empty())
       package.defaultLibrary = only->name;
-    if (!package.defaultLibrary && module != package.modules.end()) {
+    // Without lib.gti or any library target, the registered `main` interface
+    // that `import alias;` resolves to is the package's public root. Its
+    // consumers import the complete source interface, so it becomes a
+    // package-profile library: the archive keeps that interface verbatim
+    // beside a verified object, and it may carry native inputs.
+    const bool sourcePackage = module == package.modules.end();
+    auto root = module;
+    if (sourcePackage && libraries == 0)
+      root =
+          std::find_if(package.modules.begin(), package.modules.end(),
+                       [](const auto &entry) { return entry.first == "main"; });
+    if (!package.defaultLibrary && root != package.modules.end()) {
       std::string name = package.name;
       const auto occupied = [&](const std::string &candidate) {
         return std::any_of(targets.begin(), targets.end(),
@@ -3220,19 +3262,21 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
       };
       if (occupied(name))
         name += "-lib";
-      if (occupied(name)) {
+      // A source package keeps its source-only meaning rather than fail.
+      if (occupied(name) && !sourcePackage) {
         result.diagnostics.push_back(buildDiagnostic(
             "GTI-B1005", package.sourceRootDeclaration,
             "Inferred library target name conflicts with a declared target; "
             "declare the library explicitly."));
-      } else {
+      } else if (!occupied(name)) {
         targets.push_back(
             {.name = name,
              .kind = ProjectTargetKind::CompiledLibrary,
-             .root = module->second,
+             .root = root->second,
              .declaration = package.sourceRootDeclaration,
-             .libraryModule = module->first,
-             .packageCode = !package.moduleImplementations.empty()});
+             .libraryModule = root->first,
+             .packageCode =
+                 sourcePackage || !package.moduleImplementations.empty()});
         package.defaultLibrary = std::move(name);
       }
     }
@@ -3331,10 +3375,11 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
               return left.name < right.name;
             });
   result.status = ManifestLoadStatus::Success;
-  result.manifest.emplace(
-      manifestPath, std::move(package), std::move(targets), std::move(profiles),
-      std::move(dependencies), std::move(workspace), std::move(build),
-      std::move(bindgenImports), std::move(toolchains), std::move(limits));
+  result.manifest.emplace(manifestPath, std::move(package), std::move(targets),
+                          std::move(profiles), std::move(dependencies),
+                          std::move(workspace), std::move(build),
+                          std::move(bindgenImports), std::move(toolchains),
+                          std::move(limits), std::move(buildDependencies));
   return result;
 }
 

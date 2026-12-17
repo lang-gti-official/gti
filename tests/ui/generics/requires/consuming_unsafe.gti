@@ -1,0 +1,9 @@
+// A consuming proof carries its unsafe obligation into the generic body.
+import std.utility;
+concept Raw<P> = requires(P p) {
+  { unsafe { std::move(p).finish() } } -> int;
+};
+int run<P>(P p) requires Raw<P> {
+  return std::move(p).finish();  //~ ERROR GTI-S2055
+}
+int main() { return 0; }

@@ -1,0 +1,29 @@
+export module pricing;
+
+mut int lookups = 0;
+
+int price(int item) {
+  return item * 10;
+}
+
+constexpr int discount() { return 1; }
+
+int observe() {
+  int& held = lookups;
+  int result = price(0);
+  return held + result;
+}
+
+export namespace pricing {
+int sum(int items) {
+  mut int result = observe();
+  for (mut int i = 0; i < items; i++) {
+    result += price(i);
+  }
+  return result - discount();
+}
+
+T largest<std::ordered T>(T a, T b) { return a < b ? b : a; }
+
+int split(int amount, int people) { return amount / people; }
+} // namespace pricing

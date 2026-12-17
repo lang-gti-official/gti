@@ -1,0 +1,12 @@
+// The job of `spawn` is async and returns nothing.
+//@ check-fail
+//@ execution-profile: concurrent
+import std.async;
+import std.async.pool;
+
+async void go(std::async::pool& workers) {
+  [[discard]] workers.spawn(async []() -> int32_t { return 3; });  //~ ERROR GTI-S2046
+  [[discard]] workers.spawn([]() -> void {});  //~ ERROR GTI-S2046
+}
+
+int main() { return 0; }

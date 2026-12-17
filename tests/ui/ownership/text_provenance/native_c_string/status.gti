@@ -1,0 +1,25 @@
+// Ending an earlier view does not invalidate a fresh C-string dependency.
+//@ check-pass
+import std.string;
+extern "C" {
+  c_string probe(c_string input, c_int* status);
+  c_string reversed(c_int* status, c_string input);
+}
+
+int main() {
+  std::string owner{"some text"};
+  auto view = owner.view();
+  for (mut std::size_t i = 0; i < view.size(); i++) {
+    if (view[i] == '\0') return 1;
+  }
+  mut c_int status = 0;
+  unsafe {
+    auto result = probe(owner.c_string(), &status);
+    if (status != 0 || result == nullptr) return 1;
+    auto copy = std::string::try_from_c_string(result);
+    if (!copy) return 1;
+    auto input = owner.c_string();
+    auto second = reversed(&status, input);
+    return second == nullptr ? 1 : 0;
+  }
+}

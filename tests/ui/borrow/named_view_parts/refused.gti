@@ -1,0 +1,46 @@
+// That part protects the owner, as the view does.
+import std.string;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("a heap allocated text") {}
+  std::string_view view() { return this.text.view(); }
+};
+int32_t changed() {
+  mut Box box = Box();
+  mut std::string_view kept = "";
+  {
+    mut Box& reference = box;
+    reference.text.push_back('x');
+    std::string_view view = reference.view();
+    kept = view.substr(0, 6);
+  }
+  box.text.push_back('x');  //~ ERROR GTI-S2017
+  return int32_t(kept.size());
+}
+int32_t changed_by_reference(mut Box& box) {
+  std::string_view view = box.view();
+  std::string_view part = view.substr(0, 6);
+  box.text.push_back('x');  //~ ERROR GTI-S2017
+  return int32_t(part.size());
+}
+int32_t copied(mut Box& box) {
+  std::string_view view = box.view();
+  std::string_view copy = view;
+  std::string_view part = copy.substr(0, 6);
+  box.text.push_back('x');  //~ ERROR GTI-S2017
+  return int32_t(part.size());
+}
+int32_t owner_gone() {
+  mut std::string_view kept = "";
+  {
+    mut Box box = Box();
+    mut Box& reference = box;
+    reference.text.push_back('x');
+    std::string_view view = reference.view();
+    kept = view.substr(0, 6);
+  }
+  return int32_t(kept.size());  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

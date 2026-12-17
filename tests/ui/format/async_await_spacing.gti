@@ -1,0 +1,7 @@
+// 'async' formats as a declaration specifier and 'await' as a prefix keyword
+// operator with one space, including after prefix '?'.
+//@ parse-pass
+//@ snapshot: format
+struct Client{static   async int32_t count(){return ?await answer();}};
+async   int32_t answer(){return 42;}
+async void report(int32_t*slot){int32_t value=await answer();int32_t sum=await(value)+await -value;*slot=await *slot;}

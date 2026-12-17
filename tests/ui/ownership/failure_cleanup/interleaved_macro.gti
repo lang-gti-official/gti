@@ -1,0 +1,34 @@
+// A nested macro's local reference ends before its owner and the earlier argument.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 7
+//@ stdout: 2
+//@ stdout: 11
+//@ stdout: 1
+//@ stderr-contains: GTI-R0002
+import std.io;
+class Owner {
+public:
+  int id;
+  Owner(int id) : id(id) {}
+  ~Owner() { std::println(this.id); }
+};
+class Guard {
+  Owner& owner;
+public:
+  Guard(Owner& owner) : owner(owner) {}
+  ~Guard() { std::println(this.owner.id + 10); }
+};
+#macro int inner(int d) {
+  Owner item{7};
+  auto& alias = item;
+  int quotient = 1 / d;
+  return alias.id + quotient;
+}
+int use(Owner& a, int b) { return a.id + b; }
+int main() {
+  Owner first{1};
+  Guard guard{first};
+  int zero = 0;
+  return use(Owner(2), inner!(zero));
+}

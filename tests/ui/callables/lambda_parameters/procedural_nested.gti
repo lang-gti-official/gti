@@ -1,0 +1,12 @@
+// A nested syntax group reuses both active invocations during argument discovery.
+// --- main.gti
+import "wrap.gti";
+int main() {
+  return pass!({pass!({[](n) { return n - 42; }(42)})});
+}
+// --- wrap.gti
+export module wrap;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

@@ -1,4 +1,8 @@
 #include "gti/driver/build.h"
+#include "application_records.h"
+#include "checked_library.h"
+#include "gti/build_inputs.h"
+#include "gti/driver/build_memo.h"
 #include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/embedding_library.h"
 
@@ -11,9 +15,10 @@
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/staged_dependency_cache.h"
+#include "gti/test_case.h"
 #include "native_dependency_fingerprints.h"
-#include "runtime_text_replay.h"
 #include "sha256.h"
+#include "verified_units.h"
 
 #include <algorithm>
 #include <array>
@@ -26,9 +31,11 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -37,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -514,6 +522,7 @@ bool addDirectoryIdentity(IdentityBuilder &identity, std::string_view label,
   }
 
   std::vector<DirectoryIdentityEntry> entries;
+  BuildInputs::note(directory);
   std::filesystem::recursive_directory_iterator iterator(directory, error);
   const std::filesystem::recursive_directory_iterator end;
   if (error) {
@@ -523,6 +532,7 @@ bool addDirectoryIdentity(IdentityBuilder &identity, std::string_view label,
   }
   while (iterator != end) {
     const std::filesystem::directory_entry entry = *iterator;
+    BuildInputs::note(entry.path());
     const std::filesystem::path relative =
         entry.path().lexically_relative(directory);
     error.clear();
@@ -651,6 +661,31 @@ resolveExecutableForIdentity(std::string_view command) {
   return std::nullopt;
 }
 
+// What a compiler reports as its version, asked once per process while its
+// file stays the same.
+std::shared_future<ProcessResult>
+askCompilerVersion(const std::string &compiler) {
+  using Written = std::filesystem::file_time_type;
+  static std::mutex mutex;
+  static std::map<std::pair<std::string, Written>,
+                  std::shared_future<ProcessResult>>
+      reports;
+  Written written{};
+  std::error_code error;
+  if (const auto executable = resolveExecutableForIdentity(compiler))
+    written = std::filesystem::last_write_time(*executable, error);
+  const std::lock_guard lock(mutex);
+  auto &report = reports[{compiler, error ? Written{} : written}];
+  if (!report.valid())
+    report = std::async(std::launch::async, [compiler] {
+               return invokeProcess({compiler, "--version"},
+                                    {.outputMode = ProcessOutputMode::Capture,
+                                     .captureSuccessfulOutput = true,
+                                     .description = "compiler identity probe"});
+             }).share();
+  return report;
+}
+
 // Adds a compiler's command, executable content and version report to the
 // identity. `mirror`, when given, receives the same facts, so a second
 // identity (the native discovery memo context) can share one version probe.
@@ -668,11 +703,8 @@ bool addCompilerIdentity(IdentityBuilder &identity, std::string_view label,
   if (!digest) {
     return false;
   }
-  const ProcessResult version =
-      invokeProcess({compiler, "--version"},
-                    {.outputMode = ProcessOutputMode::Capture,
-                     .captureSuccessfulOutput = true,
-                     .description = std::string(label) + " identity probe"});
+  const auto report = askCompilerVersion(compiler);
+  const ProcessResult &version = report.get();
   if (!version.succeeded()) {
     errorMessage = version.driverDiagnostic.value_or(
         "compiler identity probe failed for '" + compiler + "'");
@@ -721,6 +753,18 @@ logicalSourceName(const SourceUnit &unit,
 }
 
 } // namespace
+
+std::future<void> identifyCompilers(std::vector<std::string> compilers) {
+  return std::async(std::launch::async, [compilers = std::move(compilers)] {
+    for (const auto &compiler : compilers)
+      static_cast<void>(askCompilerVersion(compiler));
+    std::string unavailable;
+    if (const auto backend =
+            queryLlvmBackendIdentity(TargetInfo::host(), {}, unavailable))
+      static_cast<void>(
+          digestCompilerImage(backend->compilerExecutable, unavailable));
+  });
+}
 
 std::optional<std::string>
 managedExecutableDiagnostic(const ManagedOutputPolicy &policy,
@@ -1128,53 +1172,67 @@ readNativeDiscoveryRecord(const std::filesystem::path &path) {
   if (!text) {
     return std::nullopt;
   }
-  std::istringstream input(*text);
-  std::string line;
-  if (!std::getline(input, line) || line != nativeDiscoverySchema) {
-    return std::nullopt;
-  }
-  const auto validDigest = [](std::string_view hash) {
-    return hash.size() == 64 &&
-           std::all_of(hash.begin(), hash.end(),
+  std::string_view rest = *text;
+  // The text before the next `separator`, which must be there.
+  const auto take = [](std::string_view &from, char separator) {
+    const auto end = from.find(separator);
+    const bool found = end != std::string_view::npos;
+    const auto taken = from.substr(0, found ? end : 0);
+    from.remove_prefix(found ? end + 1 : 0);
+    return taken;
+  };
+  const auto number = [&](std::string_view &from, auto &value,
+                          char separator = ' ') {
+    const auto digits = separator ? take(from, separator) : from;
+    const auto [end, problem] =
+        std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    return problem == std::errc{} && end == digits.data() + digits.size();
+  };
+  const auto digest = [&](std::string_view &from, std::string &value) {
+    value = take(from, ' ');
+    return value.size() == 64 &&
+           std::all_of(value.begin(), value.end(),
                        [](unsigned char c) { return std::isxdigit(c) != 0; });
   };
+  if (take(rest, '\n') != nativeDiscoverySchema) {
+    return std::nullopt;
+  }
   NativeDiscoveryRecord record;
   bool sawWritten = false;
   bool sawPreprocessed = false;
-  while (std::getline(input, line)) {
-    std::istringstream fields(line);
-    std::string kind;
-    fields >> kind;
+  while (!rest.empty()) {
+    std::string_view line = take(rest, '\n');
+    const std::string_view kind = take(line, ' ');
     if (kind == "written") {
-      if (sawWritten || !(fields >> record.writtenNs)) {
+      if (sawWritten || !number(line, record.writtenNs, '\0')) {
         return std::nullopt;
       }
       sawWritten = true;
     } else if (kind == "preprocessed") {
-      if (sawPreprocessed ||
-          !(fields >> record.preprocessed.hash >> record.preprocessed.size) ||
-          !validDigest(record.preprocessed.hash)) {
+      if (sawPreprocessed || !digest(line, record.preprocessed.hash) ||
+          !number(line, record.preprocessed.size, '\0')) {
         return std::nullopt;
       }
       sawPreprocessed = true;
     } else if (kind == "directory") {
-      WatchedDirectory directory;
-      if (!(fields >> directory.namesDigest) || fields.get() != ' ' ||
-          !std::getline(fields, directory.path) || directory.path.empty()) {
+      auto &directory = record.directories.emplace_back();
+      directory.namesDigest = take(line, ' ');
+      directory.path = line;
+      if (directory.namesDigest.empty() || line.empty()) {
         return std::nullopt;
       }
-      record.directories.push_back(std::move(directory));
     } else if (kind == "dependency") {
-      DiscoveredDependency dependency;
-      if (!(fields >> dependency.digest.hash >> dependency.digest.size >>
-            dependency.stamp.modifiedNs >> dependency.stamp.inode >>
-            dependency.stamp.changedNs >> dependency.stamp.device) ||
-          !validDigest(dependency.digest.hash) || fields.get() != ' ' ||
-          !std::getline(fields, dependency.path) || dependency.path.empty()) {
+      auto &dependency = record.dependencies.emplace_back();
+      if (!digest(line, dependency.digest.hash) ||
+          !number(line, dependency.digest.size) ||
+          !number(line, dependency.stamp.modifiedNs) ||
+          !number(line, dependency.stamp.inode) ||
+          !number(line, dependency.stamp.changedNs) ||
+          !number(line, dependency.stamp.device) || line.empty()) {
         return std::nullopt;
       }
+      dependency.path = line;
       dependency.stamp.size = dependency.digest.size;
-      record.dependencies.push_back(std::move(dependency));
     } else {
       return std::nullopt;
     }
@@ -1190,10 +1248,13 @@ readNativeDiscoveryRecord(const std::filesystem::path &path) {
 // content. A stamp equal to the recorded one, settled well before the record
 // was written, vouches for the recorded digest; anything else is rehashed,
 // and equal content repairs the stamp (`repaired`). Returns false when the
-// record no longer describes the inputs.
+// record no longer describes the inputs. `seen` holds the stamps that records
+// checked in the same pass share.
+using SeenStamps =
+    std::unordered_map<std::string, std::optional<NativeFileStamp>>;
 bool nativeDiscoveryRecordHolds(
     NativeDiscoveryRecord &record, bool &repaired,
-    detail::NativeDependencyFingerprints &fingerprints) {
+    detail::NativeDependencyFingerprints &fingerprints, SeenStamps &seen) {
   repaired = false;
   for (const WatchedDirectory &directory : record.directories) {
     if (fingerprints.directory(directory.path) != directory.namesDigest) {
@@ -1201,7 +1262,12 @@ bool nativeDiscoveryRecordHolds(
     }
   }
   for (DiscoveredDependency &dependency : record.dependencies) {
-    const auto stamp = detail::nativeFileStamp(dependency.path);
+    const auto [found, unseen] = seen.try_emplace(dependency.path);
+    auto &stamp = found->second;
+    if (unseen) {
+      BuildInputs::note(dependency.path);
+      stamp = detail::nativeFileStamp(dependency.path);
+    }
     if (!stamp) {
       return false;
     }
@@ -1213,7 +1279,7 @@ bool nativeDiscoveryRecordHolds(
         header->digest != dependency.digest) {
       return false;
     }
-    dependency.stamp = header->stamp;
+    stamp = dependency.stamp = header->stamp;
     repaired = true;
   }
   return true;
@@ -1384,8 +1450,21 @@ void addNativeEnvironmentIdentity(IdentityBuilder &identity) {
 
 std::vector<std::string>
 nativeSourceArguments(const std::vector<std::string> &arguments,
-                      const NativeInputs &inputs, bool debugInfo) {
+                      const NativeInputs &inputs, bool debugInfo,
+                      const BuildFacts &build) {
   auto result = arguments;
+  result.push_back("-DGTI_BUILD_PROFILE=\"" + build.profile + "\"");
+  result.push_back("-DGTI_BUILD_OPTIMIZATION=" +
+                   std::to_string(build.optimization));
+  // A package's raw compiler arguments must not enable inactive build facts.
+  const auto flag = [&](const char *name, bool active) {
+    result.push_back(active ? std::string("-D") + name + "=1"
+                            : std::string("-U") + name);
+  };
+  flag("GTI_BUILD_DEBUG", build.profile == "dev");
+  flag("GTI_BUILD_RELEASE", build.profile == "release");
+  flag("GTI_BUILD_DEBUG_INFO", build.debugInfo);
+  flag("GTI_BUILD_TEST", build.test);
   if (debugInfo)
     result.emplace_back("-g");
   if (inputs.instrumentation)
@@ -1411,7 +1490,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::string &policyBypassDetail, bool compilationOnly,
               std::string *unitProducer,
               std::vector<NativeObjectInput> *nativeKeys = nullptr,
-              detail::RuntimeTextInputs *runtimeText = nullptr) {
+              detail::EditableInputs *editable = nullptr,
+              std::string_view macroInputs = {}) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
@@ -1454,9 +1534,14 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     }
     // CMake requires a static LLVM closure. The containing executable's bytes
     // identify the actual GTI + LLVM implementation, including dirty builds.
-    if (!addFileIdentity(identity, "llvm.compiler-image",
-                         backend->compilerExecutable, false, errorMessage))
+    const auto image =
+        digestCompilerImage(backend->compilerExecutable, errorMessage);
+    if (!image)
       return std::nullopt;
+    identity.add("llvm.compiler-image.begin", "file");
+    identity.add("llvm.compiler-image.size",
+                 static_cast<std::uint64_t>(image->size));
+    identity.add("llvm.compiler-image.sha256", image->hash);
     identity.add("llvm.schema", backend->schema);
     identity.add("llvm.version", backend->llvmVersion);
     identity.add("llvm.private-abi", backend->privateAbi);
@@ -1559,6 +1644,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   }
 
   const TargetInfo &target = request.compilation().target();
+  identity.add("build.facts", target.build.key());
   identity.add("target.os", target.os);
   identity.add("target.vendor", target.vendor);
   identity.add("target.arch", target.arch);
@@ -1588,15 +1674,12 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     }
   }
 
-  if (runtimeText)
-    identity.add("llvm.runtime-text", "verified-body-queries-v4");
-
   // The independent machine-code producer shares the ordinary compiler,
   // target and policy identity. Its per-unit input is finalized LLVM bitcode.
   if (unitProducer && request.compilation().llvmCodegenUnits().units > 1)
     *unitProducer = identity.finish();
 
-  if (!runtimeText &&
+  if (!editable &&
       !addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
     return std::nullopt;
   }
@@ -1776,6 +1859,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
       }
     }
     std::map<std::vector<std::filesystem::path>, std::string> includeKeys;
+    SeenStamps seen;
     std::error_code temporaryError;
     const std::filesystem::path temporaryRoot =
         std::filesystem::temp_directory_path(temporaryError);
@@ -1842,7 +1926,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
           probe.preprocessedCleanup.emplace(preprocessed, true);
           probe.depfileCleanup.emplace(depfile, true);
           const auto effectiveArguments = nativeSourceArguments(
-              arguments, native, request.compilation().debugInfo());
+              arguments, native, request.compilation().debugInfo(),
+              request.compilation().target().build);
           const std::vector<std::string> probeCommand =
               cSource ? nativeToolchain.preprocessCommand(
                             NativeCCompileRequest(
@@ -1895,7 +1980,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
           if (memo) {
             if (auto record = readNativeDiscoveryRecord(*memo)) {
               bool repaired = false;
-              if (nativeDiscoveryRecordHolds(*record, repaired, fingerprints)) {
+              if (nativeDiscoveryRecordHolds(*record, repaired, fingerprints,
+                                             seen)) {
                 IdentityBuilder discovered;
                 addNativeDiscoveryIdentity(discovered, label, source, *record);
                 probe.digest = discovered.finish();
@@ -1963,12 +2049,16 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     if (!finishProbes())
       return std::nullopt;
   }
-  if (runtimeText) {
+  // RFC 0018: the current state of each file this target's procedural macros
+  // read last time. Projects whose macros read nothing keep their keys.
+  if (!macroInputs.empty())
+    identity.add("macro.inputs", macroInputs);
+  if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
         inputs, policy.sourceRoot, errorMessage);
     if (!materials)
       return std::nullopt;
-    runtimeText->materials = std::move(*materials);
+    editable->materials = std::move(*materials);
     const auto &graph = inputs.sourceGraph;
     if (const auto &owners = graph.sourceOwners())
       identity.add("source.owner-registry", owners->resolutionIdentity());
@@ -1979,18 +2069,17 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     const auto root = normalizedAbsolute(policy.sourceRoot);
     locator.add("source.root", root.string());
     locator.add("source.entry", graph.entryUnit());
-    runtimeText->pathsById.resize(
-        runtimeText->materials.logicalNamesById.size());
-    runtimeText->localById.resize(runtimeText->pathsById.size());
+    editable->pathsById.resize(editable->materials.logicalNamesById.size());
+    editable->localById.resize(editable->pathsById.size());
     const auto *entry = graph.findUnit(graph.entryUnit());
     for (const auto &unit : graph.sourceUnits()) {
-      auto &path = runtimeText->pathsById.at(unit.id);
+      auto &path = editable->pathsById.at(unit.id);
       path = unit.path.string();
       locator.add("source.unit-id", unit.id);
       locator.add("source.path", path);
       locator.add("source.module-id", unit.moduleId);
       locator.add("source.package", unit.packageIdentity.value_or(""));
-      runtimeText->localById[unit.id] =
+      editable->localById[unit.id] =
           entry && unit.packageIdentity == entry->packageIdentity &&
           (!inputs.packageCode ||
            !inputs.packageCode->sourceScopes.contains(unit.id)) &&
@@ -2019,9 +2108,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     // The locator identifies every non-source input. Read a candidate at
     // this path only after the ordinary cache misses; admission also requires
     // the entire source/material hash reconstructed from the recorded sites.
-    runtimeText->key = locator.finish();
-    detail::appendBuildSourceMaterialsIdentity(identity,
-                                               runtimeText->materials);
+    editable->key = locator.finish();
+    detail::appendBuildSourceMaterialsIdentity(identity, editable->materials);
   }
   return identity.finish();
 }
@@ -2030,7 +2118,7 @@ struct CacheMetadata {
   std::string key;
   bool object = false;
   bool embedding = false;
-  bool runtimeData = false;
+  bool editObject = false;
   std::optional<FileDigest> header;
   std::vector<std::string> publicSymbols;
   FileDigest generated;
@@ -2045,6 +2133,35 @@ struct CacheMetadata {
 };
 
 constexpr std::string_view cacheSymbolsDirectory = "symbols.dSYM";
+
+bool testFunctionName(std::string_view s) {
+  if (s.empty())
+    return false;
+  const auto start = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  while (!s.empty()) {
+    if (!start(s.front()))
+      return false;
+    s.remove_prefix(1);
+    while (!s.empty() &&
+           (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
+      s.remove_prefix(1);
+    if (s.empty())
+      return true;
+    if (!s.starts_with("::"))
+      return false;
+    s.remove_prefix(2);
+  }
+  return false;
+}
+
+bool validCatalogName(std::string_view name) {
+  const auto slash = name.find('/');
+  return name.size() <= 4096 && testFunctionName(name.substr(0, slash)) &&
+         (slash == std::string_view::npos ||
+          validTestCaseLabel(name.substr(slash + 1)));
+}
 
 std::string testCatalogText(const std::vector<std::string> &names) {
   std::string text;
@@ -2185,15 +2302,13 @@ readCacheMetadata(const std::filesystem::path &path, bool object,
     std::string label;
     std::size_t count = 0;
     if (!(input >> label >> count) ||
-        (label != "objects" && label != "objects-with-runtime-data") ||
-        count == 0 ||
-        count >
-            maxLlvmCodegenUnits +
-                static_cast<unsigned>(label == "objects-with-runtime-data")) {
+        (label != "objects" && label != "objects-with-edit") || count == 0 ||
+        count > maxLlvmCodegenUnits +
+                    static_cast<unsigned>(label == "objects-with-edit")) {
       errorMessage = "metadata has an invalid native object count";
       return std::nullopt;
     }
-    metadata.runtimeData = label == "objects-with-runtime-data";
+    metadata.editObject = label == "objects-with-edit";
     for (std::size_t i = 1; i < count; ++i) {
       FileDigest digest;
       if (!(input >> label >> digest.hash >> digest.size) ||
@@ -2236,14 +2351,10 @@ readCacheMetadata(const std::filesystem::path &path, bool object,
   }
   for (std::size_t i = 0; i < testCount; ++i) {
     std::string label, name;
-    if (!(input >> label >> name) || label != "case" || name.empty() ||
-        name.size() > 4096 ||
-        !std::all_of(name.begin(), name.end(),
-                     [](unsigned char c) {
-                       return (c >= 'a' && c <= 'z') ||
-                              (c >= 'A' && c <= 'Z') ||
-                              (c >= '0' && c <= '9') || c == '_' || c == ':';
-                     }) ||
+    // Read the complete identity after the fixed separator. A row label
+    // can contain whitespace, including at either end, but never a newline.
+    if (!(input >> label) || label != "case" || input.get() != ' ' ||
+        !std::getline(input, name) || !validCatalogName(name) ||
         (!metadata.testCases.empty() && name <= metadata.testCases.back())) {
       errorMessage = "metadata has an invalid or unordered test name";
       return std::nullopt;
@@ -2278,7 +2389,7 @@ std::string renderCacheMetadata(const CacheMetadata &metadata) {
                         : std::string("none")) +
       "\n";
   if (metadata.object && !metadata.embedding) {
-    text += metadata.runtimeData ? "objects-with-runtime-data " : "objects ";
+    text += metadata.editObject ? "objects-with-edit " : "objects ";
     text += std::to_string(metadata.additionalObjects.size() + 1) + "\n";
     for (const auto &digest : metadata.additionalObjects)
       text +=
@@ -2349,7 +2460,7 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
                                    std::string_view expectedKey, bool object,
                                    bool requiresSymbols, bool embedding,
                                    unsigned expectedObjects,
-                                   bool allowsRuntimeData) {
+                                   bool allowsEditObject) {
   const std::filesystem::path metadataPath = entry / "metadata";
   const std::filesystem::path generatedPath =
       entry / cacheRepresentationFile(object);
@@ -2383,9 +2494,9 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
     return {.status = CacheLookupStatus::Corrupt, .detail = std::move(detail)};
   }
   if (object &&
-      ((metadata->runtimeData && !allowsRuntimeData) ||
+      ((metadata->editObject && !allowsEditObject) ||
        metadata->additionalObjects.size() + 1 !=
-           expectedObjects + static_cast<unsigned>(metadata->runtimeData)))
+           expectedObjects + static_cast<unsigned>(metadata->editObject)))
     return {.status = CacheLookupStatus::Corrupt,
             .detail = "cached object count does not match the requested units"};
   if (metadata->symbols.has_value() != requiresSymbols)
@@ -2579,7 +2690,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
                      const std::filesystem::path &entry, std::string_view key,
                      const BackendArtifact &artifact,
                      const std::vector<std::string> &testCases,
-                     bool hasRuntimeData, std::string &errorMessage) {
+                     bool hasEditObject, std::string &errorMessage) {
   if (!request.managedOutput()) {
     errorMessage = "cache publication requires a managed project output";
     return false;
@@ -2600,7 +2711,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
   }
   if (object && artifact.objects.size() !=
                     request.compilation().llvmCodegenUnits().units +
-                        static_cast<unsigned>(hasRuntimeData)) {
+                        static_cast<unsigned>(hasEditObject)) {
     errorMessage = "backend object count does not match the cache schema";
     return false;
   }
@@ -2646,7 +2757,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
   CacheMetadata metadata{.key = std::string(key),
                          .object = object,
                          .embedding = embeddingBuild(request),
-                         .runtimeData = hasRuntimeData,
+                         .editObject = hasEditObject,
                          .generated = generatedDigest,
                          .additionalObjects = std::move(additionalObjects),
                          .executable = *executableDigest,
@@ -2702,41 +2813,20 @@ std::string compilationObjectsPayload(const std::vector<std::string> &objects) {
   return payload;
 }
 
-// A project record that feeds the compiler (rather than just the linker)
-// also needs a private stamp for the exact bytes about to be decoded.
-struct CompilationObjectFile {
-  const std::filesystem::path &path;
-  const std::filesystem::path *stamp;
-
-  CompilationObjectFile(const std::filesystem::path &path,
-                        const std::filesystem::path *stamp = nullptr)
-      : path(path), stamp(stamp) {}
-};
-
 std::optional<std::vector<std::string>>
-readCompilationObjects(CompilationObjectFile file, std::string_view key,
+readCompilationObjects(const std::filesystem::path &path, std::string_view key,
                        std::size_t expectedObjects,
                        std::optional<std::string> &warning,
                        bool allowEmptyLastPart = false) {
   std::error_code error;
-  if (!std::filesystem::is_regular_file(file.path, error))
+  if (!std::filesystem::is_regular_file(path, error))
     return std::nullopt;
   std::string detail;
-  auto record =
-      readTextFile(file.path, detail,
-                   file.stamp ? detail::maxRuntimeTextRecordBytes
-                              : std::numeric_limits<std::size_t>::max());
+  auto record = readTextFile(path, detail);
   constexpr std::size_t digestLength = 64;
   const auto headerSize = key.size() + digestLength;
   if (record && record->size() > headerSize && record->starts_with(key)) {
     const auto bytes = std::string_view(*record);
-    if (file.stamp &&
-        (!std::filesystem::is_regular_file(
-             std::filesystem::symlink_status(*file.stamp, error)) ||
-         error ||
-         readTextFile(*file.stamp, detail, headerSize) !=
-             bytes.substr(0, headerSize)))
-      return std::nullopt;
     auto payload = bytes.substr(headerSize);
     if (digestText(payload) == bytes.substr(key.size(), digestLength)) {
       const auto length = [&]() -> std::optional<std::size_t> {
@@ -2768,145 +2858,9 @@ readCompilationObjects(CompilationObjectFile file, std::string_view key,
     }
   }
   warning = "gti: ignored corrupt compiled GTI object cache entry '" +
-            file.path.string() + "'";
+            path.string() + "'";
   return std::nullopt;
 }
-
-std::optional<std::filesystem::path>
-verifiedFunctionStamp(std::string_view key);
-
-// The record is atomically replaced as one unit so a concurrent writer cannot
-// mix a freshly proven plan with native code compiled for another baseline.
-class ProjectVerifiedSnapshot {
-public:
-  ProjectVerifiedSnapshot(const ExecutableBuildRequest &request,
-                          const detail::RuntimeTextInputs &inputs)
-      : request(request), inputs(inputs),
-        path(request.cache()->root / "runtime-text-v1" / inputs.key),
-        stamp(verifiedFunctionStamp(inputs.key)) {
-    if (stamp)
-      *stamp += ".body";
-  }
-
-  bool load(const CompilationInputs &current, BackendArtifact &artifact,
-            BuildCacheResult &cache, LlvmRuntimeTextPlan &next) const {
-    std::error_code error;
-    if (!stamp || !current.diagnostics.empty() ||
-        managedPathDiagnostic(*request.managedOutput(), path, false) ||
-        std::filesystem::file_size(path, error) >
-            detail::maxRuntimeTextRecordBytes ||
-        error)
-      return false;
-    std::optional<std::string> warning;
-    const auto count = request.compilation().llvmCodegenUnits().units;
-    auto parts =
-        readCompilationObjects({path, &*stamp}, inputs.key, count + 1, warning);
-    if (!parts)
-      return false;
-    auto receipt = detail::decodeRuntimeTextReceipt(parts->back());
-    if (!receipt || !detail::matchRuntimeTextSources(inputs, current.sources,
-                                                     receipt->sourceFingerprint,
-                                                     receipt->plan, true))
-      return false;
-    parts->pop_back();
-    auto &queries = receipt->plan.bodies;
-    std::set<std::size_t> changedBodies;
-    for (std::size_t i = 0; i < queries.replacements.size(); ++i)
-      if (queries.replacements[i])
-        changedBodies.insert(queries.inputs[i].owner);
-    unsigned rebuilt = 0;
-    try {
-      const auto options = llvmBackendOptions(request.compilation());
-      const auto &target = request.compilation().target();
-      if (!changedBodies.empty()) {
-        if (request.compilation().rawPointerAudit() !=
-                RawPointerAuditMode::Off ||
-            !detail::checkChangedBodies(request.compilation(), queries))
-          return false;
-        auto edited = rebuildLlvmBodyUnits(target, options, queries, *parts);
-        if (!edited || !*edited)
-          return false;
-        rebuilt = *edited;
-      }
-      if (!receipt->plan.sites.empty())
-        parts->push_back(
-            emitLlvmRuntimeTextObject(target, options, receipt->plan));
-    } catch (const std::exception &) {
-      return false;
-    }
-    if (parts->back().empty())
-      return false;
-    // Replayed edits cannot add, remove or redirect a package call.
-    cache.packageCalls = receipt->packageCalls;
-    if (rebuilt) {
-      for (std::size_t i = 0; i < queries.inputs.size(); ++i)
-        if (queries.replacements[i])
-          queries.inputs[i].spelling =
-              std::move(queries.replacements[i]->source);
-      queries.replacements.clear();
-      next = std::move(receipt->plan);
-      cache.detail = "reused verified bodies; changed body queries: " +
-                     std::to_string(changedBodies.size());
-      cache.codegenUnits = count;
-      cache.reusedCodegenUnits = count - rebuilt;
-    } else {
-      cache.detail = "reused verified code for runtime text edits";
-    }
-    artifact = {.kind = BackendArtifactKind::Object,
-                .extension = ".o",
-                .objects = std::move(*parts)};
-    return true;
-  }
-
-  void save(const CompilationResult &result, LlvmRuntimeTextPlan &plan,
-            std::size_t packageCalls) const {
-    const auto units = request.compilation().llvmCodegenUnits().units;
-    if (!stamp || !result.diagnostics.empty() || !result.testCases.empty() ||
-        !result.artifact ||
-        result.artifact->objects.size() != units + !plan.sites.empty() ||
-        (plan.sites.empty() && plan.bodies.inputs.empty()))
-      return;
-    const auto fingerprint =
-        detail::buildSourceMaterialsSha256(inputs.materials);
-    if (!detail::matchRuntimeTextSources(inputs, result.sources, fingerprint,
-                                         plan, false))
-      return;
-    auto receipt =
-        detail::encodeRuntimeTextReceipt(fingerprint, plan, packageCalls);
-    if (receipt.empty() || receipt.size() > detail::maxRuntimeTextRecordBytes)
-      return;
-    std::size_t total = receipt.size();
-    const auto &objects = result.artifact->objects;
-    for (unsigned index = 0; index < units; ++index) {
-      if (objects[index].size() > detail::maxRuntimeTextRecordBytes - total)
-        return;
-      total += objects[index].size();
-    }
-    if (managedPathDiagnostic(*request.managedOutput(), path, true))
-      return;
-    auto payload = std::to_string(units + 1) + "\n";
-    payload.reserve(total + (units + 1) * 16);
-    const auto append = [&](const std::string &bytes) {
-      payload += std::to_string(bytes.size()) + "\n";
-      payload += bytes;
-    };
-    for (unsigned index = 0; index < units; ++index)
-      append(objects[index]);
-    append(receipt);
-    auto header = inputs.key + digestText(payload);
-    if (header.size() + payload.size() > detail::maxRuntimeTextRecordBytes)
-      return;
-    std::string error;
-    if (publishTextAtomically(path, header + payload, error))
-      publishTextAtomically(*stamp, header, error);
-  }
-
-private:
-  const ExecutableBuildRequest &request;
-  const detail::RuntimeTextInputs &inputs;
-  std::filesystem::path path;
-  std::optional<std::filesystem::path> stamp;
-};
 
 // Project-local receipts are performance hints. Competing rebuilds may
 // replace one another's snapshot; the next build validates individual keys.
@@ -2939,6 +2893,7 @@ public:
         positions.push_back(static_cast<char>(encoded >> (8 * i)));
     }
     id.add("parser.tokens", positions);
+    id.add("parser.syntax", std::to_string(unit.syntaxDigest));
     return id.finish();
   }
   std::optional<std::string> read(std::string_view key) const override {
@@ -3004,49 +2959,104 @@ public:
       : policy(policy), root(std::move(root)), producer(std::move(producer)) {}
   std::optional<std::string> read(std::string_view key) const override {
     const auto id = digestText(producer + std::string(key));
-    const auto [path, stamp] = slotPaths(key, id);
-    std::error_code ec;
-    if (!stamp || managedPathDiagnostic(policy, path, false) ||
-        !std::filesystem::is_regular_file(
-            std::filesystem::symlink_status(path, ec)) ||
-        ec || std::filesystem::file_size(path, ec) > maximumBytes || ec ||
-        !std::filesystem::is_regular_file(
-            std::filesystem::symlink_status(*stamp, ec)) ||
-        ec || std::filesystem::file_size(*stamp, ec) != 128 || ec)
-      return {};
-    std::string error;
-    auto bytes = readTextFile(path, error, maximumBytes);
-    if (!bytes || readTextFile(*stamp, error, 128) != id + digestText(*bytes))
-      return {};
-    return bytes;
+    for (unsigned probe = 0; probe < ways(key); ++probe) {
+      const auto slot = slotPaths(key, id, probe);
+      if (!slot)
+        return {};
+      const auto stamp = readStamp(*slot);
+      if (!stamp || !stamp->starts_with(id))
+        continue;
+      std::error_code ec;
+      if (managedPathDiagnostic(policy, slot->path, false) ||
+          !std::filesystem::is_regular_file(
+              std::filesystem::symlink_status(slot->path, ec)) ||
+          ec || std::filesystem::file_size(slot->path, ec) > maximumBytes || ec)
+        continue;
+      std::string error;
+      auto bytes = readTextFile(slot->path, error, maximumBytes);
+      if (bytes && *stamp == id + digestText(*bytes))
+        return bytes;
+    }
+    return {};
   }
   void write(std::string_view key, std::string_view bytes) const override {
     if (bytes.empty() || bytes.size() > maximumBytes)
       return;
     const auto id = digestText(producer + std::string(key));
-    const auto [path, stamp] = slotPaths(key, id);
-    if (!stamp || managedPathDiagnostic(policy, path, true))
-      return;
+    std::optional<Slot> selected;
+    for (unsigned probe = 0; probe < ways(key); ++probe) {
+      auto slot = slotPaths(key, id, probe);
+      if (!slot || managedPathDiagnostic(policy, slot->path, true))
+        continue;
+      if (ways(key) == 1) {
+        selected = std::move(slot);
+        break;
+      }
+      std::error_code ec;
+      const auto status = std::filesystem::symlink_status(slot->path, ec);
+      if (status.type() == std::filesystem::file_type::not_found) {
+        selected = std::move(slot);
+        break;
+      }
+      if (ec || !std::filesystem::is_regular_file(status))
+        continue;
+      // Prefer an empty slot to evicting another macro. A completed
+      // program replaces its own retry hint in place.
+      const auto stamp = readStamp(*slot);
+      if (stamp && stamp->starts_with(id)) {
+        selected = std::move(slot);
+        break;
+      }
+      if (!selected)
+        selected = std::move(slot);
+    }
     std::string error;
-    if (publishTextAtomically(path, std::string(bytes), error))
-      publishTextAtomically(*stamp, id + digestText(bytes), error);
+    if (selected &&
+        publishTextAtomically(selected->path, std::string(bytes), error))
+      publishTextAtomically(selected->stamp, id + digestText(bytes), error);
   }
 
 private:
-  std::pair<std::filesystem::path, std::optional<std::filesystem::path>>
-  slotPaths(std::string_view key, const std::string &id) const {
-    auto path = root / id.substr(0, 2);
+  struct Slot {
+    std::filesystem::path path;
+    std::filesystem::path stamp;
+  };
+  static std::optional<std::string> readStamp(const Slot &slot) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(slot.stamp, ec)) ||
+        ec || std::filesystem::file_size(slot.stamp, ec) != 128 || ec)
+      return {};
+    std::string error;
+    return readTextFile(slot.stamp, error, 128);
+  }
+  static unsigned ways(std::string_view key) {
+    return key == unitKey || key == evaluationKey ||
+                   key.starts_with(constantKeyPrefix)
+               ? 1
+               : 4;
+  }
+  std::optional<Slot> slotPaths(std::string_view key, const std::string &id,
+                                unsigned probe) const {
+    // Partition the same 256 macro slots into 64 four-way sets. Probe
+    // the original bucket first. Only the location changes: the stamp
+    // always binds the complete, unmodified input identity and payload.
+    auto bucket = id.substr(0, 3);
+    constexpr std::string_view hex = "0123456789abcdef";
+    if (probe)
+      bucket[1] = hex[hex.find(bucket[1]) ^ probe];
+    auto path = root / bucket.substr(0, 2);
     const auto suffix = key == evaluationKey                 ? ".evaluations"
                         : key == unitKey                     ? ".units"
                         : key.starts_with(constantKeyPrefix) ? ".constexpr"
                                                              : ".macro";
-    if (key == unitKey || key == evaluationKey ||
-        key.starts_with(constantKeyPrefix))
+    if (ways(key) == 1)
       path += suffix;
-    auto stamp = verifiedFunctionStamp(id);
-    if (stamp)
-      *stamp += suffix;
-    return {std::move(path), std::move(stamp)};
+    auto stamp = verifiedFunctionStamp(bucket);
+    if (!stamp)
+      return {};
+    *stamp += suffix;
+    return Slot{std::move(path), std::move(*stamp)};
   }
   static constexpr size_t maximumBytes = 16 * 1024 * 1024;
   const ManagedOutputPolicy &policy;
@@ -3148,25 +3158,7 @@ private:
   // Only simple function identifiers enter generated source. Named test rows
   // and other spellings use the original discovery path.
   static bool plainName(std::string_view s) {
-    if (s.empty() || s.size() > 1024)
-      return false;
-    const auto start = [](char c) {
-      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-    };
-    while (!s.empty()) {
-      if (!start(s.front()))
-        return false;
-      s.remove_prefix(1);
-      while (!s.empty() &&
-             (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
-        s.remove_prefix(1);
-      if (s.empty())
-        return true;
-      if (!s.starts_with("::"))
-        return false;
-      s.remove_prefix(2);
-    }
-    return false;
+    return s.size() <= 1024 && testFunctionName(s);
   }
   const ManagedOutputPolicy &policy;
   std::string key;
@@ -3325,6 +3317,57 @@ resolveNativeFrameworks(const ExecutableBuildRequest &request,
     }
   }
 
+  // The answer holds while nothing it was chosen from or by has changed.
+  std::string question = "frameworks " + request.nativeCompiler();
+  {
+    std::vector<std::string> policy;
+    appendNativeTargetPolicy(policy, request.nativeInputs().targetPolicy);
+    policy.insert(policy.end(), uniqueNames.begin(), uniqueNames.end());
+    for (const auto &part : policy)
+      question.append(" ").append(part);
+  }
+  const auto answer = [&](const std::vector<ResolvedNativeFramework> &found) {
+    std::string text;
+    const auto stamp = [&](const std::filesystem::path &path) {
+      const auto seen = InputStamp::of(path);
+      for (const auto value :
+           {seen.size, seen.modifiedNs, seen.changedNs, seen.inode})
+        text.append(std::to_string(value)).push_back(' ');
+    };
+    if (const auto compiler =
+            resolveExecutableForIdentity(request.nativeCompiler()))
+      stamp(*compiler);
+    for (const char *root :
+         {"/var/db/xcode_select_link", "/Library/Frameworks",
+          "/Library/Developer/CommandLineTools",
+          "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"})
+      stamp(root);
+    for (const auto &framework : found) {
+      stamp(framework.file);
+      stamp(framework.file.parent_path().parent_path());
+      text.append("\x1f").append(framework.file.string()).append("\x1e");
+    }
+    return text;
+  };
+  if (const auto known = BuildMemo::find(question)) {
+    std::vector<ResolvedNativeFramework> found;
+    std::string_view rest = *known;
+    for (const auto &name : uniqueNames) {
+      const auto begin = rest.find('\x1f');
+      if (begin == std::string_view::npos)
+        break;
+      rest.remove_prefix(begin + 1);
+      // The stamps of the next framework follow this one's path.
+      const auto next = rest.find('\x1e');
+      found.push_back({.name = name, .file = rest.substr(0, next)});
+      rest.remove_prefix(std::min(rest.size(), next));
+    }
+    if (found.size() == uniqueNames.size() && answer(found) == *known) {
+      plan.frameworks.insert(plan.frameworks.end(), found.begin(), found.end());
+      return std::nullopt;
+    }
+  }
+
   const std::filesystem::path source =
       temporaryArtifactPath(request.output(), ".framework-probe.cpp");
   const std::filesystem::path output =
@@ -3384,6 +3427,10 @@ resolveNativeFrameworks(const ExecutableBuildRequest &request,
     }
     plan.frameworks.push_back({.name = name, .file = *selected});
   }
+  BuildMemo::set(std::move(question),
+                 answer({plan.frameworks.end() -
+                             static_cast<std::ptrdiff_t>(uniqueNames.size()),
+                         plan.frameworks.end()}));
   return std::nullopt;
 #endif
 }
@@ -3539,6 +3586,20 @@ nativeCppIncludeDirectories(const ToolchainLayout &toolchain,
   std::vector<std::filesystem::path> directories{toolchain.runtimeInclude};
   append(directories, additional.includeDirectories);
   return directories;
+}
+
+// A package object holds everything its package exports. Its entries are
+// hidden, so this drops the unused ones and leaves the program's own global
+// symbols, which it may look up by name.
+void dropUnusedPackageCode(NativeInputs &inputs, const TargetInfo &target) {
+  const std::vector<std::string> arguments =
+      target.os == "macos"
+          ? std::vector<std::string>{"-Wl,-dead_strip", "-Wl,-export_dynamic"}
+          : std::vector<std::string>{"-Wl,--gc-sections",
+                                     "-Wl,--export-dynamic",
+                                     "-Wl,-z,nostart-stop-gc"};
+  inputs.linkerArguments.insert(inputs.linkerArguments.begin(),
+                                arguments.begin(), arguments.end());
 }
 
 NativeInputs
@@ -3964,6 +4025,7 @@ NativeLibraryResolution resolveNativeLibraryName(
   const std::vector<std::string> candidates = nativeLibraryFileNames(name);
   for (const std::filesystem::path &directory : searchDirectories) {
     std::error_code error;
+    BuildInputs::note(directory);
     std::filesystem::directory_iterator entry(directory, error);
     const std::filesystem::directory_iterator end;
     if (error) {
@@ -4114,6 +4176,7 @@ resolveLlvmNativeRuntimeImpl(const std::string &compiler,
         !plan.configurationFiles.empty())
       return fail(
           "cannot identify one flat selected Clang default configuration");
+    BuildInputs::note(path);
     std::ifstream input(path);
     std::string contents{std::istreambuf_iterator<char>(input), {}};
     if (!input || contents.size() > 65536)
@@ -4619,6 +4682,71 @@ ExecutableBuildRequest::buildReport() const {
 }
 
 namespace {
+// Runs processes a few at a time, in order, while the caller goes on.
+class NativeProcesses {
+public:
+  explicit NativeProcesses(unsigned limit) : limit_(std::max(1u, limit)) {}
+  NativeProcesses(const NativeProcesses &) = delete;
+  NativeProcesses &operator=(const NativeProcesses &) = delete;
+  // Starts nothing more, and waits for what is running.
+  ~NativeProcesses() {
+    {
+      const std::lock_guard lock(mutex_);
+      waiting_.clear();
+    }
+    for (auto &worker : workers_)
+      worker.join();
+  }
+
+  std::future<ProcessResult> start(std::vector<std::string> command,
+                                   ProcessInvocationOptions options) {
+#if defined(_WIN32)
+    // Starting a process there redirects this one's own output.
+    return std::async(
+        std::launch::deferred,
+        [command = std::move(command), options = std::move(options)]() mutable {
+          return startProcess(command, std::move(options)).wait();
+        });
+#else
+    std::packaged_task<ProcessResult()> task(
+        [command = std::move(command), options = std::move(options)]() mutable {
+          return startProcess(command, std::move(options)).wait();
+        });
+    auto result = task.get_future();
+    const std::lock_guard lock(mutex_);
+    waiting_.push_back(std::move(task));
+    if (running_ < limit_) {
+      ++running_;
+      workers_.emplace_back([this] { work(); });
+    }
+    return result;
+#endif
+  }
+
+private:
+  void work() {
+    for (;;) {
+      std::packaged_task<ProcessResult()> task;
+      {
+        const std::lock_guard lock(mutex_);
+        if (waiting_.empty()) {
+          --running_;
+          return;
+        }
+        task = std::move(waiting_.front());
+        waiting_.pop_front();
+      }
+      task();
+    }
+  }
+
+  const unsigned limit_;
+  std::mutex mutex_;
+  std::deque<std::packaged_task<ProcessResult()>> waiting_;
+  unsigned running_ = 0;
+  std::vector<std::thread> workers_;
+};
+
 ExecutableBuildResult
 buildResolvedExecutable(const ExecutableBuildRequest &request,
                         ProgressObserver *progress) {
@@ -4775,6 +4903,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     return result;
   }
 
+  // Asks the native linker a question, so it runs while the sources load.
+  NativeLinkIdentityPlan linkIdentityPlan;
+  std::future<std::optional<std::string>> cacheBypass;
+  if (request.cache() && !compiledLibrary && !request.buildReport())
+    cacheBypass = std::async(std::launch::async, [&] {
+      return nativeCacheBypassDetail(request, linkIdentityPlan);
+    });
+
   std::string compiledBundle;
   std::vector<LibraryBundleMember> importedObjects;
   CompilationInputs compilationInputs;
@@ -4782,14 +4918,24 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::vector<CompiledModuleImport> moduleImports;
   if (compiledLibrary) {
     try {
-      auto reused =
-          request.cache()
-              ? reusableCompiledScalarLibrarySnapshot(
-                    request.compilation(), *request.compiledLibrary(),
-                    request.compiledImports(),
-                    request.toolchain().runtimeLibrary, request.output(),
-                    &result.compiledSourceFiles, &result.compiledPackageProof)
-              : CompiledLibrarySnapshot{};
+      CompiledLibrarySnapshot reused;
+      if (request.cache()) {
+        const detail::CheckedLibrary checked(request);
+        if (auto found = checked.find()) {
+          reused = std::move(found->bytes);
+          result.compiledSourceFiles = std::move(found->sourceFiles);
+          result.compiledPackageProof = std::move(found->packageProof);
+        } else {
+          reused = reusableCompiledScalarLibrarySnapshot(
+              request.compilation(), *request.compiledLibrary(),
+              request.compiledImports(), request.toolchain().runtimeLibrary,
+              request.output(), &result.compiledSourceFiles,
+              &result.compiledPackageProof);
+          if (reused)
+            checked.save({reused, result.compiledSourceFiles,
+                          result.compiledPackageProof});
+        }
+      }
       if (reused) {
         result.status = ExecutableBuildStatus::Success;
         result.compilation.status = CompilationStatus::Success;
@@ -4836,13 +4982,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
               ? loadProjectLibraryInputs(
                     request.compilation(), request.compiledImports(),
                     request.toolchain().runtimeLibrary, progress)
-              : loadStandardLibraryInputs(request.compilation(),
-                                          request.toolchain().runtimeLibrary,
-                                          progress);
+              : loadStandardLibraryInputs(
+                    request.compilation(), request.toolchain().runtimeLibrary,
+                    progress, request.managedOutput().has_value());
       compilationInputs = std::move(prepared.compilation);
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+      result.cache.unusedToolchainPackage =
+          std::move(prepared.unusedToolchainPackage);
     } catch (const CompiledLibrarySourceConflict &conflict) {
       result.status = ExecutableBuildStatus::CompilationFailure;
       result.sourceFallbackManifest = conflict.sourceManifest;
@@ -4856,6 +5004,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           error.what();
       return result;
     }
+  }
+  if (request.cache() && !compiledLibrary) {
+    auto names = compilationInputs.sources.names();
+    std::ranges::sort(names);
+    std::string loaded;
+    for (const auto &name : names)
+      loaded.append(name).push_back('\x1e');
+    BuildMemo::set("sources " + request.output().string(), std::move(loaded));
   }
   if (!compilationInputs.succeeded()) {
     result.compilation = compileToSelectedBackend(
@@ -4957,12 +5113,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   // Project-package admission bound all imported object bytes into the cache
   // key before reaching this point. Keep the admitted objects for the final
   // link even when the app can reuse its checked runtime-text plan.
+  const bool linksPackageCode =
+      compilationInputs.packageCode && !importedObjects.empty();
   const bool packageObjects =
       compilationInputs.packageCode &&
-      !compilationInputs.projectLibraryBundleDigest.empty() &&
+      (!compiledImport ||
+       !compilationInputs.projectLibraryBundleDigest.empty()) &&
       std::ranges::all_of(request.compiledImports(),
                           [](const auto &input) { return input.packageCode; });
-  const bool allowsRuntimeText =
+  const bool reusesChecks =
       codegen.incremental && request.managedOutput() &&
       !request.keepGeneratedSource() && !library && !compiledLibrary &&
       standardImports.empty() && moduleImports.empty() &&
@@ -4972,13 +5131,13 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       !request.compilation().optimizationOutputs().requested() &&
       !request.compilation().debugInfo() &&
       request.compilation().llvmInstrumentation() ==
-          LlvmInstrumentationMode::None &&
+          LlvmInstrumentationMode::None;
+  const bool mayReplaceParts =
+      reusesChecks &&
       request.compilation().optimization() == OptimizationLevel::O0;
-  detail::RuntimeTextInputs runtimeInputs;
-  LlvmRuntimeTextPlan runtimePlan;
-  bool hasRuntimeData = false;
-  bool reusedSnapshot = false;
-  std::optional<ProjectVerifiedSnapshot> runtimeSnapshot;
+  const bool keepsRecords = mayReplaceParts && request.cache();
+  detail::EditableInputs editableInputs;
+  bool hasEditObject = false;
   std::optional<std::filesystem::path> cacheEntry;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
@@ -4986,7 +5145,42 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::vector<NativeObjectInput> nativeKeys;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
-  NativeLinkIdentityPlan linkIdentityPlan;
+  // RFC 0018: procedural macros may read files the source graph does not
+  // name. The target remembers which ones its last build read; their current
+  // state joins every cache key computed before compilation, and a build that
+  // reads a different set publishes nothing under the keys it was given.
+  bool macroInputsHeld = true;
+  std::optional<std::filesystem::path> macroInputRecord;
+  std::vector<MacroHostInput> keyedMacroInputs;
+  bool keyedMacroInputsReadable = true;
+  std::string macroInputIdentity;
+  if (request.cache() && request.managedOutput()) {
+    IdentityBuilder name;
+    name.add("output", request.output().string());
+    const auto file = request.cache()->root / "macro-inputs-v1" / name.finish();
+    if (!managedPathDiagnostic(*request.managedOutput(), file, true)) {
+      macroInputRecord = file;
+      std::error_code missing;
+      std::string ignored;
+      const auto text = std::filesystem::exists(file, missing)
+                            ? readTextFile(file, ignored)
+                            : std::nullopt;
+      const auto recorded = text ? parseMacroHostInputs(*text) : std::nullopt;
+      const BuildInputs::Unnoted unnoted;
+      for (const auto &input :
+           recorded.value_or(std::vector<MacroHostInput>{})) {
+        if (auto current = currentMacroHostInput(input.root, input.path)) {
+          keyedMacroInputs.push_back(std::move(*current));
+        } else {
+          keyedMacroInputsReadable = false;
+          macroInputIdentity += "unreadable " + input.root.generic_string() +
+                                "\n" + input.path + "\n";
+        }
+      }
+      if (!keyedMacroInputs.empty())
+        macroInputIdentity += renderMacroHostInputs(keyedMacroInputs);
+    }
+  }
   if (request.cache()) {
     const ProgressScope cacheProgress(progress, ProgressPhase::Cache,
                                       "checking build cache");
@@ -5002,7 +5196,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.detail =
           "build-report capture requires a real native invocation";
     } else if (const std::optional<std::string> bypassDetail =
-                   nativeCacheBypassDetail(request, linkIdentityPlan)) {
+                   cacheBypass.get()) {
       result.cache.status = BuildCacheStatus::Bypassed;
       result.cache.detail = bypassDetail;
       // An unresolved -l prevents reusing the executable. GTI object
@@ -5016,7 +5210,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         std::string error, policyDetail;
         if (const auto key = buildCacheKey(
                 fingerprints, request, compilationInputs, *request.cache(),
-                linkIdentityPlan, error, policyDetail, true, &unitProducer)) {
+                linkIdentityPlan, error, policyDetail, true, &unitProducer,
+                nullptr, nullptr, macroInputIdentity)) {
           objectEntry = request.cache()->root / "compile-object-v2" / *key;
           if (const auto diagnostic = managedPathDiagnostic(
                   *request.managedOutput(), *objectEntry, false)) {
@@ -5072,7 +5267,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                   !request.nativeInputs().instrumentation
               ? &nativeKeys
               : nullptr,
-          allowsRuntimeText ? &runtimeInputs : nullptr);
+          reusesChecks ? &editableInputs : nullptr, macroInputIdentity);
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =
@@ -5095,7 +5290,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             request.compilation().debugInfo() &&
                 request.compilation().target().os == "macos",
             library, request.compilation().llvmCodegenUnits().units,
-            allowsRuntimeText);
+            keepsRecords);
         if (lookup.status == CacheLookupStatus::Hit) {
           cacheProgress.update("hit; restoring executable");
           result.cache.status = BuildCacheStatus::Hit;
@@ -5263,20 +5458,166 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
   }
 
-  if (cacheEntry && !runtimeInputs.key.empty()) {
-    runtimeSnapshot.emplace(request, runtimeInputs);
-    BackendArtifact artifact;
-    if (!corruptCacheEntry &&
-        runtimeSnapshot->load(compilationInputs, artifact, result.cache,
-                              runtimePlan)) {
-      hasRuntimeData = artifact.objects.size() > codegen.units;
-      result.compilation.artifact = std::move(artifact);
-      result.compilation.sources = std::move(compilationInputs.sources);
-      result.compilation.status = CompilationStatus::Success;
-      reusedSnapshot = true;
+  const NativeToolchain nativeToolchain;
+  std::size_t nativeIndex = 0;
+  // Children write only invocation-specific staging files. Reap, record
+  // diagnostics, and publish in manifest order, including on cache hits.
+  struct NativeCompileJob {
+    std::filesystem::path source, object, staged, row;
+    std::vector<std::string> command;
+    std::string key;
+    const NativeObjectInput *input = nullptr;
+    ExecutableBuildStatus compilerFailure;
+    std::optional<TemporaryArtifact> cleanup;
+    // Invalid for a reused object.
+    std::future<ProcessResult> process;
+    std::string cachedOutput;
+  };
+  std::deque<NativeCompileJob> jobs;
+  // Reaps running children before the jobs remove their outputs.
+  NativeProcesses nativeProcesses(request.nativeJobs());
+  const auto compileNative = [&](const auto &compileRequest,
+                                 const std::filesystem::path &object,
+                                 ExecutableBuildStatus compilerFailure) {
+    auto &job = jobs.emplace_back();
+    job.source = compileRequest.source();
+    job.object = object;
+    job.staged = compileRequest.output();
+    job.cleanup.emplace(job.staged, true);
+    job.command = nativeToolchain.command(compileRequest);
+    job.compilerFailure = compilerFailure;
+    const std::size_t index = nativeIndex++;
+    if (cacheEntry && index < nativeKeys.size() &&
+        nativeKeys[index].source == job.source) {
+      job.input = &nativeKeys[index];
+      IdentityBuilder identity;
+      identity.add("native-object-v2", job.input->memo.filename().string());
+      // The native compiler may localize or color the captured diagnostics.
+      for (const char *name :
+           {"LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "GCC_COLORS",
+            "CLANG_FORCE_COLOR_DIAGNOSTICS", "NO_COLOR", "TERM"}) {
+        if (const char *value = std::getenv(name))
+          identity.add(name, value);
+      }
+      identity.add("translation-unit", job.input->digest);
+      for (const auto &argument : job.command)
+        identity.add("compile.arg", argument == job.staged.string()
+                                        ? std::string_view("<object>")
+                                        : std::string_view(argument));
+      job.key = identity.finish();
+      job.row = request.cache()->root / "native-object-v2" / job.key;
+      if (managedPathDiagnostic(*request.managedOutput(), job.row, false))
+        job.input = nullptr;
     }
+    bool reused = false;
+    if (job.input) {
+      ++result.cache.nativeSources;
+      if (auto bytes = readCompilationObjects(job.row, job.key, 2,
+                                              result.cache.warning, true)) {
+        std::string error;
+        reused = writeBinaryFile(job.staged, bytes->front(), error);
+        if (reused) {
+          ++result.cache.reusedNativeSources;
+          if (request.captureSuccessfulNativeOutput())
+            job.cachedOutput = std::move(bytes->back());
+          job.command.clear();
+        }
+      }
+    }
+    if (!reused)
+      job.process = nativeProcesses.start(
+          job.command,
+          {.captureSuccessfulOutput =
+               job.input || request.captureSuccessfulNativeOutput(),
+           .description = "native source compiler"});
+  };
+  const auto compileNativeCSource =
+      [&](const std::filesystem::path &source,
+          const std::filesystem::path &object, CStandard standard,
+          const std::vector<std::filesystem::path> &includes,
+          const std::vector<std::string> &arguments) {
+        compileNative(
+            NativeCCompileRequest(
+                *request.cCompiler(), source, stagedArtifactPath(object),
+                standard, request.compilation().optimization(), includes,
+                nativeSourceArguments(arguments, request.nativeInputs(),
+                                      request.compilation().debugInfo(),
+                                      request.compilation().target().build),
+                request.nativeInputs().targetPolicy),
+            object, ExecutableBuildStatus::NativeCCompilerFailure);
+      };
+  const auto compileNativeCppSource =
+      [&](const std::filesystem::path &source,
+          const std::filesystem::path &object,
+          const std::vector<std::filesystem::path> &includes,
+          const std::vector<std::string> &arguments) {
+        compileNative(
+            NativeCppCompileRequest(
+                request.nativeCompiler(), source, stagedArtifactPath(object),
+                request.compilation().cppStandard(),
+                request.compilation().optimization(), includes,
+                nativeSourceArguments(arguments, request.nativeInputs(),
+                                      request.compilation().debugInfo(),
+                                      request.compilation().target().build),
+                request.nativeInputs().targetPolicy),
+            object, ExecutableBuildStatus::NativeCppCompilerFailure);
+      };
+
+  const auto compileNativeSources = [&] {
+    std::vector<std::filesystem::path> cIncludeDirectories{
+        request.toolchain().runtimeInclude};
+    append(cIncludeDirectories, request.nativeInputs().includeDirectories);
+    for (std::size_t index = 0; index < cppObjectOffset; ++index) {
+      compileNativeCSource(
+          request.nativeInputs().cSources[index], nativeObjects[index],
+          request.nativeInputs().cStandard.value_or(CStandard::C17),
+          cIncludeDirectories, request.nativeInputs().cCompilerArguments);
+    }
+
+    const std::vector<std::filesystem::path> cppIncludeDirectories =
+        nativeCppIncludeDirectories(request.toolchain(),
+                                    request.nativeInputs());
+    for (std::size_t index = 0;
+         index < request.nativeInputs().cppSources.size(); ++index) {
+      compileNativeCppSource(request.nativeInputs().cppSources[index],
+                             nativeObjects[cppObjectOffset + index],
+                             cppIncludeDirectories,
+                             request.nativeInputs().compilerArguments);
+    }
+
+    // Dependency-group sources compile with only their own include
+    // directories and validated macro definitions; nothing leaks between
+    // packages or into the generated translation unit.
+    for (std::size_t groupIndex = 0; groupIndex < dependencyGroups.size();
+         ++groupIndex) {
+      const NativeDependencyGroup &group = dependencyGroups[groupIndex];
+      const GroupObjectRange &range = groupObjectRanges[groupIndex];
+      std::vector<std::filesystem::path> groupCIncludes{
+          request.toolchain().runtimeInclude};
+      append(groupCIncludes, group.includeDirectories);
+      for (std::size_t index = 0; index < group.cSources.size(); ++index) {
+        compileNativeCSource(
+            group.cSources[index], nativeObjects[range.cBegin + index],
+            group.cStandard, groupCIncludes, group.cMacroDefinitions);
+      }
+      std::vector<std::filesystem::path> groupCppIncludes{
+          request.toolchain().runtimeInclude};
+      append(groupCppIncludes, group.includeDirectories);
+      for (std::size_t index = 0; index < group.cppSources.size(); ++index) {
+        compileNativeCppSource(group.cppSources[index],
+                               nativeObjects[range.cppBegin + index],
+                               groupCppIncludes, group.cppMacroDefinitions);
+      }
+    }
+  };
+  // Native sources compile while the application does.
+  if (!compiledLibrary && !nativeObjects.empty()) {
+    if (!prepareOutputDirectories())
+      return result;
+    if (!validateToolchainLayout(request.toolchain()))
+      compileNativeSources();
   }
-  if (!compiledLibrary && !reusedObject && !reusedSnapshot) {
+  if (!compiledLibrary && !reusedObject) {
     auto compilation = request.compilation();
     std::optional<ProjectFrontendSnapshot> frontendSnapshot;
     if (codegen.incremental && !unitProducer.empty() &&
@@ -5288,19 +5629,39 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           std::make_shared<ProjectParsedBodies>(request, unitProducer);
       compilation = compilation.withFrontendReuse(std::move(reuse));
     }
+    std::optional<detail::ApplicationRecords> records;
+    if (keepsRecords && cacheEntry && !unitProducer.empty()) {
+      IdentityBuilder name;
+      name.add("output", request.output().string());
+      IdentityBuilder producer;
+      producer.add("objects", unitProducer);
+      for (const auto &group : compilation.warnings().disabledGroups())
+        producer.add("hidden warning", group);
+      const auto &packages = compilation.packageWarnings();
+      producer.add("dependency warnings",
+                   std::to_string(packages.dependencyWarnings()));
+      producer.add("package", packages.selectedPackage());
+      for (const auto &package : packages.dependencyPackages())
+        producer.add("dependency", package);
+      const auto file = request.cache()->root / "records-v1" / name.finish();
+      if (!managedPathDiagnostic(*request.managedOutput(), file, true))
+        records.emplace(file, producer.finish());
+    } else if (mayReplaceParts) {
+      records.emplace();
+    }
     std::optional<ProjectCodegenUnitCache> units;
     if (!unitProducer.empty() && (cacheEntry || objectEntry))
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     auto packageCode = compilationInputs.packageCode;
     std::optional<ProjectCheckedInputs> unitStore;
-    detail::VerifiedUnitQueries unitQueries{.inputs = runtimeInputs};
-    if (runtimeSnapshot && !corruptCacheEntry &&
+    detail::VerifiedUnitQueries unitQueries{.inputs = editableInputs};
+    if (cacheEntry && !editableInputs.key.empty() && !corruptCacheEntry &&
         !compilation.applicationBodies() &&
         compilation.rawPointerAudit() == RawPointerAuditMode::Off) {
       unitStore.emplace(*request.managedOutput(),
                         request.cache()->root / "verified-units-v1",
-                        runtimeInputs.key);
+                        editableInputs.key);
       unitQueries.previous =
           unitStore->read(ProjectCheckedInputs::unitKey).value_or("");
       if (auto mir = compilation.frontendReuse().mir) {
@@ -5311,13 +5672,13 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       compilationInputs.unitQueries = &unitQueries;
     }
+    const auto macroSnapshot =
+        compilationInputs.sourceGraph.sharedMacroInputs();
     try {
       if (standardImports.empty() && moduleImports.empty())
         result.compilation = compileToSelectedBackend(
             compilation, std::move(compilationInputs), progress,
-            units ? &*units : nullptr,
-            allowsRuntimeText && (cacheEntry || !request.cache()) ? &runtimePlan
-                                                                  : nullptr);
+            units ? &*units : nullptr, records ? &*records : nullptr);
       else
         result.compilation = compileWithLibraryImports(
             compilation, std::move(compilationInputs),
@@ -5333,15 +5694,32 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           "gti: compiled library: " + std::string(error.what());
       return result;
     }
-    hasRuntimeData =
-        result.compilation.succeeded() && !runtimePlan.sites.empty();
-    if (unitStore && result.compilation.succeeded() &&
+    if (macroInputRecord && macroSnapshot && result.compilation.succeeded()) {
+      const auto observed = macroSnapshot->hostInputs();
+      if (!keyedMacroInputsReadable || observed != keyedMacroInputs) {
+        // The keys above did not cover what this build read. Remember the
+        // new set for the next build and publish nothing under them.
+        macroInputsHeld = false;
+        std::string error;
+        if (!publishTextAtomically(*macroInputRecord,
+                                   renderMacroHostInputs(observed), error))
+          result.cache.warning =
+              "gti: could not record procedural macro file inputs: " + error;
+      }
+    }
+    if (records)
+      result.cache.edit = records->outcome();
+    hasEditObject = records && result.compilation.succeeded() &&
+                    result.compilation.artifact->objects.size() > codegen.units;
+    if (unitStore && macroInputsHeld && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
         !unitQueries.current.empty()) {
       unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
       if (unitQueries.evaluations) {
         unitStore->write(ProjectCheckedInputs::evaluationKey,
                          unitQueries.evaluations->snapshot());
+        result.cache.rerunDependencyPrograms =
+            unitQueries.evaluations->programs;
         result.cache.restoredExpansions = unitQueries.evaluations->expansions;
         result.cache.restoredEvaluations = unitQueries.evaluations->constants;
       }
@@ -5351,20 +5729,17 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             std::to_string(unitQueries.reused) +
             (unitQueries.reused == 1 ? " unchanged source unit"
                                      : " unchanged source units");
-      if (auto hits = unitQueries.bodies.hits())
-        result.cache.detail =
-            (result.cache.detail ? *result.cache.detail + "; " : "") +
-            "restored " + std::to_string(hits) +
-            " dependency bodies before lowering (" +
-            std::to_string(unitQueries.bodies.deferredHits()) +
-            " before primary body analysis), " +
-            std::to_string(unitQueries.bodies.callingHits()) + " with calls, " +
-            std::to_string(unitQueries.bodies.borrowingHits()) + " with loans";
     }
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;
       result.cache.verifiedPackageUnits = packageCode->verifiedUnits;
       result.cache.checkedPackageFunctions = packageCode->checkedFunctions;
+      result.cache.importedPackageInstances =
+          packageCode->checkedEntries.size() +
+          packageCode->checkedConstructors.size() +
+          packageCode->checkedDestructors.size();
+      result.cache.toolchainFunctions = packageCode->toolchainFunctions;
+      result.cache.sourceCompiledPackageBodies = packageCode->sourceCompiled;
       result.cache.packageObjectUnits = packageCode->objectUnits;
       result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
     }
@@ -5381,6 +5756,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           reuse.mir->restoredProceduralBodyHits();
       result.cache.restoredStagedConstantPrograms =
           reuse.mir->restoredStagedConstantPrograms();
+      result.cache.restoredExpansions += reuse.mir->packageExpansionHits;
       result.cache.restoredStagedMacroPrograms =
           reuse.mir->restoredStagedMacroPrograms();
       result.cache.reusedVerifiedLoanChecks =
@@ -5419,6 +5795,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
     result.artifactPublishResult = ArtifactPublishResult{};
     result.compiledLibrarySnapshot = std::move(snapshot);
+    if (request.cache()) {
+      BuildInputs::noteWritten(request.output());
+      detail::CheckedLibrary(request).save({result.compiledLibrarySnapshot,
+                                            result.compiledSourceFiles,
+                                            result.compiledPackageProof});
+    }
     result.status = ExecutableBuildStatus::Success;
     return result;
   }
@@ -5464,30 +5846,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     return result;
   }
 
-  const NativeToolchain nativeToolchain;
-  std::size_t nativeIndex = 0;
-  // Children write only invocation-specific staging files. Reap, record
-  // diagnostics, and publish in manifest order, including on cache hits.
-  struct NativeCompileJob {
-    std::filesystem::path source, object, staged, row;
-    std::vector<std::string> command;
-    std::string key;
-    const NativeObjectInput *input = nullptr;
-    ExecutableBuildStatus compilerFailure;
-    // Reap a still-running child before removing its output on an early return.
-    std::optional<TemporaryArtifact> cleanup;
-    std::optional<StartedProcess> process;
-    std::string cachedOutput;
-  };
-  std::deque<NativeCompileJob> jobs;
   const auto finishNext = [&]() {
     auto &job = jobs.front();
     std::string error;
     std::optional<ProcessResult> process;
-    if (job.process) {
+    if (job.process.valid()) {
       const ProgressScope compileProgress(progress, ProgressPhase::NativeSource,
                                           job.source.string());
-      process = job.process->wait();
+      process = job.process.get();
       // A cached object must reproduce all observable compiler diagnostics and
       // still match the inputs that were discovered before compilation.
       if (job.input && process->succeeded() &&
@@ -5495,8 +5861,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           !managedPathDiagnostic(*request.managedOutput(), job.row, true)) {
         auto record = readNativeDiscoveryRecord(job.input->memo);
         bool repaired = false;
+        SeenStamps seen;
         if (record &&
-            nativeDiscoveryRecordHolds(*record, repaired, fingerprints)) {
+            nativeDiscoveryRecordHolds(*record, repaired, fingerprints, seen)) {
           IdentityBuilder current;
           addNativeDiscoveryIdentity(current, job.input->label, job.source,
                                      *record);
@@ -5551,145 +5918,6 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     jobs.pop_front();
     return true;
   };
-  const auto compileNative = [&](const auto &compileRequest,
-                                 const std::filesystem::path &object,
-                                 ExecutableBuildStatus compilerFailure) {
-    auto &job = jobs.emplace_back();
-    job.source = compileRequest.source();
-    job.object = object;
-    job.staged = compileRequest.output();
-    job.cleanup.emplace(job.staged, true);
-    job.command = nativeToolchain.command(compileRequest);
-    job.compilerFailure = compilerFailure;
-    const std::size_t index = nativeIndex++;
-    if (cacheEntry && index < nativeKeys.size() &&
-        nativeKeys[index].source == job.source) {
-      job.input = &nativeKeys[index];
-      IdentityBuilder identity;
-      identity.add("native-object-v2", job.input->memo.filename().string());
-      // The native compiler may localize or color the captured diagnostics.
-      for (const char *name :
-           {"LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "GCC_COLORS",
-            "CLANG_FORCE_COLOR_DIAGNOSTICS", "NO_COLOR", "TERM"}) {
-        if (const char *value = std::getenv(name))
-          identity.add(name, value);
-      }
-      identity.add("translation-unit", job.input->digest);
-      for (const auto &argument : job.command)
-        identity.add("compile.arg", argument == job.staged.string()
-                                        ? std::string_view("<object>")
-                                        : std::string_view(argument));
-      job.key = identity.finish();
-      job.row = request.cache()->root / "native-object-v2" / job.key;
-      if (managedPathDiagnostic(*request.managedOutput(), job.row, false))
-        job.input = nullptr;
-    }
-    bool reused = false;
-    if (job.input) {
-      ++result.cache.nativeSources;
-      if (auto bytes = readCompilationObjects(job.row, job.key, 2,
-                                              result.cache.warning, true)) {
-        std::string error;
-        reused = writeBinaryFile(job.staged, bytes->front(), error);
-        if (reused) {
-          ++result.cache.reusedNativeSources;
-          if (request.captureSuccessfulNativeOutput())
-            job.cachedOutput = std::move(bytes->back());
-          job.command.clear();
-        }
-      }
-    }
-    if (!reused)
-      job.process.emplace(startProcess(
-          job.command,
-          {.captureSuccessfulOutput =
-               job.input || request.captureSuccessfulNativeOutput(),
-           .description = "native source compiler"}));
-    return jobs.size() < request.nativeJobs() || finishNext();
-  };
-  const auto compileNativeCSource =
-      [&](const std::filesystem::path &source,
-          const std::filesystem::path &object, CStandard standard,
-          const std::vector<std::filesystem::path> &includes,
-          const std::vector<std::string> &arguments) {
-        return compileNative(
-            NativeCCompileRequest(
-                *request.cCompiler(), source, stagedArtifactPath(object),
-                standard, request.compilation().optimization(), includes,
-                nativeSourceArguments(arguments, request.nativeInputs(),
-                                      request.compilation().debugInfo()),
-                request.nativeInputs().targetPolicy),
-            object, ExecutableBuildStatus::NativeCCompilerFailure);
-      };
-  const auto compileNativeCppSource =
-      [&](const std::filesystem::path &source,
-          const std::filesystem::path &object,
-          const std::vector<std::filesystem::path> &includes,
-          const std::vector<std::string> &arguments) {
-        return compileNative(
-            NativeCppCompileRequest(
-                request.nativeCompiler(), source, stagedArtifactPath(object),
-                request.compilation().cppStandard(),
-                request.compilation().optimization(), includes,
-                nativeSourceArguments(arguments, request.nativeInputs(),
-                                      request.compilation().debugInfo()),
-                request.nativeInputs().targetPolicy),
-            object, ExecutableBuildStatus::NativeCppCompilerFailure);
-      };
-
-  std::vector<std::filesystem::path> cIncludeDirectories{
-      request.toolchain().runtimeInclude};
-  append(cIncludeDirectories, request.nativeInputs().includeDirectories);
-  for (std::size_t index = 0; index < cppObjectOffset; ++index) {
-    if (!compileNativeCSource(
-            request.nativeInputs().cSources[index], nativeObjects[index],
-            request.nativeInputs().cStandard.value_or(CStandard::C17),
-            cIncludeDirectories, request.nativeInputs().cCompilerArguments)) {
-      return result;
-    }
-  }
-
-  const std::vector<std::filesystem::path> cppIncludeDirectories =
-      nativeCppIncludeDirectories(request.toolchain(), request.nativeInputs());
-  for (std::size_t index = 0; index < request.nativeInputs().cppSources.size();
-       ++index) {
-    if (!compileNativeCppSource(request.nativeInputs().cppSources[index],
-                                nativeObjects[cppObjectOffset + index],
-                                cppIncludeDirectories,
-                                request.nativeInputs().compilerArguments)) {
-      return result;
-    }
-  }
-
-  // Dependency-group sources compile with only their own include
-  // directories and validated macro definitions; nothing leaks between
-  // packages or into the generated translation unit.
-  for (std::size_t groupIndex = 0; groupIndex < dependencyGroups.size();
-       ++groupIndex) {
-    const NativeDependencyGroup &group = dependencyGroups[groupIndex];
-    const GroupObjectRange &range = groupObjectRanges[groupIndex];
-    std::vector<std::filesystem::path> groupCIncludes{
-        request.toolchain().runtimeInclude};
-    append(groupCIncludes, group.includeDirectories);
-    for (std::size_t index = 0; index < group.cSources.size(); ++index) {
-      if (!compileNativeCSource(
-              group.cSources[index], nativeObjects[range.cBegin + index],
-              group.cStandard, groupCIncludes, group.cMacroDefinitions)) {
-        return result;
-      }
-    }
-    std::vector<std::filesystem::path> groupCppIncludes{
-        request.toolchain().runtimeInclude};
-    append(groupCppIncludes, group.includeDirectories);
-    for (std::size_t index = 0; index < group.cppSources.size(); ++index) {
-      if (!compileNativeCppSource(
-              group.cppSources[index], nativeObjects[range.cppBegin + index],
-              groupCppIncludes, group.cppMacroDefinitions)) {
-        return result;
-      }
-    }
-  }
-
   while (!jobs.empty())
     if (!finishNext())
       return result;
@@ -5823,9 +6051,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       objects.push_back(path);
     }
+    auto linkInputs = effectiveInputs;
+    if (linksPackageCode)
+      dropUnusedPackageCode(linkInputs, request.compilation().target());
     const NativeLinkRequest nativeRequest(
         request.nativeCompiler(), std::move(objects), stagedOutput,
-        effectiveInputs, request.compilation().debugInfo(),
+        std::move(linkInputs), request.compilation().debugInfo(),
         ForwardedSourcePolicy{request.compilation().cppStandard(),
                               request.compilation().optimization()});
     result.nativeCommand = nativeToolchain.command(nativeRequest);
@@ -6029,7 +6260,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   // Only a diagnostic-free ordinary program can be replayed from bare object
   // bytes. Preserve warning output and test catalogs by recompiling others.
-  if (objectEntry && !reusedObject && result.compilation.diagnostics.empty() &&
+  if (objectEntry && !reusedObject && macroInputsHeld &&
+      result.compilation.diagnostics.empty() &&
       result.compilation.testCases.empty()) {
     const auto object =
         compilationObjectsPayload(result.compilation.artifact->objects);
@@ -6044,16 +6276,11 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                              pathError.value_or(error);
   }
 
-  if (runtimeSnapshot && !reusedObject &&
-      (!reusedSnapshot || !runtimePlan.bodies.inputs.empty()))
-    runtimeSnapshot->save(result.compilation, runtimePlan,
-                          result.cache.packageCalls);
-
-  if (cacheEntry && !result.cache.key.empty()) {
+  if (cacheEntry && !result.cache.key.empty() && macroInputsHeld) {
     std::string cacheStoreError;
     if (storeCacheEntry(request, *cacheEntry, result.cache.key,
                         *result.compilation.artifact,
-                        result.compilation.testCases, hasRuntimeData,
+                        result.compilation.testCases, hasEditObject,
                         cacheStoreError)) {
       if (corruptCacheEntry) {
         result.cache.status = BuildCacheStatus::RecoveredCorruption;
@@ -6093,31 +6320,50 @@ bool compiledPackageMatches(const LocalPackageProof &proof,
 static std::optional<std::filesystem::path>
 packageStamp(const std::string &key) {
   if (auto slot = verifiedFunctionStamp(key))
-    return slot->parent_path() / ("package-" + slot->filename().string());
+    return slot->parent_path() / ("packages-" + slot->filename().string());
   return {};
+}
+
+// A slot holds its newest receipts. With only one, two packages of the same
+// program that share a slot would replace each other's in every build.
+static std::string packageReceipts(const std::filesystem::path &stamp) {
+  constexpr std::size_t receiptBytes = 64, receipts = 16;
+  std::error_code ec;
+  std::string error;
+  if (!std::filesystem::is_regular_file(
+          std::filesystem::symlink_status(stamp, ec)) ||
+      ec)
+    return {};
+  auto text = readTextFile(stamp, error, receiptBytes * receipts);
+  return text && text->size() % receiptBytes == 0 ? std::move(*text)
+                                                  : std::string();
 }
 
 LocalPackageProof findLocalCompiledPackage(std::string_view digest) {
   if (digest.size() != 64)
     return {};
-  auto key = digestText("gti.local-package.1:" + std::string(digest));
-  auto stamp = packageStamp(key);
-  std::error_code ec;
-  if (!stamp ||
-      !std::filesystem::is_regular_file(
-          std::filesystem::symlink_status(*stamp, ec)) ||
-      std::filesystem::file_size(*stamp, ec) != key.size() || ec)
+  const auto key = digestText("gti.local-package.1:" + std::string(digest));
+  const auto stamp = packageStamp(key);
+  if (!stamp)
     return {};
-  std::string error;
-  return readTextFile(*stamp, error) == key
-             ? std::make_shared<CompiledPackageProof>(digest)
-             : nullptr;
+  const auto receipts = packageReceipts(*stamp);
+  for (std::size_t at = 0; at < receipts.size(); at += key.size())
+    if (receipts.compare(at, key.size(), key) == 0)
+      return std::make_shared<CompiledPackageProof>(digest);
+  return {};
 }
 LocalPackageProof recordLocalCompiledPackage(std::string_view digest) {
-  auto key = digestText("gti.local-package.1:" + std::string(digest));
-  if (auto stamp = packageStamp(key)) {
+  const auto key = digestText("gti.local-package.1:" + std::string(digest));
+  if (const auto stamp = packageStamp(key)) {
+    const auto known = packageReceipts(*stamp);
+    auto receipts = key;
+    for (std::size_t at = 0;
+         at < known.size() && receipts.size() < 16 * key.size();
+         at += key.size())
+      if (known.compare(at, key.size(), key) != 0)
+        receipts.append(known, at, key.size());
     std::string error;
-    publishTextAtomically(*stamp, key, error);
+    publishTextAtomically(*stamp, receipts, error);
   }
   // Keep this build's exact admission alive even if a different process
   // replaces the bounded on-disk slot before the consumer runs.

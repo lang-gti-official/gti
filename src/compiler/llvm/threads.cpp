@@ -221,7 +221,7 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
     return false;
   if (adapter.functionTarget) {
     const auto *target = program.findFunctionInstance(*adapter.functionTarget);
-    if (!target || target->definitionKind != MirDefinitionKind::Source ||
+    if (!target || !program.definedFunction(*target) ||
         target->linkage != LanguageLinkage::Gti ||
         target->returnType != adapter.resultType ||
         !target->parameterTypes.empty() || target->pureVirtual ||
@@ -248,7 +248,7 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
     if (!target || target->type != adapter.taskType ||
         target->returnType != adapter.resultType ||
         !target->parameterTypes.empty() ||
-        adapter.targetInvocation != CallableInvocationCapability::Read)
+        adapter.targetInvocation != target->capability)
       return false;
   }
   if (adapter.scoped)
@@ -265,9 +265,9 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
 bool hierarchyThreadTask(const MirProgram &program,
                          const MirThreadTaskAdapter &adapter) {
   return nativeThreadTaskAdapter(program, adapter) &&
-         (containsHierarchyStorage(program, adapter.taskType) ||
+         (needsHierarchyTransfer(program, adapter.taskType) ||
           (adapter.resultType != SemanticType::Void &&
-           containsHierarchyStorage(program, adapter.resultType)));
+           needsHierarchyTransfer(program, adapter.resultType)));
 }
 
 bool isNativeThreadIntrinsic(IntrinsicKind intrinsic) {

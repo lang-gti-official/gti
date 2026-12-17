@@ -1,0 +1,96 @@
+// Part of a view kept from a mutable range loop, a view of an element's field
+// and an object that borrows the element protect that element too.
+import std.string;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  mut int32_t steps;
+  Box(int32_t steps) : text("a heap allocated text"), steps(steps) {}
+  std::string_view view() { return this.text.view(); }
+  void add() mut { this.text.push_back('x'); }
+};
+int32_t total(std::vector<std::string_view>& views) { return int32_t(views.size()); }
+
+int32_t part_of_view() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    views.push_back(box.view().substr(0, 6));
+    box.add();  //~ ERROR GTI-S2017
+  }
+  return total(views);
+}
+int32_t part_of_view_after() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) { views.push_back(box.view().substr(0, 6)); }
+  boxes.clear();  //~ ERROR GTI-S2017
+  return total(views);
+}
+int32_t part_of_named_view() {
+  mut std::vector<Box> boxes{};
+  mut std::string_view last = "";
+  for (mut Box& box : boxes) {
+    last = box.view();
+    last = last.substr(1);
+    box.add();  //~ ERROR GTI-S2017
+  }
+  return int32_t(last.size());
+}
+class BoxRef {
+public:
+  Box& box;
+  BoxRef(Box& box) : box(box) {}
+};
+int32_t reference() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<BoxRef> refs{};
+  for (mut Box& box : boxes) {
+    refs.push_back(BoxRef(box));
+    box.add();  //~ ERROR GTI-S2017
+  }
+  return int32_t(refs.size());
+}
+int32_t reference_after() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<BoxRef> refs{};
+  for (mut Box& box : boxes) { refs.push_back(BoxRef(box)); }
+  boxes.clear();  //~ ERROR GTI-S2017
+  return int32_t(refs.size());
+}
+int32_t field_reference() {
+  mut std::vector<Box> boxes{};
+  mut std::string_view last = "";
+  for (mut Box& box : boxes) {
+    mut std::string& text = box.text;
+    last = text.view();
+    text.push_back('x');  //~ ERROR GTI-S2017
+  }
+  return int32_t(last.size());
+}
+class Shelf {
+public:
+  mut std::vector<std::string> names;
+  Shelf() : names(std::vector<std::string>()) {}
+};
+int32_t nested_field_changed() {
+  mut std::vector<Shelf> shelves{};
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) {
+    for (mut std::string& name : shelf.names) { views.push_back(name.view()); }
+    shelf.names.clear();  //~ ERROR GTI-S2017
+  }
+  return total(views);
+}
+int32_t nested_field_after() {
+  mut std::vector<Shelf> shelves{};
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) {
+    for (mut std::string& name : shelf.names) { views.push_back(name.view()); }
+  }
+  shelves.clear();  //~ ERROR GTI-S2017
+  return total(views);
+}
+int main() { return 0; }

@@ -30,6 +30,9 @@ struct ResolvedProjectPackage {
   ProjectManifest manifest;
   ProjectPackageMembership membership = ProjectPackageMembership::Dependency;
   std::vector<ResolvedProjectDependency> dependencies;
+  // Edges from `[build-dependencies]`, visible only to this package's GTI
+  // build program.
+  std::vector<ResolvedProjectDependency> buildDependencies;
   // Set for a git-sourced package: the pinned acquisition source and the
   // verified content checksum of its materialized tree.
   std::optional<GitSourceKey> gitSource;
@@ -63,6 +66,7 @@ struct WorkspaceDependencyPolicy {
   // Add selects the latest compatible direct package, even if it was already
   // transitively locked. Reused exact versions still retain integrity checks.
   std::optional<RegistryPackageKey> preferLatestRegistryPackage;
+  std::string fetchDependency;
 };
 
 class ProjectWorkspace;
@@ -92,7 +96,12 @@ class ProjectWorkspace final {
 public:
   [[nodiscard]] const std::filesystem::path &root() const;
   [[nodiscard]] bool declared() const;
+  // Packages the selected program may draw on. Packages reached only through
+  // `[build-dependencies]` are kept apart in buildOnlyPackages(), so no
+  // program, library or native group can include them.
   [[nodiscard]] const std::vector<ResolvedProjectPackage> &packages() const;
+  [[nodiscard]] const std::vector<ResolvedProjectPackage> &
+  buildOnlyPackages() const;
   [[nodiscard]] const ResolvedProjectPackage &selectedPackage() const;
   [[nodiscard]] const ResolvedProjectPackage *
   findPackage(std::string_view identity) const;
@@ -101,6 +110,15 @@ public:
   [[nodiscard]] ProjectWorkspace
   buildViewFor(const ResolvedProjectPackage &package) const;
   [[nodiscard]] std::vector<PackageSourceRoot> packageSourceRoots() const;
+  // The packages `owner`'s build program may import: its build dependencies
+  // and their ordinary dependency closure, in workspace order.
+  [[nodiscard]] std::vector<const ResolvedProjectPackage *>
+  buildDependencyClosure(const ResolvedProjectPackage &owner) const;
+  // Source owners for compiling `owner`'s GTI build program: the owner, whose
+  // imports reach only its build dependencies, then their closure. Builds and
+  // editor analysis of the program both use this.
+  [[nodiscard]] std::vector<PackageSourceRoot>
+  buildProgramSourceRoots(const ResolvedProjectPackage &owner) const;
   // Program-wide [build] flags from the selected package and its transitive
   // dependency closure; target/profile flags are selected separately.
   [[nodiscard]] ConfigurationFlags configurationFlags() const;
@@ -116,10 +134,12 @@ private:
 
   ProjectWorkspace(std::filesystem::path root,
                    std::vector<ResolvedProjectPackage> packages,
-                   std::string selectedIdentity, bool declaredWorkspace);
+                   std::string selectedIdentity, bool declaredWorkspace,
+                   std::vector<ResolvedProjectPackage> buildOnly = {});
 
   std::filesystem::path workspaceRoot;
   std::vector<ResolvedProjectPackage> resolvedPackages;
+  std::vector<ResolvedProjectPackage> buildOnlyResolvedPackages;
   std::string selectedPackageIdentity;
   bool explicitWorkspace = false;
 };
@@ -134,6 +154,14 @@ struct LockedBuildScriptRequest {
 [[nodiscard]] std::optional<LockedBuildScriptRequest>
 lockedBuildScriptRequest(const ProjectWorkspace &workspace,
                          const ResolvedProjectDependency &dependency);
+
+// An approval covers a request through the same dependency alias whose
+// script-owning sources match exactly. The recorded source of the direct
+// dependency describes what was reviewed but does not limit the approval: a
+// new release that runs no new or changed script needs no new review.
+[[nodiscard]] bool
+buildScriptApprovalCovers(const TransitiveBuildScriptApproval &approval,
+                          const TransitiveBuildScriptApproval &request);
 
 enum class WorkspaceResolutionStatus {
   Success,

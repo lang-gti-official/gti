@@ -1,0 +1,51 @@
+// A task that borrows an object also holds the owner of the text in the
+// object's fields.
+//@ slow
+//@ run-pass
+import std.async;
+import std.string;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+class Line {
+  std::string_view text;
+public:
+  Line(std::string_view text) : text(text) {}
+  async int32_t size() {
+    await std::async::yield_now();
+    return int32_t(this.text.size());
+  }
+  std::task<int32_t> relayed() { return length(this.text); }
+  std::task<int32_t> operator()() { return length(this.text); }
+};
+
+struct Pair {
+  std::string_view text;
+};
+async int32_t look(Pair& pair) {
+  await std::async::yield_now();
+  return int32_t(pair.text.size());
+}
+async int32_t both(Line& first, Line& second) {
+  return await first.size() + await second.size();
+}
+
+async int32_t drive() {
+  std::string name{"a name long enough to be on the heap"};
+  std::string other{"xyz"};
+  Line line{name.view()};
+  Line brief{other.view()};
+  Pair pair{.text = name.view()};
+  auto size = line.size();
+  auto relayed = line.relayed();
+  auto called = line();
+  auto seen = look(pair);
+  auto added = both(line, brief);
+  int32_t total = await size + await relayed + await called + await seen + await added;
+  return total - 183;
+}
+
+int main() { return std::async::run(drive()); }

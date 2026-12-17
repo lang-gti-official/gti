@@ -1,5 +1,7 @@
 #pragma once
 
+#include <llvm/ADT/STLFunctionalExtras.h>
+
 #include "abi.h"
 
 #include <llvm/IR/IRBuilder.h>
@@ -14,7 +16,10 @@ namespace lang::native_llvm {
 // Guarded representation refinement over already-emitted table entries.
 // Candidate metadata is advisory, never an exhaustive-target assertion.
 // Returns the number of indirect sites promoted; the fallback is retained.
-std::size_t promoteGuardedDispatchCalls(llvm::Module &module);
+// There is a limit on the sites in functions with the same `budget`.
+std::size_t promoteGuardedDispatchCalls(
+    llvm::Module &module,
+    llvm::function_ref<unsigned(const llvm::Function &)> budget = {});
 void discardDispatchCandidateInventory(llvm::Module &module);
 
 struct DispatchSlotPlan {

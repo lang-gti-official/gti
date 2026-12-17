@@ -1,0 +1,82 @@
+// Text stored on only some paths still keeps its owner unchanged on every path.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+
+uint64_t after_loop() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  for (mut int i = 0; i < 2; i++) add(list, owner.view());
+  owner.clear();  //~ ERROR GTI-S2017
+  return list[0].size();
+}
+
+uint64_t next_iteration() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  for (mut int i = 0; i < 2; i++) {
+    owner.push_back('x');  //~ ERROR GTI-S2017
+    add(list, owner.view());
+  }
+  return list[0].size();
+}
+
+uint64_t before_break() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  for (mut int i = 0; i < 9; i++) {
+    add(list, owner.view());
+    if (i == 3) {
+      owner.clear();  //~ ERROR GTI-S2017
+      break;
+    }
+  }
+  return list[0].size();
+}
+
+uint64_t inner_owner() {
+  mut std::vector<std::string_view> list{};
+  for (mut int i = 0; i < 2; i++) {
+    std::string owner{"text"};
+    add(list, owner.view());  //~ ERROR GTI-S2017
+  }
+  return list[0].size();
+}
+
+uint64_t after_branch(bool store) {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  if (store) add(list, owner.view());
+  auto& first = list[0];
+  owner.clear();  //~ ERROR GTI-S2017
+  return first.size();
+}
+
+uint64_t in_branch(bool store) {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  if (store) {
+    add(list, owner.view());
+    owner.clear();  //~ ERROR GTI-S2017
+  }
+  return list[0].size();
+}
+
+uint64_t in_range() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  for (mut int i = 0; i < 2; i++) add(list, owner.view());
+  mut uint64_t total = 0;
+  for (auto& text : list) {
+    total += text.size();
+    owner.clear();  //~ ERROR GTI-S2017
+  }
+  return total;
+}
+
+int main() {
+  return int(after_loop() + next_iteration() + before_break() + inner_owner() + after_branch(true) + in_branch(true) + in_range());
+}

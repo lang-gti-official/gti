@@ -1,0 +1,23 @@
+// A result from the callable object cannot construct an owning wrapper.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+class Keeps {
+  mut Counter saved{};
+public:
+  Keeps() = default;
+  mut Counter&<this> operator()(mut Page& q) mut { return this.saved; }
+};
+class KeepsRead {
+  Counter saved{};
+public:
+  KeepsRead() = default;
+  Counter&<this> operator()(Page& q) { return this.saved; }
+};
+int main() {
+  std::move_only_function<mut Counter&(mut Page&) mut> write{Keeps()};  //~ ERROR GTI-S2017
+  {
+    std::move_only_function<Counter&(Page&)> read{KeepsRead()};  //~ ERROR GTI-S2017
+  }
+  return 0;
+}

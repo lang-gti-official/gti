@@ -1,0 +1,41 @@
+export module slots;
+import std.functional;
+import std.memory;
+import std.vector;
+export namespace slots {
+interface Slot { int kind(); };
+struct Stored<T> : public Slot {
+  Stored() = default;
+  int kind() override { return 1; }
+};
+
+struct Slots {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Slots() = default;
+};
+struct Pass {
+  mut Slots& stored;
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass(mut Slots& slots) : stored(slots) {}
+  ~Pass() {}
+  // A cloned null handle has no borrow to invalidate. Moving a vector
+  // across this reference also needs a proof about every implementation.
+  void commit() mut { this.stored.items.swap(this.items); }
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+
+[[noinline]] int version() { return 3; }
+bool render() {
+  mut Slots slots{};
+  mut Pass pass{slots};
+  bool empty = pass.check();
+  pass.commit();
+  return empty;
+}
+std::function_ptr<bool()> callback() { return std::function_ptr<bool()>(render); }
+}

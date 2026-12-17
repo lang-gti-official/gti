@@ -1,0 +1,5 @@
+// 'await' outside any function body, in a namespace-scope initializer, is
+// rejected.
+int32_t seed() { return 3; }
+int32_t start = await seed();  //~ ERROR GTI-S2132
+int main() { return start; }

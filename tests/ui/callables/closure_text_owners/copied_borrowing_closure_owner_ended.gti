@@ -1,0 +1,24 @@
+// A copy of a borrowing closure keeps the text owners of what it borrows: using the result after they end is rejected.
+import std.string;
+import std.string_view;
+import std.vector;
+class Shelf {
+public:
+  mut std::vector<std::string_view> names{};
+  Shelf() = default;
+};
+int main() {
+  mut std::string_view kept = "";
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    auto c = [shelf = std::move(shelf)]() -> std::string_view { return shelf.names[std::size_t(0)]; };
+    auto b = [&c]() -> std::string_view { return c(); };
+    auto a = b;
+    auto z = [&a]() -> std::string_view { return a(); };
+    kept = z();
+  }
+  std::println(kept); //~ ERROR GTI-S2017
+  return 0;
+}

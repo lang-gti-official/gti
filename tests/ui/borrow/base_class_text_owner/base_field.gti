@@ -1,0 +1,35 @@
+// A view stored in a base class's own field keeps its owner, when that base
+// itself has a base class with a generated default constructor.
+import std.string;
+
+class Root {
+public:
+  Root() = default;
+};
+
+class Shape : public Root {
+public:
+  mut std::string_view text = "";
+  Shape(std::string_view t) { text = t; }
+  std::string_view label() { return text; }
+};
+
+class Named : public Shape {
+public:
+  Named(std::string_view t) : Shape(t) {}
+};
+
+mut std::string_view saved = "";
+
+void remember(Shape& shape) { saved = shape.label(); }
+
+void build() {
+  std::string local = std::string("a heap string that is long enough");
+  Named named{local.view()};
+  remember(named); //~ ERROR GTI-S2045
+}
+
+int main() {
+  build();
+  return int(saved.size());
+}

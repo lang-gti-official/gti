@@ -1,0 +1,14 @@
+// Two live mutable results of one argument overlap.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+void two(mut Counter& a, mut Counter& b) { a.n = 1; b.n = 2; }
+void twice(std::function_ptr<mut Counter&(mut Page&)> find, mut Page& page) {
+  mut Counter& a = find(page);
+  mut Counter& b = find(page);
+  two(a, b);  //~ ERROR GTI-S2017
+}
+void both(std::function_ptr<mut Counter&(mut Page&)> find, mut Page& page) {
+  two(find(page), find(page));  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

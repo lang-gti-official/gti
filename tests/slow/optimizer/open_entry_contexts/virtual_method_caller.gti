@@ -1,0 +1,30 @@
+// A callee proved safe for main's input keeps its check for a virtual method
+// caller, which is entered by dynamic dispatch.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+interface Shape {
+  virtual int64_t area(int64_t x);
+};
+
+class Square : public Shape {
+public:
+  Square() = default;
+  int64_t area(int64_t x) override { return scale(x); }
+};
+
+int64_t measure(Shape& shape, int64_t x) { return shape.area(x); }
+
+int main() {
+  int64_t small = scale(12);
+  Square square = Square();
+  return measure(square, 9000000000000000000i64) > small ? 0 : 1;
+}

@@ -1,0 +1,73 @@
+// A payload may be an object that borrows, including a guard whose destructor runs once.
+//@ run-pass
+import std.utility;
+
+mut int drops = 0;
+
+class Cell {
+public:
+  mut int value = 3;
+  Cell() = default;
+  Guard lock() { return Guard(this); }
+};
+
+class Guard {
+public:
+  Cell& cell;
+  Guard(Cell& cell) : cell(cell) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  int get() { return this.cell.value; }
+  int& ref() { return this.cell.value; }
+  ~Guard() { drops = drops + 1; }
+};
+
+enum Maybe { none, some(Guard guard) };
+
+Maybe constructed(Cell& cell) { return Maybe::some(Guard(cell)); }
+Maybe returned(Cell& cell) { return Maybe::some(cell.lock()); }
+Maybe moved(Cell& cell, bool none) {
+  if (none) return Maybe::none;
+  Guard guard{cell};
+  return Maybe::some(std::move(guard));
+}
+
+int read(Maybe& maybe) {
+  switch (maybe) {
+    case Maybe::none: return 0;
+    case Maybe::some(auto& guard): return guard.get();
+  }
+}
+
+int take(Maybe maybe) {
+  switch (maybe) {
+    case Maybe::none: return 0;
+    case Maybe::some(auto& guard): return guard.ref();
+  }
+}
+
+int main() {
+  mut Cell cell{};
+  mut int sum = 0;
+  {
+    Maybe local = Maybe::some(Guard(cell));
+    sum = read(local);
+  }
+  if (drops != 1) return 1;
+  {
+    mut auto first = constructed(cell);
+    auto second = std::move(first);
+    sum = sum + read(second);
+  }
+  if (drops != 2) return 2;
+  sum = sum + take(returned(cell));
+  if (drops != 3) return 3;
+  {
+    auto some = moved(cell, false);
+    auto none = moved(cell, true);
+    sum = sum + read(some) + read(none);
+  }
+  if (drops != 4) return 4;
+  cell.value = 5;
+  return sum - 12;
+}

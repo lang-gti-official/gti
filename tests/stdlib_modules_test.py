@@ -30,13 +30,21 @@ def main():
         text = source.read_text(encoding="utf-8")
         assert f"export module {name};" in text, f"std.{name} lacks its module declaration"
         assert "#include" not in text, f"std.{name} uses a removed directive"
-    # Platform-specific helpers and package-context metadata require explicit imports.
+    # Platform-specific helpers and package-context metadata require explicit imports,
+    # as does the async run queue (std.async), whose thread-local state only a
+    # program that starts a task should carry, and its I/O twins.
     portable = sorted(name for name in modules
-                      if name not in {"std", "environment", "process", "tcp", "testing.resources", "package"}
+                      if name not in {"std", "environment", "process", "tcp", "testing.resources", "package",
+                                      "async", "async.blocking", "async.channel", "async.http", "async.pool",
+                                      "async.process", "async.tcp"}
                       and not name.startswith("experimental."))
     aggregate = (stdlib / "std.gti").read_text(encoding="utf-8")
     assert [line for line in aggregate.splitlines() if line.startswith("export import ")] == [
         f"export import std.{name};" for name in portable], "portable aggregate inventory drift"
+    seed = (stdlib.parent / "cmake/precompiled-stdlib/src/instances.gti").read_text(encoding="utf-8")
+    assert [line for line in seed.splitlines() if line.startswith("import ")] == [
+        "import std;", *(f"import std.{name};" for name in sorted(modules.keys() - {*portable, "std", "package"}))], \
+        "precompiled standard library inventory drift"
 
     environment = dict(os.environ, GTI_STDLIB_PATH=str(stdlib))
     with tempfile.TemporaryDirectory(prefix="gti-stdlib-modules-") as temporary:

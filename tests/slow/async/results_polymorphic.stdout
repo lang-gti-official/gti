@@ -1,0 +1,21 @@
+call 1
+passed 1
+drop 1
+chained 2
+drop 2
+drop 3
+kept 4
+drop 4
+cancelled 5
+drop 5
+optional 40 false
+drop 40
+drop 50
+expected 50 -1
+square 36
+drop 6
+temporary 49
+drop 7
+scaled 24
+lambda 10
+drop 10

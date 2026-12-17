@@ -27,7 +27,7 @@ int main(int argc, std::vector<std::string> argv) {
     // Deliberately reach otherwise impractical overflow boundaries through the
     // internal unsafe adoption seam. Overflow must abort without wrapping.
     mut int value = 42;
-    auto dispose = [](void* address, bool payload) -> void {};
+    auto dispose = [](void* address, bool payload, std::string_view requested) -> bool { return false; };
     mut std::detail::shared_control block{std::erase_address(&value), std::move(dispose)};
     mut std::weak_ptr<int> weak{&block, &value};
     if (argc == 2) {

@@ -69,6 +69,12 @@ MirOptimizationCoverage optimizationCoverage(MirInstructionKind kind) {
   case MirInstructionKind::CleanupProgramStorage:
   case MirInstructionKind::RetireProgramStorage:
     return barrier("exact body effects; no contextual range transfer");
+  case MirInstructionKind::AsyncCurrentWaker:
+    return barrier("async frame identity; frame lowering owns the body");
+  case MirInstructionKind::AsyncLoadState:
+  case MirInstructionKind::AsyncStoreState:
+  case MirInstructionKind::AsyncComplete:
+    return barrier("async frame state; produced after every MIR pass");
   case MirInstructionKind::AllocateObject:
     return barrier("allocation, failure and rollback effects");
   case MirInstructionKind::Count:
@@ -167,6 +173,8 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
     return supported("pure execution-context query; scalar interpretation "
                      "overdefined until a backend or the evaluator decides it");
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease:
     return barrier("evaluator-owned raw storage; never executed natively");
   case IntrinsicKind::ObjectBorrowOwned:
@@ -185,6 +193,10 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::SyntaxText:
   case IntrinsicKind::SyntaxKind:
   case IntrinsicKind::SyntaxAdjacent:
+  case IntrinsicKind::SyntaxRawText:
+  case IntrinsicKind::SyntaxInterpolations:
+  case IntrinsicKind::SyntaxLex:
+  case IntrinsicKind::SyntaxRawSpan:
   case IntrinsicKind::SyntaxSlice:
   case IntrinsicKind::SyntaxGroup:
   case IntrinsicKind::SyntaxSpan:
@@ -203,6 +215,16 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::SyntaxReadStringLiteral:
   case IntrinsicKind::SyntaxStringValue:
   case IntrinsicKind::SyntaxSourceSpan:
+  case IntrinsicKind::MacroCaller:
+  case IntrinsicKind::MacroDefinition:
+  case IntrinsicKind::MacroPackageName:
+  case IntrinsicKind::MacroHasDependency:
+  case IntrinsicKind::MacroDependency:
+  case IntrinsicKind::MacroRead:
+  case IntrinsicKind::MacroFileFound:
+  case IntrinsicKind::MacroFileContents:
+  case IntrinsicKind::MacroFilePath:
+  case IntrinsicKind::MacroFileSpan:
     return inapplicable(
         "procedural staging only; invalid in executable runtime MIR");
   case IntrinsicKind::SourceExpressionText:
@@ -276,6 +298,7 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::MetaFieldIsPublic:
   case IntrinsicKind::MetaFieldHasDefault:
   case IntrinsicKind::MetaTypeName:
+  case IntrinsicKind::MetaTypeIdentity:
   case IntrinsicKind::MetaTypeKind:
   case IntrinsicKind::MetaFieldAttributeCount:
   case IntrinsicKind::MetaFieldHasAttribute:
@@ -323,6 +346,39 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::TextViewNarrow:
     return barrier("rewrites a referenced counted view; mutable place facts "
                    "invalidated");
+  case IntrinsicKind::AsyncTaskReady:
+  case IntrinsicKind::AsyncTaskFrame:
+  case IntrinsicKind::AsyncTaskTake:
+  case IntrinsicKind::AsyncTaskRelease:
+  case IntrinsicKind::AsyncTaskAdopt:
+  case IntrinsicKind::AsyncGroupMake:
+  case IntrinsicKind::AsyncGroupSlot:
+  case IntrinsicKind::AsyncGroupRelease:
+  case IntrinsicKind::AsyncWakerNone:
+  case IntrinsicKind::AsyncWakerIsNone:
+  case IntrinsicKind::AsyncWakerDone:
+  case IntrinsicKind::AsyncWakerNext:
+  case IntrinsicKind::AsyncWakerSetNext:
+  case IntrinsicKind::AsyncWakerWaiter:
+  case IntrinsicKind::AsyncWakerSetWaiter:
+  case IntrinsicKind::AsyncWakerWait:
+  case IntrinsicKind::AsyncWakerSetWait:
+  case IntrinsicKind::AsyncWakerSibling:
+  case IntrinsicKind::AsyncWakerSetSibling:
+  case IntrinsicKind::AsyncWakerFlags:
+  case IntrinsicKind::AsyncWakerSetFlags:
+  case IntrinsicKind::AsyncWakerPark:
+  case IntrinsicKind::AsyncWakerSetPark:
+  case IntrinsicKind::AsyncWakerWaitToken:
+  case IntrinsicKind::AsyncWakerSetWaitToken:
+  case IntrinsicKind::AsyncWakerGroup:
+  case IntrinsicKind::AsyncWakerSetGroup:
+  case IntrinsicKind::AsyncWakerResume:
+  case IntrinsicKind::AsyncReportBegin:
+  case IntrinsicKind::AsyncWakerReport:
+  case IntrinsicKind::AsyncFailureCleanupActive:
+    return barrier("async frame operation; frame state is not a modeled "
+                   "place");
   case IntrinsicKind::ThreadSpawn:
   case IntrinsicKind::ThreadScope:
   case IntrinsicKind::ThreadJoin:
@@ -378,6 +434,11 @@ MirOptimizationCoverage optimizationCoverage(MirTerminatorKind kind) {
     return barrier("CFG exit with preserved failure/cleanup schedule");
   case MirTerminatorKind::ContinueFailure:
     return barrier("edge into a shared failure-cleanup continuation");
+  case MirTerminatorKind::Suspend:
+    return barrier("async suspension; frame lowering owns the body");
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
+    return barrier("async frame control; produced after every MIR pass");
   case MirTerminatorKind::Exit:
   case MirTerminatorKind::Unreachable:
     return supported("CFG exit; no outgoing dataflow edges");
@@ -663,6 +724,8 @@ MirOptimizationCoverage optimizationCoverage(MirTransformKind kind) {
         "proof-only metadata; source replay before backend admission");
   case MirTransformKind::DevirtualizeCall:
     return supported("exact local receiver refinement and canonical replay");
+  case MirTransformKind::AsyncFrame:
+    return supported("mandatory async frame lowering; deterministic replay");
   case MirTransformKind::Count:
     break;
   }
@@ -682,6 +745,7 @@ MirOptimizationCoverage optimizationCoverage(MirTransformProofKind kind) {
   case MirTransformProofKind::ArithmeticRange:
   case MirTransformProofKind::ExactReceiver:
   case MirTransformProofKind::ExactParameterReceiver:
+  case MirTransformProofKind::AsyncFrameReplay:
     return supported(
         "independent typed proof replay from canonical source MIR");
   case MirTransformProofKind::Count:

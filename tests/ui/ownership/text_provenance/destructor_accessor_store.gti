@@ -1,0 +1,24 @@
+// A view stored through an accessor stays borrowed until the object that
+// owns it, whose cleanup reads it, is destroyed.
+//@ run-pass
+//@ stdout: dynamic
+import std.string;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+struct Holder {
+  mut Label label;
+  Holder() : label(Label()) {}
+  mut Label& at() mut { return this.label; }
+};
+
+int main() {
+  std::string owner{"dynamic"};
+  mut Holder holder{};
+  holder.at().text = owner.view();
+  return 0;
+}

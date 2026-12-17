@@ -1,0 +1,7 @@
+// Operator overloads and conversion operators cannot be async.
+//@ parse-fail
+struct Meter {
+  int32_t value;
+  async bool operator==(Meter& other) { return true; }  //~ ERROR GTI-P0001 An operator overload cannot be async
+  async operator bool() { return true; }  //~ ERROR GTI-P0001 A conversion operator cannot be async
+};

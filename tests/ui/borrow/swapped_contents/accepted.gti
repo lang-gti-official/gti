@@ -1,0 +1,35 @@
+// Swapping or exchanging borrowing objects keeps every borrow they hold.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(std::move(reading)); }
+  int total() { return this.items.empty() ? 0 : this.items[0].read(); }
+};
+
+int main() {
+  int first = 1;
+  int second = 2;
+  mut Shelf left{};
+  mut Shelf right{};
+  left.add(Reading(first));
+  right.add(Reading(second));
+  std::swap(left, right);
+  if (left.total() != 2 || right.total() != 1)
+    return 1;
+  Shelf old = std::exchange(left, Shelf());
+  return old.total() == 2 && left.total() == 0 ? 0 : 2;
+}

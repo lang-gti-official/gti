@@ -1,11 +1,14 @@
 #include "gti/source_loader.h"
+#include "gti/build_inputs.h"
 
 #include "diagnostic_registry.h"
 
 #include "configuration_directive_processor.h"
+#include "gti/lexer.h"
 #include "gti/module_name.h"
 #include "gti/syntax_capture.h"
 #include "loaded_lexical_unit.h"
+#include "procedural_input.h"
 
 #include <fstream>
 #include <llvm/Support/JSON.h>
@@ -76,6 +79,8 @@ std::uint64_t syntaxDigest(const std::vector<Token> &tokens) {
     digestLiteral(result, token.literal);
     digestInteger(result, token.completion ? 1 : 0);
     digestInteger(result, token.generated ? 1 : 0);
+    if (token.proceduralSource)
+      digestText(result, "source-group");
     digestInteger(result, token.configurationFlagReference ? 1 : 0);
     digestInteger(result, token.configurationFlagDefined.has_value() ? 1 : 0);
     if (token.configurationFlagDefined) {
@@ -113,10 +118,13 @@ SourceGraph SourceLoader::load(
     bool includePackageInterfaces) {
   diagnostics.clear();
   states.clear();
+  loadedPaths.clear();
   flagIndependentUnits.clear();
   packageMetadataSources.clear();
   graph.clear();
   sourceManager.clear();
+  proceduralInputs =
+      std::make_shared<ProceduralInputs>(graph, sourceManager, diagnostics);
   this->entrySource = std::move(entrySource);
   this->completionOffset = completionOffset;
   targetInfo = std::move(target);
@@ -180,6 +188,7 @@ SourceGraph SourceLoader::load(
       if (root != standard.packageRoot)
         standard.additionalRoots.push_back(root);
       const auto mapPath = root / "module-map.json";
+      BuildInputs::note(mapPath);
       std::ifstream input(mapPath, std::ios::binary);
       if (!input)
         continue; // Missing maps never authorize a directory-based public API.
@@ -561,6 +570,14 @@ SourceGraph SourceLoader::load(
     }
   }
   loadEmbeddedFiles();
+  // embed_bytes and std.macro share one compilation-wide byte budget.
+  std::size_t embeddedBytes = 0;
+  for (const SourceUnit &unit : graph.units)
+    for (const auto &file : unit.embeddedFiles)
+      if (file.bytes)
+        embeddedBytes += file.bytes->size();
+  graph.macroInputSnapshot =
+      std::make_shared<MacroInputSnapshot>(graph.owners, embeddedBytes);
   return std::move(graph);
 }
 
@@ -575,6 +592,7 @@ void SourceLoader::loadEmbeddedFiles() {
   std::unordered_map<std::string, FileContents> contentsByPath;
   std::uintmax_t bytesRead = 0;
   const auto read = [&](const std::filesystem::path &path) -> FileContents {
+    BuildInputs::note(path);
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error) || error)
       return {.error = "Embedded input must be a readable regular file."};
@@ -730,6 +748,14 @@ SourceLoader::canonicalPath(const std::filesystem::path &path) {
   return error ? absolute.lexically_normal() : canonical;
 }
 
+const std::filesystem::path &
+SourceLoader::loadedPath(const std::filesystem::path &path) const {
+  const auto [found, missing] = loadedPaths.try_emplace(path.string());
+  if (missing)
+    found->second = canonicalPath(path);
+  return found->second;
+}
+
 bool SourceLoader::isImportPathSegment(std::string_view segment) {
   if (segment.empty()) {
     return false;
@@ -835,7 +861,7 @@ std::optional<std::string> SourceLoader::standardLibraryNameForExistingPath(
 std::optional<std::string> SourceLoader::standardModuleNameForExistingPath(
     const std::filesystem::path &path) const {
   for (const std::filesystem::path &root : standardLibraryRoots) {
-    if (path == canonicalPath(root / "std.gti"))
+    if (path == loadedPath(root / "std.gti"))
       return "std";
   }
   // Interfaces retain their established standard-library source identities;
@@ -892,9 +918,13 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
     states.emplace(key,
                    FileState{.state = LoadState::Visiting, .unit = unitId});
   }
+  BuildInputs::note(path);
   std::shared_ptr<const ProcessedSourceUnit> processed;
   std::shared_ptr<const std::vector<Token>> lexedTokens;
   std::optional<LoadedLexicalUnit> lexical;
+  std::size_t firstCallee = 0;
+  bool inputDependent = false;
+  std::unordered_map<std::size_t, ResolvedImport> prefixImports;
   if (!processed) {
     std::string deferredText;
     std::optional<std::string_view> exactSource;
@@ -948,6 +978,113 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
       unit->sourceDigest = lexical->sourceDigest;
     }
 
+    // The source-only lexical cache stores a neutral GTI scan. Do not
+    // forward diagnostics or replay directives until any marked input has
+    // been selected against the current dependency interfaces.
+    if (lexical->tokens) {
+      const auto &initial = *lexical->tokens;
+      for (std::size_t i = 2; i < initial.size(); ++i) {
+        if (initial[i].kind != TokenKind::LEFT_BRACE)
+          continue;
+        const auto end = i - (initial[i - 1].kind == TokenKind::LEFT_PAREN);
+        if (end >= 2 && initial[end - 1].kind == TokenKind::BANG &&
+            initial[end - 2].kind == TokenKind::IDENTIFIER) {
+          firstCallee = end - 2;
+          inputDependent = true;
+          break;
+        }
+      }
+    }
+    if (inputDependent) {
+      ProceduralPrefix prefix(
+          *proceduralInputs,
+          [&](const std::vector<Token> &tokens, std::size_t i, bool exported) {
+            const auto result = resolveImport(tokens, i, path, 0, 0, exported);
+            prefixImports.emplace(tokens[i].position, result);
+            return result.dependency;
+          });
+      // Module membership is explicit and independent of import order.
+      // The ordinary registration pass still owns the initialization order.
+      if (const auto header = parseModuleHeader(*lexical->tokens)) {
+        const auto *owner = packageForPath(path);
+        if (owner) {
+          const auto &name = header->declaration.lexeme;
+          const auto face =
+              std::find_if(owner->modules.begin(), owner->modules.end(),
+                           [&](const auto &m) { return m.first == name; });
+          const auto bodies =
+              std::find_if(owner->moduleImplementations.begin(),
+                           owner->moduleImplementations.end(),
+                           [&](const auto &m) { return m.first == name; });
+          if (face != owner->modules.end() &&
+              bodies != owner->moduleImplementations.end()) {
+            auto members = bodies->second;
+            members.push_back(face->second);
+            for (auto &member : members)
+              member = canonicalPath(member);
+            if (std::find(members.begin(), members.end(), path) !=
+                members.end()) {
+              if (header->tokenEnd <= firstCallee)
+                prefix.stageMember(unitId, *lexical->tokens, header->tokenEnd,
+                                   firstCallee);
+              for (const auto &member : members) {
+                if (member == path || packageForPath(member) != owner ||
+                    member.extension() != ".gti")
+                  continue;
+                auto savedFlags = activeFlags;
+                activeFlags = initialFlags;
+                const auto peer = loadFile(member, false, false, nullptr);
+                activeFlags = std::move(savedFlags);
+                prefix.includeMember(peer);
+              }
+              prefix.advanceMembers(inputLimits, inputCancelled);
+            }
+          }
+        }
+      }
+      Lexer scanner;
+      scanner.setErrorLimit(errorLimit);
+      scanner.selectProceduralSource(
+          [&](const auto &tokens, auto end) {
+            return prefix.selectsSource(tokens, end);
+          },
+          inputLimits, inputCancelled);
+      try {
+        auto scanned = unitCompletionOffset
+                           ? scanner.scanForCompletion(
+                                 lexical->source, *unitCompletionOffset, key)
+                           : scanner.scan(lexical->source, key);
+        if (!scanner.hadError()) {
+          auto *loaded = graph.findUnit(unitId);
+          auto &ranges = loaded->proceduralText;
+          for (std::size_t cursor = 0; cursor < scanned.size(); ++cursor) {
+            if (!scanned[cursor].proceduralSource)
+              continue;
+            loaded->proceduralSourceGroups.push_back(scanned[cursor].position);
+            auto from = scanned[cursor].position + 1;
+            while (++cursor < scanned.size()) {
+              const auto &next = scanned[cursor];
+              if (next.position > from)
+                ranges.emplace_back(from, next.position);
+              if (next.kind != TokenKind::LEFT_BRACE)
+                break;
+              const auto group = balancedSyntax(scanned, cursor);
+              if (!group.complete)
+                break;
+              cursor = group.end;
+              from = scanned[cursor].position + 1;
+            }
+          }
+        }
+        lexical->tokens =
+            std::make_shared<std::vector<Token>>(std::move(scanned));
+        lexical->diagnostics = scanner.errors();
+        lexical->hadError = scanner.hadError();
+      } catch (const ProceduralPrefix::AmbiguousInput &) {
+        states[key].state = LoadState::Loaded;
+        return unitId;
+      }
+    }
     for (const Diagnostic &diagnostic : lexical->diagnostics) {
       Diagnostic forwarded = diagnostic;
       if (includeToken != nullptr) {
@@ -999,8 +1136,10 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
   bool invalidCapture = false;
   for (std::size_t i = 2;
        i < lexed.size() && !errorLimitReached(diagnostics, errorLimit); ++i) {
-    if (!macroNameBefore(i - 2) || lexed[i - 1].kind != TokenKind::BANG ||
-        lexed[i].kind != TokenKind::LEFT_PAREN)
+    if (lexed[i - 1].kind != TokenKind::BANG ||
+        (lexed[i].kind != TokenKind::LEFT_PAREN &&
+         lexed[i].kind != TokenKind::LEFT_BRACE) ||
+        !macroNameBefore(i - 2))
       continue;
     const auto group = balancedSyntax(lexed, i);
     if (!group.complete) {
@@ -1098,6 +1237,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
 
   const auto finishLoad = [&] {
     states[key].state = LoadState::Loaded;
+    proceduralInputs->registerUnit(unitId);
     if (moduleInterface) {
       activeFlags = std::move(importerFlags);
     }
@@ -1123,9 +1263,13 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                "interface.",
                "GTI-I0012");
       }
+      const auto importIndex = index + (exportImport ? 1 : 0);
+      const auto early = prefixImports.find(tokens[importIndex].position);
       const ResolvedImport imported =
-          resolveImport(tokens, index + (exportImport ? 1 : 0), path,
-                        braceDepth, conditionalDepth, exportImport);
+          early != prefixImports.end()
+              ? early->second
+              : resolveImport(tokens, importIndex, path, braceDepth,
+                              conditionalDepth, exportImport);
       if (imported.dependency != 0) {
         graph.addDependency({.source = unitId,
                              .target = imported.dependency,
@@ -1203,21 +1347,22 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
       });
   const auto store = [&](ProcessedSourceUnit unit) {
     auto shared = std::make_shared<const ProcessedSourceUnit>(std::move(unit));
-    if (cache != nullptr) {
+    if (cache != nullptr && !inputDependent) {
       cache->storeProcessed(lexical->cacheKey, lexical->source, shared);
     }
     publish(std::move(shared));
   };
   if (!requiresDirectiveProcessing) {
     if (configurationFree) {
-      store({.tokens = lexedTokens, .syntaxDigest = lexical->sourceDigest});
+      store({.tokens = lexedTokens,
+             .syntaxDigest =
+                 inputDependent ? syntaxDigest(lexed) : lexical->sourceDigest});
     } else {
       SourceUnit *loadedUnit = graph.findUnit(unitId);
       loadedUnit->syntaxDigest = lexical->sourceDigest;
       loadedUnit->tokens = lexedTokens;
     }
-    states[key].state = LoadState::Loaded;
-    return unitId;
+    return finishLoad();
   }
 
   // The directive processor resolves configuration flag references in place.
@@ -1444,6 +1589,22 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
     report(keyword, std::move(message), "GTI-I0012");
     return result;
   };
+  // The lexer already made a later `async` component an identifier, so a
+  // keyword here is a first `async` component or an `await` component.
+  if (!quoted && !terminated && current < tokens.size() &&
+      (tokens[current].kind == TokenKind::ASYNC ||
+       tokens[current].kind == TokenKind::AWAIT)) {
+    graph.addImport(sourceImport);
+    const Token &word = tokens[current];
+    report(word,
+           word.kind == TokenKind::ASYNC
+               ? "'async' is a keyword and cannot begin an import path; it "
+                 "names a module only after the first component, as in "
+                 "'import std.async;'."
+               : "'await' is a keyword and cannot name a module.",
+           "GTI-I0012");
+    return result;
+  }
   if (!terminated || (!quoted && (names.empty() ||
                                   tokens[current - 1].kind == TokenKind::DOT)))
     return reject(
@@ -1481,7 +1642,7 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
       return reject("A quoted module import must name a relative .gti file.");
     sourceImport.authoredLookupPath =
         authoredPath(includingFile.parent_path() / relative);
-    path = canonicalPath(*sourceImport.authoredLookupPath);
+    path = loadedPath(*sourceImport.authoredLookupPath);
     const auto *targetOwner = packageForPath(path);
     if (owner == nullptr || targetOwner == nullptr ||
         owner->identity != targetOwner->identity)
@@ -1536,13 +1697,13 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
     if (hasLocal) {
       target = owner;
       name = localName;
-      path = canonicalPath(local->second);
+      path = loadedPath(local->second);
     } else if (target) {
       name = dependencyName;
       if (!dependencyModule)
         return reject("Source owner '" + target->name +
                       "' does not declare public module '" + name + "'.");
-      path = canonicalPath(dependencyModule->second);
+      path = loadedPath(dependencyModule->second);
     } else {
       if (!owner || owner->kind == SourceOwnerKind::Direct)
         return reject("Named module imports require a registered source owner; "
@@ -1556,7 +1717,7 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
         [&](const auto &entry) { return entry.first == name; });
     sourceImport.authoredLookupPath =
         authored != target->moduleLookupPaths.end() ? authored->second : path;
-    if (canonicalPath(*sourceImport.authoredLookupPath) != path)
+    if (loadedPath(*sourceImport.authoredLookupPath) != path)
       return reject("Module lookup changed after its registration was "
                     "resolved; retry with current metadata.");
     const auto *resolvedOwner = packageForPath(path);

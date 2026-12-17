@@ -1,0 +1,28 @@
+export module shelf;
+import std.vector;
+
+namespace shelf {
+export class Stack<std::vector_element T> {
+  mut std::vector<T> items{};
+
+public:
+  Stack() = default;
+  void push(T value) mut { this.items.push_back(value); }
+  uint64_t size() { return this.items.size(); }
+  T& at(uint64_t index) { return this.items[index]; }
+};
+
+export int clamp(int value, int low, int high) {
+  if (value < low) return low;
+  if (value > high) return high;
+  return value;
+}
+
+export int total(Stack<int>& stack) {
+  mut int sum = 0;
+  for (mut uint64_t i = 0; i < stack.size(); i++) {
+    sum += stack.at(i);
+  }
+  return sum;
+}
+}

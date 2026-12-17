@@ -247,19 +247,21 @@ auto SemanticVisitor::Impl::analyzeFunctionPointerCall(const Call &expr,
   for (const auto &type :
        std::span<const SemanticType>(signature.arguments).subspan(1))
     SemanticType::appendExpandedArgument(parameters, type);
-  // A reference result's origin is the signature's one read-only reference
-  // parameter, inferred exactly like a free function's summary. An erased
-  // object is opaque and never an origin: a typed referent cannot be reached
-  // through it, so the thunk's erased receiver does not compete with the
-  // signature's own parameters.
+  // A reference result's origin is the signature's one reference parameter of
+  // the result's own access, inferred exactly like a free function's summary.
+  // An erased object is opaque and never an origin: a typed referent cannot be
+  // reached through it, so the thunk's erased receiver does not compete with
+  // the signature's own parameters.
   std::optional<std::size_t> resultOrigin;
   // RFC 0004: a signature type erases its regions, so under signature
   // contracts a reference result conservatively borrows every eligible
   // read-only reference parameter (a higher-ranked region several parameters
-  // share); a target may borrow any subset of them.
+  // share); a target may borrow any subset of them. A mutable result names one
+  // exclusive owner, so several mutable parameters leave it ambiguous.
   std::vector<std::size_t> resultOrigins;
+  const bool mutableResult = result.kind == SemanticType::Reference &&
+                             result.referenceAccess == AccessMode::Mutable;
   if (result.kind == SemanticType::Reference &&
-      result.referenceAccess == AccessMode::ReadOnly &&
       !containsOpenTypeParameter(signature)) {
     const auto erased = [&](const SemanticType &parameter) {
       const ClassInfo *owner = parameter.arguments.size() == 1
@@ -268,23 +270,35 @@ auto SemanticVisitor::Impl::analyzeFunctionPointerCall(const Call &expr,
       return owner != nullptr && owner->compilerCapability ==
                                      CompilerCapabilityTypeKind::ErasedObject;
     };
-    const auto readOnly = [](const SemanticType &parameter) {
+    const auto eligible = [&](const SemanticType &parameter) {
       return parameter.kind == SemanticType::Reference &&
-             parameter.referenceAccess == AccessMode::ReadOnly;
+             parameter.referenceAccess == result.referenceAccess;
     };
     const bool typed = std::any_of(
         parameters.begin(), parameters.end(), [&](const auto &parameter) {
-          return readOnly(parameter) && !erased(parameter);
+          return eligible(parameter) && !erased(parameter);
         });
     for (std::size_t index = 0; index < parameters.size(); ++index)
-      if (readOnly(parameters[index]) && !(typed && erased(parameters[index])))
+      if (eligible(parameters[index]) && !(typed && erased(parameters[index])))
         resultOrigins.push_back(index);
+    if (mutableResult && resultOrigins.size() != 1) {
+      report(expr.paren(),
+             resultOrigins.empty()
+                 ? "A signature-erased mutable reference result must borrow "
+                   "exactly one mutable reference parameter."
+                 : "A signature-erased mutable reference result's origin is "
+                   "ambiguous; exactly one mutable reference parameter may own "
+                   "it.",
+             "GTI-S2093");
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    if (mutableResult || resultOrigins.size() > 1)
+      resultOrigin = resultOrigins.front();
     if (resultOrigins.size() < 2)
       resultOrigins.clear();
-    else
-      resultOrigin = resultOrigins.front();
   }
-  if (resultOrigins.empty() && result.kind == SemanticType::Reference &&
+  if (!resultOrigin && result.kind == SemanticType::Reference &&
       !containsOpenTypeParameter(signature)) {
     const FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
         result, parameters, 0, true, IntrinsicKind::None);
@@ -463,64 +477,44 @@ auto SemanticVisitor::Impl::analyzeFunctionPointerCall(const Call &expr,
     // The target's own result-origin contract must name the signature's
     // origin parameter: the erased invocation relays exactly that borrow.
     if (resultOrigin && !containsOpenTypeParameter(target)) {
-      std::optional<std::size_t> targetOrigin;
+      BorrowOriginKind origin = BorrowOriginKind::None;
+      AccessMode access = AccessMode::ReadOnly;
+      std::vector<std::size_t> suppliers;
       if (function != 0) {
         const auto *declaration = semanticModel.findFunction(function);
         if (declaration == nullptr && instanceBaseModel != nullptr)
           declaration = instanceBaseModel->findFunction(function);
-        if (declaration != nullptr &&
-            declaration->returnBorrowOrigin == BorrowOriginKind::Argument &&
-            declaration->returnBorrowAccess == AccessMode::ReadOnly)
-          targetOrigin = declaration->returnBorrowParameter;
+        if (declaration != nullptr) {
+          origin = declaration->returnBorrowOrigin;
+          access = declaration->returnBorrowAccess;
+          suppliers = declaration->returnBorrowParameters;
+          if (suppliers.empty())
+            suppliers = {declaration->returnBorrowParameter};
+        }
       } else if (lambda != 0) {
         const LambdaInfo *info = semanticModel.findLambda(lambda);
         if (info == nullptr && instanceBaseModel != nullptr)
           info = instanceBaseModel->findLambda(lambda);
-        if (info != nullptr &&
-            info->returnBorrowOrigin == BorrowOriginKind::Argument &&
-            info->returnBorrowAccess == AccessMode::ReadOnly)
-          targetOrigin = info->returnBorrowParameter;
-      }
-      // Under the union contract the target's own suppliers must be a
-      // subset of the signature's eligible parameters.
-      bool subset = false;
-      if (!resultOrigins.empty()) {
-        std::vector<std::size_t> suppliers;
-        const auto collect = [&](BorrowOriginKind kind, std::size_t parameter,
-                                 const std::vector<std::size_t> &several,
-                                 AccessMode access) {
-          if (kind != BorrowOriginKind::Argument ||
-              access != AccessMode::ReadOnly)
-            return;
-          suppliers =
-              several.empty() ? std::vector<std::size_t>{parameter} : several;
-        };
-        if (function != 0) {
-          const auto *declaration = semanticModel.findFunction(function);
-          if (declaration == nullptr && instanceBaseModel != nullptr)
-            declaration = instanceBaseModel->findFunction(function);
-          if (declaration != nullptr)
-            collect(declaration->returnBorrowOrigin,
-                    declaration->returnBorrowParameter,
-                    declaration->returnBorrowParameters,
-                    declaration->returnBorrowAccess);
-        } else if (lambda != 0) {
-          const LambdaInfo *info = semanticModel.findLambda(lambda);
-          if (info == nullptr && instanceBaseModel != nullptr)
-            info = instanceBaseModel->findLambda(lambda);
-          if (info != nullptr)
-            collect(info->returnBorrowOrigin, info->returnBorrowParameter, {},
-                    info->returnBorrowAccess);
+        if (info != nullptr) {
+          origin = info->returnBorrowOrigin;
+          access = info->returnBorrowAccess;
+          suppliers = {info->returnBorrowParameter};
         }
-        subset =
-            !suppliers.empty() &&
-            std::all_of(
-                suppliers.begin(), suppliers.end(), [&](std::size_t supplier) {
-                  return std::find(resultOrigins.begin(), resultOrigins.end(),
-                                   supplier) != resultOrigins.end();
-                });
       }
-      if (!subset && targetOrigin != resultOrigin) {
+      // Every supplier of the target must be one the signature keeps
+      // borrowed: its one origin, or any member of the union contract.
+      const bool supplied =
+          origin == BorrowOriginKind::Argument &&
+          access == result.referenceAccess && !suppliers.empty() &&
+          std::all_of(suppliers.begin(), suppliers.end(),
+                      [&](std::size_t supplier) {
+                        return resultOrigins.empty()
+                                   ? supplier == *resultOrigin
+                                   : std::find(resultOrigins.begin(),
+                                               resultOrigins.end(),
+                                               supplier) != resultOrigins.end();
+                      });
+      if (!supplied) {
         report(expressionToken(expr.arguments().front()),
                "GTI invocation pointer construction requires a target whose "
                "reference result borrows the signature's origin parameter " +
@@ -593,7 +587,7 @@ auto SemanticVisitor::Impl::analyzeFunctionPointerCall(const Call &expr,
     if (resultOrigin) {
       resolved.borrowOrigin = BorrowOriginKind::Argument;
       resolved.borrowArgument = *resultOrigin + 1;
-      resolved.borrowAccess = AccessMode::ReadOnly;
+      resolved.borrowAccess = result.referenceAccess;
       for (const std::size_t origin : resultOrigins)
         resolved.borrowArguments.push_back(origin + 1);
     }

@@ -1,0 +1,11 @@
+// A result from a local cannot construct an owning wrapper.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  std::move_only_function<mut Counter&(mut Page&)> write{[](mut Page& q) -> mut Counter& { mut Counter made{}; return made; }};  //~ ERROR GTI-S2017
+  {
+    std::move_only_function<Counter&(Page&)> read{[](Page& q) -> Counter& { Counter made{}; return made; }};  //~ ERROR GTI-S2017
+  }
+  return 0;
+}

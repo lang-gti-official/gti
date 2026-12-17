@@ -1,0 +1,7 @@
+void item<uint64_t N>() {}
+int main() {
+  item<1>();
+  item<1>();
+  item<2>();
+  return 0;
+}

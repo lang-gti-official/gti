@@ -229,12 +229,57 @@ void setLoweredProgramSealValidation(bool enabled) noexcept {
 
 } // namespace lang
 
+namespace lang {
+std::string LoweredProgram::packageSymbol(MirBodyAddress address) const {
+  const auto find = [&](const auto &rows) {
+    const auto row = rows.find(address.owner);
+    return row == rows.end() ? std::string() : row->second;
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return find(packageEntries_);
+  case MirBodyKind::Constructor:
+    return find(packageConstructors_);
+  case MirBodyKind::Destructor:
+    return find(packageDestructors_);
+  default:
+    return {};
+  }
+}
+} // namespace lang
+
 namespace lang::lowered_detail {
 
 std::uint64_t constructionSeal(const LoweredProgram &program) {
   SealHashBuffer hash;
   std::ostream output(&hash);
   LoweredProgramPrinter().print(program, output);
+  for (const auto &function : program.mir().functionInstances()) {
+    auto record = program.packageEntries().find(function.id);
+    if (record != program.packageEntries().end())
+      output << "package:" << function.id << ':' << record->second.size() << ':'
+             << record->second;
+  }
+  for (const auto *rows :
+       {&program.packageConstructors(), &program.packageDestructors()}) {
+    output << "package-lifecycle:" << rows->size();
+    for (const auto &[id, symbol] : *rows)
+      output << ':' << id << ':' << symbol;
+  }
+  for (const auto &[id, effects] : program.mir().checkedPackageDefinitions())
+    for (const auto &[root, mode] : effects)
+      output << "package-storage:" << id << ':' << root << ':' << unsigned(mode)
+             << ':'
+             << (program.compiledModuleStorage().contains(root)
+                     ? program.compiledModuleStorage().at(root)
+                     : "<unbound>");
+  const auto &ids = program.instanceIdentities();
+  for (const auto *rows : {&ids.classes, &ids.functions, &ids.constructors,
+                           &ids.destructors, &ids.lambdas}) {
+    output << rows->size() << ':';
+    for (const auto &key : *rows)
+      output << key.size() << ':' << key;
+  }
   output.flush();
   return hash.finish();
 }

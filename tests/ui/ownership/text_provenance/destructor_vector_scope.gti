@@ -1,0 +1,18 @@
+// An element destructor needs the stored view to remain valid through container cleanup.
+import std.string;
+import std.vector;
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+int main() {  //~ ERROR GTI-S2017
+  mut std::vector<Label> v{};
+  v.push_back(Label());
+  {
+    std::string owner{"dynamic"};
+    v[0].text = owner.view();
+  }
+  return 0;
+}

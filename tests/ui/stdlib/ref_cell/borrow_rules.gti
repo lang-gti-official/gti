@@ -1,0 +1,50 @@
+// Any number of read guards or one write guard, ended by scope, by the moved-to guard, or by an early exit.
+//@ run-pass
+import std.ref_cell;
+
+int early(std::ref_cell<int>& cell, int way) {
+  for (mut int i = 0; i < 2; i++) {
+    mut auto guard = cell.borrow_mut();
+    if (way == 0) { return *guard; }
+    if (way == 1) { break; }
+    if (way == 2) { continue; }
+  }
+  return 0;
+}
+
+std::ref_cell_mut_guard<int> forward(std::ref_cell_mut_guard<int> guard) {
+  return std::move(guard);
+}
+
+int main() {
+  std::ref_cell<int> cell{5};
+  {
+    auto first = cell.borrow();
+    auto second = cell.try_borrow();
+    if (!second || *first + *second != 10) { return 1; }
+    if (cell.try_borrow_mut()) { return 2; }
+    auto moved = std::move(first);
+    if (cell.try_borrow_mut() || *moved != 5) { return 3; }
+  }
+  {
+    mut auto guard = cell.try_borrow_mut();
+    if (!guard) { return 4; }
+    *guard = 9;
+    if (cell.try_borrow() || cell.try_borrow_mut()) { return 5; }
+    mut auto moved = forward(std::move(guard));
+    *moved += 1;
+    if (cell.try_borrow()) { return 6; }
+  }
+  for (mut int way = 0; way < 3; way++) {
+    [[discard]] early(cell, way);
+    if (!cell.try_borrow_mut()) { return 7; }
+  }
+  // A conflict that reports instead of failing leaves the count alone.
+  {
+    auto guard = cell.borrow();
+    for (mut int i = 0; i < 3; i++) { if (cell.try_borrow_mut()) { return 8; } }
+  }
+  if (!cell.try_borrow_mut()) { return 9; }
+  if (*cell.borrow() != 10) { return 10; }
+  return 0;
+}

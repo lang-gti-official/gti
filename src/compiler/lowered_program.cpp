@@ -32,6 +32,11 @@ findIndexedDeclaration(const std::vector<LoweredDeclaration> &declarations,
 } // namespace
 
 void LoweredProgram::indexDeclarations() {
+  bodyRows_.clear();
+  for (std::size_t row = 0; row < bodies_.size(); ++row) {
+    const auto address = bodies_[row].identity.address;
+    bodyRows_.try_emplace(std::pair{address.kind, address.owner}, row);
+  }
   classRows_.clear();
   functionRows_.clear();
   constructorRows_.clear();
@@ -73,6 +78,10 @@ void LoweredProgram::indexDeclarations() {
 }
 
 const LoweredBody *LoweredProgram::findBody(MirBodyAddress address) const {
+  if (const auto row = bodyRows_.find({address.kind, address.owner});
+      row != bodyRows_.end() && row->second < bodies_.size() &&
+      bodies_[row->second].identity.address == address)
+    return &bodies_[row->second];
   return lowered_detail::findBody(bodies_, address);
 }
 

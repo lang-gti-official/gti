@@ -390,10 +390,11 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
       if (edge.target.kind == ProgramEffectOwnerKind::ConcreteInstance)
         selectedQueries.insert(edge.target.id);
   };
-  // Root actual source-owner edges, not every entry in the shared query cache:
-  // an ignored speculative probe can register a query without executing it.
-  for (const auto &[_, summary] : programEffects)
-    selectQueries(summary);
+  // Only initialization and cleanup validation read these effects, and both
+  // walk from their plan roots. Close what those roots reach, never every
+  // body's calls nor every entry in the shared query cache: an ignored
+  // speculative probe can register a query without executing it, and the
+  // persistent-storage borrows of ordinary bodies are verified in MIR.
   const auto rejectQuery = [&](ProgramEffectOwner owner,
                                std::vector<SemanticDiagnostic> errors) {
     auto &query = state->queries[owner.id - 1];
@@ -557,16 +558,23 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           state->queries[owner.id - 1].complete = true;
           return;
         }
-        if (depth >= 64 || state->analyzed >= 16384) {
-          // This query is uncertified, not an empty effect set. Ordinary HIR
-          // discovery owns its canonical budget diagnostic; if it can analyse
-          // this exact request, the retained failure still gates that provider.
-          rejectQuery(owner,
-                      {makeDiagnostic(
-                          DiagnosticId::GenericInstantiationLimit, query.site,
-                          {depth >= 64 ? "initializer-effect-depth"
-                                       : "initializer-effect-instance",
-                           depth >= 64 ? "64" : "16384"})});
+        const bool depthLimit =
+            depth >= GenericInstantiationLimits::maximumDepth;
+        if (depthLimit || state->analyzed >= compileLimits.genericInstances) {
+          // An uncertified query is not an empty effect set. Keep the failure
+          // for the exact provider even when ordinary discovery succeeds.
+          auto diagnostic = makeDiagnostic(
+              DiagnosticId::GenericInstantiationLimit, query.site,
+              {depthLimit ? "initializer-effect-depth"
+                          : "initializer-effect-instance",
+               std::to_string(depthLimit
+                                  ? GenericInstantiationLimits::maximumDepth
+                                  : compileLimits.genericInstances)});
+          if (!depthLimit)
+            diagnostic.hints.push_back(compileLimitHint(
+                compileLimitInfo(&CompileLimits::genericInstances),
+                compileLimits.genericInstances));
+          rejectQuery(owner, {std::move(diagnostic)});
           return;
         }
         ++state->analyzed;
@@ -593,13 +601,10 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
         } else {
           if (!worker) {
             worker = std::make_unique<Impl>(
-                target, sourceGraph, false, workMetrics, sources,
+                target, sourceGraph, toolingOccurrences, workMetrics, sources,
                 rawPointerAudit, requireFunctionDefinitions, trustedBodies,
                 sourceDebugProfile, compileLimits);
             worker->deferConstexprBodies = deferConstexprBodies;
-            // This isolated initializer-effect query also forks the deferred
-            // body table. Keep its read-only scheduling evidence with it.
-            worker->dependencyContracts = dependencyContracts;
             worker->catalog = catalog.snapshotForInstanceAnalysis();
             worker->semanticModel = semanticModel;
             worker->macroLookup = macroLookup;
@@ -642,6 +647,20 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               worker->requestSession.bodyContext =
                   requestSession.bodyContext->fork(worker.get());
             worker->countsPreambleReach = false;
+            // A build-local cache lets HIR reuse this sweep's concrete
+            // analyses. The worker allocates above every identity range
+            // this analyzer has handed out, so its deltas never collide
+            // with them.
+            if (buildLocalInstanceReuse || localInstances) {
+              worker->instanceCache =
+                  localInstances ? localInstances : instanceCache;
+              worker->instanceCacheContext = instanceCacheContext;
+              worker->buildLocalInstanceReuse = true;
+              worker->privateSweep = localInstances != nullptr;
+              worker->analyzedProgram = analyzedProgram;
+              worker->registrationSymbolCeiling = registrationSymbolCeiling;
+              worker->instanceSymbolCeiling = instanceSymbolCeiling;
+            }
             worker->requestSession.preambleBodies =
                 requestSession.preambleBodies;
             worker->requestSession.preambleBodyOrder =
@@ -667,8 +686,44 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               worker.programEffects = std::move(savedEffects);
             }
           };
-          auto analysis =
-              worker->withLateDemand([&]() -> SemanticInstanceAnalysis {
+          // A clean function instance is offered to the HIR request that
+          // follows (build-local cache only). The sweep itself never reuses
+          // an entry: it needs the effects the analysis records.
+          const bool retainForHir =
+              worker->buildLocalInstanceReuse &&
+              query.target.kind == ProgramEffectOwnerKind::Function &&
+              worker->prepareInstanceReuse();
+          std::unordered_set<FunctionId> retainedConsulted;
+          // Expanded and synthesized syntax stays in this worker's arenas,
+          // which die with it, so an analysis that made any is not retained.
+          const std::uint32_t expansionsBefore = worker->nextExpansion;
+          const std::size_t arenaBefore = worker->expansionArena.size();
+          const std::size_t synthesizedBefore =
+              worker->synthesizedExpressions.size();
+          // Count the same concrete identities as the provider. One effect
+          // request can also appear later as a HIR demand.
+          if (tracingInstances()) {
+            const auto kind =
+                query.target.kind == ProgramEffectOwnerKind::Function
+                    ? InstanceAnalysisKind::Function
+                : query.target.kind == ProgramEffectOwnerKind::Constructor
+                    ? InstanceAnalysisKind::Constructor
+                : query.target.kind == ProgramEffectOwnerKind::Destructor
+                    ? InstanceAnalysisKind::Destructor
+                    : InstanceAnalysisKind::ClassFieldInitializers;
+            recordInstanceRequest({.kind = kind,
+                                   .declaration = query.target.id,
+                                   .classTypes = query.owner.arguments,
+                                   .classValues = query.owner.valueArguments,
+                                   .types = query.types,
+                                   .values = query.values},
+                                  WorkKind::InstanceEffectRequests);
+          } else {
+            recordInstanceWork(WorkKind::InstanceEffectRequests);
+          }
+          worker->journalNextInstance = retainForHir;
+          auto analysis = worker->withLateDemand(
+              [&]() -> SemanticInstanceAnalysis {
                 const InstanceEffectsScope attempt(*worker, instanceEffects);
                 switch (query.target.kind) {
                 case ProgramEffectOwnerKind::Function:
@@ -691,7 +746,32 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
                   return {}; // Unsupported owners were classified before
                              // analysis.
                 }
-              });
+              },
+              retainForHir ? &retainedConsulted : nullptr);
+          worker->journalNextInstance = false;
+          instanceSymbolCeiling =
+              std::max(instanceSymbolCeiling, worker->instanceSymbolCeiling);
+          if (retainForHir) {
+            if (analysis.valid() && worker->lateDemandResultClean &&
+                (!worker->requestSession.bodyContext ||
+                 worker->requestSession.bodyContext->outstandingNeeds()
+                     .empty()) &&
+                !worker->lateDemandFailed && !worker->hadError() &&
+                worker->nextExpansion == expansionsBefore &&
+                worker->expansionArena.size() == arenaBefore &&
+                worker->synthesizedExpressions.size() == synthesizedBefore) {
+              worker->retainInstance({.kind = InstanceAnalysisKind::Function,
+                                      .declaration = query.target.id,
+                                      .classTypes = query.owner.arguments,
+                                      .classValues = query.owner.valueArguments,
+                                      .types = query.types,
+                                      .values = query.values},
+                                     analysis, retainedConsulted);
+              worker->publishInstanceAnalyses();
+            } else {
+              analysis.model.endInstanceReuseJournal();
+            }
+          }
           // Needs the worker could not meet in its own context are handed
           // to this one, and the query's result is not shared.
           bool unmetDemand = false;
@@ -800,7 +880,8 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     }
   };
   for (const auto &step : plan.steps) {
-    if (step.role != ProgramInitializationStepRole::Initializer)
+    if (step.role != ProgramInitializationStepRole::Initializer ||
+        unitChecked(step.sourceUnit))
       continue;
     const auto *binding = step.declaration
                               ? semanticModel.findBinding(*step.declaration)
@@ -814,6 +895,11 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     visit(visit,
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
+  for (const auto &step : plan.steps)
+    if (step.requiresSourceCleanup && !unitChecked(step.sourceUnit))
+      visit(visit,
+            {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
+            0);
   while (!selectedQueries.empty()) {
     const auto id = *selectedQueries.begin();
     selectedQueries.erase(selectedQueries.begin());
@@ -1321,7 +1407,8 @@ auto SemanticVisitor::Impl::recordProgramOperatorTargetEffects(
                                  .receiverMode = operation.receiverMode},
                                 semanticPlace(*receiver));
   if ((operation.dispatch != CallDispatch::Static && !exactVirtual) ||
-      target == nullptr || !target->genericParameters.empty()) {
+      target == nullptr ||
+      (!target->genericParameters.empty() && operation.typeArguments.empty())) {
     addUnknownProgramEffect(
         expression,
         "an overloaded operation has no closed static GTI target set");
@@ -1337,9 +1424,11 @@ auto SemanticVisitor::Impl::recordProgramOperatorTargetEffects(
   } else {
     const ProgramEffectOwner effect{.kind = ProgramEffectOwnerKind::Function,
                                     .id = target->id};
-    if (target->ownerClass != 0 &&
-        !classInfo(target->ownerClass).genericParameters.empty())
-      recordConcreteProgramEffect(effect, operation.dispatchOwner, {}, {},
+    if (!operation.typeArguments.empty() ||
+        (target->ownerClass != 0 &&
+         !classInfo(target->ownerClass).genericParameters.empty()))
+      recordConcreteProgramEffect(effect, operation.dispatchOwner,
+                                  operation.typeArguments, {},
                                   tokenSpan(expressionToken(expression)));
     else
       addProgramEffectEdge(effect, expression);
@@ -1878,7 +1967,7 @@ auto SemanticVisitor::Impl::recordProgramCallEffectTargets(
     recordProgramArgumentBoundaryEffects(lambda->parameterTypes,
                                          call->arguments());
     addProgramEffectEdge(
-        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->lambda},
+        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->type.lambdaId},
         expression);
     return;
   }
@@ -2002,6 +2091,10 @@ auto SemanticVisitor::Impl::programInitializationUnitOrder() const
     visit(prelude);
   }
   visit(sourceGraph->entryUnit());
+  // A package is checked with all its public modules, imported or not.
+  for (const auto &unit : sourceGraph->sourceUnits())
+    if (unit.role == SourceUnitRole::Application)
+      visit(unit.id);
   return result;
 }
 
@@ -2268,6 +2361,21 @@ auto SemanticVisitor::Impl::reportProgramInitializationAccess(
   diagnostics.push_back(std::move(diagnostic));
 }
 
+// A package's native code does not say which storage it reaches through which
+// call, as these checks report it. Analyse such a body from its source.
+void SemanticVisitor::Impl::needInitializerBody(ProgramEffectOwner owner) {
+  if (owner.kind != ProgramEffectOwnerKind::Function)
+    return;
+  const auto *function = semanticModel.findFunction(owner.id);
+  const auto *body = function ? function->bodyDeclaration() : nullptr;
+  if (!body || !boundPackageBody(*body))
+    return;
+  const auto *unit = sourceGraph->findUnit(
+      sourceGraph->sourceUnitForPath(body->name().source.text()));
+  if (unit && unit->checkedFunctions->at(body->name().position).accessesStorage)
+    initializerBodyNeeds.push_back(body);
+}
+
 auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     const ProgramInitializationPlan &plan) -> void {
   std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
@@ -2277,7 +2385,8 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
   }
   for (const ProgramInitializationStep &initializer : plan.steps) {
     if (initializer.threadLocal ||
-        initializer.role == ProgramInitializationStepRole::DataOnly) {
+        initializer.role == ProgramInitializationStepRole::DataOnly ||
+        unitChecked(initializer.sourceUnit)) {
       continue;
     }
     if (initializer.declaration->isConstexpr()) {
@@ -2298,6 +2407,7 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
           }
           // Late demand must not analyse a body this validation relied on.
           initializerEffectOwners.insert(owner);
+          needInitializerBody(owner);
           const auto found = programEffects.find(owner);
           if (found != programEffects.end()) {
             const ProgramEffectSummary &summary = found->second;
@@ -2345,7 +2455,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
   for (const auto &step : plan.steps)
     stepForSymbol.emplace(step.symbol, step.id);
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
     const auto report = [&](SourceSpan span, const std::string &reason,
@@ -2370,6 +2480,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
       if (!visited.insert(owner).second)
         return false;
       initializerEffectOwners.insert(owner);
+      needInitializerBody(owner);
       const auto found = programEffects.find(owner);
       if (found == programEffects.end())
         return false;
@@ -2497,7 +2608,7 @@ auto SemanticVisitor::Impl::finalizeProgramInitialization(
   }
   const auto savedEffectOwner = currentProgramEffectOwner;
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     const auto *binding = semanticModel.findBinding(*step.declaration);
     if (!binding)
@@ -2578,6 +2689,17 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
   const std::size_t enclosingRegion = loanFlow.currentRegion;
   const std::size_t enclosingOrder = loanFlow.currentOrder;
   const Stmt *enclosingStatement = loanFlow.currentStatement;
+  struct RestoreTail {
+    std::span<const StmtPtr> &tail;
+    std::span<const StmtPtr> previous;
+    std::size_t &eventStart;
+    std::size_t previousStart;
+    ~RestoreTail() {
+      tail = previous;
+      eventStart = previousStart;
+    }
+  } restoreTail{lambdaStatementTail, lambdaStatementTail,
+                lambdaStatementEventStart, lambdaStatementEventStart};
   bool reachable = true;
   bool hasUnreachableTail = false;
   ScopeStack reachableScopes;
@@ -2595,6 +2717,8 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
     loanFlow.currentRegion = region;
     loanFlow.currentOrder = statementOffset + index + 1;
     loanFlow.currentStatement = statement.get();
+    lambdaStatementTail = std::span(statements).subspan(index);
+    lambdaStatementEventStart = semanticModel.ownershipEventCount();
     const auto statementStart = measureStatements
                                     ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
@@ -2772,7 +2896,10 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
            !containsBorrowedState(candidate);
   };
   if (const auto *construction = semanticModel.findConstruction(expr);
-      construction != nullptr && construction->dependentTextPublication &&
+      construction != nullptr &&
+      (construction->dependentTextPublication ||
+       (construction->kind == ConstructorKind::Ordinary &&
+        construction->borrowOrigin == BorrowOriginKind::Argument)) &&
       textDependentType(type))
     return textDependentValueInfo(std::move(type));
   if (const auto *call = exprAs<Call>(&expr))
@@ -2797,6 +2924,11 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
                                 sourceInfo->access);
   };
 
+  if (const auto *join = exprAs<ConditionalExpr>(&expr);
+      join && type.kind == SemanticType::StringView &&
+      (isOwnerDependentTextExpression(join->thenExpression()) ||
+       isOwnerDependentTextExpression(join->elseExpression())))
+    return ownerDependentTextInfo(std::move(type));
   if (kind == ExprKind::Grouping) {
     return preserveCategory(*static_cast<const Grouping &>(expr).expression());
   }
@@ -2807,6 +2939,25 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
         plan->output.returnType.kind == SemanticType::Reference)
       return expressionInfo(std::move(type), ValueCategory::Place,
                             plan->output.borrowAccess);
+  }
+  if (const auto *unary = exprAs<Unary>(&expr);
+      unary != nullptr && unary->oper().kind == TokenKind::AWAIT) {
+    const SemanticType *task = semanticModel.findType(*unary->right());
+    if (task != nullptr && isAsyncTaskType(*task) &&
+        task->arguments.size() == 1) {
+      const SemanticType &result = task->arguments.front();
+      if (result.kind == SemanticType::Reference)
+        return expressionInfo(std::move(type), ValueCategory::Place,
+                              result.referenceAccess);
+      const ResolvedAwaitInfo *plan = semanticModel.findAwait(*unary);
+      if (plan != nullptr &&
+          plan->resume.borrowOrigin == BorrowOriginKind::Argument) {
+        if (borrowedTextType(type))
+          return ownerDependentTextInfo(std::move(type));
+        if (textDependentType(type))
+          return textDependentValueInfo(std::move(type));
+      }
+    }
   }
   if (kind == ExprKind::Binary) {
     const Binary &binary = static_cast<const Binary &>(expr);
@@ -3188,6 +3339,14 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
         return expressionInfo(std::move(type), ValueCategory::Place,
                               callableResult->referenceAccess);
       }
+      // A lambda's text result over its captured text views that text's
+      // owner, as a relay of an owner's text does (L-OWN-02): it holds
+      // borrowed state though no name of the owner reaches here.
+      if (const ResolvedLambdaCallInfo *lambdaCall =
+              semanticModel.findLambdaCall(call);
+          lambdaCall != nullptr && lambdaCall->capturedTextResult &&
+          borrowedTextType(type))
+        return ownerDependentTextInfo(std::move(type));
     }
     // Moving a dependent text value transfers its owner dependency.
     if (textDependentType(type) && call.arguments().size() == 1 &&
@@ -3234,8 +3393,10 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowArgument <
               resolvedCallArgumentCount(call, resolved)) {
-        const ExpressionInfo *sourceInfo = semanticModel.findExpression(
-            **resolvedCallArgument(call, resolved, resolved->borrowArgument));
+        const ExprPtr *argument =
+            resolvedCallArgument(call, resolved, resolved->borrowArgument);
+        const ExpressionInfo *sourceInfo =
+            semanticModel.findExpression(**argument);
         const bool ownerlessCStringSource =
             type.kind == SemanticType::CString && sourceInfo != nullptr &&
             (sourceInfo->type.kind == SemanticType::CString ||
@@ -3243,7 +3404,8 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
              sourceInfo->type.kind == SemanticType::NullPtr);
         if (sourceInfo != nullptr &&
             (sourceInfo->type.kind == type.kind || ownerlessCStringSource) &&
-            !sourceInfo->traits.containsBorrowedState) {
+            !sourceInfo->traits.containsBorrowedState &&
+            !viewsOwnerText(argument->get())) {
           return expressionInfo(std::move(type));
         }
       }
@@ -3597,6 +3759,10 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::SyntaxText:
         case IntrinsicKind::SyntaxKind:
         case IntrinsicKind::SyntaxAdjacent:
+        case IntrinsicKind::SyntaxRawText:
+        case IntrinsicKind::SyntaxInterpolations:
+        case IntrinsicKind::SyntaxLex:
+        case IntrinsicKind::SyntaxRawSpan:
         case IntrinsicKind::SyntaxSlice:
         case IntrinsicKind::SyntaxGroup:
         case IntrinsicKind::SyntaxSpan:
@@ -3615,6 +3781,16 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::SyntaxReadStringLiteral:
         case IntrinsicKind::SyntaxStringValue:
         case IntrinsicKind::SyntaxSourceSpan:
+        case IntrinsicKind::MacroCaller:
+        case IntrinsicKind::MacroDefinition:
+        case IntrinsicKind::MacroPackageName:
+        case IntrinsicKind::MacroHasDependency:
+        case IntrinsicKind::MacroDependency:
+        case IntrinsicKind::MacroRead:
+        case IntrinsicKind::MacroFileFound:
+        case IntrinsicKind::MacroFileContents:
+        case IntrinsicKind::MacroFilePath:
+        case IntrinsicKind::MacroFileSpan:
         case IntrinsicKind::StringViewSize:
         case IntrinsicKind::StringViewEmpty:
         case IntrinsicKind::ArrayRangeBegin:
@@ -3623,6 +3799,39 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::ThreadSpawn:
         case IntrinsicKind::ThreadJoinable:
         case IntrinsicKind::ThreadResultTake:
+        // Frame operations cannot fail. A frame resumed by AsyncWakerResume
+        // contains its own failures (slice 1 terminates after cleanup).
+        case IntrinsicKind::AsyncTaskReady:
+        case IntrinsicKind::AsyncTaskFrame:
+        case IntrinsicKind::AsyncTaskTake:
+        case IntrinsicKind::AsyncTaskRelease:
+        case IntrinsicKind::AsyncTaskAdopt:
+        case IntrinsicKind::AsyncGroupMake:
+        case IntrinsicKind::AsyncGroupSlot:
+        case IntrinsicKind::AsyncGroupRelease:
+        case IntrinsicKind::AsyncWakerNone:
+        case IntrinsicKind::AsyncWakerIsNone:
+        case IntrinsicKind::AsyncWakerDone:
+        case IntrinsicKind::AsyncWakerNext:
+        case IntrinsicKind::AsyncWakerSetNext:
+        case IntrinsicKind::AsyncWakerWaiter:
+        case IntrinsicKind::AsyncWakerSetWaiter:
+        case IntrinsicKind::AsyncWakerWait:
+        case IntrinsicKind::AsyncWakerSetWait:
+        case IntrinsicKind::AsyncWakerSibling:
+        case IntrinsicKind::AsyncWakerSetSibling:
+        case IntrinsicKind::AsyncWakerFlags:
+        case IntrinsicKind::AsyncWakerSetFlags:
+        case IntrinsicKind::AsyncWakerPark:
+        case IntrinsicKind::AsyncWakerSetPark:
+        case IntrinsicKind::AsyncWakerWaitToken:
+        case IntrinsicKind::AsyncWakerSetWaitToken:
+        case IntrinsicKind::AsyncWakerGroup:
+        case IntrinsicKind::AsyncWakerSetGroup:
+        case IntrinsicKind::AsyncWakerResume:
+        case IntrinsicKind::AsyncReportBegin:
+        case IntrinsicKind::AsyncWakerReport:
+        case IntrinsicKind::AsyncFailureCleanupActive:
         case IntrinsicKind::AtomicLoad:
         case IntrinsicKind::AtomicWait:
         case IntrinsicKind::AtomicNotifyOne:
@@ -3641,6 +3850,8 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         // the evaluator reports its own failures.
         case IntrinsicKind::ConstantEvaluation:
         case IntrinsicKind::ConstantAllocate:
+        case IntrinsicKind::ConstantDestroyChars:
+        case IntrinsicKind::ConstantConstructText:
         case IntrinsicKind::ConstantRelease:
           break;
         case IntrinsicKind::MutexLockFailure:
@@ -3713,6 +3924,7 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::MetaFieldIsPublic:
         case IntrinsicKind::MetaFieldHasDefault:
         case IntrinsicKind::MetaTypeName:
+        case IntrinsicKind::MetaTypeIdentity:
         case IntrinsicKind::MetaTypeKind:
         case IntrinsicKind::MetaFieldAttributeCount:
         case IntrinsicKind::MetaFieldHasAttribute:
@@ -4012,7 +4224,17 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   if (macroProbe && macroProbeArguments.contains(&expr))
     argumentFlow.emplace(*this);
   std::optional<MacroLookupScope> deferredScope;
-  if (const auto *context = macroContext(expressionToken(expr)))
+  // A call's diagnostic anchor is its parenthesis. A procedural macro may
+  // supply that punctuation around a spliced name (or vice versa). Keep the
+  // callee's imports and namespace active through overload resolution, even
+  // after the nested analysis of the name itself restores its outer scope.
+  const Expr *lookup = &expr;
+  if (const auto *call = exprAs<Call>(&expr)) {
+    const auto *callee = call->callee().get();
+    if (exprAs<Variable>(callee) || exprAs<QualifiedName>(callee))
+      lookup = callee;
+  }
+  if (const auto *context = macroContext(expressionToken(*lookup)))
     deferredScope.emplace(*this, *context);
   ProgramExpressionEffects evaluation{
       .owner = currentProgramEffectOwner,
@@ -4059,6 +4281,20 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   if (const auto *call = exprAs<Call>(&expr);
       call && !expressionAlias && !directInitialization)
     preserveRawCallWrites(*call);
+  // Async slice 3: [[unborrowed(...)]] arguments, once the call is resolved.
+  if (const auto *call = exprAs<Call>(&expr);
+      call && !expressionAlias && !directInitialization) {
+    if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+        resolved != nullptr && resolved->function != 0) {
+      const FunctionInfo *target =
+          semanticModel.findFunction(resolved->function);
+      if (target == nullptr && instanceBaseModel != nullptr)
+        target = instanceBaseModel->findFunction(resolved->function);
+      if (target != nullptr && target->declaration != nullptr &&
+          target->declaration->hasFunctionAttribute("unborrowed"))
+        checkUnborrowedArguments(*call, *target, call->arguments());
+    }
+  }
   if (const auto *call = exprAs<Call>(&expr);
       call && !expressionAlias && !directInitialization)
     invalidateRawCallOrigins(call);
@@ -4087,14 +4323,22 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
     notePayloadFieldRead(expr);
     // A reference into a value holding a local owner's dynamic text is
     // tracked only through the field paths it designates (L-OWN-02).
-    if (const auto *resolved = semanticModel.findCall(*call))
-      if (const auto reference = dependentReferenceResult(*call, *resolved);
-          reference && !reference->prefixes)
-        report(expressionToken(expr),
-               "This call returns a reference into a value holding dynamic "
-               "text from a local owner, but not to a field of it, so the "
-               "text it reaches cannot be tracked.",
-               "GTI-S2045");
+    if (const auto *resolved = semanticModel.findCall(*call)) {
+      if (const auto reference = dependentReferenceResult(*call, *resolved)) {
+        if (!reference->prefixes)
+          report(expressionToken(expr),
+                 "This call returns a reference into a value holding dynamic "
+                 "text from a local owner, but not to a field of it, so the "
+                 "text it reaches cannot be tracked.",
+                 "GTI-S2045");
+        else if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
+                 !dependentReferencePaths(*reference).empty())
+          report(expressionToken(expr),
+                 "This reference result needs a field lifetime that connects "
+                 "the argument's stored view to its owner.",
+                 "GTI-S2045");
+      }
+    }
   }
   // A contract formal's relayed nested text value keeps its text under the
   // formal's prefix only through a field projection (L-OWN-02 phase 3).
@@ -4583,6 +4827,22 @@ auto SemanticVisitor::Impl::analyzeExpectedCallableResult(
         std::vector{operatorResultUseStep(OverloadedOperator::ContextualBool)},
         ResultUseAccess::ReadOnly);
   const Call *call = directCall(expr);
+  SemanticType resultType = expectedType;
+  bool awaited = false;
+  if (call == nullptr) {
+    // The result of `await f()` is the value of the task `f` returns.
+    const Expr *operand = expr.get();
+    while (const auto *group = exprAs<Grouping>(operand))
+      operand = group->expression().get();
+    if (const auto *unary = exprAs<Unary>(operand);
+        unary != nullptr && unary->oper().kind == TokenKind::AWAIT &&
+        !inferFromInstantiation && asyncTaskClass() != 0) {
+      call = directCall(unary->right());
+      awaited = true;
+      if (resultType != SemanticType::Unknown)
+        resultType = asyncTaskType(expectedType);
+    }
+  }
   if (call == nullptr) {
     return analyze(expr);
   }
@@ -4590,8 +4850,9 @@ auto SemanticVisitor::Impl::analyzeExpectedCallableResult(
       contextualCallableResult;
   contextualCallableResult = ContextualCallableResult{
       .call = call,
-      .type = expectedType,
-      .inferResultFromInstantiation = inferFromInstantiation};
+      .type = resultType,
+      .inferResultFromInstantiation = inferFromInstantiation,
+      .awaited = awaited};
   const SemanticType result = analyze(expr);
   contextualCallableResult = enclosingResult;
   return result;
@@ -4951,6 +5212,14 @@ auto SemanticVisitor::Impl::isSimdLibraryUnit(SourceUnitId sourceUnit) const
          unit->standardLibraryName == "std/simd";
 }
 
+auto SemanticVisitor::Impl::isAsyncLibraryUnit(SourceUnitId sourceUnit) const
+    -> bool {
+  const SourceUnit *unit =
+      sourceGraph == nullptr ? nullptr : sourceGraph->findUnit(sourceUnit);
+  return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
+         unit->standardLibraryName == "std/async";
+}
+
 auto SemanticVisitor::Impl::isFunctionPointerLibraryUnit(
     SourceUnitId sourceUnit) const -> bool {
   if (sourceGraph == nullptr) {
@@ -5151,6 +5420,33 @@ auto SemanticVisitor::Impl::recordBindingSymbol(
     const ClassInfo &owner = classInfo(ownerClass);
     qualified = qualifiedName(owner.namespaceScope,
                               owner.name.lexeme + "::" + name.lexeme);
+  }
+  // A dependent branch can leave a lambda's result undecided until
+  // instantiation. Keep the callable shape for symbolic checking, but
+  // publish the same declaration marker as for other inferred locals.
+  // This also covers a second closure capturing the first one.
+  if (!instanceAnalysisActive &&
+      (bindingKind == SemanticBindingKind::LocalVariable ||
+       bindingKind == SemanticBindingKind::LambdaCapture) &&
+      !requestSession.deferredFlowOwners.empty()) {
+    const auto deferredLambda = [&](const auto &self,
+                                    const SemanticType &part) -> bool {
+      if (const auto *result = part.lambdaReturnType();
+          result &&
+          requestSession.deferredFlowOwners.contains(
+              {.kind = ProgramEffectOwnerKind::Lambda, .id = part.lambdaId}) &&
+          (*result == SemanticType::Unknown ||
+           (isAsyncTaskType(*result) && result->arguments.size() == 1 &&
+            result->arguments.front() == SemanticType::Unknown)))
+        return true;
+      return std::any_of(part.arguments.begin(), part.arguments.end(),
+                         [&](const auto &arg) { return self(self, arg); });
+    };
+    if (deferredLambda(deferredLambda, type))
+      return recordToolingSymbol(name, bindingSymbolKind(bindingKind),
+                                 std::move(qualified), SemanticType::Unknown,
+                                 mutableBinding, true, AccessModifier::Public,
+                                 staticMember, internalLinkage, false, true);
   }
   return recordToolingSymbol(name, bindingSymbolKind(bindingKind),
                              std::move(qualified), type, mutableBinding, true,
@@ -7189,6 +7485,8 @@ auto SemanticVisitor::Impl::resolveQualified(const NamePath &path) const
     -> const Symbol * {
   if (const Symbol *test = resolveGeneratedTestReference(path))
     return test;
+  if (const Symbol *run = resolveAsyncEntryReference(path))
+    return run;
   if (path.segments.size() < 2) {
     return resolve(path.last());
   }
@@ -8038,8 +8336,10 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
         isOwnerDependentTextExpression(call.arguments()[index]) &&
         std::find(inputs.begin(), inputs.end(),
                   call.arguments()[index].get()) == inputs.end()) {
+      // A static text payload holds only ownerless text (L-OWN-02).
       const SymbolId payload =
-          publishable && index < variant->payloadSymbols.size()
+          publishable && index < variant->payloadSymbols.size() &&
+                  !staticTextSymbol(variant->payloadSymbols[index])
               ? variant->payloadSymbols[index]
               : 0;
       const auto dependencies =
@@ -8056,9 +8356,6 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                                .origin = BorrowOriginKind::Argument,
                                .parameter = index,
                                .access = AccessMode::ReadOnly});
-      else
-        reportOwnerDependentTextStorage(call.arguments()[index],
-                                        "stored in a payload-enum field");
     }
     if (actual != SemanticType::Unknown &&
         !callArgumentMatches(enumerator.payloadTypes[index], actual,
@@ -8462,8 +8759,8 @@ auto SemanticVisitor::Impl::appendReadOnlyPlaceContext(
         "owner; otherwise keep this operation read-only.");
   } else if (symbol->lambdaCapture) {
     diagnostic.hints.emplace_back(
-        "This capture is an immutable value snapshot; changing its source "
-        "binding does not make the captured value mutable.");
+        "This capture is an immutable value snapshot; capture it as "
+        "'[mut name]' to let the body change the lambda's own value.");
   } else if (symbol->constant) {
     diagnostic.hints.emplace_back(
         "A constant cannot be mutated; use separate mutable storage if a "
@@ -8979,6 +9276,15 @@ auto SemanticVisitor::Impl::freshTemporaryBorrowValue(
     result.failure = FreshTemporaryValueFailure::UnsupportedProducer;
     return result;
   }
+  // The conditional materializes one view. Its arm loans are independently
+  // checked through the call, just like a directly produced view.
+  if (allowFullExpressionOwners &&
+      result.type.kind == SemanticType::StringView &&
+      exprAs<ConditionalExpr>(producer)) {
+    result.eligible = true;
+    result.failure = FreshTemporaryValueFailure::None;
+    return result;
+  }
   bool ordinaryProducer = false;
   const auto *construction =
       semanticModel.findContextualConstruction(*expression);
@@ -9068,10 +9374,54 @@ auto SemanticVisitor::Impl::freshTemporaryMethodSupported(
        (function.returnType.kind == SemanticType::Reference &&
         function.returnType.referenceAccess == AccessMode::ReadOnly &&
         !textReference));
-  return readObservation || receiverClassRegionRelay(function) ||
+  // A task reads the receiver it borrows until it finishes. One awaited in
+  // the receiver's own full expression finishes before the temporary ends;
+  // the borrow-origin checks reject one that is kept.
+  return readObservation || freshTemporaryMutableArrow(function) ||
+         isAsyncTaskType(function.returnType) ||
+         receiverClassRegionRelay(function) ||
          (function.returnType.kind != SemanticType::Reference &&
           function.returnBorrowOrigin == BorrowOriginKind::None &&
           !containsBorrowedState(function.returnType));
+}
+
+auto SemanticVisitor::Impl::freshTemporaryMutableArrow(
+    const CallableCandidate &function) const -> bool {
+  // `temporary->member` uses an exclusive receiver-tied result for that one
+  // member step, as a read observation does. Other mutable accessors, whose
+  // result could be assigned, bound or passed on, stay unsupported.
+  return function.declaration != nullptr &&
+         function.declaration->operatorName() &&
+         function.declaration->operatorName()->kind ==
+             OverloadedOperator::Arrow &&
+         function.receiverMutability == ReceiverMutability::Mutable &&
+         function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
+         function.returnBorrowAccess == AccessMode::Mutable &&
+         function.returnType.kind == SemanticType::Reference &&
+         function.returnType.referenceAccess == AccessMode::Mutable;
+}
+
+auto SemanticVisitor::Impl::temporaryCarrierArrow(const Get &member) const
+    -> bool {
+  const ExpressionInfo *object = semanticModel.findExpression(*member.object());
+  if (object == nullptr || object->category != ValueCategory::Value ||
+      object->type.kind != SemanticType::Class ||
+      !object->traits.containsBorrowedState)
+    return false;
+  const ResolvedOperatorInfo *arrow =
+      semanticModel.findProjectionOperator(member);
+  if (arrow == nullptr || arrow->kind != OverloadedOperator::Arrow)
+    arrow = semanticModel.findOperator(member);
+  if (arrow == nullptr || arrow->kind != OverloadedOperator::Arrow ||
+      arrow->declaration == nullptr ||
+      arrow->borrowOrigin != BorrowOriginKind::Receiver)
+    return false;
+  // A result written in a class region is what the carrier stores: its
+  // external owner's storage, which outlives the temporary.
+  const auto lifetime =
+      explicitLifetimeResult(*arrow->declaration, {}, object->type.classId);
+  return !(lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+           lifetime.classBinder);
 }
 
 auto SemanticVisitor::Impl::receiverClassRegionRelay(
@@ -9174,7 +9524,8 @@ auto SemanticVisitor::Impl::receiverModeForObject(
       (info == nullptr || !info->traits.containsBorrowedState ||
        ephemeralBorrowResultSupported(function) ||
        (isTextDependentValue(*info) && receiverTextFieldRelay(function)) ||
-       receiverClassRegionRelay(function)) &&
+       receiverClassRegionRelay(function) ||
+       freshTemporaryMutableArrow(function)) &&
       (freshTemporaryReceiverValue(receiver).eligible ||
        (consumingReceiverValue(receiver) && !virtualCarrierProducer()))) {
     return function.receiverMutability == ReceiverMutability::Mutable
@@ -9513,7 +9864,8 @@ auto SemanticVisitor::Impl::tracksValueState(const Symbol &symbol) const
     -> bool {
   const bool localValue =
       symbol.bindingKind == SemanticBindingKind::LocalVariable ||
-      symbol.bindingKind == SemanticBindingKind::Parameter;
+      symbol.bindingKind == SemanticBindingKind::Parameter ||
+      symbol.bindingKind == SemanticBindingKind::LambdaCapture;
   return localValue && symbol.type.kind != SemanticType::Reference &&
          (typeTraits(symbol.type).movable || packRequiresMove(symbol.type));
 }
@@ -9562,14 +9914,15 @@ auto SemanticVisitor::Impl::receiverStateSymbol() -> Symbol * {
 
 auto SemanticVisitor::Impl::placeForSymbol(Symbol &symbol) -> SemanticPlace {
   // A by-reference capture is a checked reference held by the closure
-  // environment. Inside the body its referent places follow the same overlap
-  // rules as a reference parameter's.
+  // environment, and a by-value capture is an object it owns. Inside the body
+  // their places follow the same overlap rules as a reference parameter's and
+  // a local's.
   if (symbol.bindingKind == SemanticBindingKind::LocalVariable ||
       symbol.bindingKind == SemanticBindingKind::Parameter ||
       symbol.bindingKind == SemanticBindingKind::GlobalVariable ||
       symbol.bindingKind == SemanticBindingKind::StaticField ||
       (symbol.bindingKind == SemanticBindingKind::LambdaCapture &&
-       symbol.type.kind == SemanticType::Reference && !analyzingCaptureList)) {
+       !analyzingCaptureList)) {
     return {.root = &symbol, .rootIdentity = toolingSymbolFor(symbol)};
   }
   if (symbol.bindingKind == SemanticBindingKind::Field &&
@@ -9923,6 +10276,26 @@ auto SemanticVisitor::Impl::reinitializePlace(const SemanticPlace &place)
                 });
 }
 
+// Spells a projected place as source does, such as `rows[1].items[0]`, so a
+// diagnostic names the exact element or field.
+auto SemanticVisitor::Impl::projectedPlaceSpelling(
+    std::string root, const std::vector<PlaceProjection> &projections) const
+    -> std::string {
+  for (const PlaceProjection &projection : projections) {
+    if (projection.kind == PlaceProjectionKind::Field &&
+        projection.field != 0) {
+      if (const SymbolRecord *field =
+              semanticModel.database().findSymbol(projection.field))
+        root += "." + field->name;
+    } else if (projection.kind == PlaceProjectionKind::ConstantIndex) {
+      root += "[" + std::to_string(projection.index) + "]";
+    } else if (projection.kind == PlaceProjectionKind::DynamicIndex) {
+      root += "[dynamic index]";
+    }
+  }
+  return root;
+}
+
 auto SemanticVisitor::Impl::reportUnavailablePlace(
     const Token &use, const ProjectedValueState &state,
     const SemanticPlace *place) -> void {
@@ -9934,19 +10307,7 @@ auto SemanticVisitor::Impl::reportUnavailablePlace(
                              !place->root->declaration.lexeme.empty()
                          ? place->root->declaration.lexeme
                          : use.lexeme;
-  for (const PlaceProjection &projection : state.projections) {
-    if (projection.kind == PlaceProjectionKind::Field &&
-        projection.field != 0) {
-      if (const SymbolRecord *field =
-              semanticModel.database().findSymbol(projection.field)) {
-        name = name == "this" ? name + "." + field->name : field->name;
-      }
-    } else if (projection.kind == PlaceProjectionKind::ConstantIndex) {
-      name += "[" + std::to_string(projection.index) + "]";
-    } else if (projection.kind == PlaceProjectionKind::DynamicIndex) {
-      name += "[dynamic index]";
-    }
-  }
+  name = projectedPlaceSpelling(std::move(name), state.projections);
   report(use,
          state.state == ValueState::Moved
              ? "Place '" + name + "' has already been moved."
@@ -9954,6 +10315,33 @@ auto SemanticVisitor::Impl::reportUnavailablePlace(
                    "' may have been moved on another control-flow path.",
          "GTI-S2018");
   appendMoveContext(diagnostics.back(), state.moveOrigins);
+}
+
+auto SemanticVisitor::Impl::validateCallReceiverAvailable(
+    const SemanticPlace &place, const Token &use, const Token &location)
+    -> bool {
+  if (place.root == nullptr || bodyFlow.deferredGenericFlow)
+    return true;
+  const bool whole = place.root->valueState != ValueState::Available;
+  const ProjectedValueState *part =
+      whole ? nullptr : unavailableProjectedState(place);
+  if (!whole && part == nullptr)
+    return true;
+  // A value moved before the call was already reported where it was read.
+  const SemanticMoveOrigins &moves =
+      whole ? place.root->moveOrigins : part->moveOrigins;
+  const SourceSpan call = tokenSpan(location);
+  const bool movedByArgument = std::any_of(
+      moves.sites.begin(), moves.sites.end(), [&](const SourceSpan &site) {
+        return site.source == call.source && site.start > call.start;
+      });
+  if (!movedByArgument)
+    return true;
+  if (whole)
+    reportUnavailableValue(use, *place.root, place.root->declaration.lexeme);
+  else
+    reportUnavailablePlace(use, *part, &place);
+  return false;
 }
 
 auto SemanticVisitor::Impl::validateProjectedPlaceRead(const Expr &expression)
@@ -10024,15 +10412,17 @@ auto SemanticVisitor::Impl::packRequiresMove(const SemanticType &type) const
 }
 
 auto SemanticVisitor::Impl::reportUnavailableValue(const Token &use,
-                                                   const Symbol &symbol)
+                                                   const Symbol &symbol,
+                                                   std::string_view name)
     -> void {
   if (bodyFlow.deferredGenericFlow) {
     return;
   }
+  const std::string value(name.empty() ? std::string_view(use.lexeme) : name);
   report(use,
          symbol.valueState == ValueState::Moved
-             ? "Value '" + use.lexeme + "' has already been moved."
-             : "Value '" + use.lexeme +
+             ? "Value '" + value + "' has already been moved."
+             : "Value '" + value +
                    "' may have been moved on another control-flow path.",
          "GTI-S2018");
   appendMoveContext(diagnostics.back(), symbol.moveOrigins);
@@ -10333,19 +10723,12 @@ auto SemanticVisitor::Impl::validateLoopBackedge(const ScopeStack &beforeLoop,
           continue;
         }
         const SymbolRecord *field = nullptr;
-        std::optional<std::uint64_t> element;
-        for (const PlaceProjection &projection : state.projections) {
+        for (const PlaceProjection &projection : state.projections)
           if (projection.kind == PlaceProjectionKind::Field &&
-              projection.field != 0) {
+              projection.field != 0)
             field = semanticModel.database().findSymbol(projection.field);
-          } else if (projection.kind == PlaceProjectionKind::ConstantIndex) {
-            element = projection.index;
-          }
-        }
-        std::string placeName = field == nullptr ? name : field->name;
-        if (element) {
-          placeName += "[" + std::to_string(*element) + "]";
-        }
+        const std::string placeName =
+            projectedPlaceSpelling(name, state.projections);
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2018", DiagnosticPhase::Semantics, location,
             "Place '" + placeName +
@@ -11379,7 +11762,7 @@ auto SemanticVisitor::Impl::rawResultQuery(const ResolvedCallInfo &resolved,
     requestSession.rawResultQueries = std::make_shared<RawResultQueryState>();
   auto state = requestSession.rawResultQueries;
   const auto ownerTypes = owner.kind == SemanticType::Class
-                              ? owner.arguments
+                              ? owner.arguments.items()
                               : std::vector<SemanticType>{};
   const auto ownerValues = owner.kind == SemanticType::Class
                                ? owner.valueArguments
@@ -12018,7 +12401,7 @@ auto SemanticVisitor::Impl::rawProducedFields(
   const ResolvedCallArguments arguments =
       invocation ? ResolvedCallArguments(invocation->arguments)
       : call     ? ResolvedCallArguments(*call, resolved)
-      : direct   ? ResolvedCallArguments(direct->arguments())
+      : direct   ? constructionArguments(direct, construction)
                  : ResolvedCallArguments{};
   const std::size_t argumentCount = contextual ? 1 : arguments.size();
   const auto actualArgument = [&](std::size_t index) -> const Expr * {
@@ -12198,7 +12581,8 @@ auto SemanticVisitor::Impl::rawCallPointerOrigins(const Expr &expression,
         addReference(member->object());
     }
   } else if (const auto *direct = exprAs<DirectInitializer>(&expression)) {
-    arguments = ResolvedCallArguments(direct->arguments());
+    arguments = constructionArguments(
+        direct, semanticModel.findConstruction(expression));
   }
   if (const auto *construction = semanticModel.findConstruction(expression))
     parameters = &construction->parameterTypes;
@@ -12519,7 +12903,7 @@ auto SemanticVisitor::Impl::applyRawCallWrites(const Expr &expression,
   const ResolvedCallArguments arguments =
       invocation ? ResolvedCallArguments(invocation->arguments)
       : call     ? ResolvedCallArguments(*call, resolved)
-      : direct   ? ResolvedCallArguments(direct->arguments())
+      : direct   ? constructionArguments(direct, construction)
                  : ResolvedCallArguments{};
   const auto span =
       tokenSpan(invocation ? invocation->site : expressionToken(expression));
@@ -13721,7 +14105,7 @@ auto SemanticVisitor::Impl::validateRawCallAccesses(
     }
   }
   if (lambda)
-    if (const auto *info = semanticModel.findLambda(lambda->lambda);
+    if (const auto *info = semanticModel.findLambda(lambda->type.lambdaId);
         info && info->rawAccessFreeType != SemanticType::Unknown &&
         info->rawAccessFreeType == semanticModel.typeOf(*call->callee()))
       return;
@@ -15288,6 +15672,13 @@ auto SemanticVisitor::Impl::isComparable(SemanticType left, SemanticType right,
     return numericResult(left, right, leftExpression, rightExpression) !=
            SemanticType::Unknown;
   }
+  // Assignable objects need not be comparable. Neither a closure nor a payload
+  // enum is one primitive value.
+  if (left.kind == SemanticType::Lambda || right.kind == SemanticType::Lambda)
+    return false;
+  if (const auto enumeration = enumTypeFor(left);
+      enumeration && enumeration->payload)
+    return false;
   if ((left == SemanticType::CString && right == SemanticType::NullPtr) ||
       (right == SemanticType::CString && left == SemanticType::NullPtr)) {
     return true;

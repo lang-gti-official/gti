@@ -3,10 +3,12 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/manifest.h"
 #include "gti/driver/workspace.h"
+#include "gti/format_config.h"
 #include "gti/include_suggestions.h"
 #include "gti/source_graph.h"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,6 +33,16 @@ namespace lang::driver {
 // stored checkout is still checksum-verified before its source is described.
 // An unmaterialized or unlocked dependency is reported as a diagnostic rather
 // than acquired.
+
+// Optional package tooling. Only verified, already-present remote
+// dependencies contribute entries. Empty languages suppress collisions.
+[[nodiscard]] std::map<std::string, std::string>
+projectEmbeddedLanguages(const std::filesystem::path &source);
+
+// Use the same discovery for CLI and editor formatting.
+[[nodiscard]] FormatConfigResult
+loadProjectFormatConfig(const std::filesystem::path &source,
+                        FormatOptions options);
 
 // One direct manifest edge, as resolved against the workspace graph.
 struct ProjectFactsDependency {
@@ -69,6 +81,7 @@ struct ProjectFactsProfile {
   bool rawPointerAuditLibraryFindings = false;
   WarningPolicy warningPolicy;
   bool dependencyWarnings = true;
+  bool debugInfo = false;
   ConfigurationFlags defines;
 };
 
@@ -100,6 +113,11 @@ public:
   // reduce every package include to "unit not found".
   [[nodiscard]] const std::vector<PackageSourceRoot> &
   packageSourceRoots() const;
+  // The source-root graph for analyzing a package's GTI build program, which
+  // imports its `[build-dependencies]` instead of the program's packages.
+  // Null when `source` is not a build program.
+  [[nodiscard]] const std::vector<PackageSourceRoot> *
+  buildProgramSourceRoots(const std::filesystem::path &source) const;
 
   // The selected package's declared profiles, in manifest order.
   [[nodiscard]] const std::vector<ProjectFactsProfile> &profiles() const;
@@ -157,6 +175,8 @@ private:
   std::vector<ProjectFactsPackage> resolvedPackages;
   std::string selectedIdentity;
   std::vector<PackageSourceRoot> resolvedSourceRoots;
+  std::vector<std::pair<std::filesystem::path, std::vector<PackageSourceRoot>>>
+      resolvedBuildPrograms;
   std::vector<ProjectFactsProfile> resolvedProfiles;
   std::string resolvedDefaultProfile;
   std::vector<ProjectFactsTarget> resolvedTargets;

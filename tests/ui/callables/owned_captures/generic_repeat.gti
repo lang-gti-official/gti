@@ -1,0 +1,17 @@
+// Owned captures: a generic function that calls its argument more than once
+// cannot take a lambda that moves out a capture.
+import std.utility;
+import std.vector;
+
+int eat(std::vector<int> values) { return int(values.size()); }
+int twice<F>(F f) {
+  int a = f();  //~ ERROR GTI-S2046
+  int b = f();  //~ ERROR GTI-S2046
+  return a + b;
+}
+
+int main() {
+  std::vector<int> values{};
+  auto f = [values = std::move(values)]() -> int { return eat(std::move(values)); };
+  return twice(std::move(f));
+}

@@ -1,0 +1,27 @@
+// A stored callback copies a captured class through its nested records and arrays.
+//@ run-pass
+import std.functional;
+
+struct Item {
+  uint8_t tag;
+  uint64_t value;
+  Item(uint64_t value) : tag(1), value(value) {}
+};
+
+struct Group {
+  bool on = true;
+  mut Item items[3] = {Item(1), Item(2), Item(3)};
+  Item last = Item(4);
+  Group() = default;
+  uint64_t total() {
+    return this.items[0].value + this.items[1].value * 10 + this.items[2].value * 100 + this.last.value * 1000 + uint64_t(this.last.tag) * 10000;
+  }
+};
+
+int main() {
+  mut Group group{};
+  std::move_only_function<uint64_t()> total{[group]() -> uint64_t { return group.on ? group.total() : 0u64; }};
+  group.items[1] = Item(9);
+  if (group.total() != 14391) { return 1; }
+  return total() == 14321 ? 0 : 2;
+}

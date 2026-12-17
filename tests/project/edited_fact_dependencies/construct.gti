@@ -1,0 +1,13 @@
+mut int g = 0;
+class Thing {
+public:
+  mut int v = 0;
+  Thing(int x) { v = x; }
+};
+int user() {
+  mut int& h = g;
+  Thing t{3};
+  h = h + t.v;
+  return h;
+}
+int main() { return user(); }

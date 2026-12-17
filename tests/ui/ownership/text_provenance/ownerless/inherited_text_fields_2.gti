@@ -1,4 +1,4 @@
-// Inherited text fields: a derived constructor's base initializer requires ownerless text.
+// A base field may borrow text while its owner is live.
 import std.string;
 class Base {
 public:
@@ -24,10 +24,9 @@ public:
   Special(T value) : Holder<T>("special", value) {}
   std::string_view name() override { return this.text; }
 };
-Derived make(std::string_view text) { return Derived(text); }
 
 int main() {
   std::string owner{"dynamic"};
-  Derived derived{owner.view()};  //~ ERROR GTI-S2045
+  Derived derived{owner.view()};
   return int(derived.plain().size());
 }

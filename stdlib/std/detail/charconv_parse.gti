@@ -2,6 +2,8 @@ export module detail.charconv_parse;
 
 import std.numeric;
 import "charconv_types.gti";
+import "float_text.gti";
+import "memory_capabilities.gti";
 
 namespace gti_internal {
 namespace runtime {
@@ -15,20 +17,25 @@ uint32_t gti_rt_parse_f64_v1(text_view input, uint64_t offset, uint32_t format,
 }
 
 namespace std::detail {
-export uint32_t numeric_format(chars_format format) {
+export constexpr uint32_t numeric_format(chars_format format) {
   if (format == chars_format::fixed) { return uint32_t(1); }
   if (format == chars_format::scientific) { return uint32_t(2); }
   if (format == chars_format::hex) { return uint32_t(3); }
   return uint32_t(0);
 }
 
-parse_errc numeric_error(uint32_t code) {
+constexpr parse_errc numeric_error(uint32_t code) {
   if (code == 0) { return parse_errc::none; }
   if (code == 2) { return parse_errc::result_out_of_range; }
   return parse_errc::invalid_argument;
 }
 
-export from_chars_result parse_float(string_view input, size_t offset, mut float& output, chars_format format) {
+// Constant evaluation parses in GTI source; see float_text.gti. Both paths
+// give the same results.
+export constexpr from_chars_result parse_float(string_view input, size_t offset, mut float& output, chars_format format) {
+  if (gti_internal::constant_evaluation()) {
+    return float_text::parse_float(input, offset, output, format);
+  }
   mut float value = 0.0;
   mut uint64_t position = offset;
   mut uint32_t code = 0;
@@ -39,7 +46,10 @@ export from_chars_result parse_float(string_view input, size_t offset, mut float
   return from_chars_result(position, numeric_error(code));
 }
 
-export from_chars_result parse_float(string_view input, size_t offset, mut double& output, chars_format format) {
+export constexpr from_chars_result parse_float(string_view input, size_t offset, mut double& output, chars_format format) {
+  if (gti_internal::constant_evaluation()) {
+    return float_text::parse_double(input, offset, output, format);
+  }
   mut double value = 0.0;
   mut uint64_t position = offset;
   mut uint32_t code = 0;

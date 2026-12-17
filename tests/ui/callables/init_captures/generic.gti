@@ -1,0 +1,38 @@
+// Capture initializers in generic code: the capture's type is its value type in each instance.
+//@ run-pass
+
+T doubled<std::integral T>(T value) {
+  auto call = [twice = value + value]() -> T { return twice; };
+  return call();
+}
+
+class Pair<T> {
+public:
+  T first;
+  Pair(T first) : first(std::move(first)) {}
+};
+
+int32_t apply<F>(F call) { return call(2); }
+
+int32_t wrapped<T>(T value) {
+  auto call = [pair = Pair<T>(std::move(value)), more = 1](int32_t by) -> int32_t { return more + by; };
+  return call(1);
+}
+
+class Unit {
+public:
+  Unit() {}
+  Unit(Unit& other) = delete;
+  Unit(Unit&& other) = default;
+};
+
+int main() {
+  int64_t wide = doubled(int64_t(4));
+  if (wide != 8 || doubled(3) != 6) {
+    return 1;
+  }
+  if (apply([base = doubled(5)](int32_t by) -> int32_t { return base + by; }) != 12) {
+    return 2;
+  }
+  return wrapped(Unit()) - 2;
+}

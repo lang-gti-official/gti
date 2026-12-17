@@ -1,0 +1,28 @@
+// A view stored through a base-class reference to a local is held by that
+// local, which may be read once the reference is no longer used (#1045).
+//@ run-pass
+//@ stdout: stored
+import std.io;
+import std.string;
+import std.vector;
+
+class Base {
+public:
+  mut std::vector<std::string_view> items;
+  Base() : items(std::vector<std::string_view>()) {}
+  void put(std::string_view value) mut { this.items.push_back(value); }
+};
+class Derived : public Base {
+public:
+  Derived() : Base() {}
+};
+
+int main() {
+  std::string text{"stored"};
+  mut Derived owner{};
+  mut Base& alias = owner;
+  alias.put(text.view());
+  std::string_view kept = owner.items[0u64];
+  std::println(kept);
+  return 0;
+}

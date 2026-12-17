@@ -1,0 +1,7 @@
+export module api;
+import std.syntax;
+export int read();
+struct Held {
+  std::syntax::tokens value;
+  constexpr Held(std::syntax::tokens value) : value(value) {}
+};

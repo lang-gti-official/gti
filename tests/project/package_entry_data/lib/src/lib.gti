@@ -1,0 +1,24 @@
+export module shapes;
+import std.vector;
+extern "C" { [[link_name("abs")]] c_int magnitude(c_int value); }
+export namespace shapes {
+    T pass<T>(T value) { return value; }
+    // Checked arithmetic: the failure names this file and line.
+    int add(int left, int right) { return left + right; }
+    // Reads a string literal.
+    uint64_t label() {
+        std::string_view text = "package label";
+        return text.size();
+    }
+    // Calls a C function, which the package object imports by name.
+    c_int distance(c_int from, c_int to) { return magnitude(to - from); }
+    // Container storage is reached through raw pointers in the standard
+    // library; no persistent storage is touched.
+    int total() {
+        mut std::vector<int> items = std::vector<int>({1, 2, 3});
+        items.push_back(4);
+        mut int sum = 0;
+        for (auto& item : items) { sum += item; }
+        return sum;
+    }
+}

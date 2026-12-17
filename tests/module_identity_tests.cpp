@@ -123,7 +123,7 @@ enum Message { text(std::string_view value), none };
 class Label { Message message; public: Label(std::string_view value):message(Message::text(value)){} };
 export Label b(){ std::string owner{"dynamic"}; Label label{owner.view()}; return label; }
 )GTI",
-       R"GTI(GTI-S2045)GTI"},
+       R"GTI(GTI-S2017)GTI"},
       {R"GTI(callable)GTI",
        R"GTI(export module a;
 int&<a> relay<lifetime a>(int&<a> first,int& second){return first;})GTI",

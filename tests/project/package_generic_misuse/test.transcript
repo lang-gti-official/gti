@@ -1,0 +1,11 @@
+// A package was checked when it was built, but an application's types still reject the package's generics.
+$ cd app
+$ gti build
+? 65
+stderr: Payload field type 'void()' is not a supported owning or passive enum payload
+$ gti build --release
+? 65
+stderr: Payload field type 'void()' is not a supported owning or passive enum payload
+$ cp right.gti src/main.gti
+$ gti run
+$ gti run --release

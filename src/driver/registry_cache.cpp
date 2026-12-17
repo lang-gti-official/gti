@@ -1,4 +1,5 @@
 #include "registry_cache.h"
+#include "gti/build_inputs.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/manifest.h"
 #include "package_license.h"
@@ -7,6 +8,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <set>
 
 namespace lang::driver {
@@ -126,19 +129,90 @@ registryPackageSource(const LockedRegistryPackage &package) {
                               package.version, package.checksum) /
          "source";
 }
+std::optional<std::string> registrySourceDisplayPath(std::string_view path) {
+  static std::mutex mutex;
+  static std::map<std::filesystem::path, std::optional<std::string>> packages;
+  std::filesystem::path root;
+  try {
+    root = registryCacheRoot();
+  } catch (const RegistryError &) {
+    return std::nullopt;
+  }
+  const auto file = std::filesystem::path(path).lexically_normal();
+  if (!file.is_absolute())
+    return std::nullopt;
+  const auto relative = file.lexically_relative(root);
+  // <version key>/<checksum>/source/<path in the package>
+  auto part = relative.begin();
+  std::filesystem::path package = root;
+  for (int i = 0; i < 3; ++i, ++part) {
+    if (part == relative.end() || part->empty() || *part == "." ||
+        *part == "..")
+      return std::nullopt;
+    package /= *part;
+  }
+  if (package.filename() != "source" || part == relative.end())
+    return std::nullopt;
+  std::filesystem::path inside;
+  for (; part != relative.end(); ++part) {
+    if (*part == "..")
+      return std::nullopt;
+    inside /= *part;
+  }
+  std::optional<std::string> label;
+  {
+    const std::lock_guard lock(mutex);
+    auto [found, fresh] = packages.try_emplace(package);
+    if (fresh) {
+      const auto loaded = loadProjectManifest(package / "gti.toml");
+      if (loaded.succeeded() && !loaded.manifest->workspace() &&
+          !loaded.manifest->package().name.empty())
+        found->second = loaded.manifest->package().name + "@" +
+                        loaded.manifest->package().version;
+    }
+    label = found->second;
+  }
+  if (!label)
+    return std::nullopt;
+  return *label + "/" + inside.generic_string();
+}
 namespace detail {
 void validateRegistryManifest(const std::filesystem::path &root,
                               const RegistryPackageMetadata &metadata) {
   const auto loaded = loadProjectManifest(root / "gti.toml");
-  if (!loaded.succeeded() || loaded.manifest->workspace() ||
+  if (!loaded.succeeded()) {
+    // Only relay the manifest reader's unknown-key diagnostic. Arbitrary
+    // loader failures can contain staging paths or manifest values.
+    for (const auto &diagnostic : loaded.diagnostics) {
+      if (diagnostic.code != "GTI-B1001")
+        continue;
+      const auto &message = diagnostic.message;
+      // Quoted TOML keys can contain escaped line breaks and controls.
+      const bool printable =
+          message.size() <= 256 &&
+          std::all_of(message.begin(), message.end(),
+                      [](unsigned char c) { return c >= 32 && c < 127; });
+      RegistryError error(
+          "GTI-B1714",
+          metadata.key.package + "@" + metadata.version +
+              "/gti.toml:" + std::to_string(diagnostic.primary.line) + ": " +
+              (printable ? message : "Unknown manifest field."));
+      error.package = metadata.key;
+      error.hint = "Check the GTI toolchain required by this package or select "
+                   "a compatible package version.";
+      throw error;
+    }
+    throw RegistryError("GTI-B1714",
+                        "Archive manifest is invalid after relocation.");
+  }
+  if (loaded.manifest->workspace() ||
       loaded.manifest->package().name != metadata.name ||
       loaded.manifest->package().version != metadata.version ||
       loaded.manifest->package().description != metadata.description ||
       loaded.manifest->package().license != metadata.license ||
       loaded.manifest->package().licenseFile != metadata.licenseFile) {
     throw RegistryError("GTI-B1714",
-                        "Archive manifest is invalid after relocation or "
-                        "differs from registry metadata.");
+                        "Archive manifest differs from registry metadata.");
   }
   if (metadata.licenseFile) {
     std::error_code error;
@@ -231,6 +305,7 @@ void storeCachedRegistryMetadata(const RegistryPackageKey &key,
 std::optional<std::string>
 readRegistryCacheFile(const std::filesystem::path &path, std::uintmax_t limit) {
   safePath(path, false);
+  BuildInputs::note(path);
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
   if (!std::filesystem::exists(status) &&
@@ -248,8 +323,10 @@ readRegistryCacheFile(const std::filesystem::path &path, std::uintmax_t limit) {
   if (!input) {
     storeFailure();
   }
-  std::string text{std::istreambuf_iterator<char>(input), {}};
-  if (input.bad() || text.size() != size) {
+  std::string text(static_cast<std::size_t>(size), '\0');
+  if ((size != 0 &&
+       !input.read(text.data(), static_cast<std::streamsize>(size))) ||
+      input.peek() != std::char_traits<char>::eof() || input.bad()) {
     storeFailure();
   }
   return text;
@@ -302,6 +379,7 @@ void verifyRegistrySource(const std::filesystem::path &root,
   }
   std::size_t observed = 0;
   while (it != end) {
+    BuildInputs::note(it->path());
     const auto status = it->symlink_status(error);
     if (error || std::filesystem::is_symlink(status)) {
       integrity();
@@ -339,6 +417,42 @@ void verifyRegistrySource(const std::filesystem::path &root,
 }
 } // namespace detail
 
+namespace {
+constexpr std::string_view checkedFormat = "gti-checked-package-1";
+
+// The checksum of a package that was found intact, then each of its paths as
+// it was, so that a package is only read again after one of those changes.
+std::string checkedPackage(std::string_view checksum,
+                           const std::filesystem::path &cache) {
+#if defined(_WIN32)
+  return {};
+#endif
+  std::string text;
+  const auto add = [&](const std::filesystem::path &path) {
+    BuildInputs::note(path);
+    const auto stamp = InputStamp::of(path);
+    for (const auto value :
+         {stamp.size, stamp.modifiedNs, stamp.changedNs, stamp.inode})
+      text.append(std::to_string(value)).push_back(' ');
+    text.append(path.lexically_relative(cache).generic_string())
+        .push_back('\n');
+    return stamp != InputStamp{};
+  };
+  bool found = add(cache / "source.gtipkg") && add(cache / "source");
+  std::error_code error;
+  for (std::filesystem::recursive_directory_iterator
+           it(cache / "source", error),
+       end;
+       found && !error && it != end; it.increment(error))
+    found = add(it->path());
+  if (!found || error)
+    return {};
+  return std::string(checkedFormat) + "\n" + std::string(checksum) + "\n" +
+         text;
+}
+
+} // namespace
+
 LockedRegistryPackage materializeRegistryPackage(
     const RegistrySelection &selection, RegistryProvider &registries,
     RegistryCachePolicy policy, const LockedRegistryPackage *locked) {
@@ -353,6 +467,19 @@ LockedRegistryPackage materializeRegistryPackage(
   }
   const auto cache =
       registryPackageCache(meta.key, meta.version, meta.checksum);
+  const LockedRegistryPackage result{.name = meta.name,
+                                     .version = meta.version,
+                                     .registry = meta.key.registry,
+                                     .package = meta.key.package,
+                                     .checksum = meta.checksum,
+                                     .metadataChecksum = metadataHash};
+  safePath(cache / "source", false);
+  const auto found = checkedPackage(meta.checksum, cache);
+  if (!found.empty() && detail::readRegistryCacheFile(
+                            cache / "checked", 64U * 1024U * 1024U) == found) {
+    detail::validateRegistryManifest(cache / "source", meta);
+    return result;
+  }
   auto bytes = detail::readRegistryCacheFile(cache / "source.gtipkg",
                                              256U * 1024U * 1024U);
   if (!bytes) {
@@ -434,11 +561,12 @@ LockedRegistryPackage materializeRegistryPackage(
   }
   detail::verifyRegistrySource(source, entries);
   detail::validateRegistryManifest(source, meta);
-  return {.name = meta.name,
-          .version = meta.version,
-          .registry = meta.key.registry,
-          .package = meta.key.package,
-          .checksum = meta.checksum,
-          .metadataChecksum = metadataHash};
+  if (!found.empty()) {
+    const auto staged = stagedArtifactPath(cache / "checked");
+    TemporaryArtifact cleanup(staged, true);
+    if (writeArtifact(staged, found) == ArtifactWriteStatus::Success)
+      static_cast<void>(publishArtifact(staged, cache / "checked"));
+  }
+  return result;
 }
 } // namespace lang::driver

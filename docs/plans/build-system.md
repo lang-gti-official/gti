@@ -46,8 +46,15 @@ Integrated test targets now support name filtering/exclusion, discovery listing,
 explicit empty-selection policy, bounded parallel isolated children, configurable
 per-test deadlines, and versioned JSON Lines lifecycle reporting. Runner-owned
 completion accounting is separate from test-language assertions. Integrated
-coverage, benchmarking, fuzzing, named parameterized cases and source-level
-ignored-test attributes remain follow-on goals, not implemented by these controls.
+test targets also support named parameterized cases. Whole-program cache hits
+preserve each exact row label for filtering and reporting. Coverage, benchmarking,
+fuzzing and source-level ignored-test attributes remain follow-on goals.
+
+Consumer build facts now drive conditional compilation, native source
+definitions, and read-only editor analysis. Native tables can opt individual
+configuration names into local C and C++ compilation with `forward-defines`.
+The project transcript under `tests/project/build_facts` exercises these
+settings across profile and package boundaries.
 
 Configuration defines are implemented in `[build]`, `[profiles.<name>]` and
 `[targets.<name>]`. One driver-owned normalized union combines the selected
@@ -1102,6 +1109,11 @@ deterministic source packaging, completeness-last publication, explicit
 acquisition, user caching and integrity checks are implemented. Native build
 script permission remains consumer-owned. Tests use in-memory backends and a
 local fake Gitea service, not a live registry dependency.
+
+Registry tags are implemented for direct and transitive dependencies. Online
+fetch refreshes them, including targeted refresh by direct alias. Lock v2
+records tag bindings for offline and locked use. The registry adapter retains
+immutable package archives and records tag moves separately.
 
 One-time scoped registry login is implemented with protected macOS Keychain
 storage and automatic acquisition/publication lookup. Normal Gitea login uses

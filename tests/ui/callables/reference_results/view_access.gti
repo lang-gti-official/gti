@@ -1,0 +1,13 @@
+// A result cannot exceed the argument's access.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+void upgrade(std::function_ref<Counter&(Page&)> read, mut Page& page) {
+  mut Counter& found = read(page);  //~ ERROR GTI-S2017
+  found.n = 1;
+}
+void weaken(std::function_ref<mut Counter&(mut Page&)> find, Page& page) {
+  mut Counter& found = find(page);  //~ ERROR GTI-S2022 //~ ERROR GTI-S2017
+  found.n = 1;
+}
+int main() { return 0; }

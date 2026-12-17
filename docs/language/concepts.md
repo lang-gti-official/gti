@@ -341,7 +341,16 @@ be borrowed; a mutable result additionally needs a mutable input. Merely
 returning the correct reference type from a different input does not satisfy
 the contract. The region cannot authorize a temporary to escape, make an
 owned local a borrowed input, or turn read-only access into mutable access.
-Omitting the region does not admit reference results.
+Omitting the region does not admit reference results: in
+`requires(F& find, mut T& state) { { find(state) } -> mut U&; }` the callable is
+a borrowed input too, so the requirement must say which one supplies the
+result. A selected signature that names several suppliers satisfies the
+requirement only when each belongs to the named parameter.
+
+When the required expression calls a requirement parameter on others, as in
+`{ find(state) } -> mut U&<a>`, a body constrained by it may use the result as
+a place that borrows the named argument. See
+[lambda reference results](ownership-and-lifetimes.md#lambda-reference-results).
 
 A value result that carries borrowed state — a view, cursor or other type whose
 storage holds checked references — names its origin the same way, as the
@@ -492,8 +501,28 @@ typed calls, omitted default arguments and borrowing results do not supply
 this fact. A disjunction exposes a call fact only if both branches guarantee
 the same source requirement.
 
-Owned receiver queries are concrete filters until an exact consuming-access
-proof is available; they never manufacture a borrowed receiver capability.
+A direct named member call on an explicitly moved, owned binding can
+supply a consuming requirement with an exact owned result. For example,
+
+```gti
+concept AcceptsChild<P, T> = requires(P parent, T child) {
+  { std::move(parent).child(std::move(child)) } -> P;
+};
+
+P append<P, T>(P parent, T child) requires AcceptsChild<P, T> {
+  return std::move(parent).child(std::move(child));
+}
+```
+
+The receiver must be moved in the body too. Each argument in the requirement
+is a distinct by-value binding, either passed directly or explicitly moved.
+The body must match its type and transfer form. A consuming requirement
+cannot prove a call through a borrow. Normal movement, access and unsafe
+checks apply, including use after a move. Checking the requirement itself
+does not consume any runtime values. Plain owned receivers, compound
+operands and inferred or borrowed results on a moved receiver remain
+validity queries only.
+
 Compound expressions may filter concrete types, but do not manufacture proofs
 for arbitrary subexpressions in an open generic body. Conjunction unions
 guaranteed operation facts; disjunction retains only common operation facts.

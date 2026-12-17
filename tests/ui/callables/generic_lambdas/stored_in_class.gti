@@ -1,0 +1,26 @@
+// A generic class that stores a generic function's lambda calls it with that instance's types.
+import std.utility;
+struct P {
+  P() = default;
+};
+class Holder<F, T> {
+  F f;
+public:
+  Holder(F g) : f(std::move(g)) {}
+  int go(T& t) {
+    return this.f(t);
+  }
+};
+int sink<T, F>(T& t, F f) {
+  Holder<F, T> h{std::move(f)};
+  return h.go(t);
+}
+int outer<T>(T& t) {
+  return sink(t, [](T& x) -> int {
+    return 7;
+  });
+}
+int main() {
+  P p{};
+  return outer(p) + outer(1);
+}

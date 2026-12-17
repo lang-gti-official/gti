@@ -1,0 +1,152 @@
+// Owned captures: a lambda may move its captures out. It is then called once,
+// where it is written or through `std::move`, and each value is destroyed once
+// whichever path its call takes.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.format;
+import std.functional;
+import std.memory;
+import std.optional;
+import std.thread;
+import std.utility;
+
+[[unsafe_transfer]] class Noisy {
+  int id;
+
+public:
+  Noisy(int id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  int value() { return this.id; }
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+struct Two {
+  mut Noisy a;
+  mut Noisy b;
+};
+enum class Slot { empty, full(Noisy item) };
+
+int eat(Noisy item) { return item.value(); }
+int eat_two(Two pair) { return pair.a.value() + pair.b.value(); }
+int eat_slot(Slot slot) { return 1; }
+int eat_box(std::unique_ptr<Noisy> box) { return box->value(); }
+int eat_optional(std::optional<std::unique_ptr<Noisy>> box) { return 1; }
+int once<F>(F f) {
+  int result = std::move(f)();
+  return result;
+}
+
+int run(bool consume) {
+  std::println("consume: {}", consume);
+  Two partial{.a = Noisy(1), .b = Noisy(2)};
+  auto field = [mut partial = std::move(partial)](bool consume) -> int {
+    if (consume) { return eat(std::move(partial.b)); }
+    return 0;
+  };
+  std::println("field {}", std::move(field)(consume));
+
+  Two pair{.a = Noisy(3), .b = Noisy(4)};
+  auto whole = [pair = std::move(pair)](bool consume) -> int {
+    if (consume) { return eat_two(std::move(pair)); }
+    return 0;
+  };
+  std::println("whole {}", std::move(whole)(consume));
+
+  Slot slot = Slot::full(Noisy(5));
+  auto payload = [slot = std::move(slot)](bool consume) -> int {
+    if (consume) { return eat_slot(std::move(slot)); }
+    return 0;
+  };
+  std::println("payload {}", std::move(payload)(consume));
+
+  auto box = std::make_unique<Noisy>(6);
+  auto boxed = [box = std::move(box)](bool consume) -> int {
+    if (consume) { return eat_box(std::move(box)); }
+    return 0;
+  };
+  std::println("boxed {}", std::move(boxed)(consume));
+
+  std::optional<std::unique_ptr<Noisy>> maybe{std::make_unique<Noisy>(7)};
+  auto optional = [maybe = std::move(maybe)](bool consume) -> int {
+    if (consume) { return eat_optional(std::move(maybe)); }
+    return 0;
+  };
+  std::println("optional {}", std::move(optional)(consume));
+
+  Noisy nested{8};
+  auto inner = [nested = std::move(nested)]() -> int { return eat(std::move(nested)); };
+  auto outer = [inner = std::move(inner)](bool consume) -> int {
+    if (consume) { return std::move(inner)(); }
+    return 0;
+  };
+  std::println("outer {}", std::move(outer)(consume));
+
+  Noisy relayed{9};
+  auto relay = [relayed = std::move(relayed)](bool consume) -> int {
+    auto next = [relayed = std::move(relayed)](bool consume) -> int {
+      if (consume) { return eat(std::move(relayed)); }
+      return 0;
+    };
+    return std::move(next)(consume);
+  };
+  std::println("relay {}", std::move(relay)(consume));
+
+  Noisy fresh{10};
+  std::println("fresh {}", [fresh = std::move(fresh)](bool consume) -> int {
+    if (consume) { return eat(std::move(fresh)); }
+    return 0;
+  }(consume));
+
+  Noisy restored{11};
+  mut auto restore = [mut restored = std::move(restored)](bool consume) -> int {
+    if (consume) {
+      int value = eat(std::move(restored));
+      restored = Noisy(12);
+      return value;
+    }
+    return 0;
+  };
+  std::println("restore {}", std::move(restore)(consume));
+  return 0;
+}
+
+int main() {
+  [[discard]] run(true);
+  [[discard]] run(false);
+
+  std::println("uses");
+  Noisy generic{20};
+  std::println("generic {}",
+               once([generic = std::move(generic)]() -> int { return eat(std::move(generic)); }));
+
+  Noisy erased{21};
+  std::move_only_function<int() &&> function{
+      [erased = std::move(erased)]() -> int { return eat(std::move(erased)); }};
+  std::println("erased {}", std::move(function)());
+
+  int scalar = 22;
+  auto consumes_scalar = [scalar]() -> int {
+    int taken = std::move(scalar);
+    return taken;
+  };
+  std::println("scalar {}", std::move(consumes_scalar)());
+
+  Noisy moved{23};
+  Noisy kept{24};
+  auto task = [moved = std::move(moved), kept = std::move(kept)]() -> void {
+    std::println("thread {}", eat(std::move(moved)));
+  };
+  auto started = std::thread::start(std::move(task));
+  if (!started) { return 1; }
+  mut std::thread worker = std::move(started).value();
+  auto joined = worker.join();
+  if (!joined) { return 2; }
+
+  Noisy never{25};
+  auto uncalled = [never = std::move(never)]() -> Noisy { return std::move(never); };
+  Noisy returned{26};
+  auto give = [returned = std::move(returned)]() -> Noisy { return std::move(returned); };
+  Noisy back = std::move(give)();
+  std::println("end {}", back.value());
+  return 0;
+}

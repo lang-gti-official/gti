@@ -1,0 +1,32 @@
+// A reference supplied by a guard cannot outlive it.
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+struct Pair {
+  mut int left = 1;
+  mut std::string text{};
+
+public:
+  Pair() = default;
+  std::string_view view() { return this.text.view(); }
+};
+
+int& escape(std::ref_cell<int>& cell) {
+  auto guard = cell.borrow();
+  return *guard;  //~ ERROR GTI-S2017
+}
+
+int& escape_temporary(std::ref_cell<int>& cell) {
+  return *cell.borrow();  //~ ERROR GTI-S2017
+}
+
+int main() {
+  std::ref_cell<Pair> cell{Pair()};
+  int& a = cell.borrow()->left;  //~ ERROR GTI-S2017
+  mut int& b = cell.borrow_mut()->left;  //~ ERROR GTI-S2017
+  Pair& c = *cell.borrow();  //~ ERROR GTI-S2017
+  mut Pair& d = *cell.borrow_mut();  //~ ERROR GTI-S2017
+  std::string_view e = cell.borrow()->view();  //~ ERROR GTI-S2081
+  return a + b + c.left + d.left;
+}

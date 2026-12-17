@@ -1,0 +1,15 @@
+// A view reassigned inside a branch ends after its own last use, not at the
+// end of the function, once nothing can retain it.
+//@ run-pass
+import std.string;
+import std.string_view;
+uint64_t trimmed(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim)
+    section = owner.view();
+  uint64_t size = section.substr(1u64).size();
+  owner.clear();
+  return size + owner.size();
+}
+int main() { return trimmed(true) == 3u64 && trimmed(false) == 3u64 ? 0 : 1; }

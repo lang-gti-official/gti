@@ -5,7 +5,7 @@ int& escape(mut int& value) { return value; }  //~ ERROR GTI-S2017
 int global_value = 1;
 int& global_reference = global_value;  //~ ERROR GTI-S2017 //~ ERROR GTI-S2045
 
-struct InvalidStorage {
+class InvalidStorage {
   int& field;  //~ ERROR GTI-S2045
 };
 

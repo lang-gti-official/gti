@@ -1,0 +1,5 @@
+import std.cthread;
+int work<T>(T value) { return 1; }
+// Division can fail, so the entry can fail before the edit as well.
+int user(int divisor) { return work(0) * 10 / divisor; }
+int main() { return user(10); }

@@ -1,0 +1,16 @@
+// An unused class or enum default that names concrete types must satisfy their constraints, whichever concept states them.
+concept Small<T> = std::meta::is_bool<T>();
+class Ordered<std::totally_ordered T> { public: Ordered() = default; };
+class Tiny<Small T> { public: Tiny() = default; };
+
+class LibraryConcept<T, U = Ordered<double*>> { public: LibraryConcept() = default; };  //~ ERROR GTI-S2029
+class UserConcept<T, U = Tiny<double>> { public: UserConcept() = default; };  //~ ERROR GTI-S2029
+class LaterConcept<T, U = Later<double>> { public: LaterConcept() = default; };  //~ ERROR GTI-S2029
+class Inner<T, U = Tiny<Tiny<double>>> { public: Inner() = default; };  //~ ERROR GTI-S2029
+class Direct<T, Small U = double> { public: Direct() = default; };  //~ ERROR GTI-S2029
+class Chained<T, U = Implied<int>> { public: Chained() = default; };  //~ ERROR GTI-S2029
+class Implied<T, Small U = T> { public: Implied() = default; };
+enum class Payload<T, Small U = double> { none, some(T value), };  //~ ERROR GTI-S2029
+
+class Later<Afterwards T> { public: Later() = default; };
+concept Afterwards<T> = std::meta::is_bool<T>();

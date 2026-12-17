@@ -1,4 +1,5 @@
 #pragma once
+#include "gti/instance_identities.h"
 #include "gti/semantic_model.h"
 #include <map>
 #include <string>

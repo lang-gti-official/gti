@@ -1,0 +1,30 @@
+// A lambda publishes a fresh derived result directly into its destination.
+//@ run-pass
+mut int drops = 0;
+interface Read {
+  int read();
+};
+struct Item : public Read {
+  int value;
+  Item(int value) : value(value) {}
+  Item(Item& other) = delete;
+  Item(Item&& other) = delete;
+  int read() override { return this.value; }
+  ~Item() { drops++; }
+};
+
+int inspect(Read& item) { return item.read(); }
+
+int run() {
+  auto factory = [](int n) -> Item { return Item(n); };
+  auto stored = factory(40);
+  auto second = factory(2);
+  int result = inspect(stored) + inspect(second);
+  if (drops != 0) return 1;
+  return result - 42;
+}
+
+int main() {
+  if (run() != 0) return 1;
+  return drops - 2;
+}

@@ -10,6 +10,21 @@
    spellings are also excluded from IDENTIFIER. `delete` is accepted only as
    the special-member policy token.
 
+   The keyword `async` is lexed as IDENTIFIER when it is a later path segment,
+   decided by the tokens before it alone:
+
+     async-as-identifier
+                      = IDENTIFIER "::" "async"
+                      | "import" IDENTIFIER { "." IDENTIFIER } "." "async"
+                      | "module" { IDENTIFIER "." } "async" ;
+
+   The preceding IDENTIFIER may itself be such an `async`, and an `export`
+   before `import` or `module` does not matter. So `std::async::run`,
+   `namespace lib::async { }`, `import std.async;` and `export module async;`
+   use it as a name, while `async::x`, `import async;`, `namespace async { }`,
+   `box<T>::async` and `value.async` keep the keyword. `await` is never an
+   IDENTIFIER.
+
    A source unit is strict UTF-8 and may begin with one UTF-8 byte-order mark.
    The BOM is discarded before the first grammar symbol while all token spans
    retain their original byte offsets. LF and CRLF each separate logical
@@ -72,6 +87,8 @@ source-file            = [ module-declaration ]
 
 module-declaration     = [ "export" ] "module" module-name ";" ;
 module-name            = IDENTIFIER { "." IDENTIFIER } ;
+(* Every module-header component and every import component after the first
+   may be spelled `async` (async-as-identifier above). *)
 import-declaration     = [ "export" ] "import"
                          ( module-name | STRING_LITERAL ) ";" ;
 export-declaration     = "export" declaration ;
@@ -177,8 +194,13 @@ compile-or             = compile-and { "||" compile-and } ;
 compile-and            = compile-unary { "&&" compile-unary } ;
 compile-unary          = "!" compile-unary | compile-primary ;
 compile-primary        = "defined" "(" IDENTIFIER ")"
-                       | target-condition
+                       | target-condition | build-condition
                        | "(" compile-condition ")" ;
+
+build-condition        = "build" "."
+                         ( "debug" | "release" | "test" | "debug_info"
+                         | "profile" ( "==" | "!=" ) STRING_LITERAL
+                         | "optimization" ( "==" | "!=" ) ( "0" | "1" | "2" | "3" ) ) ;
 
 target-condition       = "target" "." target-property
                          ( "==" | "!=" ) STRING_LITERAL ;
@@ -368,7 +390,8 @@ signed-integer-literal = [ "+" | "-" ] INT_LITERAL ;
    enum. A payload enum has no explicit backing type or enumerator initializer.
    A payload alternative is constructed as `EnumName::case(arguments)`; a
    unit alternative is the value `EnumName::case` and is not called. Payload
-   field restrictions and exhaustive switch patterns are semantic rules. *)
+   field restrictions, equality, and exhaustive switch patterns are semantic
+   rules. *)
 
 (* Payload enums may declare ordinary type parameters, a suffix of uint64_t
    value parameters, or one final type pack. Defaults and inline constraints
@@ -521,7 +544,8 @@ class-attribute        = IDENTIFIER [ "(" ( IDENTIFIER | constraint-expression )
    and sharing concepts or transparent type-fact queries using &&, || and
    parentheses. `attribute` marks a
    struct as an attribute type; `reflect_private` opens a class or struct's
-   private fields to reflected access. *)
+   private fields to reflected access; `not_across_await` keeps a class or
+   struct's values from being held across an `await`. *)
 
 (* A declared attribute names an `[[attribute]]` struct by qualified name and
    initializes its fields positionally or by designator with constant
@@ -632,7 +656,9 @@ access-specifier       = ( "public" | "protected" | "private" ) ":" ;
 
    An attribute list may precede only a class, struct, union, or interface. Semantics
    accepts `no_transfer`, `no_share`, `unsafe_transfer`, and `unsafe_share` on
-   ordinary classes/structs; interfaces instead accept `transfer` and `share`
+   ordinary classes/structs, and `not_across_await` and
+   `unsafe_drop_unobserved` beside any of them;
+   interfaces instead accept `transfer` and `share`
    requirements. A non-generic passive struct or union may use `c_abi` instead to opt
    into the closed native C record contract. It then contains only public
    instance fields from the admitted scalar, recursive pointer, fixed-array,
@@ -700,7 +726,7 @@ destructor-declaration = { function-contract-attribute } "~" IDENTIFIER "(" ")"
                          ( block | default-member-specifier ) ;
 
 method-declaration     = [ unsafe-function-modifier ]
-                         [ "virtual" ] [ "static" ] [ "constexpr" | "consteval" ]
+                         [ "virtual" ] [ "static" ] [ constant-or-async-specifier ]
                          [ "mut" ] type IDENTIFIER
                          [ generic-parameter-clause ]
                          parameter-clause [ call-receiver-qualifier ] [ requires-clause ]
@@ -750,10 +776,22 @@ non-call-overloadable-operator
                        | "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 
 function-declaration   = [ unsafe-function-modifier ] [ "static" ]
-                         [ "constexpr" | "consteval" ] [ "mut" ] type IDENTIFIER
+                         [ constant-or-async-specifier ] [ "mut" ] type IDENTIFIER
                          [ generic-parameter-clause ]
                          parameter-clause [ requires-clause ]
                          ( block | ";" ) ;
+
+constant-or-async-specifier
+                       = "constexpr" | "consteval" | "async" ;
+(* `async` is defined by RFC 0015
+   (https://github.com/lang-gti-official/rfcs/pull/16). It declares a free
+   function, method, out-of-class method definition or `main` async; semantic
+   analysis rejects the forms not supported yet (GTI-S2131). The parser also
+   accepts it in either order with
+   one `constexpr` or `consteval`, to report that combination; a repeated
+   `async`, and `async` on a variable, field, native declaration,
+   constructor, destructor, operator overload or conversion operator, are
+   syntax errors. *)
 
 macro-declaration      = "#macro" [ type ] IDENTIFIER [ generic-parameter-clause ]
                          parameter-clause [ requires-clause ] block ;
@@ -774,7 +812,7 @@ macro-declaration      = "#macro" [ type ] IDENTIFIER [ generic-parameter-clause
 requires-clause        = "requires" constraint-expression ;
 
 out-of-class-method-definition
-                       = [ unsafe-function-modifier ] [ "constexpr" | "consteval" ]
+                       = [ unsafe-function-modifier ] [ constant-or-async-specifier ]
                          [ "mut" ] type qualified-name "::" IDENTIFIER
                          parameter-clause [ "mut" | "&&" ] block ;
 (* An existing ordinary method of a non-generic class/struct, or a static
@@ -1160,11 +1198,14 @@ base-type              = primitive-type
 
    A typed struct destination additionally supplies context for designated
    construction (`Point p{.x = 1}` or `Point p = {.x = 1}`). Designators are
-   unique public instance fields in declaration order; missing fields need
+   unique public instance fields in any order; missing fields need
    declaration defaults, and positional/designated entries cannot mix. The
-   admitted struct has no declared constructor, base or unsupported borrowed,
-   array or native-layout field. Nested entries receive their field's exact
-   type. This is not an untyped general expression.
+   admitted struct has no base, nested borrowed value, array or native-layout
+   field. A direct reference field requires an explicit binding. Only
+   value-only structs can also declare a structural default constructor.
+   Other declared constructors exclude this form. Nested entries receive their
+   field's exact type. A by-value struct parameter can also supply the
+   destination, as in plot({.y = 4, .x = 3}).
 
    A class-typed `C values = {elements}` may instead use the source-defined
    `collection_init`/`collection_insert` protocol, including nested designated
@@ -1552,8 +1593,11 @@ conditional-expression = logical-or-expression
 (* Conditional expressions evaluate the condition first and exactly one arm.
    The condition uses GTI's exact contextual-bool rule. Both arms must have the
    same exact type, and the result is always a value: place arms copy, while a
-   move-only place requires explicit `std::move`. Result types containing
-   borrowed state remain invalid until MIR can merge branch-selected loans.
+   move-only place requires explicit `std::move`. A std::string_view value
+   can retain dynamic text dependencies from either arm. In an initializer
+   for a field, such a join is permitted only as the direct value passed
+   to construct a non-retaining field in a constructor initializer list.
+   Other results containing borrowed state remain invalid.
 *)
 
 logical-or-expression  = logical-and-expression
@@ -1587,9 +1631,13 @@ multiplicative-expression
                        = unary-expression
                          { ( "*" | "/" | "%" ) unary-expression } ;
 
-unary-expression       = ( "!" | "+" | "-" | "*" | "&" | "~" | "++" | "--" | "?" )
+unary-expression       = ( "!" | "+" | "-" | "*" | "&" | "~" | "++" | "--" | "?"
+                         | "await" )
                          unary-expression
                        | postfix-expression ;
+(* `await` (RFC 0015) shares the prefix operators' precedence:
+   `?await x` is `?(await x)`. Semantic analysis rejects an `await` that is not
+   directly inside an async function or async lambda (GTI-S2132). *)
 
 postfix-expression     = primary-expression { postfix-suffix } ;
 
@@ -1600,10 +1648,10 @@ call-suffix            = [ generic-argument-clause ]
                          "(" [ argument-list ] ")" ;
 
 (* The callee of a macro invocation must be a qualified or unqualified name.
-   Typed macros use the normal argument grammar; procedural macros capture a
-   balanced raw token group and resolve their input grammar in the macro body. *)
-macro-call-suffix      = [ generic-argument-clause ] "!"
-                         "(" [ argument-list | syntax-group ] ")" ;
+   Typed macros use the normal argument grammar. Only procedural macros can
+   omit parentheses around their single balanced raw token group. *)
+macro-call-suffix      = [ generic-argument-clause ] "!" "(" [ argument-list ] ")"
+                       | "!" ( syntax-group | "(" syntax-group ")" ) ;
 syntax-group           = "{" { syntax-token | syntax-group | "(" { syntax-token | syntax-group } ")"
                                     | "[" { syntax-token | syntax-group } "]" } "}" ;
 (* syntax-token is a GTI lexical token excluding unbalanced delimiters. *)
@@ -1847,14 +1895,13 @@ pack-expansion         = IDENTIFIER "..." ;
    disjoint, but a dynamic index may alias every element and is not movable. A
    non-consuming method must restore moved receiver state before returning;
    an explicitly consuming receiver has its separate transfer contract.
-   References, globals,
-   already-created lambda capture fields, temporaries, and dynamic indexed
+   Inside a lambda body, an owned capture is movable too, and makes the lambda
+   callable only once. References, globals, temporaries, and dynamic indexed
    places are not movable through the current operation. A lambda capture
-   initializer may use the separately defined
-   `[name = std::move(local)]` form to move an enclosing local or by-value
-   parameter into a new closure field. Moving a copyable value is valid but
-   still consumes the source, avoiding C++'s observable unspecified
-   moved-from state. *)
+   initializer such as `[name = std::move(local)]` is evaluated in the
+   enclosing scope and can move any place that scope can move. Moving a
+   copyable value is valid but still consumes the source, avoiding C++'s
+   observable unspecified moved-from state. *)
 
 member-suffix          = ( "." | "->" ) IDENTIFIER ;
 
@@ -1897,30 +1944,39 @@ generic-qualified-enumerator
    a call as its root. The semantic restrictions above make this a bounded
    pack operation rather than the C++ fold-expression family. *)
 
-lambda-expression      = lambda-capture-list parameter-clause "->" [ "mut" ] type block ;
+lambda-expression      = [ "async" ] lambda-capture-list lambda-parameter-clause
+                         [ "->" [ "mut" ] type ] block ;
+
+lambda-parameter-clause = "(" [ lambda-parameter { "," lambda-parameter } ] ")" ;
+lambda-parameter       = parameter | [ "mut" ] [ "&" ] IDENTIFIER ;
 
 lambda-capture-list    = "[" [ lambda-capture { "," lambda-capture } ] "]" ;
 
-lambda-capture         = IDENTIFIER
-                       | "&" IDENTIFIER
-                       | "mut" "&" IDENTIFIER
-                       | IDENTIFIER "=" "std" "::" "move"
-                         "(" IDENTIFIER ")" ;
+lambda-capture         = [ "mut" ] IDENTIFIER
+                       | [ "mut" ] "&" IDENTIFIER
+                       | [ "mut" ] IDENTIFIER "=" assignment-expression ;
 
-(* Lambda parameters and returns are explicit and calls use exact type
-   matching. The optional return `mut` requires a checked-reference type.
+(* `async` makes a call return `std::task<T>`, which borrows the closure
+   (RFC 0015). A lone identifier that does not name a type in a lambda
+   parameter slot names a generic parameter. Borrowing is explicit.
+   Omitting the result infers one exact value type or `void` from the body.
+   Reference results require an annotation. The optional return `mut`
+   requires a checked-reference type.
    A reference result must derive from its unique eligible parameter:
    mutable results require mutable input, while read-only results may
    reborrow either access mode. Local reference aliases preserve that origin;
    local objects and captures cannot provide an escaping result.
-   A bare listed capture is an immutable value snapshot of a
-   copyable local binding. `[owned = std::move(source)]` is the only init
-   capture: it moves one available movable local or by-value parameter into an
-   immutable environment field and immediately leaves `source` moved.
+   A bare listed capture is a value snapshot of a copyable local binding.
+   `[name = expression]` evaluates the expression in the enclosing scope, once
+   and in list order, and owns its value in an environment field of the type
+   `auto` would infer; a moved-from source is immediately unavailable. The
+   body may read an owned capture; `mut` before its name also lets the body
+   change it, and makes invocation require a mutable receiver. A body that
+   moves an owned capture out makes the lambda callable only once.
    `[&name]` borrows a named addressable binding read-only; `[mut &name]`
    borrows it exclusively and makes invocation require a mutable receiver.
    Borrow dependencies survive concrete generic transport and field storage.
-   Capture defaults, other init captures, implicit capture, `this`, and a
+   Capture defaults, implicit capture, `this`, and a
    trailing C++ `mutable` keyword are rejected. Lambda values are lexical.
    They may be copied into another local `auto` binding or passed to a direct
    by-value or checked-reference generic parameter whose visible body uses it as a confined

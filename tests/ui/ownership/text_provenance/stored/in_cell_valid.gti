@@ -1,0 +1,45 @@
+// A ref_cell may keep its own copy of text, or text that lives for the whole program.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Names {
+public:
+  mut std::vector<std::string> list{};
+  mut std::vector<std::string_view> kinds{};
+  Names() = default;
+  void add(std::string_view name) mut {
+    this.list.push_back(std::string(name));
+    this.kinds.push_back("name");
+  }
+};
+
+void put(std::shared_ptr<std::ref_cell<Names>>& cell, std::string_view name) {
+  mut auto names = cell->borrow_mut();
+  names->add(name);
+  names->kinds.push_back("more");
+}
+
+void literal(std::ref_cell<std::vector<std::string_view>>& cell) {
+  cell.borrow_mut()->push_back("literal");
+}
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<Names>>(Names());
+  {
+    mut std::string name{"text"};
+    put(cell, name.view());
+    cell->borrow_mut()->add(name.view());
+    name.clear();
+  }
+  std::ref_cell<std::vector<std::string_view>> words{std::vector<std::string_view>()};
+  std::ref_cell<std::vector<std::string_view>> others{std::vector<std::string_view>()};
+  literal(words);
+  words.swap(others);
+  auto names = cell->borrow();
+  return int(names->list[0].size() + names->list[1].size() + names->kinds.size() + others.borrow()->size()) - 12;
+}

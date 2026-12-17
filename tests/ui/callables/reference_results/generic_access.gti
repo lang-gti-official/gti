@@ -1,0 +1,16 @@
+// A result cannot exceed the argument's access.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+concept Reads<F, T, U> = requires(F& find, T&<a> state) { { find(state) } -> U&<a>; };
+void upgrade<F>(F read, mut Page& page) requires Reads<F, Page, Counter> {
+  mut Counter& found = read(page);  //~ ERROR GTI-S2017
+  found.n = 1;
+}
+void weaken<F>(F find, Page& page) requires Finds<F, Page, Counter> {
+  mut Counter& found = find(page);  //~ ERROR GTI-S2046 //~ ERROR GTI-S2017
+  found.n = 1;
+}
+int main() {
+  return 0;
+}

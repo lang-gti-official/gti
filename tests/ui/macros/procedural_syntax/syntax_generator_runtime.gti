@@ -1,0 +1,8 @@
+// Satisfying a syntax contract does not grant permission to run it at runtime.
+import std.syntax;
+struct Leaf { std::syntax::tokens body; };
+constexpr Leaf produce() { return produce(); }
+int main() {
+  auto value = produce();  //~ ERROR GTI-S2124
+  return 0;
+}

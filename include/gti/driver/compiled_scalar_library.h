@@ -18,6 +18,8 @@ struct CompiledLibraryInputs {
   std::vector<LibraryBundleDependency> dependencies;
   std::vector<std::string> symbols;
   std::vector<CompiledModuleImport> moduleImports;
+  // Why a toolchain package that is present was not used.
+  std::string unusedToolchainPackage;
 };
 
 // Admit selected project libraries before considering executable cache hits.
@@ -25,10 +27,10 @@ struct CompiledLibraryInputs {
     const CompilationRequest &, std::span<const CompiledLibraryImport>,
     const std::filesystem::path &runtime, ProgressObserver *progress);
 // Select installed, compatible standard modules reached by this compilation.
-[[nodiscard]] CompiledLibraryInputs
-loadStandardLibraryInputs(const CompilationRequest &,
-                          const std::filesystem::path &runtime,
-                          ProgressObserver *progress = nullptr);
+// A project build instead binds the toolchain's package when it has one.
+[[nodiscard]] CompiledLibraryInputs loadStandardLibraryInputs(
+    const CompilationRequest &, const std::filesystem::path &runtime,
+    ProgressObserver *progress = nullptr, bool projectBuild = false);
 [[nodiscard]] CompilationResult
 compileWithLibraryImports(const CompilationRequest &, CompilationInputs,
                           std::vector<CompiledScalarImport>,

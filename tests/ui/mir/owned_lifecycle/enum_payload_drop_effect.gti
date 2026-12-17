@@ -1,0 +1,8 @@
+// The caller depends on the destructor inside the enum payload even without a direct call.
+class Resource { public: Resource() {} ~Resource() {} };
+enum Owned { Empty, Item(Resource resource) };
+void consume(Owned input) {}
+int main() {
+  consume(Owned::Item(Resource()));
+  return 0;
+}

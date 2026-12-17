@@ -1,0 +1,57 @@
+// An awaited result is used, propagated with '?', or explicitly discarded
+// with '[[discard]]', as a call result is. An async function declared
+// '[[discardable]]' makes its awaited result optional, as the attribute does
+// for an ordinary function's call result. Discarding still runs the awaited
+// operation and destroys the result at the semicolon.
+//@ slow
+//@ run-pass
+//@ stdout: answer 1
+//@ stdout: drop 1
+//@ stdout: answer 2
+//@ stdout: drop 2
+//@ stdout: optional 3
+//@ stdout: drop 3
+//@ stdout: slept
+//@ stdout: done 4
+import std.async;
+import std.chrono;
+
+class Reply {
+public:
+  int32_t code;
+  Reply(int32_t code) : code(code) {}
+  ~Reply() {
+    std::print("drop ");
+    std::println(code);
+  }
+};
+
+async Reply answer(int32_t code) {
+  std::print("answer ");
+  std::println(code);
+  return Reply(code);
+}
+
+[[discardable]] async Reply optional_answer(int32_t code) {
+  std::print("optional ");
+  std::println(code);
+  return Reply(code);
+}
+
+async expected<int32_t, std::async::wait_error> all() {
+  [[discard]] await answer(1);
+  std::task<Reply> later = answer(2);
+  [[discard]] (await later);
+  await optional_answer(3);
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(1));
+  ?await std::async::sleep(std::chrono::milliseconds(1));
+  std::println("slept");
+  return 4;
+}
+
+int main() {
+  auto outcome = std::async::run(all());
+  std::print("done ");
+  std::println(outcome.value());
+  return 0;
+}

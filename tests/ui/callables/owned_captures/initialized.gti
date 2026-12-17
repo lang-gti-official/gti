@@ -1,0 +1,75 @@
+// A capture with an initializer may be changed and moved out like any other
+// owned capture.
+//@ run-pass
+import std.format;
+import std.io;
+import std.memory;
+import std.string;
+
+class Noisy {
+  int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  int32_t get() { return this.id; }
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+
+struct Box {
+  mut std::unique_ptr<Noisy> held;
+  mut int32_t count = 0;
+};
+
+int32_t run_twice<F>(mut F f) {
+  int32_t first = f();
+  int32_t second = f();
+  return first * 10 + second;
+}
+
+std::unique_ptr<Noisy> consume<F>(F f) { return std::move(f)(); }
+
+int32_t generic<std::integral T>(T start) {
+  mut auto next = [mut value = start + T(1)]() -> int32_t {
+    value += T(1);
+    return int32_t(value);
+  };
+  [[discard]] next();
+  return next();
+}
+
+int main() {
+  int32_t base = 3;
+  mut auto next = [mut n = base * 2]() -> int32_t {
+    n += 1;
+    return n;
+  };
+  [[discard]] next();
+  std::println("{} {}", next(), generic(int64_t(4)));
+  std::println("{}", run_twice([mut n = base + 1]() -> int32_t {
+    n++;
+    return n;
+  }));
+
+  auto give = [made = std::make_unique<Noisy>(1)]() -> std::unique_ptr<Noisy> {
+    return std::move(made);
+  };
+  auto given = std::move(give)();
+  std::println("given {}", given->get());
+  auto again = consume(
+      [made = std::make_unique<Noisy>(2)]() -> std::unique_ptr<Noisy> { return std::move(made); });
+  std::println("again {}", again->get());
+  auto unused = [made = std::make_unique<Noisy>(3)]() -> std::unique_ptr<Noisy> {
+    return std::move(made);
+  };
+
+  mut Box box{.held = std::make_unique<Noisy>(4)};
+  auto outer = [held = std::move(box.held)]() -> int32_t {
+    auto inner = [moved = std::move(held)]() -> int32_t { return moved->get(); };
+    return inner() + 1;
+  };
+  std::println("nested {}", std::move(outer)());
+  std::println("end");
+  return 0;
+}

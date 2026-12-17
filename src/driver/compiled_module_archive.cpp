@@ -2,11 +2,13 @@
 #include "gti/compiled_interface_names.h"
 #include "gti/compiled_template_body.h"
 #include "gti/frontend.h"
+#include "gti/instance_identities.h"
 #include "gti/llvm_backend.h"
 #include "gti/module_name.h"
 #include "sha256.h"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 
 namespace lang::driver::compiled_module {
 std::string hash(std::string_view bytes) {
@@ -15,8 +17,10 @@ std::string hash(std::string_view bytes) {
   return h.finishHex();
 }
 void field(std::string &out, std::string_view bytes) {
-  out += std::to_string(bytes.size());
-  out += ':';
+  char digits[std::numeric_limits<std::size_t>::digits10 + 2];
+  auto end = std::to_chars(digits, digits + sizeof(digits), bytes.size()).ptr;
+  *end++ = ':';
+  out.append(digits, end);
   out += bytes;
 }
 std::string_view takeField(std::string_view &bytes, std::size_t limit) {
@@ -59,17 +63,38 @@ std::string moduleSourceIdentity(std::string_view source,
 // is the same. Incoming imports from the new app are intentionally irrelevant.
 PackageBodyContext packageBodyContext(const CompilationRequest &request,
                                       const CompilationInputs &inputs,
-                                      std::vector<SourceUnitId> pending) {
+                                      std::vector<SourceUnitId> pending,
+                                      bool relocateOwner) {
   if (pending.empty())
     return {};
   const auto &graph = inputs.sourceGraph;
+  const auto *root = graph.findUnit(pending.front());
+  if (!root)
+    return {};
+  // Only the archive's own source tree can move. Keep all other dependency
+  // identities, compiler inputs, active tokens and directed edges exact.
+  const auto local = [&](const SourceUnit &u) {
+    return relocateOwner && root->packageIdentity && u.packageRelativePath &&
+           u.packageIdentity == root->packageIdentity;
+  };
+  // The standard library is a toolchain input named by its module, wherever
+  // this toolchain keeps it. Its rows still hold its exact contents.
+  const auto pathKey = [&](const SourceUnit &u) {
+    if (graph.isCompilerTrusted(u.id)) {
+      if (u.standardLibraryName)
+        return "@std/" + *u.standardLibraryName;
+      if (u.prelude)
+        return std::string("@std");
+    }
+    return local(u) ? "@self/" + *u.packageRelativePath : u.path.string();
+  };
   std::map<std::string, std::string> rows;
   std::set<SourceUnitId> seen;
   std::set<std::string> preludes;
   for (const auto &unit : graph.sourceUnits())
     if (unit.prelude) {
       pending.push_back(unit.id);
-      preludes.insert(unit.path.string());
+      preludes.insert(pathKey(unit));
     }
   while (!pending.empty()) {
     auto id = pending.back();
@@ -85,25 +110,33 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
       return {};
     std::string row;
     field(row, moduleSourceIdentity(*source, *unit));
-    field(row, unit->packageIdentity.value_or(""));
+    field(row, local(*unit) ? "@self" : unit->packageIdentity.value_or(""));
     field(row, unit->standardLibraryName.value_or(""));
     field(row, std::to_string(static_cast<unsigned>(unit->role)));
     if (const auto *module = graph.findModule(graph.moduleForUnit(id))) {
-      field(row, module->ownerIdentity);
+      field(row, local(*unit) ? "@self" : module->ownerIdentity);
       field(row, module->name);
     }
     // The loader applies cfg before parsing. Preserve positions and kinds as
     // well as spellings so identical text under different flags cannot alias.
-    if (unit->tokens)
+    if (unit->tokens) {
+      const auto number = [&](std::size_t value) {
+        char digits[std::numeric_limits<std::size_t>::digits10 + 1];
+        const auto end =
+            std::to_chars(digits, digits + sizeof(digits), value).ptr;
+        field(row, {digits, static_cast<std::size_t>(end - digits)});
+      };
+      row.reserve(row.size() + unit->tokens->size() * 24);
       for (const auto &token : *unit->tokens) {
-        field(row, std::to_string(static_cast<unsigned>(token.kind)));
-        field(row, std::to_string(token.position));
+        number(static_cast<unsigned>(token.kind));
+        number(token.position);
         field(row, token.lexeme);
       }
+    }
     for (const auto &edge : graph.dependencyEdges())
       if (edge.source == id) {
         field(row, std::to_string(static_cast<unsigned>(edge.kind)));
-        field(row, graph.findUnit(edge.target)->path.string());
+        field(row, pathKey(*graph.findUnit(edge.target)));
         pending.push_back(edge.target);
       }
     for (const auto &link : graph.moduleImplementations()) {
@@ -114,10 +147,11 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
         other = link.interfaceUnit;
       if (!other)
         continue;
-      field(row, graph.findUnit(other)->path.string());
+      field(row, pathKey(*graph.findUnit(other)));
       pending.push_back(other);
     }
-    rows.emplace(name, hash(row));
+    if (!rows.emplace(pathKey(*unit), hash(row)).second)
+      return {};
   }
   // Direct imports can omit the umbrella module. Bind each row to the
   // configuration and implicit roots as well as its explicit outgoing edges.
@@ -175,6 +209,21 @@ std::string encodePackage(const PackageArchive &archive) {
   }
   field(bytes, "");
   const auto checkedBegin = bytes.size();
+  field(bytes, archive.nativeClosure);
+  for (const auto &[function, retention] : archive.retentions) {
+    field(bytes, function);
+    field(bytes, retention);
+  }
+  field(bytes, "");
+  for (const auto &[function, effects] : archive.storage) {
+    field(bytes, function);
+    for (const auto &[root, write] : effects) {
+      field(bytes, root);
+      field(bytes, write ? "w" : "r");
+    }
+    field(bytes, "");
+  }
+  field(bytes, "");
   for (const auto &unit : archive.checkedUnits)
     field(bytes, unit);
   field(bytes, "");
@@ -189,9 +238,13 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, path);
     for (const auto &[offset, function] : functions) {
       field(bytes, std::to_string(offset));
-      field(bytes, function.requiresCThreadRuntime ? "1" : "0");
-      for (auto index : function.ownerlessTextParameters)
-        field(bytes, std::to_string(index));
+      // Bit 0: the C thread runtime requirement; bit 1: a native entry; bit 2:
+      // one that may access program storage.
+      field(bytes, std::to_string(int(function.requiresCThreadRuntime) |
+                                  int(function.nativeEntry) << 1 |
+                                  int(function.accessesStorage) << 2));
+      field(bytes, function.borrowContract);
+      // The retired ownerless text parameter list (L-OWN-02 phase 4): empty.
       field(bytes, "");
     }
     field(bytes, "");
@@ -215,6 +268,10 @@ std::string encodePackage(const PackageArchive &archive) {
   const auto checkedEnd = bytes.size();
   for (const auto &symbol : archive.symbols)
     field(bytes, symbol);
+  // The object's foreign imports follow the inventory, marked so that they
+  // survive the reduced format below.
+  for (const auto &symbol : archive.foreignImports)
+    field(bytes, "!" + symbol);
   // Optional acceleration must not make a formerly admissible interface too
   // large.
   if (bytes.size() > libraryBundleTemplateInterfaceLimit) {
@@ -227,7 +284,10 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool indexed = bytes.starts_with(packageMagic);
+  const bool retentions = bytes.starts_with(packageMagic);
+  const bool effects = retentions || bytes.starts_with(effectPackageMagic);
+  const bool records = effects || bytes.starts_with(entryPackageMagic);
+  const bool indexed = records || bytes.starts_with(indexedPackageMagic);
   const bool typed = indexed || bytes.starts_with(typedPackageMagic);
   const bool checked = typed || bytes.starts_with("gti.package-code.4\n");
   const bool detached = checked || bytes.starts_with("gti.package-code.3\n");
@@ -325,6 +385,53 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
       throw std::invalid_argument("invalid checked package function index");
     return value;
   };
+  if (records) {
+    result.nativeClosure = takeField(bytes, 64);
+    if (!result.nativeClosure.empty() &&
+        (result.checkedClosure.empty() || result.nativeClosure.size() != 64 ||
+         result.nativeClosure.find_first_not_of("0123456789abcdef") !=
+             std::string::npos))
+      throw std::invalid_argument("invalid native package closure");
+  }
+  if (retentions) {
+    for (;;) {
+      std::string name(takeField(bytes, 128));
+      if (name.empty())
+        break;
+      std::string retention(takeField(bytes, 64U * 1024U));
+      if (result.nativeClosure.empty() || retention.empty() ||
+          result.retentions.size() >= packageSymbolLimit ||
+          !result.retentions.emplace(std::move(name), std::move(retention))
+               .second)
+        throw std::invalid_argument("invalid checked package retention");
+    }
+  }
+  if (effects) {
+    for (;;) {
+      std::string name(takeField(bytes, 128));
+      if (name.empty())
+        break;
+      if (result.nativeClosure.empty() ||
+          !name.starts_with(compiledModuleFunctionPrefix) ||
+          result.storage.size() >= packageSymbolLimit ||
+          result.storage.contains(name))
+        throw std::invalid_argument("invalid checked storage function");
+      auto &row = result.storage[name];
+      for (;;) {
+        std::string root(takeField(bytes, 128));
+        if (root.empty())
+          break;
+        auto mode = takeField(bytes, 1);
+        if ((!root.starts_with(compiledModuleDataPrefix) &&
+             root != packageAnyStorage) ||
+            (mode != "w" && mode != "r") || row.size() >= 256 ||
+            !row.emplace(root, mode == "w").second)
+          throw std::invalid_argument("invalid checked storage effect");
+      }
+      if (row.empty())
+        throw std::invalid_argument("empty checked storage effect");
+    }
+  }
   if (indexed) {
     for (;;) {
       auto digest = takeField(bytes, 64);
@@ -369,11 +476,23 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         auto pos = indexOf(offset, source->second.size());
         auto thread = takeField(bytes);
         auto [row, fresh] = functions.try_emplace(pos);
-        if (!fresh || (thread != "0" && thread != "1") ||
-            functions.size() > 65536)
+        if (!fresh || thread.size() != 1 || thread[0] < '0' ||
+            thread[0] > (effects ? '7' : '1') || functions.size() > 65536)
           throw std::invalid_argument("invalid checked package function");
-        row->second.requiresCThreadRuntime = thread == "1";
-        auto &formals = row->second.ownerlessTextParameters;
+        row->second.requiresCThreadRuntime = (thread[0] - '0') & 1;
+        row->second.nativeEntry = (thread[0] - '0') & 2;
+        row->second.accessesStorage = (thread[0] - '0') & 4;
+        if (effects) {
+          auto &contract = row->second.borrowContract;
+          contract = takeField(bytes, 64);
+          if (!contract.empty() &&
+              (contract.size() != 64 ||
+               contract.find_first_not_of("0123456789abcdef") !=
+                   std::string::npos))
+            throw std::invalid_argument("invalid checked borrow contract");
+        }
+        // Retired ownerless text parameters, validated and discarded.
+        std::vector<std::size_t> formals;
         for (;;) {
           auto formal = takeField(bytes);
           if (formal.empty())
@@ -424,14 +543,48 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   }
   while (!bytes.empty()) {
     auto symbol = takeField(bytes);
-    if (!symbol.starts_with(compiledModuleFunctionPrefix) ||
-        symbol.size() != compiledModuleFunctionPrefix.size() + 64 ||
-        symbol.substr(compiledModuleFunctionPrefix.size())
-                .find_first_not_of("0123456789abcdef") !=
-            std::string_view::npos ||
-        result.symbols.size() >= 4096 || !result.symbols.emplace(symbol).second)
+    if (symbol.starts_with('!')) {
+      // An extern C symbol: a C identifier that names no GTI definition.
+      symbol.remove_prefix(1);
+      if (symbol.empty() || symbol.size() > 256 ||
+          symbol.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
+                                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+              std::string_view::npos ||
+          (symbol.front() >= '0' && symbol.front() <= '9') ||
+          symbol.starts_with("__gti") || result.foreignImports.size() >= 4096 ||
+          !result.foreignImports.emplace(symbol).second)
+        throw std::invalid_argument("invalid compiled package foreign import");
+      continue;
+    }
+    if (!result.foreignImports.empty())
       throw std::invalid_argument(
           "invalid compiled package function inventory");
+    auto prefix =
+        symbol.starts_with(compiledModuleDataPrefix) && (effects || !checked)
+            ? compiledModuleDataPrefix
+            : compiledModuleFunctionPrefix;
+    if (!symbol.starts_with(prefix) || symbol.size() != prefix.size() + 64 ||
+        symbol.substr(prefix.size()).find_first_not_of("0123456789abcdef") !=
+            std::string_view::npos ||
+        result.symbols.size() >= packageSymbolLimit ||
+        !result.symbols.emplace(symbol).second)
+      throw std::invalid_argument(
+          "invalid compiled package function inventory");
+  }
+  for (const auto &[name, row] : result.storage)
+    if (!result.symbols.contains(name) ||
+        std::ranges::any_of(row, [&](const auto &effect) {
+          return effect.first != packageAnyStorage &&
+                 !result.symbols.contains(effect.first);
+        }))
+      throw std::invalid_argument("unbound checked storage inventory");
+  for (const auto &[name, retention] : result.retentions)
+    if (!result.symbols.contains(name))
+      throw std::invalid_argument("unbound checked package retention");
+  // An older archive does not say what its functions keep.
+  if (!retentions) {
+    result.nativeClosure.clear();
+    result.storage.clear();
   }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");
@@ -590,6 +743,55 @@ void PackageStagedPrograms::writeRetryHint(std::string_view key,
     project->writeRetryHint(key, hint);
 }
 
+std::optional<CheckedPackageFunction> checkedFunction(const FunctionInfo &fn) {
+  // Facts referring to this compilation's symbol or place IDs stay in
+  // the ordinary analysis path until their referents can be rebound.
+  std::string contract;
+  if (fn.returnBorrowOrigin != BorrowOriginKind::None ||
+      !fn.returnBorrowParameters.empty() || !fn.returnBorrowFields.empty() ||
+      fn.completeReturnBorrow || fn.explicitReturnBorrowOrigin) {
+    contract = packageBorrowContract(fn);
+    if (contract.empty())
+      return std::nullopt;
+  }
+  if (!fn.publishedTextFields.empty() || fn.returnedTextReference ||
+      fn.dependentTextReturn || !fn.rawBorrowContracts.empty() ||
+      fn.returnBorrowPlace || fn.restoresReferenceResult ||
+      !fn.restoredBorrowFields.empty() || fn.ownedPointeeProjection)
+    return std::nullopt;
+  return CheckedPackageFunction{fn.requiresCThreadRuntime, std::move(contract)};
+}
+
+bool checkedFunctionSuffices(const FunctionInfo &fn,
+                             const HirFunctionInstance &instance) {
+  const auto text = [](const SemanticType &type) {
+    return type.kind == SemanticType::StringView ||
+           type.kind == SemanticType::CString;
+  };
+  // A moved parameter only shapes the return borrow of a result that can
+  // carry one; a scalar or enumeration result has none.
+  const auto kind = instance.returnType.kind;
+  const bool movedResult =
+      !(kind == SemanticType::Void || kind == SemanticType::Enum ||
+        (kind >= SemanticType::Int8 && kind <= SemanticType::Char)) &&
+      std::ranges::any_of(instance.parameterTypes, [&](const auto &p) {
+        return p == instance.returnType ||
+               (p.kind == SemanticType::Reference && p.arguments.size() == 1 &&
+                p.arguments.front() == instance.returnType);
+      });
+  // Body facts a caller reads that the row does not carry: callable
+  // contracts, the moved parameter a by-value result returns, the text
+  // contract HIR publishes with its proof, and the text field contracts a
+  // caller relays a value through. Caller location and foreign linkage keep
+  // their ordinary path.
+  return fn.bodyDeclaration() && fn.genericParameters.empty() &&
+         !fn.parameterPack && !fn.virtualMethod && !fn.tracksCaller &&
+         !fn.constexprFunction && fn.linkage == LanguageLinkage::Gti &&
+         fn.callableParameters.empty() && fn.publishedTextFields.empty() &&
+         !fn.dependentTextReturn &&
+         std::ranges::none_of(instance.parameterTypes, text) && !movedResult;
+}
+
 void collectCheckedFunctions(PackageArchive &archive,
                              const FrontendResult &frontend,
                              const CompiledLibraryTarget &target,
@@ -621,30 +823,77 @@ void collectCheckedFunctions(PackageArchive &archive,
         unit->path.lexically_relative(owner.packageRoot).generic_string();
     for (auto *fn : frontend.semantics.registeredSignatures(id).functions) {
       const auto *body = fn->bodyDeclaration();
-      if (!body || !body->body() || fn->definition || body->name().generated ||
-          body->name().source.text() != unit->path.string() ||
+      if (!body || !body->body() || body->name().generated ||
           !frontend.semantics.hasAnalyzedFunctionBody(*body))
         continue;
-      // Facts referring to this compilation's symbol or place IDs stay in
-      // the ordinary analysis path until their referents can be rebound.
-      if (!fn->ownerlessTextFields.empty() ||
-          !fn->publishedTextFields.empty() || fn->returnedTextReference ||
-          fn->dependentTextReturn || !fn->rawBorrowContracts.empty() ||
-          fn->returnBorrowOrigin != BorrowOriginKind::None ||
-          !fn->returnBorrowFields.empty() || fn->returnBorrowPlace ||
-          fn->completeReturnBorrow || fn->restoresReferenceResult ||
-          !fn->restoredBorrowFields.empty() || fn->ownedPointeeProjection ||
-          (!fn->ownerlessTextParameters.empty() &&
-           fn->ownerlessTextParameters.back() >= 65536) ||
-          archive.checkedFunctions[path].size() >= 65536)
+      const auto row = checkedFunction(*fn);
+      if (!row)
         continue;
-      archive.checkedFunctions[path].emplace(
-          body->name().position,
-          CheckedPackageFunction{fn->requiresCThreadRuntime,
-                                 fn->ownerlessTextParameters});
+      auto file = path;
+      if (fn->definition) {
+        // Only the definition's file has a row, and the declaration's unit
+        // does not read it.
+        const auto *home = frontend.sourceGraph.findUnit(
+            frontend.sourceGraph.sourceUnitForPath(body->name().source.text()));
+        if (!home || !code.sourceScopes.contains(home->id) ||
+            fn->virtualMethod || row->requiresCThreadRuntime)
+          continue;
+        file =
+            home->path.lexically_relative(owner.packageRoot).generic_string();
+      } else if (body->name().source.text() != unit->path.string()) {
+        continue;
+      }
+      auto &rows = archive.checkedFunctions[file];
+      if (rows.size() < 65536)
+        rows.emplace(body->name().position, *row);
     }
   }
 }
+NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
+                                      const FrontendResult &frontend,
+                                      const CompiledLibraryTarget &target,
+                                      const LlvmPackageCode &code) {
+  const auto &owner = packageOwner(frontend.sourceGraph, target);
+  const auto &functions = frontend.hir.functionInstances();
+  const auto &classes = frontend.hir.classInstances();
+  NativeEntryRows result;
+  for (const auto &[id, name] : code.checkedEntries) {
+    const auto &instance = functions.at(id - 1);
+    if (!instance.typeArguments.empty() || !instance.valueArguments.empty() ||
+        (instance.owner &&
+         (!classes.at(*instance.owner - 1).typeArguments.empty() ||
+          !classes.at(*instance.owner - 1).valueArguments.empty())))
+      continue;
+    const auto *fn = frontend.semantics.findFunction(instance.declaration);
+    if (!fn || !checkedFunctionSuffices(*fn, instance))
+      continue;
+    const auto *unit = frontend.sourceGraph.findUnit(
+        fn->definition ? frontend.sourceGraph.sourceUnitForPath(
+                             fn->definition->name().source.text())
+                       : instance.sourceUnit);
+    if (!unit)
+      continue;
+    const auto path =
+        unit->path.lexically_relative(owner.packageRoot).generic_string();
+    const auto rows = archive.checkedFunctions.find(path);
+    const auto position = fn->bodyDeclaration()->name().position;
+    if (rows != archive.checkedFunctions.end() &&
+        rows->second.contains(position))
+      result.emplace(name, std::pair{path, position});
+  }
+  return result;
+}
+
+void markNativeEntries(PackageArchive &archive, const NativeEntryRows &rows) {
+  for (const auto &[name, row] : rows) {
+    if (!archive.symbols.contains(name))
+      continue;
+    auto &function = archive.checkedFunctions.at(row.first).at(row.second);
+    function.nativeEntry = true;
+    function.accessesStorage = archive.storage.contains(name);
+  }
+}
+
 PackageArchive snapshotPackage(const CompilationInputs &inputs,
                                const CompiledLibraryTarget &target,
                                const std::string &identity,

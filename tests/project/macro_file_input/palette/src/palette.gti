@@ -1,0 +1,105 @@
+export module main;
+import std.macro;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.syntax;
+
+// The number in `--shade-<name>: <digits>`, or -1.
+constexpr int32_t declared(std::string_view css, std::string_view name) {
+  mut std::string wanted = std::string("--shade-");
+  wanted += name;
+  wanted += ":";
+  mut uint64_t at = 0u64;
+  while (at + wanted.size() <= css.size()) {
+    if (css.substr(at, wanted.size()) == wanted) {
+      mut uint64_t cursor = at + wanted.size();
+      while (cursor < css.size() && css[cursor] == ' ') cursor++;
+      mut int32_t value = 0;
+      mut bool digits = false;
+      while (cursor < css.size() && uint8_t(css[cursor]) >= uint8_t('0') &&
+             uint8_t(css[cursor]) <= uint8_t('9')) {
+        value = value * 10 + int32_t(uint8_t(css[cursor]) - uint8_t('0'));
+        digits = true;
+        cursor++;
+      }
+      if (digits) return value;
+    }
+    at++;
+  }
+  return -1;
+}
+
+// The shade in `path` under `root`, following `@import "alias/path";`
+// through root's own dependencies; -1 when no file declares it.
+constexpr int32_t themed(std::macro::package root, std::string_view path,
+                         std::string_view name, uint64_t depth) {
+  auto file = root.read(path);
+  if (!file || depth > 4u64) return -1;
+  auto css = file->contents();
+  int32_t own = declared(css, name);
+  if (own >= 0) return own;
+  std::string_view directive = "@import \"";
+  mut uint64_t at = 0u64;
+  while (at + directive.size() <= css.size()) {
+    if (css.substr(at, directive.size()) == directive) {
+      uint64_t start = at + directive.size();
+      mut uint64_t slash = start;
+      while (slash < css.size() && css[slash] != '/') slash++;
+      mut uint64_t end = slash;
+      while (end < css.size() && css[end] != '"') end++;
+      auto dependency = root.dependency(css.substr(start, slash - start));
+      if (dependency && end > slash) {
+        int32_t found = themed(*dependency, css.substr(slash + 1u64, end - slash - 1u64),
+                               name, depth + 1u64);
+        if (found >= 0) return found;
+      }
+      at = end;
+    } else {
+      at++;
+    }
+  }
+  return -1;
+}
+
+constexpr std::string decimal(int32_t value) {
+  mut std::string reversed = std::string("");
+  mut int32_t rest = value;
+  while (true) {
+    uint8_t code = uint8_t(48 + rest % 10);
+    reversed.push_back(char(code));
+    rest = rest / 10;
+    if (rest == 0) break;
+  }
+  mut std::string result = std::string("");
+  mut uint64_t index = reversed.size();
+  while (index > 0u64) {
+    index--;
+    result.push_back(reversed[index]);
+  }
+  return result;
+}
+
+// `shade!({"name"})`: the caller's overrides.css, then its theme.css (and
+// the themes it imports), then this package's defaults.css.
+export #macro(proc) std::syntax::expr shade(std::syntax::tokens input) {
+  auto inner = std::syntax::slice(input, uint64_t(1), uint64_t(2));
+  auto name = std::syntax::string_value(std::syntax::read_string_literal(inner, uint64_t(0)));
+  auto at = std::syntax::location(inner, uint64_t(0), uint64_t(1));
+  auto caller = std::macro::caller();
+  mut int32_t value = themed(caller, "overrides.css", name, 0u64);
+  if (value < 0) value = themed(caller, "theme.css", name, 0u64);
+  if (value < 0) {
+    auto defaults = std::macro::definition().read("defaults.css");
+    if (defaults) value = declared(defaults->contents(), name);
+  }
+  if (value < 0) {
+    auto theme = caller.read("theme.css");
+    if (theme)
+      return std::syntax::fail_related(at, "No theme defines this shade.",
+                                       theme->span(uint64_t(0), uint64_t(1)));
+    return std::syntax::fail(at, "No theme defines this shade.");
+  }
+  std::string text = decimal(value);
+  return std::syntax::parse(std::syntax::literal(text.view(), at));
+}

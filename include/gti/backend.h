@@ -79,6 +79,9 @@ public:
   virtual ~Backend() = default;
 
   [[nodiscard]] virtual std::string_view name() const = 0;
+  // Whether the output holds only what the program's code reaches, and so no
+  // declaration of its own.
+  [[nodiscard]] virtual bool reachedCodeOnly() const { return false; }
   // Consumes a detached value. Drivers hand off their finished program without
   // copying it; a caller retaining its input may deliberately pass an lvalue.
   [[nodiscard]] virtual BackendArtifact generate(LoweredProgram program) = 0;

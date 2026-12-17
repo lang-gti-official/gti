@@ -1,0 +1,7 @@
+// Value-returning lambdas must return on every path that completes normally.
+int main() {
+  auto partial = [](bool b) {  //~ ERROR GTI-S2031
+    if (b) return 42;
+  };
+  return 0;
+}

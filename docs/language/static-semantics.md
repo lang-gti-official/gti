@@ -485,7 +485,7 @@ the target generic's constraints. A class argument therefore has the same
 constraint meaning in an alias and in an ordinary declaration.
 
 Concrete generic discovery has deterministic compilation-resource bounds: 64
-new-instance levels in a request chain and 16,384 distinct generic class, function,
+new-instance levels in a request chain and, by default, 32,768 distinct generic class, function,
 constructor and destructor instances per HIR request (including generic-owner
 members and empty packs, not ordinary declaration roots). Exact recursion reuses
 one instance. Type- or value-changing recursion must terminate within those
@@ -748,22 +748,49 @@ Point other{.y = 8}; // x uses its declaration default
 ```
 
 The destination supplies the exact struct type. Names refer to public instance
-fields, must occur at most once, and must follow declaration order. Positional
-and designated entries cannot be mixed. Omitted fields require declaration
-initializers; there is no implicit zero initialization of missing fields.
+fields and must occur at most once, in any order. Positional and designated
+entries cannot be mixed. Omitted fields require declaration initializers.
 Nested designated lists receive their destination field's type.
 
-This form is limited to structs with public value fields and no inheritance.
-An optional structural `Type() = default;` declaration is permitted; other
-declared constructors exclude this form. Reference, fixed-array, borrowed-state, and native-layout
-records are excluded from this first slice. Classes retain constructor-based
+A call can supply the destination through an unambiguous by-value struct
+parameter, including a constructor parameter. For example, given
+`void plot(Point point)`, `plot({.y = 4, .x = 3})` constructs a Point.
+Designators do not select between competing struct types or infer a type
+on their own. A value field can use the same single implicit constructor
+conversion as an ordinary argument, including immediate evaluation for an
+`implicit consteval` constructor. Reference bindings still require places.
+
+This form is limited to structs with public fields and no inheritance.
+A struct without declared constructors can bind direct reference fields.
+
+```gti
+struct Reader {
+  bool paused = false;
+  int& sample;
+};
+int read(int& value) {
+  Reader reader{.sample = value};
+  return reader.sample;
+}
+```
+
+Every reference needs an explicit designator and a stable place that can
+supply the declared access. Ordinary stored-reference checks apply, including
+exclusive access, return lifetimes and movement of the resulting value.
+Neither positional nor empty construction can select these field bindings.
+A value-only struct may also declare a structural `Type() = default;`.
+Other declared constructors, fixed-array fields, nested borrowed values and
+native-layout records remain excluded. Classes retain constructor-based
 initialization. Normal ownership rules still apply: a fresh owning value is
 accepted, while transferring a named move-only value requires `std::move`.
 Nonliteral numeric values require the exact field type in this initial slice;
 use an explicit numeric conversion when the types differ. Integer literals
 retain the usual representable-value initialization rules.
-Field inputs are evaluated in declaration order, including omitted defaults;
-prepared owning inputs have the ordinary constructor-argument rollback rules.
+Written inputs evaluate left to right. Omitted defaults keep their declaration
+slots in the evaluation sequence. For example, given fields x, y, z, writing
+z then x evaluates z, the default for y, then x. The resulting fields retain
+declaration order. On failure, prepared owning inputs are cleaned up in
+reverse evaluation order.
 Existing backend limits on declaration-time field initializers still apply;
 in particular, arbitrary function calls in declaration defaults are not newly
 supported by this syntax. Such calls can be supplied explicitly in a
@@ -914,7 +941,9 @@ trailing parameters; there is no result-context inference. A written suffix
 must supply every non-defaulted type parameter; once it supplies a value, it
 must also supply every non-defaulted value parameter. An omitted value may
 still be inferred from a fixed-array argument when the suffix writes only type
-arguments. The full concrete values are retained by semantic selection,
+arguments. A written argument is not inferred again: a call argument of another
+type converts to the resulting parameter as it would for a function that is not
+generic, so `same<int64_t>(4)` passes an `int64_t`. The full concrete values are retained by semantic selection,
 concrete reanalysis, HIR, MIR, and the detached lowered instance inventory.
 Constructor-local value parameters remain inference-only, cannot declare a
 default, and cannot shadow an enclosing class or struct generic parameter.
@@ -2048,8 +2077,24 @@ but cannot let local, by-value-parameter or temporary payloads escape. Every
 alternative must be handled exactly once unless a
 `default` arm is present. A complete payload switch is exhaustive for return,
 ownership-state, loan, HIR, and MIR control-flow analysis. `GTI-S2067` owns
-payload declaration, construction, and pattern/exhaustiveness, local-value
-containment, and callable-boundary failures.
+payload declaration, construction, pattern/exhaustiveness, comparison,
+local-value containment, and callable-boundary failures.
+
+Two values of one payload enum type compare with `==` and `!=`. They are equal
+when they have the same case and each pair of its fields, in order, is equal
+by the field type's own `==`; `!=` is the negation. So a nested enum compares
+its own case and fields, text compares its characters, a NaN field is unequal
+to itself, a class field calls its `operator==`, and a reference field compares
+its referents. Both operands are borrowed read-only for the comparison and
+neither is copied or moved, so move-only fields compare too. Fields after the
+first unequal pair are not compared, and a field's `operator==` can fail as any
+other call.
+
+Every field of every case needs a usable `==`: two read-only values of its type
+must compare as `bool` without special access. A class without a public
+`operator==` and a fixed array have none. Otherwise the comparison is rejected
+with `GTI-S2067`, whichever cases the values have, and the enum does not satisfy
+`std::equality_comparable`. Payload enums have no order and no hash.
 
 ## 3.9 Operators And Contextual Conversion
 
@@ -2230,6 +2275,75 @@ remains a numeric conversion, because a generic body is checked before its
 instances: GTI has no constraint that names a conversion operator.
 
 ## 3.10 Well-Formed Control Flow
+
+### Generic lambda parameters
+
+A lambda parameter without a written type has its own type parameter.
+A bare name takes a value, `&name` reads through a checked reference and
+`mut &name` requires exclusive access. The caller cannot change that mode.
+Written and inferred parameters can appear together. A bare identifier
+that resolves to a type keeps its existing meaning as an unnamed parameter.
+
+```gti
+auto identity = [](x) { return x; };
+auto flag = identity(true);
+auto number = identity(42);
+auto add = [](mut &total, &amount, int offset) {
+  total += amount + offset;
+};
+```
+
+Each concrete argument tuple checks the body and its returns independently.
+All calls share the original captures. Copying a move-only argument, passing
+an immutable place to a mutable parameter, and overlapping incompatible
+borrows are errors. Named function parameters still require types.
+
+The compiler needs an initial argument tuple from a use in the declaring
+block, an expression requirement such as `callback(event, window)`, or a
+single signature argument of a directly initialized wrapper. An unused
+generic lambda needs explicit parameter types. Additional specializations
+are local to the declaring function. When passing the closure to a helper,
+use a callable requirement that describes its intended signature.
+
+### Lambda result inference
+
+A lambda can omit the entire `-> T` annotation. Its capture list remains explicit. Each return expression determines its own type
+without a destination type. All returns in the same lambda must agree exactly
+after substitution. An integer return does not widen to match a floating-point
+return or an integer of another width. A bare return and a void expression
+both contribute `void`. A body without returns also infers `void`.
+Nested lambdas infer independently. Only the selected arm of an
+`if constexpr` contributes returns. An expression that never completes,
+such as a panic call, contributes no result type.
+
+```gti
+auto copy = [](int& n) { return n; };
+auto borrow = [](int& n) -> int& { return n; };
+auto notify = []() {};
+```
+
+Reading a reference in `copy` produces an `int` value. A reference result
+requires [an explicit borrow contract](ownership-and-lifetimes.md#lambda-reference-results).
+An inferred result obeys the same copy, move, text lifetime and stored-borrow
+checks as a written value result. Write a result type when an expression
+needs a destination, including for `?` propagation. Writing `-> auto` is invalid.
+
+A lambda may directly return another lambda by value.
+
+```gti
+auto make = [](int id) { return [id]() { return id; }; };
+auto read = make(42);
+```
+
+The inner lambda must have a movable, owned environment. A borrowing
+capture, a captured view or an unreviewed raw pointer prevents escape,
+including through a captured object. Ordinary capture and move rules still
+apply. The result keeps its concrete closure type. Distinct lambda
+expressions have distinct types even if their call signatures match.
+This rule does not infer an escaping type for a forwarded callable or
+an aggregate containing a closure.
+
+### Return paths and value transport
 
 Every reachable path through a non-`void` function, method, operator, or lambda
 returns an appropriate value. The permitted top-level `main` definition may
@@ -2695,6 +2809,10 @@ their active fields using the normal ownership rules. Transient exclusive owner
 payloads are permitted only within the evaluation request; persistent constants
 remain passive and cannot retain references. The evaluator uses verified MIR,
 including active-variant cleanup, rather than a second enum execution model.
+A constexpr binding initializer or `static_assert` condition that constructs a
+payload enum directly, or names one of its cases without fields, therefore
+runs as one verified MIR request, with the same result as a `constexpr`
+function returning that value.
 
 ### 3.11.1 Immediate Functions And Constructors
 
@@ -2778,10 +2896,17 @@ request is one outermost written macro invocation together with every
 invocation its expansion produces. `constexpr for` limits apply per statement
 (elements) and per enclosing declaration (copies).
 
+`--generic-instances N` overrides `generic-instances = N` in the root package's
+`[limits]` table. Each ordinary or staged HIR request counts distinct instances
+independently. Result summaries and initializer effects apply the same setting
+to their own inventories. The 64-level chain limit stays fixed. Higher limits
+allow more compiler work and can increase peak memory during expansion.
+
 | Limit | Bounds | Guaranteed minimum | Default | Largest setting |
 | --- | --- | ---: | ---: | ---: |
-| `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 1048576 | 4294967295 |
+| `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 33554432 | 4294967295 |
 | `constexpr-depth` | Nested constant-evaluation calls per request, including staging | 512 | 512 | 16384 |
+| `generic-instances` | Distinct generic instances per discovery request | 16384 | 32768 | 65536 |
 | `macro-depth` | Nested macro invocations | 1024 | 1024 | 4096 |
 | `macro-expansions` | Macro bodies expanded by one outermost invocation | 4096 | 8192 | 32768 |
 | `constexpr-for-elements` | Elements of one `constexpr for` statement | 1024 | 1024 | 16384 |
@@ -2801,8 +2926,10 @@ shared `constexpr-steps` budget. Nested expansions and successful cache replay
 consume the same logical limits; a cache hit cannot make an over-budget program
 acceptable. No syntax capacity is refunded during an outer expansion.
 
-The defaults of the two constant-evaluation limits are Clang's
-`-fconstexpr-steps` and `-fconstexpr-depth` defaults. A step is one unit of
+The default depth is Clang's `-fconstexpr-depth` default. GTI's default of
+2^25 steps leaves room for procedural macros that read and parse package
+files, such as a theme, in every invocation. The guaranteed minimum remains
+2^20 steps. A step is one unit of
 evaluator work: one executed MIR instruction or terminator, or one expression
 or statement of the compatibility interpreter, with bulk charges for copying
 and traversing aggregate storage. The count is deterministic for a compiler
@@ -3052,9 +3179,9 @@ generic method of the producer taking the field metaobject), which yields
 production and is the result, and the values produced so far are destroyed by
 the ordinary cleanup of the values a call holds. When every field has a
 value, `T` is initialized through the same generated constructor that
-designated construction uses, so the eligibility is designated
-construction's: a struct with public value fields and no bases or declared
-constructors other than an optional structural `Type() = default;`
+designated construction uses for value fields. The producer supplies values,
+so this operation still excludes references. It requires a struct with public
+value fields and no bases or declared constructors other than an optional structural `Type() = default;`
 (`GTI-S2118` otherwise). Constructors and invariants are
 never bypassed, nothing is default-constructed and then assigned, and no
 storage is written before its object exists. The compiler-private step
@@ -3120,6 +3247,22 @@ constant-evaluation permission. Static and operator descriptors are rejected
 by `GTI-S2125` in this profile; they require, respectively, qualified static
 call geometry and checked operator-call geometry. Constructor invocation
 through a metaobject remains a separate goal.
+
+`std::meta::callable_signature<F>` yields the function signature of a
+selected GTI function item, native function pointer, or lambda with checked
+parameter types. An existing signature projects to itself. A lambda contributes
+its result, parameters and receiver capability (`mut` for mutable access,
+`&&` for consuming access). Captures are excluded. Function items and native
+callbacks have no receiver qualifier. The projection preserves parameter
+order, reference access and the logical result, including `void`. For example,
+a handler taking an owned `Record` and returning nothing yields `void(Record)`.
+
+The result follows ordinary signature rules. It can be decomposed by a
+generic pattern such as `Tag<R(T)>` and has no object storage. The query
+does not choose an overload, infer a generic lambda's initial argument types,
+or grant call permission, access to captures or a reference lifetime. An
+unsupported concrete operand, including a class with an `operator()`, is
+rejected with `GTI-S2023`. Open queries wait for generic substitution.
 
 `std::meta::callable_return_type<F>` is a computed type projecting the exact
 declared result of a function signature, a selected GTI function item, a native

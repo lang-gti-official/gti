@@ -372,8 +372,12 @@ admission (`preview_admission`), submission queue and remote packaging scripts
 were removed; the frozen `preview` branch and GitHub release are left for the
 owner to delete. gtiup refuses to install or update preview and suggests
 nightly, while an already installed preview keeps working until uninstalled.
-Neovim managed mode delegates compiler/LSP/parser selection to gtiup; it installs
-only editor configuration and never an independent language-server version.
+Neovim managed mode delegates compiler/LSP/parser selection to gtiup.
+The `gti_toolchain` install component includes the parser's GTI and markup
+query files under `share/gti/parser/queries/`. The release archive requires
+both sets. They participate in the shared compiler input identity, including
+for LSP-only and source-library reuse. See [query selection](lsp.md#toolchain-selection-in-neovim)
+for editor behavior and compatibility with earlier installations.
 
 ### Independent compatible LSP updates
 
@@ -498,8 +502,11 @@ arbitrary PR pass or merge exception still does not.
    system-LLVM fast checks, including the Linux system-LLVM installed
    consumers. The sanitizer gates (`sanitizers.yml`) and the slow tier
    (`slow.yml`) run daily on the published nightly commit instead; the
-   release train requires both, nightly does not. The coverage gate proves each platform's inventory
-   ran exactly once. Packaging is a required part of the `Full validation
+   release train requires both, nightly does not. If GitHub cannot supply
+   earlier tier evidence during scheduled selection, the workflow tests the
+   selected commit. Promotion still requires verified verdicts. The coverage
+   gate proves each platform's inventory ran exactly once. Packaging is a
+   required part of the `Full validation
    verdict`; the merge gate (`CI gate`) proves only build and fast checks.
 2. **Select validated artifacts.** Nightly runs only from main's own definition
    in `lang-gti-official/gti`. It takes the newest commit on main's
@@ -910,14 +917,60 @@ each optimizer pass (`mir-pass` with the pass name as detail, plus
 `mir-verify-output-coherence`), the lowered-program builder's verification
 and collection steps (`lowered-verify-*`, `lowered-collect`), the LLVM backend
 (`llvm-admission`, `llvm-admission-inventory`, `llvm-lower`,
-`llvm-module-transforms`, `llvm-optimize`, `llvm-codegen`, and
-`llvm-codegen-unit`, with LLVM pass events inside optimization), HIR's concrete instance analyses (`hir-instance-analysis`
-with the declaration as detail, `hir-verify-plans`), staged constant
+`llvm-module-transforms`, `llvm-optimize`, `llvm-codegen`,
+`llvm-partition`, `llvm-unit-load` and `llvm-codegen-unit`, with LLVM pass
+events inside optimization), HIR's concrete instance analyses
+(`hir-instance-analysis` with the declaration as detail, `hir-verify-plans`), staged constant
 evaluation (`constexpr-staged-*`, `constexpr-for`), the safety analysis
 (`mir-safety-analysis`) and the optimization coherence verifier's replays
 (`coherence-*`). Regions nest, so a viewer's self time, not the sum of
 totals, attributes cost; a region that runs many times (instance analyses,
 staged evaluations) is best read as a count and a total.
+
+### Work census
+
+`gti build --verbose`, `gti run --verbose` and `gti test --verbose` end with one
+line of per-body work for the whole command:
+
+```text
+gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 904 MIR bodies; emitted 173 LLVM functions
+```
+
+A second line, `gti: instances:`, counts effect-sweep and provider requests.
+A request identifies a function, constructor, destructor or field initializer
+and its concrete arguments. A repeated request uses the same key in the same
+analysis, including across phases. Each analysis tracks up to 16,384 distinct
+keys when reporting is enabled. Further unseen keys count as untracked.
+Unique counts sum across analyses. Provider lookup counters distinguish
+unavailable reuse, ineligible keys, cold lookups, failed validation and local
+or session hits. These are events, so late demands can retry a lookup.
+`demandFallbacks` counts restarts in complete analysis.
+
+The counts come from `gti/work_census.h`. They are process-wide and cover
+every frontend the command ran, so staged constant and macro programs and
+isolated body checks are included. A count rises when the work runs, whether
+or not a later step reuses its result: a MIR body lowered in three program
+passes counts three times, and a body the verifier starts on counts even when
+a stored receipt answers part of the check. A body the verifier returns
+without examining, because the lowerer already checked it in the same batch,
+does not count. A build served from the cache reports zeros.
+
+Elapsed time on a shared machine cannot separate a small saving from noise.
+These counts are deterministic for one compiler, host and source tree, so a
+reuse mechanism is judged by them: after an edit, the work should follow what
+the edit can affect and not the size of the program.
+`tests/project/rebuild_work_counts` holds a one-body edit to recorded bounds
+that may only be lowered. The counts on an example are an illustration; the
+bounds in that test are the record.
+
+A consumer of compiled packages compiles their generic instances itself, as
+rustc does. Its cache line also reports `compiled N non-generic package bodies
+from source (file:line, ...)`: the functions, constructors and destructors of
+dependency packages that it defined from source because the package did not
+precompile them (the LLVM session counts them from the bodies it emits).
+`gti-test --package` records that count per test and compares it between runs
+([tests/ui/README.md](../../tests/ui/README.md#package-form)), so a change
+that keeps more library code out of packages fails the daily slow tier.
 
 ### LLVM code generation units
 
@@ -929,8 +982,8 @@ the unit count and available hardware threads. `gti build --all` caps each
 child's workers by the hardware budget divided by concurrent target builds.
 
 Hosted LLVM project executable and test builds default to incremental compilation
-with eight code generation units. Use `--no-incremental` to select whole-target
-code generation. An explicit `--codegen-units N` selects the specified existing
+with eight code generation units, or 16 at `-O2` and `-O3`. Use
+`--no-incremental` to select whole-target code generation. An explicit `--codegen-units N` selects the specified existing
 partition policy, and combining it with `--incremental` selects incremental
 partitioning with that count. Library producers, compiled imports and build
 reports retain their existing artifact modes by default. On an eligible
@@ -945,11 +998,19 @@ identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
 Private GTI functions in a hosted executable are named from the source module,
-qualified declaration, and overload and specialization ordinals. Demanding
-another declaration's generic body can then preserve the names used by
-unchanged units. Virtual adapters use their dispatch-table slot, and the
-temporary candidate metadata for optimized dispatch is discarded before
+qualified declaration, concrete signature, and owner and function arguments.
+Demanding an earlier overload or specialization can then preserve the names
+used by unchanged callers. The module assigns distinct suffixes to colliding
+names. The full LLVM input still determines reuse. Virtual adapters use their
+dispatch-table slot. The backend discards temporary candidate metadata for
+optimized dispatch before
 partitioning at `-O0`. The published and imported native names retain their ABI.
+
+At `-O2` and `-O3` each library unit publishes an immutable bitcode snapshot
+after simplification, or restores it with its cached object. Application units
+can start importing once all snapshots are available, while library workers
+finish optimization and machine-code generation in their own LLVM contexts.
+The driver still joins every worker and checks its result before linking.
 
 On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys
@@ -972,38 +1033,10 @@ An interface and its implementations invalidate each other. The entry unit,
 changed units and their transitive importers still contribute all their
 declarations to HIR and MIR checking, including unreachable callers. Other
 units can reuse the previous check of their unused declarations. The current
-executable roots still demand and check every reachable instance. A private
+executable roots still demand every reachable instance. A matching checked
+package entry can satisfy a demand without reconstructing its body. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
 and cache-disabled builds take the complete path.
-
-The same authenticated record can carry a graph of concrete dependency
-definitions, including their loans, return-borrow contracts, effects and
-source anchors for checked failures. Each direct edge records the exact
-specialization and the original call site. Before scheduling semantic body
-checks the driver removes affected or absent targets and all callers that
-can reach them. A recursive component survives only as a whole. The same
-reverse walk runs against the current semantic model before HIR discovery.
-Newly checked dependencies can supply the next build even when this build
-had to invalidate them. The record holds at most 8,192 definitions and
-12 MiB of body data. A missing row has the same effect as a cache miss
-on every path to it.
-
-For a closed signature, a call can leave the primary body deferred when
-the declaration pass independently agrees on the result, parameters and
-borrow contract, including the exact suppliers, fields and permissions.
-An explicit demand for body facts still triggers analysis. Generic primaries
-retain their ordinary checks. [Concrete discovery](hir.md) can restore a
-matching specialization directly. The current caller always checks its own
-arguments, overlapping accesses and lifetimes.
-
-This format covers direct function and method graphs over scalar values,
-receivers, references to scalars and references to records with scalar
-fields. Bodies with additional local bindings, cleanup, indirect dispatch,
-ambient storage, generated declarations or unsupported intrinsic operations
-take the ordinary path. Debug builds also use ordinary lowering. Verbose
-builds distinguish definitions restored before lowering, those whose primary
-was still pending, and those containing calls or loans. These counts overlap
-and are separate from the later verification cache.
 
 HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Value labels are
@@ -1012,8 +1045,8 @@ invalidate an otherwise identical assignment. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary
 queries from the previous build. This includes checks in imported application
-bodies unreachable from `main`. Within each pass, later lowering rounds can
-reuse a body when its queried callee effects are unchanged. The complete
+bodies unreachable from `main`. Each pass schedules callees first and
+limits effect refinement to recursive groups. The complete
 application check still verifies the current program and its call contracts.
 Across invocations, an incremental executable or test build on macOS or Linux
 can also reuse the structural verification of a function body. The verifier
@@ -1029,25 +1062,36 @@ only after a successful compilation. A bounded set of per-user stamps in the
 system temporary directory ties each project record and its expression-boundary
 facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
-Verbose output counts restored function proofs, expression boundaries and
-reuse between lowering rounds separately.
+Verbose output counts restored function proofs and expression boundaries separately.
+
+When a project builds a procedural macro program, independent MIR bodies can
+use the same worker limit as ordinary project lowering and verification.
+Checks still complete before interpretation and report in program order.
+The interpreter runs the invocation once on the requesting thread.
+
 Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
 the checked HIR, admitted source bytes and parser tokens of its source
-dependencies, type and borrow contracts, target and failure metadata. The
-driver binds the artifact digest and its input key to a separate private
+dependencies, type and borrow contracts, target and failure metadata.
+For a `defined` condition the key includes the flag token and the value
+resolved at its source position. Unresolved conditions cannot provide a
+key. This does not enable restoring flags from compiled templates.
+The driver binds the artifact digest and its input key to a separate private
 per-user stamp for this compiler, entry and configuration. The interpreter
 restores a bounded MIR representation and rebinds snapshot-scoped contracts
-against the current semantic model. It checks the reconstructed program digest
-and reruns whole-program and borrow verification before interpretation. Edited
+against the current semantic model. Seal-validation builds also rerun
+failure metadata and whole-program MIR verification before interpretation. Edited
 helpers, unsupported inputs, damaged artifacts and missing attestations take
 the ordinary lowering path. If an incomplete closure previously failed to
 lower, an authenticated retry hint can reschedule it while one of its actual
 constexpr helpers is still pending. Checking resumes with current definitions.
 Every invocation supplies its own token arena,
 source locations, hygiene and execution limits. Verbose builds report
-restored macro programs separately from body proofs.
+restored macro programs separately from body proofs. Each program has
+four possible locations in the same 256-slot project store so unrelated
+macros with the same initial bucket can coexist. Every location requires
+a private stamp for the exact producer, input identity and payload.
 
 For a body-only edit the driver can reuse the output of an imported procedural
 macro before staging its program. It authenticates a bounded table of results
@@ -1059,6 +1103,41 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
+When the invocation tokens change, that same table can link a macro in
+a fixed dependency to its authenticated, verified interpreter program.
+An imported local module also qualifies for program reuse when the
+authenticated outline covers its full source and every transitive import,
+including implementation peers. The entry unit and units with omitted
+bodies cannot participate. This authority is limited to interpreter programs.
+Only portable top-level calls to fixed dependencies can import a saved
+expansion. A generated or nested call can run the program with its own
+tokens. The record binds the definition, input grammar, limits, local
+symbols and staging cost. Both records must authenticate.
+The interpreter checks declaration ownership and reissues intrinsic
+contracts against the current model. Its private copy has no current
+failure metadata and cannot be emitted. The compiler runs it with fresh
+input and hygiene, charges the recorded staging cost, and checks the
+generated expression normally. Layout queries use the current frontend,
+including queries reached only by the new input. A diagnostic or failed
+execution discards the attempt and stages normally with the original
+budget and arena. Seal-validation mode always uses the ordinary path.
+
+One frontend analysis keeps recently restored programs for repeated and
+alternating calls. It evicts the least recently used programs to stay
+within 16 entries and 128 MiB of estimated decoder allocations and
+reference bytes. Larger programs run without retention. Each use matches the exact
+authenticated invocation record, semantic snapshot and target, rechecks the
+root and fixed declarations, and runs a new interpreter. Verbose output
+counts actual restorations separately from invocations. When an edited
+build widens its set of callers or retries the whole program, each frontend
+pass starts again from the previous build's authenticated records. An
+abandoned pass cannot contribute results to its successor. The persisted
+program reference stays eligible even if the analysis has already filled
+its local syntax cache. When an edit temporarily removes a macro call,
+the compiler carries forward the authenticated program link if space
+remains after this build's entries. Reuse still requires a matching
+outline, an authenticated program and the same declaration checks.
+
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first
 selects the current overload and checks its availability. It keys each result
@@ -1067,66 +1146,19 @@ availability and execution limits. Storage addresses, interpreter allocations,
 unresolved arguments and nested staging stay on the fresh path. A changed
 argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
-current build. It contains no borrow proofs for the caller.
+current build and retained program links. Each saved expansion records
+its first eight distinct source names once and uses local indices for
+repetitions in tokens and origin spans. Other paths remain literal.
+Decoding rejects unknown indices and charges each copied origin against
+the allocation budget. Only the evaluation table format changes. Verified
+MIR and package archives keep their existing encoding. The table contains
+no borrow proofs for the caller.
 
-GTI generates initial LLVM IR on a target miss unless it can reuse a
-verified executable snapshot as described below.
-Optimized builds, debug information
-and LLVM constructs requiring whole-module treatment keep the whole-module
-pipeline, followed by machine-code unit reuse where supported.
-
-A hosted executable built in incremental mode at `-O0` can reuse verified
-code after an edit to a runtime string argument. During a normal
-build, the frontend identifies eligible string literals in application code
-and records their concrete uses. LLVM gives each eligible source position a
-descriptor in a separate data object. Equal strings still share their backing
-storage, and editing one occurrence can give it a different value.
-
-A direct string argument may also bind to a bare by-value type parameter
-when the selected type argument and the concrete parameter are both
-`std::string_view`. Only the type participates in that deduction. The
-compiler excludes reference bindings, conversions, packs and value parameters
-from this rule. Constant evaluation and macro inputs retain their ordinary
-checks.
-
-On a subsequent build the driver checks the complete source graph, compiler,
-configuration and native inputs. It reconstructs the previous source identity
-by substituting the recorded bytes at the certified positions. A match lets it
-regenerate the data object and link it with the previously compiled code.
-Verbose output reports when GTI reuses verified code for runtime text edits.
-
-This path accepts plain, unescaped printable ASCII in a checked call taking
-a string view by value. An edit that changes token width also requires proof
-that the change preserves observable source locations. Compile-time uses,
-debug info, instrumentation and unreadable or mismatched cache records take
-the normal build path.
-
-Multi-unit builds also record checked function inputs and their LLVM units
-in the snapshot. Each unit containing an input keeps bitcode from before
-machine-code generation. Compiler-only markers associate each input with
-its definition or operand and are removed before optimization. The driver
-checks the snapshot digest against a private per-user stamp before decoding
-any bitcode. A missing stamp or an edit outside the recorded inputs selects
-the normal compilation pipeline.
-
-For a closed function on `int` and `bool`, the input is the entire body
-and its environment consists of the declared value parameters. Only
-built-in scalar operations and local control flow are eligible. GTI excludes
-files with source directives or lexer errors from this check. A hash inside
-a comment or a string literal does not count as a directive. GTI checks
-the changed body through the frontend, including MIR verification, and
-compares its result type, parameter types, failure ABI and effects with
-the previous contract. A new lookup, borrow, possible defined failure or
-other contract change sends the program through normal caller checking.
-In larger functions a plain Boolean or unsuffixed decimal integer returned
-directly or through conditional result arms can be checked independently
-when its default type and the verified return type agree. The compiler
-requires a unique source-to-HIR correspondence and a matching MIR literal.
-
-On a match GTI rebuilds only the affected LLVM units, checks their marker
-inventory and verifies the resulting IR. A successful build advances the
-snapshot so the next edit need only check newly changed inputs. Verbose
-output counts distinct changed bodies and reused code generation units.
+GTI generates initial LLVM IR on a target miss, except for the functions that
+[an edit leaves alone](#rebuilding-edited-functions). Debug information and
+LLVM constructs requiring whole-module treatment keep the whole-module
+pipeline, followed by machine-code unit reuse where supported. Optimized
+builds are [divided differently](#optimizing-in-units).
 
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
@@ -1154,6 +1186,192 @@ the Mach-O debug map's temporary object paths from the staged executable.
 LLDB finds the dSYM by UUID, and worker-count changes leave the executable
 bytes stable. The cache fingerprints both symbol collection and stripping tools.
 
+#### Optimizing in units
+
+At `-O2` and `-O3` an incremental executable or test build divides the program
+before LLVM optimizes it, as rustc does. Each unit then goes through the whole
+LLVM pipeline and machine-code generation on a worker of its own.
+
+- Unit zero has the program's data. Half of the others are for the application
+  and the rest for packages and the standard library. Each half uses only as many
+  as its size asks for, and a small program is all in one, so that LLVM sees
+  everything. A hash of a function's
+  name places it. A package's own functions go by the name of their source
+  instead. A generic instance or closure belongs to the application if any
+  of its type arguments does, so editing a callback leaves the library that
+  calls it alone.
+- A unit also holds a copy of each small function it can reach in
+  other units, and the value of each small constant, so that LLVM can inline
+  them and see what they do with a pointer. Size is the work left once locals
+  are in registers, not counting paths that only a failure takes. Standard
+  library code, generic instances and generated code have the larger limit.
+  Only a unit with application code copies application functions.
+- Anything else a unit refers to is declared, with the ABI it would have
+  between two object files. The scalar-result rewrite happens before the
+  division. Other changes of a function's signature only happen to functions that
+  are internal to the unit.
+
+The bitcode of a unit is the only input of its worker and the key of its
+object in the cache. `src/compiler/llvm/optimized_units.h` states what it may
+contain. An edit therefore rebuilds the units that define the function or hold
+a copy of it. It can also rebuild a unit that gained or lost a private function
+that others refer to. Names that the program numbers as a whole are replaced by
+a digest of the source declaration or of the generated code. Copies and the
+source locations of failures are numbered within the unit; unit zero has a table
+of locations for each. Declaring something new does not disturb the rest.
+
+An application unit imports library functions, as ThinLTO does: LLVM can inline
+the copy, and otherwise calls the one in the library unit. The library unit says
+what LLVM found out about each function and shares the body of each that is
+small once simplified, so application units wait for that. The cache keeps it
+with the unit's object. Copies in a library unit, and of application functions,
+are internal. LLVM infers attributes for those, which the same unit needs.
+
+rustc makes its copies from MIR that it already optimized. GTI has the complete
+module in memory, so it chooses the copies from that and writes it to bitcode
+once; each worker loads the bodies that its unit holds.
+
+Virtual calls get their guarded direct calls before the division, with a limit
+on the number in each unit. Each unit has its own copy of a dispatch table.
+The address of an adapter, callback or text literal is the same in all units.
+
+Debug information, instrumentation, emitted LLVM IR, libraries and explicit
+`--codegen-units` without `--incremental` keep the whole-module pipeline.
+
+### Rebuilding edited functions
+
+After an edit to a program's own functions, a build compiles the functions that
+the edit affects and links them with the rest of the last complete build. This
+applies to `gti build` and `gti run` of an executable with the LLVM backend at
+`-O0`, with incremental code generation and the build cache. Debug information,
+instrumentation, test suites, build reports, `--keep-cpp` and imported
+`.gtilib` files that are not packages turn it off.
+
+**What a complete build leaves.** It defines each function weakly and saves a
+record under `records-v1` in the build cache (`ApplicationRecords`). For each
+source file, the record holds its digest, and for the program's own files their
+text. For each function, it holds the native symbol and the *facts* that
+callers rely on: the checked declaration, the storage that the function may
+access, what its result may borrow, whether it can fail, and similar results
+of checking its body. It also holds the program's warnings and the native
+objects themselves. A checksum covers the whole record, and a record from
+another compiler or configuration is not used.
+
+**What an edit affects.** `changedSource` parses the recorded and current text
+of each changed file and matches functions by their declarations. Everything
+outside function bodies must have the same tokens. The build then compiles:
+
+- each edited function and constructor;
+- every function that mentions the name of one that was added, removed or
+  redeclared, or of an edited function that callers see into, because it is
+  generic or `constexpr`;
+- before checking, the callers of any edited definition for which the last
+  build has native code but no comparable facts, following the chain until
+  it reaches recorded facts or needs a complete build;
+- after checking those, the callers of functions whose facts are no longer
+  as recorded, and so on for at most four rounds.
+
+An unaffected function is bound in HIR like a package function: its recorded
+facts are installed and its body is neither checked nor lowered. An edited
+function that the recorded program did not reach has no facts, so whatever
+mentions it counts as affected. A direct call in a non-generic free function
+can have a recorded HIR target. When declarations and the calling file are
+unchanged, that target distinguishes same-named free functions. Module headers
+are never calls. Other references, including dispatch and macro expansions,
+still conservatively count by name. When an unchanged function moves, the
+build updates its failure table to report current lines without recompiling
+its body.
+
+Some code depends on an edit without mentioning it by name. An instance that
+has a lambda or a named function among its type arguments contains a call to
+that code, so it is always compiled again. A class's dispatch table holds the
+cleanup of its objects only if the program allocates any, so the record says
+which classes have one; an edit that is the first to allocate a class is
+compiled in full. Table slots follow declaration order, which no edit of a
+body changes. A program that runs tasks on threads has its own rules for a
+failed cleanup, so the record says whether it does, and an edit follows it. As a
+final check, an unaffected or virtual function that now fails where it could not
+before, or the reverse, makes the build compile everything.
+
+**Dynamic targets.** A verified entry whose checks depend on the set of
+implementations can be retained conditionally. A complete build records
+every dynamic view, including empty ones, and its concrete implementations
+through ordinary and structural bases. The identity includes the capture
+layout of closures. MIR lowering marks a program in which the previous
+build's bodies stand in for application functions as partial, whether or not
+the entry is among the edited functions. Recorded code that is not compiled
+again can still create an implementation the edited program never
+instantiates. The edited program therefore assumes every recorded
+implementation of a view it uses, with its recorded borrow fact, unless that
+implementation is present. This assumption lives in the analysis's one
+answer to which implementations a view may have: a view with a hidden
+implementation has no known cleanup selection, a borrow query through it is
+borrow-free only as an inventory dependency and only if every hidden
+implementation is, and a hidden borrow carrier makes the view
+inventory-dependent. The edited inventory then lists the assumed
+implementations, so it covers the recorded one. A removed last
+implementation is indistinguishable from a hidden one and stays assumed. An
+edited fragment still cannot introduce a new implementation. A hidden
+borrow-free implementation can still have an active destructor, so a partial
+program treats dynamic cleanup as unknown. Every complete build also records, whatever its entry depends on, what
+indirect calls and adapters reach without naming it: by persistent identity,
+each function whose address the program takes, each function a native
+callback or thread task adapter runs and each dependency lambda a pointer or
+task runs, and by source name each application function whose body defines
+such a lambda. The program is the reachable one. A body the previous build
+did not reach is compiled again from source, so its addresses are seen
+directly. An omitted indirect call keeps the storage effects its previous
+build proved against the recorded targets. An indirect call in a body that
+is compiled again, such as a new instance of a function pointer type's call,
+assumes each recorded address-taken function as well as those it takes
+itself, and the edit falls back when one of them has no instance in the
+edited program. An edit that takes an address, or forms an adapter or a
+lambda pointer, that the record does not list falls back. An edit that stops
+taking an address keeps the function assumed. No caller of a target can be
+compiled again, so an edit that changes what a recorded target can do (its
+checked facts, storage, retention or failures) falls back. The record keeps
+the storage that the lambdas each recorded function defines can use, and an
+edit to that function falls back when they can use different storage. A static or a default argument takes an address inside a function
+item's constructor, which these rules see like any other body. A target
+cannot keep a borrowed argument: forming its pointer is rejected
+(GTI-S2017).
+`GTI_EDIT_COMPARE=1` (off by default) also analyses each accepted edit as a
+whole program. It aborts unless the diagnostics, the inventory and the
+verified MIR of every compiled body are equal. The inventory may differ only
+by assumed implementations, and every function whose address the whole
+program takes must be one the edit took or assumed. Bodies are matched by persistent
+identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
+writes the two canonical texts of the first differing body there. A previously
+known dependency lambda adapter must be proved free of persistent storage
+effects again. These conditions supplement the ordinary storage and
+retention checks for native dependencies. They do not change what a library
+can export to other applications.
+
+While checking a recorded edit, the compiler can defer inline overrides in
+a verified package whose declarations have matching checked contracts.
+This avoids walking an unused renderer from its virtual methods. HIR still
+requests every virtual member when it instantiates the class, even when
+the only call uses an interface. Virtual bodies remain ineligible for
+native substitution.
+
+**Linking.** The new object defines the affected functions strongly, so they
+override the recorded ones. It refers to the recorded program's storage by
+name. Equal text literals are weak symbols named by their content, so they
+keep one address. Edits accumulate against the last complete build, whose
+record stays until the next one.
+
+**When the build compiles everything.** An edit is compiled in full if it
+changes something outside functions, an import, an embedded file, a
+dependency, what a constructor initializes, the effects of a constructor or
+destructor, or a name that a dependency might call back; if it needs storage that the
+recorded program does not have; or if the affected functions report anything
+other than a few warnings that depend only on one body. `--verbose` reports
+`compiled only 2 edited functions` or `compiled every function, because …`.
+
+The program behaves as a clean build does, but its bytes differ, because the
+overridden functions stay in the file until the next complete build. A build
+with `--no-cache` never uses a record. `tests/project/edited_functions` covers
+the kinds of edit.
 
 ## Direct Mode
 
@@ -1378,6 +1596,11 @@ reused only when its state also records the content digest of the exact host
 executable that produced it; any other host program reruns. Command build
 programs retain their existing declared-input contract.
 
+Project compilation releases completed semantic analysis contexts on a
+background thread. The project driver drains that queue before returning from
+the command, while those contexts' process-wide dependencies still exist.
+Clients that do not start background release destroy contexts in place.
+
 ### Raw pointer audit policy
 
 Direct compilation and project `build`, `check`, `run`, `test`, and `verify`
@@ -1447,8 +1670,11 @@ read-only.
 
 Annotated test targets compile one suite, then execute each semantically selected
 `[[test]] void` function in a separate captured child process. The driver retains
-the sorted qualified-name catalog from compilation, including on whole-program
-cache hits; cache schema `gti-build-cache-v4` stores and verifies its digest.
+the sorted test catalog from compilation and verifies its digest on whole-program
+cache hits. Each record stores a qualified function name and an optional
+`/label` suffix. The reader preserves the exact UTF-8 label, including spaces,
+and applies the same label rules as semantic analysis. The separate incremental
+dispatcher hint still accepts only plain qualified function names.
 Test mode is a distinct cache input. The reusable `runTestSuites` driver owns
 selection, the bounded scheduler and result accounting; the CLI owns options
 and presentation. Legacy test executables with `main` and no annotated functions
@@ -1606,6 +1832,32 @@ before removing the link object and restored on cache hits. `gti clean` removes
 managed generations. Hosts remain responsible for ending use before cleanup
 or unload. Fallible exports and the full installed/editor embedding campaign
 are not implied by this infallible project workflow.
+
+The selected consumer profile supplies [build conditions](../language/programs-and-targets.md#62-target-and-configuration-selection)
+to all participating modules. The same settings reach native C, C++ and
+Objective-C++ compilation and dependency discovery. `GTI_BUILD_PROFILE` is a
+quoted string and `GTI_BUILD_OPTIMIZATION` an integer. `GTI_BUILD_DEBUG`,
+`GTI_BUILD_RELEASE`, `GTI_BUILD_DEBUG_INFO` and `GTI_BUILD_TEST` are defined as
+1 only when true. These are compiler definitions for native sources. Build
+scripts retain their existing environment and argument protocol.
+
+Native tables and matching platform fragments accept an explicit allowlist.
+
+```toml
+[[package.native.platforms]]
+os = "macos"
+cpp-sources = ["native/tools.mm"]
+forward-defines = ["TRACE_UI"]
+```
+
+Each active name in the owning package's combined allowlist adds `-DNAME=1`
+to its C and C++ source commands. The driver checks the resolved program flags
+before source-local directives. Inactive names add no argument. Names must be
+ordinary configuration identifiers outside the reserved `GTI_BUILD_` namespace.
+An application's own package, profile and target native tables compose. Each
+dependency uses its own package native table and matching fragments. Lists do
+not propagate between packages or contribute linker arguments. Cache and
+compiled project library identities include the build selection.
 
 The top-level `[build]`, selected `[profiles.<name>]` and selected
 `[targets.<name>]` tables accept `defines = ["DEBUG", "FEATURE"]`. Names must
@@ -2050,6 +2302,12 @@ configuration flag set alongside target and source-graph inputs. A manifest
 describes package/target policy; it does not replace `SourceGraph` or flatten
 GTI visibility.
 
+In-process coordinators passing the same `FrontendReuse::parses` through
+`CompilationRequest::withFrontendReuse` also share the compiler's
+[checked integer return cache](semantic-analysis.md#application-return-reuse).
+Separate CLI processes start cold. No build record, package format or object
+selection rule changes.
+
 ### Workspaces And Local Source Dependencies
 
 Manifest schema version 1 accepts a bounded local package graph:
@@ -2326,16 +2584,27 @@ resolved closure, including its own script if it has one. GTI records the
 dependency alias, the requesting package's exact source and the scripts'
 exact sources. These include the registry package names, versions, archive
 checksums and metadata checksums verified against `gti.lock`. The approval
-is valid only while the entire request matches. It never applies to new
-scripts or changed pins introduced by a lock update.
+covers the dependency while its script sources match exactly. It never
+applies to new scripts or changed pins introduced by a lock update. The
+requesting package's source records what was reviewed but does not limit the
+approval: a new release of the direct dependency that runs the same scripts
+needs no new review. The approval governs only what runs on the build host,
+and any script a release adds or changes appears in the request itself.
+
+`gti fetch` reconciles approvals after it writes or confirms the lock. It
+records the newly locked direct dependency in an approval whose scripts are
+unchanged, so a dependency bump is ready to build after one fetch. When
+scripts are new or changed, a terminal fetch shows the same review as
+`gti add`; a noninteractive fetch leaves the approval unchanged and says
+which dependency needs review. `gti fetch --locked` edits nothing.
 
 Commit the updated `gti.toml` and `gti.lock` together to carry the approval
 to other checkouts of the project. Declining the prompt or adding from a
 noninteractive session still records the dependency and lock. A build
 with unapproved dependency scripts reports `GTI-B2002` before running any
-package script. Rerun `gti add <package>` in a terminal to review its current
-locked request. If an earlier approval differs, GTI lists the previous
-and current pins before asking again.
+package script. Run `gti fetch` or `gti add <package>` in a terminal to review
+its current locked request. If an earlier approval differs, GTI lists the
+previous and current pins before asking again.
 
 Exactly one of `source` and `command` is required. A source path must name a
 contained `.gti` file and is automatically part of the content cache inputs.
@@ -2404,6 +2673,47 @@ int main(int argc, std::vector<std::string> argv) {
   return outputs.publish(context);
 }
 ```
+
+### Build dependencies
+
+A GTI build program may import packages listed in the package's
+`[build-dependencies]` table, which takes the same registry, path and pinned
+Git forms as `[dependencies]`. A library can then ship the code a build step
+needs, and each consumer's program stays a few lines:
+
+```toml
+[package.build-script]
+source = "build.gti"
+inputs = ["app"]
+
+[build-dependencies]
+routes = "^0.1.0"
+```
+
+```gti
+import routes;
+
+int main() { return routes::generate("app", "generated") ? 0 : 1; }
+```
+
+Build dependencies are resolved, acquired and recorded in `gti.lock` with the
+rest of the graph; registry versions are unified with ordinary dependencies
+of the same package. The build program sees only its build dependencies and
+their ordinary dependency closure: its own package's `[dependencies]` are not
+imported into it, and packages reached only through `[build-dependencies]`
+never join a program, library or native group of the package being built —
+importing one there reports an unknown alias (`GTI-I0012`). The program and
+its imports compile from source for the build host; changing a build
+dependency rebuilds and reruns the program. Editor analysis of the build
+program's source file uses the same source graph. A build dependency cycle is
+a dependency cycle (`GTI-B1603`).
+
+The first version supports plain GTI packages. `GTI-B2006` rejects a build
+dependency whose closure contains a build program, `[bindgen]` imports or
+package native code, since nothing builds those for the host, and
+`[build-dependencies]` on a package whose build script is a `command`.
+`gti publish` rejects `[build-dependencies]` (`GTI-B1710`) until registry
+metadata can record them, so for now they belong to consuming projects.
 
 The output tree is managed below
 `build/gti/build-scripts/<package>/<version>/<target>/<profile>/<project-target>`.
@@ -2652,7 +2962,29 @@ the same major/minor/patch. Build metadata has no precedence. Version core
 components are bounded to unsigned 64-bit values; unsupported requirement
 operators fail rather than acquiring different semantics in a backend.
 
-`gti fetch` never edits dependency declarations. It first attempts the complete
+A registry requirement can also be a case-sensitive package tag, for example
+`glazier = "latest-beta"` or `tools = { package = "demo", version = "helloworld" }`.
+A tag starts with an ASCII letter and contains up to 64 ASCII letters, digits,
+dots, underscores or hyphens. All names, including `latest`, are publisher-defined.
+Use `gti publish --tag latest --tag known-good` to assign tags in order after
+publication completes. Dry runs validate names without contacting a registry.
+Use `gti tag add demo@1.2.3 known-good` to move a tag to a published version,
+and `gti tag list demo` to see assignments. Both accept `--registry <name>`.
+Each move is independent. A failed move leaves the immutable publication and
+earlier successful moves intact. Retry the missing assignments with `tag add`.
+
+Online unlocked `gti fetch` resolves each encountered tag once per registry
+and package, including transitive requirements. The tag denotes one exact
+version, including any prerelease and build metadata. Other constraints must
+also accept it. A move may intentionally select an older version. Lock v2 stores
+the sorted `tags` array on tagged entries alongside the exact version and hashes.
+Locked or offline use requires the requested tag in the lock and never consults
+live tag mappings. `gti fetch <alias>` targets a direct registry dependency
+of the current package, preferring its newest compatible version or following
+its tag. Other tags keep their locked targets where present. Resolution still
+checks the whole workspace and may update required dependencies.
+
+`gti fetch` never edits dependency declarations. After resolving tags it first attempts the complete
 compatible locked solution, without version-list requests, then backtracks
 through descending candidates only if the declarations make that solution
 unusable. Sources are downloaded only after metadata resolution succeeds.
@@ -2771,7 +3103,13 @@ their default credential variable is `GTI_REGISTRY_<UPPERCASE_NAME>_TOKEN`
 
 Gitea adaptation alone owns its REST paths, response schema and pagination.
 `Registry`/`RegistryProvider` expose version enumeration, metadata, archive bytes
-and publication; the resolver has no Gitea URL construction. Each version has
+and publication; the resolver has no Gitea URL construction. For tags, the adapter reserves the non-SemVer version `gti-tags` on each package.
+Its immutable files are named with the lowercase hex of the tag bytes, a dot
+and an increasing decimal generation. Each contains the exact target version.
+The highest generation wins. A concurrent claim of the same file fails without
+overwriting another writer. Tag listings are bounded to 256 current names,
+10,000 generations per tag and a 16 MiB file index. Ordinary SemVer discovery
+ignores this version. Each published source version has
 `source.gtipkg` and a normalized `package.toml` (`registry-version = 1`, canonical
 manifest name/version, public registry name, dependencies and archive SHA-256).
 `package.toml` is uploaded last and acts as the completeness marker. A version
@@ -3045,6 +3383,20 @@ The current key includes:
 - embedded file inputs by requesting unit and call offset, with the exact
   loaded bytes hashed by SHA-256. Changing only an asset invalidates the cache,
   and a missing asset cannot reuse the last successful executable;
+- the files procedural macros read through `std.macro` (RFC 0018) in this
+  target's previous build, each as its package root, package-relative path and
+  current state: its content digest, or that the case-exact path is absent.
+  Such files are not known before semantic analysis, so after each successful
+  compile the driver records the set the build observed in
+  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  observed set differs from the one its keys covered publishes nothing under
+  those keys (the whole-program entry, the compiled-object entry and the
+  verified-unit queries) and records the new set; the next build is keyed by
+  it. A content edit therefore misses at once, while a change in which files
+  are read costs one extra compile before the result is cached. Targets whose
+  macros read nothing add nothing to the key. The checked-library cache sees
+  the same reads through `BuildInputs`, and an expansion that read files is
+  never stored in the cross-run expansion cache;
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);
@@ -3786,7 +4138,7 @@ checks an independent packaging receipt covering its
 complete bytes before the source loader can resolve its imports. The full
 artifact digest also participates in the consumer's build identity.
 
-The inner `gti.template-unit.3` recipe also snapshots `embed_bytes` inputs.
+The inner `gti.template-unit.5` recipe also snapshots `embed_bytes` inputs.
 Each record retains its authored keyword offset and literal spelling; repeated
 uses share one archived payload. Records must be ordered and bounded; aliases
 refer only to earlier validated storage. The source loader supplies producer bytes
@@ -3813,8 +4165,9 @@ module. The CLI selects bundles stamped for its executable. Applications that
 embed the driver use the installed sources by default. An embedding host can
 set `StandardLibraryLayout::useInstalledBundles` for bundles it produced;
 the same identity and receipt checks apply. An executable can link installed native objects alongside inferred or
-explicit project libraries. Each project library producer still compiles its
-own standard-library implementation dependencies from source. A producer can
+explicit project libraries. A project library producer never links these
+bundles. It binds the toolchain package described below, or compiles its
+standard-library dependencies from source. A producer can
 use the installed-module configuration identity only
 when every unit belongs to the toolchain and its configuration directives
 neither read nor modify named flags. Application and dependency defines then
@@ -3849,6 +4202,72 @@ let the producer generate the declaration interface from that root. Add a consum
 public module with the implementation source removed. For a hot function,
 also check optimized code generation or compare source and packaged execution.
 
+### Toolchain package of standard-library code
+
+The bundles above save parsing. To reuse checked functions and native code,
+the toolchain also ships a compiled package for each of `dev` and `release` at
+`share/gti/precompiled-stdlib/packages/<target>/<profile>/std.gtilib`.
+Each has its own checksum receipt and is an ordinary
+package-profile library. Its project is `cmake/precompiled-stdlib`, and
+`src/instances.gti` there is the list of what it contains: the functions it
+calls and everything they reach. There is no rule about particular
+standard-library types. A producer exports any instance whose source and type
+arguments it owns or takes from the toolchain, and a consumer looks it up by the
+same identity as any other package entry. An instance with a type argument
+from an application or another package belongs to that program instead.
+
+A build uses the matching package when it is an LLVM project build at
+`-O0` (dev) or `-O3` (release), single-threaded,
+with the capability to start threads and without debug information or
+instrumentation, and it produces an executable or a package-profile library. `--no-cache`
+makes no difference. Other configurations include `-O1`, `-O2`, test, debug and
+instrumented builds, `gti check`, direct compilation of one file, the C++
+backend and the language server. A host that embeds the driver opts in with
+`StandardLibraryLayout::useInstalledBundles`.
+
+Use requires all of the following. A failure of any of them selects the bundles
+above in an application without compiled project libraries, and source
+everywhere else. `gti build --verbose` then says why.
+
+- The archive matches its `.sha256` receipt and was built by this exact
+  compiler and runtime, for this target and configuration.
+- Every standard-library source unit of the program, including its imports,
+  is a unit the producer checked, with the same contents. A changed standard
+  library, or one chosen with `GTI_STDLIB_PATH`, has no such match. Nor does a
+  program that imports `std.package`, whose constants differ per program.
+
+A function is therefore skipped only because this compiler already checked its
+source. Its callers are checked against its declaration as for any
+package entry. With a matching package, both library producers and executable
+consumers read the same standard-library source declarations. This lets the
+consumer match the producer's checked source closure even when module bundles
+are installed. The optimized producer still leaves small bodies available
+for inlining in the consumer.
+
+The digest of the package is part of the identity of every library built
+with it, so replacing it rebuilds them. A library producer binds the
+package's functions and leaves them out of its own archive. `gti build --verbose`
+reports how many functions the toolchain supplied.
+
+The package is one object file. Its entries have hidden visibility, so a program
+that links it, or any other package object, keeps only what it calls. The link
+uses `-dead_strip` with `-export_dynamic` on macOS, and `--gc-sections` with
+`--export-dynamic` and `-z nostart-stop-gc` on Linux. The export options make the
+program's own global symbols roots, so neither linker removes one that nothing
+refers to. The program can also find them with `dlsym`.
+
+A build tree contains the package beside its compiler, at
+`precompiled-stdlib/`, after the `gti_precompiled_stdlib` target (part of the
+default build) has run. `cmake --build build-release --target gti` alone leaves
+the old one, which no longer matches and is not used.
+`GTI_PRECOMPILED_STDLIB=OFF` omits it.
+
+Some functions still compile in each program: generated and defaulted
+constructors and destructors, constructors that borrow, functions that return text with a lifetime contract, functions
+with mutable or thread-local state, and those that call through virtual
+dispatch. Semantic analysis of the standard library's own declarations and the
+bodies it needs for constant evaluation also runs in each build.
+
 ### Compiled-library project requests
 
 A project library whose root exports a generic class or function can supply its
@@ -3868,11 +4287,16 @@ and borrow checks as application source. The installed toolchain can instead
 restore its independently authenticated recipes directly. Neither route
 requires the library’s implementation files or a list of future element types.
 
+When a build selects a generic project dependency automatically, the compiler
+can put its already checked instances in a package object alongside the source interface. The original exported generic declaration remains
+available for new consumer instantiations. Explicit recipe targets and the
+installed standard library retain their distribution formats.
+
 A registered interface at `<source-root>/lib.gti` supplies the default GTI
 library. The target takes the package name, or the package name with a
 `-lib` suffix when the executable already uses it. With no target table, a
 plain `<source-root>/main.gti` supplies an executable. A named module at
-that path retains its existing source-package meaning.
+that path is a source package root instead (see below).
 
 The root's exports and re-exports select the public interface. Private
 implementation imports contribute to the library object and its freshness
@@ -3911,6 +4335,20 @@ archive carries the mapping from each interface to its implementation units.
 This also applies to packages fetched from the registry. An explicit library
 target chooses its own profile, and `default-library = false` disables inference.
 
+A source package has no `lib.gti` and no library target; `import alias;`
+resolves to its registered `main` module. That module is its default library
+root, a package-profile target named like a `lib.gti` library. Consumers
+already import the complete source interface, which the package profile
+archives verbatim, and it admits the package's native inputs and build
+scripts. Its other registered modules are archived as submodules when the
+root reaches them. A name collision with a declared target keeps the package
+source-only instead of failing. As with other automatic libraries, a
+package the producer cannot represent, such as one with bindgen imports or
+a private file the consumer imports directly, falls back to source for that
+package alone. Like Rust
+crates, each package in an application's closure is then compiled once into
+its own archive.
+
 A framework can also select the package profile explicitly:
 
 ```toml
@@ -3941,42 +4379,153 @@ Without that receipt, the consumer generates code from the checked interface.
 
 The compiler verifies the producer before recording its output. Reuse checks
 the compiler, target, profile, sources, embedded inputs, dependencies and exact
-artifact bytes. Reachable app calls and concrete specializations are checked
-in the consumer. A warning-free verification of the same complete source
-closure also covers unused concrete package bodies. The LLVM backend reuses a
-native function when the consumer's checked implementation matches its archived
-implementation. Address-sensitive uses keep their original identity. In
+artifact bytes. A warning-free verification of the same complete source closure also covers
+unused concrete package bodies.
+
+The producer indexes native entries by
+the package identity, the active transitive source graph, the concrete
+declaration and arguments, and the portable call contract. The archive's
+verified symbol inventory is the index. An archive mounted at a new location
+can use its own package-relative paths. Its other dependencies, configuration,
+embedded bytes and compiler inputs must still match. The local receipt covers
+the exact archive, including both the object and the index. Version 7 keeps
+the package-relative native identity separate from the local verification
+fingerprint. A direct submodule import can use that index when the current
+transitive unit fingerprints are a subset of the verified producer graph.
+A detached import recomputes its package-relative identity from its full
+archived root. Older archives without the native identity take the ordinary
+body path.
+
+Version 8 records a digest of a checked result's parameter or receiver
+suppliers, their access modes and the complete dependency contract. Semantic
+analysis defers a borrowing body only when the signature reconstructs that
+digest. Contracts that need concrete field or enum identities still require
+semantic analysis. HIR can match their resolved field paths and alternatives
+against the native entry. Global return places, restored references and
+unresolved proofs require the source body.
+
+Version 9 also records which inputs a function's result may hold, which inputs
+hold another after the call, and whether the producer could determine all of
+them. A caller's borrow checking combines these facts for the functions it
+reaches through any number of calls, so a bound function must answer as its
+body would. A function that returns a reference or other borrow and reads values
+held by one of its inputs' storage has no native entry, because callers also
+inspect that body. An archive of an older
+version binds no entries.
+
+A native entry can also name globals and thread-local variables of a package.
+MIR computes the transitive read and write set. It is the summary a consumer
+derives when it checks the same source body, so binding the entry admits the
+same programs as compiling it. Raw dereferences and native callees keep their
+explicit unsafe obligations in both forms. LLVM independently follows direct
+calls and accesses, including cycles, and emits an entry only if the summary
+covers what the code can reach. A summary may say that the function can access
+any storage, as one that calls unknown code does; the caller then assumes so.
+If a summary makes borrow checking reject the caller, the program is judged by
+the package's sources instead, which say which part of the storage is used. The
+application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
+location, so writes from either side are visible to the other. A missing
+or ambiguous root, or storage without a name of its own, such as a static member
+or an internal global, prevents reuse of the affected closure.
+
+Before demanding a body, HIR discovery looks up the resolved instance. A hit
+installs a signature, including its parameter bindings, and leaves MIR to
+check the caller against conservative declaration effects. Lowering confirms
+the final concrete identity again. A checked package definition carries
+separate provenance in MIR so a temporary argument still requires a verified
+GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
+A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
+definition to the ordinary fallible declaration ABI. Direct calls within the
+object share private definitions. Exclusions propagate backwards through the
+call graph, including cycles. References to unbound storage, virtual dispatch
+and nonportable operations keep their callers on the ordinary path. A call
+through a function pointer and the adapters that turn a function into one are
+portable, as are C callbacks and the bodies of unsafe functions, whose
+obligations stay with their callers. A call to an extern C function declared in the package's source
+closure is portable too: the object imports that symbol by name, the archive
+lists those imports, and every verification of the object admits exactly them.
+The application's native link supplies them as it does for the same calls
+compiled from source. Immutable data the closure reads, such as string literals and failure
+locations, is copied privately into the object, and branch weights and
+intrinsics that lower without a library call are kept. A text contract is
+bound with the same proof the ordinary lowering attaches, and only when the
+declaration's facts are complete. A missing or ambiguous identity, a new
+specialization, or a return borrow contract that needs body-local places also
+requires ordinary checking.
+An optimized producer leaves some definitions without an entry, so that its
+consumers compile and can inline them. The rule is rustc's: a function that
+stays under 100 LLVM instructions with everything it calls inlined, and every
+generic instance. Unlike rustc, a package keeps entries for instances over its
+own types, such as a `std::vector` of one of its classes, and for instances of at
+least 400 instructions. A consumer would compile the same code again, and inline
+neither. Other instances always compile in the consumer, so the speed of a loop
+over a `std::vector<int>` does not depend on which packages also use one. A
+development producer has an entry for every definition that can have
+one.
+
+A consumer never generates LLVM text to decide whether an entry matches. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
 reuse their object files. With at least six code generation units, the
 backend also separates generated helpers and library support functions
-from application definitions. It checks each unit's contents before
-reusing its object. Changes to a public signature or a dependency
+from application definitions. It divides the remaining units between support
+functions, grouped by symbol, and package code, grouped by source. A new
+standard library specialization can leave other support units untouched.
+It checks each unit's contents before reusing its object. Changes to a
+public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
 
 Package archives also carry checked copy, move, borrow and transfer properties
 of concrete classes. Consumers compare these against their resolved class
-declarations before reusing them during body checking. The archive records
-portable call requirements inferred from function bodies, HIR full-expression
-assignments, and separate receipts for MIR structure and loan checks. A locally
-verified producer may include executable MIR for checked constexpr functions,
-constructors, and procedural macros. The consumer verifies the
-restored program and evaluates it with the current arguments and limits.
+declarations before reusing them during body checking. A concrete instance
+can also reuse a top-level, nongeneric class's properties when its sealed
+catalog and final lifecycle agree with the producer. Instances requested
+during registration may see only an early class identity. Missing or
+conflicting facts require structural analysis.
+
+The archive records portable call requirements inferred from function bodies,
+HIR full-expression assignments, and separate receipts for MIR structure and
+loan checks. A locally verified producer may include executable MIR for checked
+constexpr functions, constructors, and procedural macros. The consumer verifies
+the restored program and evaluates it with the current arguments and limits.
 A consumer imports these records only with a matching local archive receipt.
-When the package root is present, the complete producer closure must match.
-For direct imports that omit the root, version 6 stores a digest for each
-verified source unit. The consumer walks all imported package units, their
+When the package root is present, its complete import closure must match.
+The package build also verifies independently registered public interfaces.
+Their unit digests cover direct submodule imports both on their own and
+alongside the root. The native entry inventory stays scoped to the root.
+The consumer walks all imported package units, their
 transitive imports, module implementations and the prelude. Every row must
 match, including its source, embedded inputs, configured tokens, owner,
 outgoing edges, implicit roots and compile limits. Missing evidence or a
-path back to the application entry keeps ordinary source checking. The
-producer checks unreachable bodies in transitive source dependencies too.
+path back to the application entry keeps ordinary source checking.
+
+The bounded staged-program section can also hold expanded syntax for calls
+written inside the package. Both the invocation and the macro definition
+must belong to the same authenticated archive and its matching units. The
+key includes both source locations, the grammar, compile limits and written
+token input. The consumer parses the tokens again, rebinds hygiene, charges
+execution and syntax budgets and checks the result in the caller. A cache
+miss executes the macro normally. Staged MIR and syntax encode consecutive
+repeated source names once. Older encodings miss.
+
+The producer checks unreachable bodies in transitive source dependencies too.
 Matching these units covers only that scheduling decision. Their symbols
-and contracts still belong to their respective packages. Each query checks
+and contracts still belong to their respective packages. A dependency with a
+default library, including a source package, is compiled to its own archive
+first, so its units carry its own checked contracts and native entries rather
+than only this schedule. Only a package that opted out with
+`default-library = false`, or fell back to source, stays in this state. Each query checks
 its own inputs. The consumer registers the portable call requirements up
 front and checks eligible ordinary function bodies when demanded by a
 caller, an initializer or concrete instantiation. Functions whose borrow
-facts refer to producer-local symbols use ordinary analysis. Detached
+facts refer to producer-local symbols use ordinary analysis. A row also
+records whether the producer exported the definition's only instance as a
+native entry with no persistent storage effect. Such a row carries every
+fact a caller reads: it has no callable contract, text contract, or result
+that can return a moved borrow-carrying parameter. Bounded analysis then
+neither analyses a reached definition of that kind nor demands its callees,
+and HIR binds the entry. If HIR cannot bind it after all, late demand
+analyses the body like any other. Detached
 packages, audits, and complete checks use the
 ordinary source path. The final program goes through interprocedural borrow
 and lifetime verification.

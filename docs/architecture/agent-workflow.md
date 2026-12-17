@@ -1204,7 +1204,9 @@ areas of the test ownership map.
 
 `compose` takes open, ready PRs on `main` labelled `rollup=maybe` or
 `rollup=always` whose `CI gate` passed on their current head, excluding queued
-PRs, members of an open rollup, and `rollup=never` or `rollup-failed` PRs. It
+PRs, members of an open rollup, `rollup=never` or `rollup-failed` PRs, and
+heads the merge queue rejected since their gate passed (the bot comments once;
+push a fix or re-run the PR's CI to retry). It
 orders them by priority, then the time their gate passed, then number, and
 merges each exact head onto current `main` with `--no-ff`, up to six members. A
 PR that conflicts with `main` is skipped and labelled `needs-rebase` with a

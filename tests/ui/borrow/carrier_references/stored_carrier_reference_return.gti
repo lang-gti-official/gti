@@ -1,0 +1,140 @@
+// A reference parameter may return a borrowed carrier its stored references reach.
+//@ run-pass
+class Box {
+public:
+  mut int32_t n;
+  Box(int32_t n) : n(n) {}
+};
+class X {
+public:
+  Box& b;
+  X(Box& b) : b(b) {}
+  int32_t get() { return this.b.n; }
+  void bump() mut {}
+};
+class Y {
+public:
+  X& x;
+  Y(X& x) : x(x) {}
+};
+class W {
+public:
+  Y& y;
+  W(Y& y) : y(y) {}
+};
+class Z {
+public:
+  Y inner;
+  Z(Y inner) : inner(inner) {}
+};
+class M {
+public:
+  mut X& x;
+  M(mut X& x) : x(x) {}
+};
+
+X& direct(Y& y) { return y.x; }
+X& nested(W& w) { return w.y.x; }
+X& aliased(Y& y) {
+  X& r = y.x;
+  return r;
+}
+X& nested_alias(W& w) {
+  X& r = w.y.x;
+  return r;
+}
+X& chained_alias(W& w) {
+  Y& middle = w.y;
+  X& r = middle.x;
+  return r;
+}
+X& owned_field(Z& z) { return z.inner.x; }
+X& owned_field_alias(Z& z) {
+  Y& inner = z.inner;
+  X& r = inner.x;
+  return r;
+}
+// Written regions name the same relationship.
+class XL<lifetime a> {
+public:
+  Box&<a> b;
+  XL(Box&<a> b) : b(b) {}
+  int32_t get() { return this.b.n; }
+};
+class YL<lifetime a, lifetime c> {
+public:
+  XL<a>&<c> x;
+  YL(XL<a>&<c> x) : x(x) {}
+};
+XL<a>&<c> named<lifetime a, lifetime c>(YL<a, c>& y) { return y.x; }
+mut X& exclusive(mut M& m) { return m.x; }
+mut X& exclusive_alias(mut M& m) {
+  mut X& r = m.x;
+  return r;
+}
+// A call result through the same formal relays the same group.
+X& relayed(Y& y) {
+  Box other = Box(9);
+  X& r = direct(y);
+  return r;
+}
+
+// The same rule for an unrelated generic carrier.
+class Holder<T> {
+public:
+  T& item;
+  Holder(T& item) : item(item) {}
+  T& get() { return this.item; }
+};
+Holder<Box>& unwrap(Holder<Holder<Box>>& outer) { return outer.item; }
+Holder<Box>& unwrap_alias(Holder<Holder<Box>>& outer) {
+  Holder<Box>& r = outer.item;
+  return r;
+}
+
+// A plain referent behind the same path keeps working.
+Box& plain(Y& y) { return y.x.b; }
+Box& plain_alias(X& x) {
+  Box& r = x.b;
+  return r;
+}
+
+int main() {
+  mut Box o = Box(1);
+  X x = X(o);
+  Y y = Y(x);
+  W w = W(y);
+  Z z = Z(Y(x));
+  if (direct(y).get() + nested(w).get() + aliased(y).get() != 3) {
+    return 1;
+  }
+  if (nested_alias(w).get() + chained_alias(w).get() != 2) {
+    return 2;
+  }
+  XL xl = XL(o);
+  YL yl = YL(xl);
+  if (owned_field(z).get() + owned_field_alias(z).get() + named(yl).get() !=
+      3) {
+    return 3;
+  }
+  if (relayed(y).get() + plain(y).n + plain_alias(x).n != 3) {
+    return 4;
+  }
+  Box c = Box(4);
+  Holder<Box> inner = Holder<Box>(c);
+  Holder<Holder<Box>> outer = Holder<Holder<Box>>(inner);
+  if (unwrap(outer).get().n + unwrap_alias(outer).get().n != 8) {
+    return 5;
+  }
+  {
+    mut X target = X(o);
+    mut M m = M(target);
+    exclusive(m).bump();
+    exclusive_alias(m).bump();
+  }
+  // The result's borrow ends at its last use.
+  X& r = direct(y);
+  int32_t seen = r.get();
+  o.n = 5;
+  return seen == 1 && o.n == 5 ? 0 : 6;
+}

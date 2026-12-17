@@ -1,0 +1,23 @@
+// Storing text again in a loop replaces the earlier borrow of the same owner.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+class Label {
+  mut std::string text;
+
+public:
+  Label(std::string_view input) : text(std::string()) { this.text += input; }
+  std::string_view view() { return this.text.view(); }
+};
+
+int main() {
+  mut std::string_view current = "start";
+  Label label{"abc"};
+  mut int round = 0;
+  while (round < 3) {
+    current = label.view();
+    round += 1;
+  }
+  return current == "abc" ? 0 : 1;
+}

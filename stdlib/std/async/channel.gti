@@ -1,0 +1,224 @@
+export module async.channel;
+
+// <std/async/channel> -- values sent between threads to a task that awaits
+// them. A channel's ends share one synchronized queue. A receiver that finds
+// it empty leaves a signal there and waits for it on its thread's scheduler;
+// the next send posts that signal, so a send makes a host call only when the
+// receiving thread is asleep.
+//
+// Requires the concurrent execution profile, like std::mutex.
+
+#if target.os == "windows"
+#error "std/async/channel is not yet available on Windows."
+#endif
+
+import std.async;
+import std.memory;
+import std.mutex;
+import std.optional;
+import std.utility;
+import std.vector;
+import "../detail/tcp_readiness.gti";
+
+export namespace std::async {
+  /// Why a channel operation failed: `closed` when no value can arrive (every
+  /// sender is gone and the queue is empty) or be received (the receiver is
+  /// gone), `cancelled` when the receiving task was asked to cancel.
+  enum class channel_errc { closed, cancelled };
+
+  /// What a channel carries: an owned value that can be moved out of a queue.
+  concept channel_value<T> = std::relocatable<T> && std::layout_queryable<T>;
+}
+
+namespace gti_internal {
+  export struct async_channel_state<std::async::channel_value T> {
+    // Optional so that a receiver can move values out one at a time.
+    mut std::vector<std::optional<T>> values{};
+    // The signal a waiting receiver awaits, or 0.
+    mut uint64_t waiting = 0;
+    mut bool sending = true;
+    mut bool receiving = true;
+    async_channel_state() = default;
+    async_channel_state(async_channel_state<T>& other) = delete;
+    async_channel_state(async_channel_state<T>&& other) = default;
+  };
+
+  // Wakes the receiver that left `waiting`, if one did.
+  export void async_channel_wake(uint64_t waiting) {
+    if (waiting != 0) {
+      gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(waiting);
+    }
+  }
+
+  // What a sender and its clones share; the last of them closes the channel.
+  // Its state is synchronized, so it goes where the values may.
+  export [[unsafe_transfer(T), unsafe_share(std::transferable<T>)]] class async_channel_source<std::async::channel_value T> {
+    std::shared_ptr<std::mutex<gti_internal::async_channel_state<T>>> state;
+
+  public:
+    async_channel_source(std::shared_ptr<std::mutex<gti_internal::async_channel_state<T>>> state)
+        : state(std::move(state)) {}
+    async_channel_source(async_channel_source<T>& other) = delete;
+    async_channel_source(async_channel_source<T>&& other) = delete;
+
+    bool send(T value) {
+      mut uint64_t waiting = 0;
+      {
+        mut auto guard = this.state->lock();
+        mut auto& shared = guard.get();
+        if (!shared.receiving) {
+          return false;
+        }
+        shared.values.push_back(std::optional<T>(std::move(value)));
+        waiting = shared.waiting;
+        shared.waiting = 0;
+      }
+      gti_internal::async_channel_wake(waiting);
+      return true;
+    }
+
+    bool receiving() {
+      auto guard = this.state->lock();
+      return guard.get().receiving;
+    }
+
+    ~async_channel_source() {
+      mut uint64_t waiting = 0;
+      {
+        mut auto guard = this.state->lock();
+        mut auto& shared = guard.get();
+        shared.sending = false;
+        waiting = shared.waiting;
+        shared.waiting = 0;
+      }
+      gti_internal::async_channel_wake(waiting);
+    }
+  };
+}
+
+export namespace std::async {
+  /// The sending end of a channel. `clone` makes another sender for it. It
+  /// may be used by any thread it moves to, when `T` may move between
+  /// threads.
+  class sender<channel_value T> {
+    std::shared_ptr<gti_internal::async_channel_source<T>> source;
+
+  public:
+    sender(std::shared_ptr<gti_internal::async_channel_source<T>> source)
+        : source(std::move(source)) {}
+    sender(sender<T>& other) = delete;
+    sender(sender<T>&& other) = default;
+
+    /// Another sender for the same channel, which stays open until all of
+    /// them are gone.
+    sender<T> clone() { return sender<T>(this.source.clone()); }
+
+    /// Adds `value` to the queue and wakes the receiver if it is waiting.
+    /// Never waits: the queue has no limit. Fails with `closed`, destroying
+    /// `value`, once the receiver is gone.
+    expected<void, channel_errc> send(T value) {
+      if (!this.source->send(std::move(value))) {
+        return unexpected(channel_errc::closed);
+      }
+      return;
+    }
+
+    /// Whether the receiver still exists. It may go at any time.
+    bool is_open() { return this.source->receiving(); }
+  };
+
+  /// The receiving end of a channel. It may move to another thread when `T`
+  /// may. Destroying it closes the channel and destroys the values left.
+  [[unsafe_transfer(T), no_share]] class receiver<channel_value T> {
+    std::shared_ptr<std::mutex<gti_internal::async_channel_state<T>>> state;
+    // Values taken from the shared queue, all it held at once; those before
+    // `next` have been returned.
+    mut std::vector<std::optional<T>> taken{};
+    mut std::size_t next = 0;
+    // Values returned since the task last suspended here.
+    mut uint32_t unbroken = 0;
+
+    // Takes the shared queue's values. When there are none, returns false
+    // and sets `signal` to what to await, or to 0 if the channel is closed.
+    bool refill(mut uint64_t& signal) mut {
+      this.taken.clear();
+      this.next = 0;
+      mut auto guard = this.state->lock();
+      mut auto& shared = guard.get();
+      shared.waiting = 0;
+      signal = 0;
+      if (!shared.values.empty()) {
+        std::swap(this.taken, shared.values);
+        return true;
+      }
+      if (shared.sending) {
+        signal = gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1();
+        shared.waiting = signal;
+      }
+      return false;
+    }
+
+  public:
+    receiver(std::shared_ptr<std::mutex<gti_internal::async_channel_state<T>>> state)
+        : state(std::move(state)) {}
+    receiver(receiver<T>& other) = delete;
+    receiver(receiver<T>&& other) = default;
+
+    /// The next value, in the order sent; values from one sender keep their
+    /// order. Suspends while the queue is empty. Fails with `closed` once
+    /// every sender is gone and every value has been received.
+    async expected<T, channel_errc> receive() mut {
+      // A queue that is never empty must not starve the scheduler.
+      if (this.unbroken == uint32_t(64)) {
+        this.unbroken = 0;
+        await std::async::yield_now();
+      }
+      while (this.next == this.taken.size()) {
+        mut uint64_t signal = 0;
+        if (this.refill(signal)) {
+          break;
+        }
+        if (signal == 0) {
+          return unexpected(channel_errc::closed);
+        }
+        this.unbroken = 0;
+        auto woke = await gti_internal::async_signal_wait(signal, uint64_t(0));
+        if (!woke) {
+          return unexpected(channel_errc::cancelled);
+        }
+      }
+      this.unbroken += 1;
+      std::size_t index = this.next;
+      this.next += 1;
+      std::optional<T> value = std::exchange(this.taken[index], std::optional<T>());
+      return std::move(value).value();
+    }
+
+    ~receiver() {
+      mut std::vector<std::optional<T>> left{};
+      {
+        mut auto guard = this.state->lock();
+        mut auto& shared = guard.get();
+        shared.receiving = false;
+        std::swap(left, shared.values);
+      }
+    }
+  };
+
+  /// A new channel's two ends, to be moved to where they are used.
+  struct channel<channel_value T> {
+    mut sender<T> tx;
+    mut receiver<T> rx;
+    channel(sender<T> tx, receiver<T> rx) : tx(std::move(tx)), rx(std::move(rx)) {}
+    channel(channel<T>& other) = delete;
+    channel(channel<T>&& other) = default;
+  };
+
+  /// Opens a channel of `T`.
+  channel<T> make_channel<channel_value T>() {
+    auto state = std::make_shared<std::mutex<gti_internal::async_channel_state<T>>>(
+        gti_internal::async_channel_state<T>());
+    auto source = std::make_shared<gti_internal::async_channel_source<T>>(state.clone());
+    return channel<T>(sender<T>(std::move(source)), receiver<T>(std::move(state)));
+  }
+}

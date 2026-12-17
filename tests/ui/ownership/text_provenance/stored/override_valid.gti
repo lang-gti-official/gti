@@ -1,0 +1,53 @@
+// An override may copy text, use it until it returns, or keep text that lives for the whole program.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+interface Sink {
+  void add(std::string_view text) mut;
+};
+
+class Copies : public Sink {
+public:
+  mut std::vector<std::string> lines{};
+  mut std::vector<std::string_view> kinds{};
+  Copies() = default;
+  void add(std::string_view text) mut override {
+    mut std::vector<std::string_view> words{};
+    words.push_back(text);
+    words.push_back(text.substr(uint64_t(0), uint64_t(1)));
+    this.lines.push_back(std::string(words[1]));
+    this.kinds.push_back("literal");
+  }
+};
+
+class Forwards : public Sink {
+public:
+  mut std::vector<std::string_view> before{};
+  mut std::vector<std::string_view> after{};
+  mut uint64_t copied = 0;
+  Forwards() = default;
+  void add(std::string_view text) mut override {
+    mut Copies inner{};
+    mut Sink& sink = inner;
+    sink.add(text);
+    this.copied = inner.lines[0].size();
+    std::swap(this.before, this.after);
+  }
+};
+
+void record(mut Sink& sink, std::string_view text) { sink.add(text); }
+
+int main() {
+  mut Copies copies{};
+  mut Forwards forwards{};
+  {
+    mut std::string owner{"text"};
+    record(copies, owner.view());
+    record(forwards, owner.view());
+    owner.clear();
+  }
+  return int(copies.lines[0].size() + copies.kinds[0].size() + forwards.copied) - 9;
+}

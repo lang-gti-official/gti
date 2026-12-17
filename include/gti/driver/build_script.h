@@ -5,6 +5,7 @@
 #include "gti/driver/project.h"
 #include "gti/source_graph.h"
 
+#include <future>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,5 +43,12 @@ struct BuildScriptExecutionResult {
 [[nodiscard]] BuildScriptExecutionResult
 executeBuildScripts(const ProjectBuildPlan &plan,
                     const BuildScriptExecutionOptions &options);
+
+// The same, running the programs while the caller goes on. Any program written
+// in GTI has been compiled by the time this returns. `plan` must outlive the
+// result.
+[[nodiscard]] std::future<BuildScriptExecutionResult>
+startBuildScripts(const ProjectBuildPlan &plan,
+                  BuildScriptExecutionOptions options);
 
 } // namespace lang::driver

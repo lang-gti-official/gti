@@ -44,7 +44,7 @@ public:
     return checked_iterator_difference(this.position, other.position);
   }
 };
-class array_mut_iterator<T, uint64_t N, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class array_mut_iterator<T, uint64_t N, uint64_t Reverse = 0> {
   mut array<T, N>& owner;
   mut size_t position;
 public:

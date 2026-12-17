@@ -7,5 +7,6 @@ int main() {
     "hello", // preserved comment
       " world",
   });
+  auto more = std::concat! { "a",  /* keep */   "b" };
   return 0;
 }

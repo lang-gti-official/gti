@@ -3,6 +3,7 @@
 #include "gti/optimization/coverage.h"
 #include "gti/support.h"
 
+#include "../mir_carrier_flow.h"
 #include "../mir_verification_queries.h"
 #include "gti/checked_integer.h"
 #include "gti/mir_dominance.h"
@@ -13,18 +14,64 @@
 
 #include <algorithm>
 #include <compare>
-#include <deque>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace lang {
 namespace {
+
+// A program has hundreds of classes, and the analysis asks for them by type
+// throughout. Set for the program being analyzed, on each thread analyzing it.
+struct SafetyClasses {
+  explicit SafetyClasses(const MirProgram &program) : program(&program) {
+    for (const MirClassInstance &instance : program.classInstances())
+      byDeclaration[instance.type.classId].push_back(&instance);
+  }
+
+  const MirProgram *program;
+  std::unordered_map<ClassId, std::vector<const MirClassInstance *>>
+      byDeclaration;
+};
+
+thread_local const SafetyClasses *activeClasses = nullptr;
+
+struct SafetyClassesScope {
+  explicit SafetyClassesScope(const SafetyClasses &classes)
+      : previous(std::exchange(activeClasses, &classes)) {}
+  ~SafetyClassesScope() { activeClasses = previous; }
+  SafetyClassesScope(const SafetyClassesScope &) = delete;
+  SafetyClassesScope &operator=(const SafetyClassesScope &) = delete;
+
+  const SafetyClasses *previous;
+};
+
+[[nodiscard]] const MirClassInstance *
+findClass(const MirProgram &program, const SemanticType &type,
+          MirClassTypeMatch match = MirClassTypeMatch::First) {
+  if (!activeClasses || activeClasses->program != &program)
+    return findMirClassByType(program, type, match);
+  const auto found = activeClasses->byDeclaration.find(type.classId);
+  if (found == activeClasses->byDeclaration.end())
+    return nullptr;
+  const MirClassInstance *result = nullptr;
+  for (const MirClassInstance *instance : found->second)
+    if (instance->type == type) {
+      if (match == MirClassTypeMatch::First)
+        return instance;
+      if (result)
+        return nullptr;
+      result = instance;
+    }
+  return result;
+}
 
 // Verified target-layout queries inspect a type, not any live object, and the
 // execution-context query inspects neither. Reuse the effect owner's exact
@@ -617,8 +664,6 @@ struct ClosedCallRound {
   std::vector<std::pair<MirBodyAddress, ClosedCallContext>> discovered;
   std::set<MirBodyAddress, MirBodyAddressLess> incompleteBodies;
   const MirProgramCaptureSummaries *captures = nullptr;
-  std::map<MirBodyAddress, MirLocalCaptureAnalysis, MirBodyAddressLess>
-      *localCaptureCache = nullptr;
   // Each round analyzes one immutable body. Build its predecessor table only
   // if a cleanup needs to follow an invoke edge. Replay owns a separate round.
   std::optional<MirInvokeContinuations> invokeContinuations;
@@ -1096,11 +1141,8 @@ ownedPointeeFieldType(const MirProgram *program, const SemanticType &root,
   for (const auto field : path) {
     if (type->kind != SemanticType::Class)
       return nullptr;
-    const auto owner = std::find_if(
-        program->classInstances().begin(), program->classInstances().end(),
-        [&](const auto &record) { return record.type == *type; });
-    if (owner == program->classInstances().end() ||
-        owner->kind == ClassKind::Union || owner->unionLayout ||
+    const MirClassInstance *owner = findClass(*program, *type);
+    if (!owner || owner->kind == ClassKind::Union || owner->unionLayout ||
         owner->compilerCapability != CompilerCapabilityTypeKind::None ||
         !owner->bases.empty() || !owner->structuralBases.empty())
       return nullptr;
@@ -3907,7 +3949,10 @@ closedCallTarget(const MirProgram &program, const MirInstruction &instruction) {
     if (target == nullptr ||
         target->definitionKind != MirDefinitionKind::Source ||
         target->linkage != LanguageLinkage::Gti || target->virtualMethod ||
-        target->pureVirtual) {
+        target->pureVirtual || target->body.async) {
+      // Draft RFC 0015: calling an async function only creates its task.
+      // The body runs later from a scheduler resume, so the call neither
+      // enters the body nor returns its result.
       return std::nullopt;
     }
     return MirBodyAddress{.kind = MirBodyKind::Function,
@@ -4380,13 +4425,8 @@ independentPreparedReceiver(const MirProgram &program, const MirBody &body,
              type.kind != SemanticType::NullPtr;
     if (type.kind != SemanticType::Class)
       return false;
-    const MirClassInstance *record = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type == type) {
-        if (record)
-          return false;
-        record = &candidate;
-      }
+    const MirClassInstance *record =
+        findClass(program, type, MirClassTypeMatch::Unique);
     if (!record || record->destructor || record->cOpaqueHandle ||
         record->destructorStatus != SpecialMemberStatus::Generated ||
         record->compilerCapability != CompilerCapabilityTypeKind::None ||
@@ -5626,14 +5666,8 @@ implicitReceiverType(const MirProgram *program, MirBodyAddress address) {
                                                     SymbolId field) {
   if (!program || !type || type->kind != SemanticType::Class)
     return nullptr;
-  const auto record =
-      std::find_if(program->classInstances().begin(),
-                   program->classInstances().end(), [&](const auto &candidate) {
-                     return candidate.type.classId == type->classId &&
-                            candidate.type == *type;
-                   });
-  if (record == program->classInstances().end() ||
-      record->kind == ClassKind::Union ||
+  const MirClassInstance *record = findClass(*program, *type);
+  if (!record || record->kind == ClassKind::Union ||
       record->compilerCapability != CompilerCapabilityTypeKind::None)
     return nullptr;
   const auto member = std::find_if(
@@ -6030,13 +6064,8 @@ isolatedMetadataMove(const MirProgram &program, const MirBody &body,
       return true;
     if (type.kind != SemanticType::Class)
       return false;
-    const MirClassInstance *owner = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type == type) {
-        if (owner)
-          return false;
-        owner = &candidate;
-      }
+    const MirClassInstance *owner =
+        findClass(program, type, MirClassTypeMatch::Unique);
     if (!owner ||
         owner->compilerCapability != CompilerCapabilityTypeKind::None ||
         owner->moveConstructor != SpecialMemberStatus::Generated ||
@@ -8834,10 +8863,12 @@ struct SafetyBodyInputs {
 
   MirPlaceAliasEscapeAnalysis aliases;
   SafetyControlFlow flow;
+  std::optional<MirLocalCaptureAnalysis> captures;
 };
 
 using SafetyBodyInputCache =
-    std::map<MirBodyAddress, SafetyBodyInputs, MirBodyAddressLess>;
+    std::map<MirBodyAddress, std::optional<SafetyBodyInputs>,
+             MirBodyAddressLess>;
 
 [[nodiscard]] std::vector<AbstractState> solveStates(
     const MirBody &body, const MirPlaceAliasEscapeAnalysis &aliases,
@@ -9753,13 +9784,8 @@ freshStorageProfile(const MirProgram &program, MirBodyAddress address,
     return result;
   const auto recordFor =
       [&](const SemanticType &type) -> const MirClassInstance * {
-    const MirClassInstance *record = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type == type) {
-        if (record)
-          return nullptr;
-        record = &candidate;
-      }
+    const MirClassInstance *record =
+        findClass(program, type, MirClassTypeMatch::Unique);
     return record;
   };
   const auto passiveType = [&](auto &&, const SemanticType &type,
@@ -10609,6 +10635,9 @@ freshStorageProfile(const MirProgram &program, MirBodyAddress address,
         [[fallthrough]];
       case MirTerminatorKind::Goto:
       case MirTerminatorKind::ContinueFailure:
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         pending.push_back(terminator.target);
         break;
       case MirTerminatorKind::Branch:
@@ -11501,26 +11530,24 @@ scalarStoreProfile(const MirProgram &program, MirBodyAddress address,
 [[nodiscard]] ContextualBodyResult
 analyzeContextualBody(const MirProgram &program, MirBodyAddress address,
                       const ClosedCallContext &context,
-                      SafetyBodyInputCache &bodyInputs,
+                      std::optional<SafetyBodyInputs> &bodyInputs,
                       ClosedCallRound &round) {
   ContextualBodyResult result;
   const MirBody *body = findMirBody(program, address);
   if (body == nullptr || !context.reached) {
     return result;
   }
-  const auto &inputs =
-      bodyInputs.try_emplace(address, program, address, *body).first->second;
+  if (!bodyInputs)
+    bodyInputs.emplace(program, address, *body);
+  auto &inputs = *bodyInputs;
   const auto &aliases = inputs.aliases;
   // Capture facts depend only on the program, so one analysis per body
   // serves every context.
-  if (round.captures != nullptr && round.localCaptureCache != nullptr) {
-    auto found = round.localCaptureCache->find(address);
-    if (found == round.localCaptureCache->end())
-      found = round.localCaptureCache
-                  ->emplace(address, analyzeMirLocalCaptures(program, address,
-                                                             *round.captures))
-                  .first;
-    round.localCaptures = &found->second;
+  if (round.captures != nullptr) {
+    if (!inputs.captures)
+      inputs.captures =
+          analyzeMirLocalCaptures(program, address, *round.captures);
+    round.localCaptures = &*inputs.captures;
   }
   struct ResetCaptures {
     ClosedCallRound &round;
@@ -11927,9 +11954,60 @@ rejectedClosedCallBodies(const MirProgram &program) {
   return rejected;
 }
 
+// The context of a body entered with inputs the analysis does not see:
+// reached, with an observed receiver and arguments that carry no fact.
+[[nodiscard]] ClosedCallContext unknownEntryContext() {
+  return {.reached = true, .receiver = {.observed = true}};
+}
+
+// The exact closed body one instruction enters, if any.
+[[nodiscard]] std::optional<MirBodyAddress>
+closedEntryTarget(const MirProgram &program,
+                  const MirInstruction &instruction) {
+  if (instruction.tombstone)
+    return std::nullopt;
+  if (auto target = closedCallTarget(program, instruction))
+    return target;
+  return closedObjectConstructTarget(program, instruction);
+}
+
+// Gives every closed callee of `body` the unknown-entry context. Calls made
+// by a body that the contextual analysis never enters with its true inputs
+// cannot contribute derived contexts, so their callees must assume any
+// input. Built from the call instructions alone, this yields the same
+// contexts for the source and optimized forms of one program.
+template <typename Merge>
+void enterClosedCalleesUnknown(const MirProgram &program, const MirBody &body,
+                               Merge merge) {
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (const auto target = closedEntryTarget(program, instruction))
+        merge(*target);
+}
+
+// Bodies the contextual analysis never enters through a closed call with a
+// derived context: lambda bodies (entered through a closure value),
+// destructors (entered by drops, scope exits and failure cleanup), and
+// bodies it rejects (virtual and pure-virtual methods, native callback and
+// thread-task targets, bodies with synchronization operations, recursive
+// cycles, non-source and non-GTI-linkage functions).
+[[nodiscard]] bool lacksClosedEntryContext(
+    MirBodyAddress address,
+    const std::set<MirBodyAddress, MirBodyAddressLess> &rejected) {
+  return address.kind == MirBodyKind::Lambda ||
+         address.kind == MirBodyKind::Destructor || rejected.contains(address);
+}
+
 [[nodiscard]] std::map<MirBodyAddress, ClosedCallContext, MirBodyAddressLess>
-rootClosedCallContexts(const MirProgram &program) {
+rootClosedCallContexts(
+    const MirProgram &program,
+    const std::set<MirBodyAddress, MirBodyAddressLess> &rejected) {
   std::map<MirBodyAddress, ClosedCallContext, MirBodyAddressLess> result;
+  const ClosedCallContext unknown = unknownEntryContext();
+  const auto enterUnknown = [&](MirBodyAddress target) {
+    if (findMirBody(program, target) != nullptr)
+      (void)mergeContext(result[target], unknown, false);
+  };
   for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
     bool root = address.kind == MirBodyKind::Module ||
                 address.kind == MirBodyKind::FieldInitializers ||
@@ -11945,6 +12023,42 @@ rootClosedCallContexts(const MirProgram &program) {
     if (root) {
       result[address].reached = true;
     }
+    const MirBody *body = findMirBody(program, address);
+    if (body == nullptr)
+      continue;
+    // Draft RFC 0015: an async body is entered by scheduler resumes, and frame
+    // lowering rewrites its control flow after every MIR pass.
+    if (body->async || lacksClosedEntryContext(address, rejected))
+      enterClosedCalleesUnknown(program, *body, enterUnknown);
+    // A body named other than as the exact target of a closed call is
+    // entered with inputs no closed call context describes: a function
+    // item formed into a function pointer or erased callable, a base
+    // constructor run in place by InitializeBase, or a construction or call
+    // the closed-call vocabulary does not admit.
+    for (const MirBlock &block : body->blocks)
+      for (const MirInstruction &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        const std::optional<MirBodyAddress> closed =
+            closedEntryTarget(program, instruction);
+        const auto enterIfOpen = [&](MirBodyAddress target) {
+          if (closed != target)
+            enterUnknown(target);
+        };
+        // Forming a function item value enters nothing; a call through
+        // that value names its target itself.
+        if (instruction.functionTarget &&
+            !(instruction.kind == MirInstructionKind::Compute &&
+              instruction.operation == MirOperation::FunctionItem))
+          enterIfOpen({.kind = MirBodyKind::Function,
+                       .owner = *instruction.functionTarget});
+        if (instruction.functionPointerFunctionTarget)
+          enterIfOpen({.kind = MirBodyKind::Function,
+                       .owner = *instruction.functionPointerFunctionTarget});
+        if (instruction.constructorTarget)
+          enterIfOpen({.kind = MirBodyKind::Constructor,
+                       .owner = *instruction.constructorTarget});
+      }
   }
   return result;
 }
@@ -11985,10 +12099,52 @@ MirClosedCallSafetyAnalysis::find(MirBodyAddress body) const {
   return found == bodies.end() ? nullptr : &*found;
 }
 
+// The longest chain of calls below each body, leaving out calls that close a
+// cycle.
+static std::map<MirBodyAddress, std::size_t, MirBodyAddressLess>
+closedCallHeights(
+    const std::vector<MirBodyAddress> &addresses,
+    const std::map<MirBodyAddress, std::set<MirBodyAddress, MirBodyAddressLess>,
+                   MirBodyAddressLess> &callers) {
+  std::map<MirBodyAddress, std::vector<MirBodyAddress>, MirBodyAddressLess>
+      callees;
+  for (const auto &[callee, rows] : callers)
+    for (const auto caller : rows)
+      callees[caller].push_back(callee);
+  std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> heights;
+  std::set<MirBodyAddress, MirBodyAddressLess> entered;
+  std::vector<std::pair<MirBodyAddress, std::size_t>> stack;
+  for (const auto root : addresses) {
+    if (entered.insert(root).second)
+      stack.emplace_back(root, 0);
+    while (!stack.empty()) {
+      const auto address = stack.back().first;
+      const auto &below = callees[address];
+      if (const auto next = stack.back().second++; next < below.size()) {
+        if (entered.insert(below[next]).second)
+          stack.emplace_back(below[next], 0);
+        continue;
+      }
+      std::size_t height = 0;
+      for (const auto callee : below)
+        if (const auto found = heights.find(callee); found != heights.end())
+          height = std::max(height, found->second + 1);
+      heights.emplace(address, height);
+      stack.pop_back();
+    }
+  }
+  return heights;
+}
+
 MirClosedCallSafetyAnalysis
 analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
   const PhaseTimeScope timeScope("mir-safety-analysis");
   constexpr std::size_t kMaximumBodyAnalyses = 32;
+  // Let ordinary storage wrappers finish propagating allocation and
+  // relocation summaries before metering large bodies more tightly. Their
+  // initial analysis includes the transitive standard-library bodies.
+  constexpr std::size_t kUnmeteredInstructions = 32 * 1024;
+  constexpr std::size_t kMeteredInstructions = 1024;
   constexpr std::size_t kWidenAfterContextUpdates = 4;
   constexpr std::size_t kMaximumContextUpdates = 8;
 
@@ -12004,7 +12160,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
       rejectedClosedCallBodies(program);
   std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> contextUpdates;
   std::map<MirBodyAddress, ClosedCallContext, MirBodyAddressLess> contexts =
-      rootClosedCallContexts(program);
+      rootClosedCallContexts(program, rejected);
   std::map<MirBodyAddress, ClosedCallSummary, MirBodyAddressLess> summaries;
   std::map<MirBodyAddress, MirSafetyAnalysis, MirBodyAddressLess>
       contextualSafety;
@@ -12027,15 +12183,17 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
             .insert(address);
     }
   }
+  const auto heights = closedCallHeights(addresses, dependents);
 
-  std::deque<MirBodyAddress> work;
+  // The waiting bodies, the ones that call nothing else first.
+  std::map<std::size_t, std::vector<MirBodyAddress>> work;
   std::set<MirBodyAddress, MirBodyAddressLess> pending, changedContexts;
   std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> analyses;
   const auto enqueue = [&](MirBodyAddress address) {
     const auto context = contexts.find(address);
     if (!rejected.contains(address) && context != contexts.end() &&
         context->second.reached && pending.insert(address).second)
-      work.push_back(address);
+      work[heights.at(address)].push_back(address);
   };
   for (const auto &[address, context] : contexts) {
     (void)context;
@@ -12044,71 +12202,162 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
 
   const MirProgramCaptureSummaries captureSummaries =
       deriveMirProgramCaptureSummaries(program);
-  std::map<MirBodyAddress, MirLocalCaptureAnalysis, MirBodyAddressLess>
-      localCaptureCache;
+  const SafetyClasses classes(program);
+  const SafetyClassesScope classesScope(classes);
+  const unsigned workers =
+      addresses.size() < 64
+          ? 1u
+          : std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
+  const auto forEach = [&](std::size_t count, const auto &process) {
+    if (workers == 1 || count < 4) {
+      for (std::size_t i = 0; i < count; ++i)
+        process(i);
+      return;
+    }
+    MirBodyWorkers::run(
+        static_cast<unsigned>(std::min<std::size_t>(workers, count)), count,
+        nullptr, MirBodyWorkers::Input::Detached,
+        [&](std::size_t i, MirCarrierAnalysis *) {
+          const SafetyClassesScope scope(classes);
+          process(i);
+        });
+  };
+
   SafetyBodyInputCache bodyInputs;
   MirClosedCallSafetyAnalysis result;
+  struct Step {
+    MirBodyAddress address;
+    ClosedCallContext context;
+    std::optional<SafetyBodyInputs> *inputs = nullptr;
+    std::vector<std::pair<MirBodyAddress, ClosedCallContext>> discovered;
+    ContextualBodyResult body;
+  };
+  // A round analyzes waiting bodies against the facts the last one left, so the
+  // bodies of a round are independent and their order does not matter. What
+  // they found is then published in order. A body waits for the ones below it:
+  // otherwise it is analyzed again as each of their summaries arrives.
+  std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> instructions;
+  for (const auto address : addresses)
+    for (const auto &block : findMirBody(program, address)->blocks)
+      instructions[address] += block.instructions.size() + 1;
+  std::size_t analyzed = 0;
+  const auto maximumAnalyses = [&](MirBodyAddress address) {
+    return analyzed < kUnmeteredInstructions
+               ? kMaximumBodyAnalyses
+               : std::clamp<std::size_t>(
+                     kMeteredInstructions /
+                         std::max<std::size_t>(instructions[address], 1),
+                     2, kMaximumBodyAnalyses);
+  };
   while (!work.empty()) {
-    const auto address = work.front();
-    work.pop_front();
-    pending.erase(address);
-    if (rejected.contains(address))
-      continue;
-    const bool updatedContext = changedContexts.erase(address) != 0;
-    // Count coalesced context changes only when the callee consumes them.
-    // A growing program must not exhaust a global round budget merely to
-    // propagate fixed facts along a longer, otherwise ordinary source chain.
-    if (analyses[address] == kMaximumBodyAnalyses ||
-        (updatedContext &&
-         ++contextUpdates[address] > kMaximumContextUpdates)) {
-      rejected.insert(address);
-      contexts.erase(address);
-      summaries.erase(address);
-      contextualSafety.erase(address);
-      for (const auto caller : dependents[address])
-        enqueue(caller);
-      continue;
-    }
-    result.iterations = std::max(result.iterations, ++analyses[address]);
-    ClosedCallRound round{.program = program,
-                          .summaries = summaries,
-                          .rejected = rejected,
-                          .captures = &captureSummaries,
-                          .localCaptureCache = &localCaptureCache};
-    auto body = analyzeContextualBody(program, address, contexts.at(address),
-                                      bodyInputs, round);
-    contextualSafety.insert_or_assign(address, std::move(body.safety));
-    const auto previous = summaries.find(address);
-    const bool changed =
-        body.summary.complete
-            ? previous == summaries.end() || previous->second != body.summary
-            : previous != summaries.end();
-    if (body.summary.complete)
-      summaries.insert_or_assign(address, std::move(body.summary));
-    else
-      summaries.erase(address);
-    if (changed)
-      for (const auto caller : dependents[address])
-        enqueue(caller);
-
-    std::stable_sort(round.discovered.begin(), round.discovered.end(),
-                     [](const auto &left, const auto &right) {
-                       return MirBodyAddressLess{}(left.first, right.first);
-                     });
-    for (const auto &[target, context] : round.discovered)
-      if (!rejected.contains(target) &&
-          mergeContext(contexts[target], context,
-                       contextUpdates[target] >= kWidenAfterContextUpdates)) {
-        changedContexts.insert(target);
-        enqueue(target);
+    std::vector<Step> steps;
+    const auto waiting = std::move(work.extract(work.begin()).mapped());
+    for (const auto address : waiting) {
+      pending.erase(address);
+      if (rejected.contains(address))
+        continue;
+      const bool updatedContext = changedContexts.erase(address) != 0;
+      // Count coalesced context changes only when the callee consumes them.
+      // A growing program must not exhaust a global round budget merely to
+      // propagate fixed facts along a longer, otherwise ordinary source chain.
+      if (analyses[address] >= maximumAnalyses(address) ||
+          (updatedContext &&
+           ++contextUpdates[address] > kMaximumContextUpdates)) {
+        rejected.insert(address);
+        contexts.erase(address);
+        summaries.erase(address);
+        contextualSafety.erase(address);
+        for (const auto caller : dependents[address])
+          enqueue(caller);
+        // Its callees' contexts came only from the inputs analyzed so far,
+        // which need not cover the inputs it is now left to run with.
+        if (const MirBody *rejectedBody = findMirBody(program, address))
+          enterClosedCalleesUnknown(
+              program, *rejectedBody, [&](MirBodyAddress target) {
+                if (!rejected.contains(target) &&
+                    mergeContext(contexts[target], unknownEntryContext(),
+                                 false)) {
+                  changedContexts.insert(target);
+                  enqueue(target);
+                }
+              });
+        continue;
       }
+      result.iterations = std::max(result.iterations, ++analyses[address]);
+      analyzed += instructions[address];
+      steps.push_back({.address = address, .inputs = &bodyInputs[address]});
+    }
+    std::erase_if(steps, [&](const Step &step) {
+      return rejected.contains(step.address);
+    });
+    for (Step &step : steps)
+      step.context = contexts.at(step.address);
+
+    forEach(steps.size(), [&](std::size_t i) {
+      Step &step = steps[i];
+      ClosedCallRound round{.program = program,
+                            .summaries = summaries,
+                            .rejected = rejected,
+                            .captures = &captureSummaries};
+      step.body = analyzeContextualBody(program, step.address, step.context,
+                                        *step.inputs, round);
+      step.discovered = std::move(round.discovered);
+    });
+
+    for (Step &step : steps) {
+      const auto address = step.address;
+      auto &body = step.body;
+      contextualSafety.insert_or_assign(address, std::move(body.safety));
+      const auto previous = summaries.find(address);
+      const bool changed =
+          body.summary.complete
+              ? previous == summaries.end() || previous->second != body.summary
+              : previous != summaries.end();
+      if (body.summary.complete)
+        summaries.insert_or_assign(address, std::move(body.summary));
+      else
+        summaries.erase(address);
+      if (changed)
+        for (const auto caller : dependents[address])
+          enqueue(caller);
+
+      std::stable_sort(step.discovered.begin(), step.discovered.end(),
+                       [](const auto &left, const auto &right) {
+                         return MirBodyAddressLess{}(left.first, right.first);
+                       });
+      for (const auto &[target, context] : step.discovered)
+        if (!rejected.contains(target) &&
+            mergeContext(contexts[target], context,
+                         contextUpdates[target] >= kWidenAfterContextUpdates)) {
+          changedContexts.insert(target);
+          enqueue(target);
+        }
+    }
   }
   result.converged = true;
 
+  // What each body proves alone.
+  std::vector<MirSafetyAnalysis> local(addresses.size());
+  std::vector<std::optional<SafetyBodyInputs> *> inputs(addresses.size());
+  for (std::size_t i = 0; i < addresses.size(); ++i)
+    if (hasProofSites(*findMirBody(program, addresses[i])))
+      inputs[i] = &bodyInputs[addresses[i]];
+  forEach(addresses.size(), [&](std::size_t i) {
+    if (!inputs[i])
+      return;
+    const auto &body = *findMirBody(program, addresses[i]);
+    auto &input = *inputs[i];
+    if (!input)
+      input.emplace(program, addresses[i], body);
+    local[i] =
+        analyzeBodyLocalSafety(body, addresses[i], input->aliases, input->flow);
+  });
   result.bodies.reserve(addresses.size());
-  for (const MirBodyAddress address : addresses) {
+  for (std::size_t i = 0; i < addresses.size(); ++i) {
+    const MirBodyAddress address = addresses[i];
     MirClosedCallBodyAnalysis body;
     body.body = address;
+    body.safety = std::move(local[i]);
     if (const auto context = contexts.find(address);
         context != contexts.end()) {
       body.reached = context->second.reached;
@@ -12117,14 +12366,6 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
     body.closed = result.converged && !rejected.contains(address) &&
                   summary != summaries.end() && summary->second.complete &&
                   !summary->second.hasOpaqueEffects;
-    const auto &source = *findMirBody(program, address);
-    if (hasProofSites(source)) {
-      const auto &inputs =
-          bodyInputs.try_emplace(address, program, address, source)
-              .first->second;
-      body.safety =
-          analyzeBodyLocalSafety(source, address, inputs.aliases, inputs.flow);
-    }
     if (result.converged) {
       if (const auto contextual = contextualSafety.find(address);
           contextual != contextualSafety.end()) {

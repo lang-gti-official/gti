@@ -17,14 +17,45 @@ capture inspection keys cycles by concrete type rather than class declaration.
 The accepted call still lowers through existing exact callable identities,
 consumption and cleanup in HIR/MIR; no backend ownership-name rule is added.
 
+`[[unsafe_disjoint]]` is likewise class-declaration metadata. The range plan
+records it as `disjointElements` when the selected mutable cursor's class
+carries it, or when the range is a fixed array. HIR preserves the fact and MIR
+loan verification is its only consumer.
+
+`[[unsafe_drop_unobserved]]` is class-declaration metadata too. Semantics
+reads it when deciding whether a class is a cleanup-bound borrow carrier; HIR
+and MIR carry it as `unobservedDrop`, and the MIR program verifier recomputes
+the same decision from it.
+
 ## Typed statement macro expansion
 
 Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`
-resolves the name without probing captured expressions. It requires one imported,
-non-overloaded namespace-scope declaration and one braced group. Local shadowing
+resolves the name without probing captured expressions. It requires one accessible,
+non-overloaded namespace-scope declaration in another source file and one braced group. Local shadowing
 applies normally; an ordinary callable never gains procedural behavior from its
-spelling. The signature is exactly `std::syntax::expr name(std::syntax::tokens
-input)`, without generics, defaults, packs, member/operator forms or constraints.
+spelling. The signature takes one by-value `std::syntax::tokens` or
+`std::syntax::source` parameter and returns `std::syntax::expr`, without
+generics, defaults, packs, member/operator forms or constraints.
+
+Before argument analysis, `discoverMacroInput` consumes the symbol resolved
+in the caller's scope and the invocation site. The ordinary resolver owns
+namespace aliases, using declarations, shadowing, imports and re-exports.
+`SemanticModel::proceduralInputKind` checks the resolved signature using the
+same compiler capability identities for declaration validation and invocation.
+A conflict, invalid signature or same-unit definition supplies no input kind.
+This query runs after lexical discovery and excludes inactive declarations.
+The active capability must agree with the selected opening brace. A source
+capture cannot fall through to typed argument substitution. The verified
+MIR interpreter distinguishes source handles from tokens. Range operations
+check UTF-8 boundaries and preserve the written caller context.
+
+For a cross-file macro in one logical module, body demand isolates the
+provider's declaration context and visits only the macro and its required
+compile-time helpers. The in-progress body set detects dependency cycles.
+This path cannot advance the lexical walk across unrelated initializers.
+The ordinary walk assigns each demanded declaration its lexical order
+when it reaches it, skipping the checked body. A completed private macro
+can be staged before that point. An ordinary constexpr call cannot.
 
 Procedural definitions, like constexpr definitions, are checked eagerly even
 inside trusted library units: reachable-body deferral must not postpone the
@@ -40,6 +71,15 @@ HIR excludes procedural declarations by their declaration mode as well as syntax
 capability types, including discovery through concrete generic analyses. Syntax
 capability classes likewise have no runtime layout inventory, even under full
 declaration discovery.
+
+After field registration, semantics propagates syntax containment through
+fields and bases to a fixed point. Type queries also inspect concrete generic
+arguments. The resulting property restricts storage and calls and excludes
+those instances from executable HIR. Only the built-in handle types have a
+syntax kind. A containing record uses ordinary fields and lifecycle operations
+in staged MIR, including implicit copies and moves with no constructor body.
+Concept expressions may select a syntax signature without executing a call
+or marking the querying function as procedural.
 
 `std.syntax` declares `tokens`, `expr`, `span`, and `binding` through trusted
 `@compiler_type` identities. Its intrinsic declarations are recognized only in
@@ -58,9 +98,17 @@ predictably. Executor carriers are private transient values, checked against the
 request's exact syntax types and handle table. Builders retain diagnostic spans
 separately from lookup authority. Call-site tokens keep caller lookup, generated
 identifiers use definition lookup, and fresh binding/reference pairs receive
-unique contexts from the existing `MacroLookupContext` registry. Generated local
-declarations retain their lookup unit independently of their caller-facing
+unique contexts from the existing `MacroLookupContext` registry. Lambda capture lists use
+the same local binding keys for duplicate checks, initial analysis and
+specialization. Stored borrow paths identify the exact capture declaration,
+so fresh names with identical spelling retain independent loans. Generated
+local declarations retain their lookup unit independently of their caller-facing
 source span, including types used inside generated lambda bodies.
+For generated tokens, `MacroLookupContext` records the invocation's evaluation
+order separately from the definition's declaration order. A generated closing
+parenthesis can anchor a call without hiding a constexpr or consteval body
+already available to the caller, including an implicit conversion constructor.
+Generated identifiers still resolve in the definition's lexical environment.
 
 Joins retain immutable backwards edges instead of repeatedly copying prefixes.
 Node and edge allocation is charged immediately; flattening for text, slicing,
@@ -328,6 +376,18 @@ repeated use of a generic primary cannot hide a cycle through different
 arguments. Growing class recurrence uses the existing structural nominal-growth
 guard; finite decreasing nesting remains traversable. Owning-indirection
 metadata is not a by-value containment edge.
+
+## Payload enum equality
+
+`==` and `!=` on a payload enum resolve to the trusted generic functions
+`gti_internal::payload_enum_equal` and `payload_enum_not_equal` in `std/meta`,
+recorded on the binary expression as an operand-argument operator with the enum
+as its type argument. Each concrete instance's body is a generated match of
+both operands (`payloadEnumEqualBody`), so ownership checks, constant
+evaluation, HIR, MIR and the backend treat it as an ordinary call. The use site
+first proves that every field type compares (`incomparablePayload`). A payload
+enum is never an operand of MIR `Equal` or `NotEqual`; the program verifier
+rejects one.
 
 ## Exact-owner construction
 
@@ -982,7 +1042,9 @@ on declaration-wide registration. It currently:
    inheritance. A class or enum generic parameter's inline concept constraint
    is recorded in step 1 but resolved only after every concept resolves,
    because the concept's requirement types may name aliases or classes that
-   step 1 has not reached;
+   step 1 has not reached. Class and enum type defaults resolve in step 1 with
+   their constraints deferred for the same reason; step 8 checks each default's
+   closed components at its declaration, whether or not a use selects it;
 3. registers function generic parameters and namespace symbols;
 4. collects root native-storage symbols, class members, and summary-only
    namespace-global storage identities;
@@ -1101,8 +1163,18 @@ Artifact consumers can defer ordinary package functions when a verified
 source closure and a portable contract match the exact declaration. This
 does not grant compiler trust. Declaration registration, entry-file bodies,
 other application bodies, virtual and interface instance methods, and package
-functions without a matching record stay eager. The complete policy still
-checks every body. Trusted constexpr definitions are deferred
+functions without a matching record stay eager. A package's constexpr functions
+and macros are deferred too; a procedural macro's body is demanded only if its
+expansion was not kept. The complete policy still
+checks every body.
+
+Such a build also does not check the declarations of the toolchain or of a
+checked package again: the types, bounds and placement they name
+(`declarationChecked`). An instance is checked against the arguments this
+program gives it, and what a macro expands to belongs to the code that invoked
+it.
+
+Trusted constexpr definitions are deferred
 like other trusted bodies and are demanded by the compile-time path that needs
 them (see "Compile-Time Body Demand" below). Ordinary static interface
 helpers follow the same demand rules as other static functions. Constructors
@@ -1276,14 +1348,11 @@ ordinary lookup. Private homonyms in unrelated modules cannot select a different
 stored origin or ownerless-text contract; scoped context restoration also keeps
 recursive summaries and later caller analysis independent of import order.
 
-`ownerlessTextConstructorInputs`, the pre-body input contract checked at each
-construction, includes a base initializer that passes a formal to a base
-constructor storing that parameter. The derived class keeps its text fields
-ownerless (`textPublicationOwner`), so a dynamic argument there is
-`GTI-S2045`, related to the base initializer. A function that forwards to such
-a constructor inherits the requirement. Because no construction can then
-publish into an inherited field, a derived method reads one as ownerless
-text.
+`ownerlessTextConstructorInputs`, the pre-body input facts read at each
+construction, include a base initializer that passes a formal to a base
+constructor storing that parameter. MIR applies the base constructor's
+receiver summary to the derived value. A caller can therefore use a view in
+an inherited field for the lifetime of the original owner.
 
 `FunctionInfo::completeReturnBorrow` is a separate complete result contract,
 not an inferred owner for an empty alternative. The current dependency-free
@@ -1467,6 +1536,32 @@ Only unary/binary operations on the query's own bindings qualify. Ordinary
 semantic analysis establishes the first proof; calls, nominal or symbolic types,
 macro queries, borrowed results and iteration are excluded. The cache is cleared
 on request reset and does not publish speculative flow or declaration facts.
+
+When a lambda omits its result annotation, the parser anchors the result at
+the opening brace. Cloning and compiled template replay preserve that token.
+Body analysis starts with an unknown result and checks each return without
+a contextual destination, so the first return cannot convert a later one.
+The enclosing return context is restored after a nested body. The resulting
+`LambdaInfo` records the same concrete signature and ownership facts as an
+annotated lambda. A dependent compile-time branch can defer this signature
+until instantiation. Local and capture symbols then carry the existing
+instance-dependent marker while the symbolic scope retains the callable
+shape. A directly returned lambda expression supplies its own concrete
+type when the environment is movable and passes structural borrow-capacity
+and owned callable checks. Only stored captures participate in those checks.
+The callable signature may itself take a reference. Other closure-bearing
+results still require a checked transport contract. HIR, MIR and LLVM use
+the existing callable paths, with ordinary value return and cleanup, no
+implicit type erasure or new allocation.
+
+The trusted `meta_callable_signature` projection uses the checked callable
+type for the result and ordered parameters. For a closure only the invocation
+capability comes from its lambda record. Captures and enclosing generic
+arguments never become parameters. Semantic substitution and HIR comparison
+of substituted declarations share this projection. The result uses existing
+function-signature metadata, with no runtime instruction, allocation or
+additional package body fact. Callable access, foreign-call safety and
+borrow origins remain properties of the selected call.
 
 `meta_callable_return_type` projects the exact logical result already recorded
 on a function item, native function pointer, function signature or lambda.
@@ -1865,13 +1960,16 @@ HIR. This proof does not infer safety from a backend or from `findConstant()`.
 
 Closed generic calls use request-local concrete effect queries keyed by the
 declaration, concrete owner, and type/value substitutions. A reused isolated
-semantic instance worker closes queries selected by actual source-owner effect
-edges. Merely
+semantic instance worker closes the queries that the plan's initializer and
+cleanup roots reach, because initialization and cleanup validation are their
+only readers. Calls from other bodies are not roots: MIR verifies their
+persistent-storage borrows, and HIR analyses their concrete instances when it
+reaches them. Merely
 registering a query in a speculative cache is not a root; discarded
 `if constexpr` arms do not contribute effects. Nongeneric bridge
 calls retain their graph edges, and source constructor/destructor/field effects
 use the same exact instance identity. Query expansion is bounded by 64 generic
-ancestry steps and 16,384 analyzed distinct instances, with located `GTI-S2105`
+ancestry steps and the configured `generic-instances` budget (32,768 by default), with located `GTI-S2105`
 diagnostics. Exhaustion leaves an uncertified exact query, not an empty summary;
 ordinary discovery owns its canonical diagnostic when it independently reaches
 the limit, and retained query errors otherwise gate the exact provider result.
@@ -1990,6 +2088,18 @@ execute the explicit default, with no additional runtime operation. Constant
 constructor roots match the generated HIR schedule by its generated-default
 identity and exact owner, rather than the explicit source declaration ID; this
 preserves compile-time construction when replacing an implicit default.
+
+For a struct with public direct reference fields and no declared constructor,
+stored-reference validation and generated constructor registration use the
+same eligibility check. A generated reference initializer names its exact
+reference parameter directly. Only value parameters use a generated move.
+Designated lists for these structs go through ordinary constructor argument
+selection, including place exclusivity, lifetime requirements and the checked
+field-to-parameter mapping. Semantic borrow and effect queries project written
+expressions and declaration defaults onto the same parameter order that HIR
+lowers. Ordinary MIR constructor and stored-loan verification own execution.
+No reverse-order reflection constructor is generated for a reference-bearing
+struct, and declaration attributes still require value fields.
 
 `SemanticAnalysisSeal` binds the stable `Program` snapshot, full `TargetInfo`,
 active-statement preorder, and exact ordered source-graph/prelude provenance.
@@ -2255,6 +2365,15 @@ the selected parameter types. `ResolvedCallInfo` and
 the concrete fixed-array parameter types. Braces never acquire an independent
 semantic type.
 
+For designated arguments a known, common struct target permits immediate
+analysis. Otherwise the argument and its effectful suffix wait for selection
+of a concrete by-value destination. Selection never probes field expressions
+to distinguish struct overloads. Value fields use the ordinary implicit
+argument conversion check. Reference fields bind places directly. The model
+maps each input back to its field by identity for ownership and provenance.
+The evaluation permutation fills explicit slots in written order and leaves
+omitted default slots fixed.
+
 A written integer literal argument is analyzed at its default type and may
 match a candidate's integer parameter of another type as a
 `CallArgumentMatchKind::ContextualIntegerLiteral` when its mathematical value
@@ -2347,8 +2466,11 @@ symbol. Reaching the function replays its original diagnostic before lowering.
   compiler-trusted and not the entry unit; their declarations are a prefix of
   the program's declaration list. For bounded editor analysis the prefix can
   include imported module interfaces when the entry comes last, source
-  ownership is known, no implementation units participate, and every
-  untrusted import declares a named module without visibility of the entry.
+  ownership is known, and every untrusted import belongs to a named
+  module without visibility of the entry. An interface and its separate
+  implementations can be checked together inside the prefix. The key
+  records these pairs. If the entry is either half, the frontend checks
+  the module with the entry instead.
   These modules retain ordinary body checking and can demand trusted bodies.
   If checking this prefix fails, construction retries the leading trusted
   declarations and adoption checks the remaining declarations normally.
@@ -2376,15 +2498,21 @@ symbol. Reaching the function replays its original diagnostic before lowering.
   declarations, so a caller can run it on another thread after the analysis
   has finished; it stores its result in the same cache, and reuses an entry
   another build stored meanwhile. A complete prefix costs several times a
-  bounded analysis of one file, so the editor builds it off the path to its
-  first diagnostics.
+  bounded analysis of one file. The editor normally builds it in the
+  background, with an exception for large module graphs on open
+  (see [Reusable frontend work](lsp.md#reusable-frontend-work)).
   Prefix construction receives the caller's cancellation token and uses the
   same cancellation checkpoints and catching boundary as ordinary `check`.
   An invalid or interrupted prefix returns no preamble. Interrupted state is
   never frozen or cached, and the frontend reports cancellation. A completed
   preamble detaches caller-owned source, metrics and cancellation pointers
   before caching. Cancelling a later resumed analysis preserves that complete
-  cached prefix.
+  cached prefix. Frozen expression types, places, ownership events and
+  constants use immutable tables shared by resumed models. A local record
+  takes precedence over the prefix for the same syntax node. Expression
+  counts include each such node once. The model still applies instance
+  inheritance separately. Request-only staging and query caches are released
+  on detachment because adoption and editor queries start with fresh caches.
 - **Resuming.** `SemanticVisitor::adoptPreamble` makes the next `check` copy
   the preamble's session state (the compiler-generated copy of
   `RequestSessionState`, with the catalog deep-copied and request-local
@@ -2456,6 +2584,31 @@ and requires the application-located diagnostics of the complete check, a
 subset of its library diagnostics under bounded analysis and exactly its
 diagnostics under complete analysis.
 
+### Application return reuse
+
+[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) admits
+a subset of the scalar queries in the stage 3 experiment. The shared
+`analyzeFunctionBody` path asks `analyzeApplicationReturn` after registration,
+signature checks and parameter binding. A hit replaces statement checking
+for a single return. Enclosing flow checks, function contracts, HIR, MIR
+and verification still run. This also covers a concrete function whose
+sole generic type parameter is bound to `int` throughout the signature.
+The general generic declaration is still checked.
+
+| Read | Admission and replay |
+| --- | --- |
+| Request | The semantic context includes target, flags, source owners, program policy and limits. Separate occurrence and definition policies. Completion, recovery with invalid syntax or source, raw audit and lexical debug requests take the ordinary path. |
+| Local inputs | Recheck an explicit integer result and immutable integer parameters, with no packs or defaults. Match unit, function name, concrete mode, parameter names and the ordered expression tree by length-framed token spellings. Each variable must resolve to this function's current parameter. |
+| External demands | Only unsuffixed integer literals, those parameter reads and built-in binary arithmetic qualify. No callee or storage summary is needed. Reject generated tokens, calls, other names and unsupported shapes. A different body with the same typed tree and shifted locations can share this answer. |
+| Output | A clean return records integer constants and contextual operand flags in postorder. Rebuild full-expression membership, types, failure origins and occurrences using current nodes. Parameter reads run in the current scope to bind places and symbol IDs. A successful answer has no diagnostics to relocate. |
+
+The cache retains at most 256 answers with up to 64 expression nodes per
+answer. Larger requests fall back to normal checking. A missing result,
+eviction or `FrontendOptions::reuseApplicationBodies = false` leaves all
+semantic work on the ordinary path. The semantic body census counts fresh
+statement checks. The two application hit counters count restored returns
+separately from whole instance reuse.
+
 ### Instance Reuse Across Snapshots
 
 An editor snapshot re-derives the same library instances on every keystroke:
@@ -2464,8 +2617,10 @@ inputs whenever the standard library is unchanged. A frontend caller may pass
 an `InstanceAnalysisCache` (`include/gti/instance_analysis_cache.h`) through
 `FrontendOptions::instanceCache`; bounded (`Reachable`) analysis then reuses
 its own earlier instance deltas instead of repeating them. Complete analysis
-(`gti check`) and artifact builds do not set it, so their behaviour is
-unchanged. The semantic analyzer gains no second analysis path: a reused
+(`gti check`) never reuses instances; artifact builds reuse them only within
+one analysis (see [Instance Reuse Within One
+Analysis](#instance-reuse-within-one-analysis)). The semantic analyzer gains no
+second analysis path: a reused
 delta is exactly what `InstanceAnalysisScope` produced in an earlier
 snapshot, and every request still flows through the same provider calls.
 
@@ -2538,6 +2693,53 @@ aliased or cross-body references are not equivalent. Its fixtures cover edited
 bodies, changed declarations, an
 edited library unit and complete analysis.
 
+### Instance Reuse Within One Analysis
+
+The program-effect sweep (`closeConcreteProgramEffects`) follows initialization
+and cleanup roots. HIR can demand an instance that the sweep already analysed.
+A bounded analysis can reuse that result even with an adopted preamble.
+When the editor supplies a cross-snapshot cache, trusted keys continue through
+that cache. Other eligible keys can read a separate, bounded, analysis-local
+cache populated by the sweep. Only the sweep supplies those entries. HIR
+misses for application code are checked normally and never populate the
+editor's cross-snapshot cache. The local cache uses the standard instance
+limits and expires with the analysis. A new edit runs its own sweep.
+Without a supplied cache the analysis uses its own cache for all eligible keys.
+`FrontendOptions::reuseInstancesWithinAnalysis` turns this off; only tests do,
+to obtain a baseline. The entry, journal, identity and consulted-function rules
+above apply unchanged, except:
+
+- **Every source unit.** No declaration or type changes during one analysis,
+  so instances of application declarations and of application types qualify
+  too (`reusableInstanceUnit`).
+- **The sweep stores, HIR reuses.** The sweep's worker journals each function
+  instance it analyses and stores the delta when the analysis is valid, its
+  late demand is clean and it reported no error. The sweep never consumes an
+  entry, since it needs the effects its own analysis records. Entries are
+  published as soon as they are stored, because nothing outlives the cache.
+  A worker analysis that created expanded or synthesized syntax (constexpr-for
+  and reflection expansions, generated expressions) is not stored: that syntax
+  lives in the worker's arenas and is freed with the worker. The worker
+  allocates identities above every range handed out so far, and the analyzer's
+  `instanceSymbolCeiling` follows the worker's.
+- **Identity gaps.** A sweep delta's range can lie below the analyzer's current
+  symbol ceiling, inside a gap reserved for instance deltas that no symbol
+  record occupies (`SemanticDatabase::identityUnassigned`). Reuse accepts such
+  a range only when every identity in it is unassigned and it overlaps no
+  other delta's range. Each instance analysis that finishes in this mode
+  reserves its own range, so a later reuse cannot overlap it.
+- **Pending consulted bodies.** When bodies the entry consulted are still
+  pending, the analyzer demands them first and then reuses the entry instead
+  of analysing the instance again. Those bodies belong to the program either
+  way.
+
+In an earlier 7,900-body application measurement before the sweep was
+restricted to plan roots, this removed about 40% of generic instance analyses and
+about 9% of retired instructions. A cold build of the same application retired
+about 10% fewer. The `reuse` invariant of `gti-corpus` and
+`instance_reuse_fixtures` compare this mode with an analysis without reuse,
+under the same comparison as above.
+
 A complete-range requirement is checked symbolically before its concrete
 iterator and sentinel types exist. The primary analysis therefore uses private
 range-derived carrier types for generated `begin`/`begin_mut`/`end`,
@@ -2563,6 +2765,26 @@ failed candidates, and the presence or absence of any instantiation cannot
 change the generic declaration. Tooling presents the source declaration as
 instance-dependent `auto` rather than selecting an arbitrary concrete type.
 
+An omitted lambda parameter type creates a separate deduction position.
+The signature query uses an isolated semantic model to discover argument types
+from a call or a structural requirement. Only the type tuple returns to the
+declaration. The worker inherits the move state at the lambda. On its
+first statement only, it reuses the checked type of a move already recorded
+in that statement's ownership events. Matching uses the exact expression
+node. Another move of the same place still observes its consumed state,
+and the ordinary analysis checks captures, loans and subsequent uses.
+When discovery revisits a procedural call whose result is being
+checked, it analyzes the same sealed expression in the isolated model. The
+active invocation and selected function identify that expression. This keeps
+the original hygiene domains and lambda identity without expanding twice.
+New calls, including generated calls, still follow normal expansion limits
+and cycle detection. The ordinary lambda checker evaluates captures and
+checks the first body in the declaration scope. Additional tuples use
+independent syntax keys for body facts and refer to the original capture
+symbols. HIR links each additional signature to its lexical environment and
+verifies the capture types, modes and binding identities before propagating
+construction context.
+
 A lambda's checked-reference result records its selected argument origin and
 result access in `LambdaReturnContext` and `LambdaInfo`. Parameter inference
 uses the shared return-summary machinery with a checked-reference reborrow
@@ -2574,6 +2796,17 @@ reanalysis retains the selected expanded argument index and access, so HIR
 and MIR consume the same contract. This extends direct and generic lambda
 invocation without changing named-function inference or the existing
 signature-erased invocation-pointer contract.
+
+A dependent `if constexpr` can introduce a lambda only while checking a
+concrete instance. A later instance calling that value still needs its
+signature, invocation capability and result borrow facts. After late demand
+and effect checks, a successful instance supplies these facts to a request-local
+table keyed by the complete concrete lambda type. This includes the enclosing
+type and value arguments. Lexical records retain priority. The table contains
+no body, capture bindings or declaration pointers, so it cannot authorize a
+new specialization or stand in for the producing instance in HIR. Speculative
+workers see a copy-on-write snapshot. Failed instances publish nothing and
+a fresh request starts empty.
 
 A lambda type separates physical closure shape from concrete identity. Its
 ordinary type arguments hold the result, parameters, and captures; dedicated
@@ -2601,8 +2834,12 @@ The common stored-field path identity includes lambda captures as well as record
 fields. Each dependency preserves its origin place, access and parent loan;
 copy/move captures of borrowed carriers retain their nested dependency paths.
 Multiple independent parents are represented explicitly, rather than collapsing
-all captures onto one parent. Global/field capture spelling and general init
-captures remain rejected; a named local reference may select a field first.
+all captures onto one parent. Global/field capture spelling remains rejected; a
+named local reference may select a field first. A capture with an initializer
+(`analyzeCaptureValue`) has no source binding: its initializer is an ordinary
+expression of the enclosing scope, its mode is `Copy` when that expression is a
+place and `Move` otherwise, and a list that has one is checked for conflicting
+accesses as the arguments of one call are.
 Inside the lambda body a by-reference capture symbol is a flow place rooted at
 the capture, like a reference parameter: its loan places keep their field
 projections, and every access through it is checked against live overlapping
@@ -2619,7 +2856,7 @@ capture binding. Classification, retained-dependency analysis and HIR lowering
 follow that alias, so the backend receives an ordinary checked-reference
 capture rather than rediscovering receiver semantics. The existing
 `lambdaDepth` guard keeps captured receiver text outside the enclosing method's
-formal text contracts. Static contexts and missing receiver captures report
+text-field relay bookkeeping. Static contexts and missing receiver captures report
 `GTI-S2027`; bare `[this]` is rejected by the parser. Tooling presents the
 capture's type and members but never renames the `this` keyword.
 
@@ -2917,6 +3154,16 @@ transfer analysis. A direct fresh class construction is accepted by the same
 owned-value rule as a fresh lambda; a named task still requires one explicit
 move.
 
+A task or destination type that still contains an open type parameter (a
+generic task class such as `std::async::detail::blocking_job<Result, Task>`
+inside its generic definition) defers the transfer comparison: the generic
+body is accepted and every concrete instance repeats it with exact types.
+Because generic bodies are analyzed per instance, the execution-profile check
+also runs on the instance: a trusted spawn reached while analyzing an instance
+in a program without the concurrent profile reports `GTI-S2084` at the
+program's call that requested the instance, never an internal error in a
+later phase.
+
 ### Scoped-task type prerequisites
 
 `SemanticVisitor::scopedThreadTaskShapeFor` is an internal preparation query,
@@ -3145,6 +3392,16 @@ are established. This lets a required owned result compose with the existing
 temporary read-borrow rules without recognizing library names. HIR rejects a
 remaining provisional marker, even if other target fields are populated;
 neither it nor MIR treats the open-body signature as executable proof.
+
+A direct member query that moves its owned receiver retains an optional
+operand move mask on the structural pattern and its expansion. Presence
+distinguishes consuming calls even at arity zero. Only the move intrinsic
+can introduce this fact. Named concepts, substitution, disjunction and
+implication preserve both the receiver mode and the operand transfers.
+An open body matches the exact moved call against those facts after ordinary
+move analysis and records a provisional consuming receiver. This proof
+grants no read or mutable capability. The existing concrete member selection,
+MIR transfer and cleanup machinery own execution without extra runtime state.
 
 Query recursion is bounded to 64 active checks. Re-entering the same in-flight query
 with identical syntax, resolved argument types and exact type/value-generic
@@ -3781,28 +4038,35 @@ They do not record a complete dependency set: like a dynamic view, the value
 uses the binding-summary model. Its expression traits carry the borrowed state,
 and its binding's `StoredValue` summary designates the field and names the
 argument's owner. A copy shares that summary, a move hands it over, and
-a read of the designated field yields an owner-dependent view. Code outside the
-creating body reads text fields as ownerless, so `noteTextDependentValue`
-records each dependent value. A local initializer, a field read, a grouping, a
-move or a discarded statement consumes it. `finalizeTextDependentValues`
-reports every other use as `GTI-S2045`, so an unsupported context fails closed.
-Publication also requires `constructionKeepsPublishedText`. The constructor
-body must be empty, because it could read the field back through `this` as
-ownerless text. `readsConstructedObject` must also find no read of the object
-in another initializer or field default; the language rejects such reads
-today, and any expression form the check does not inspect counts as a read.
+a read of the designated field yields an owner-dependent view. `noteTextDependentValue` records
+the use for signature publication and async task checks. Returning a value
+requires a supplier for each dependent field, including in bodies that
+are never instantiated. A shared reference and the sole view field of a
+class can name the same class lifetime. The constructor then publishes the
+reference as its supplier. MIR checks that store against the named binding.
 
-A function in a field-contract scope (`textFieldContractScope`) carries a
-field-level contract, `FunctionInfo::ownerlessTextFields`, beside
-`ownerlessTextParameters`. Such a scope is a non-generic, non-virtual GTI
-function or method body, including a method of a generic class, outside
-lambdas, constructors and destructors. Inside it:
+Local stores, captures and calls use MIR loan and retention checks.
+`constructionKeepsPublishedText` selects the direct field relay for passive
+construction. Other constructors publish receiver effects through MIR.
+A forwarded pack still needs a checked destination for in-place construction.
+
+A function in a field-contract scope (`textFieldContractScope`) tracks the
+text fields of its formals and receiver for relays. Such a scope is a
+non-generic, non-virtual GTI function or method body, including a method of
+a generic class, outside lambdas, constructors and destructors. The ownerless
+obligations it used to infer for callers (`FunctionInfo::ownerlessTextFields`
+and `ownerlessTextParameters`) are retired (L-OWN-02 phase 4):
+`requireOwnerlessTextParameter` and `requireOwnerlessTextField` record
+nothing, and a store of a formal's text is checked as a borrow by MIR, whose
+store summary tells callers what the function keeps. The bookkeeping below
+still decides relays; where it says "requires", no obligation results.
+Inside the scope:
 - A text-field read through a formal, `this` or an implicit member of a
   publishable class is an owner-dependent view.
-- A sink that already requires ownerless text records (formal or receiver,
-  field) through `requireOwnerlessTextParameter`. So does a return that the
-  function's field-sourced result does not name; the read is then re-recorded
-  as ownerless.
+- A sink, or a return that the function's field-sourced result does not
+  name, calls `requireOwnerlessTextParameter` on the (formal or receiver,
+  field); it records nothing, and MIR checks the store or return as a
+  borrow.
 - Each other use of such a formal is noted like a dependent value. A field
   read consumes it. During each finalization, whole uses of the same formal
   share one field enumeration. It collects the direct text candidates in one
@@ -3826,8 +4090,8 @@ lambdas, constructors and destructors. Inside it:
   (conditionally, for a type-parameter referent): a call reads it where its
   result is a reference to text, and it lets `recordTextFieldCall` relay a
   dependent receiver before the concrete callee exists.
-- `finalizeTextFieldContracts` turns each unconsumed use into requirements on
-  every text field, then closes forwarding to a fixpoint.
+- `finalizeTextFieldContracts` visits each unconsumed use; it records no
+  requirement since phase 4.
 
 A return of one such field publishes a field-sourced result in the shared
 summary instead of a requirement: `returnBorrowOrigin` is Argument or
@@ -3920,9 +4184,8 @@ Phase 2b publishes through payload-enum fields at a path `[field, payload]`:
   designated field in place; on an accessor designating several it reads
   them all. A text payload bound through any other call whose reference
   result borrows a contract formal (an accessor returning one of several
-  fields, say) is a whole use of that formal (`callBorrowedTextFormal`). MIR
-  derives a requirement through an accessor only where semantics names its
-  fields or records that whole use. In a generic class, a type-parameter payload
+  fields, say) is a whole use of that formal (`callBorrowedTextFormal`). In a
+  generic class, a type-parameter payload
   requires it conditionally. A whole use requires every text payload too
   (`textPayloadFields`), and `contractTextPath` filters open requirements for
   an instance. A relay is decided against each designated path.
@@ -3956,10 +4219,9 @@ returns:
   `relayConstructorTextField` re-roots the argument's dependency at `[f]` to
   the stored path (`BorrowedFieldOrigin::sourceFields = {f}`). The formal must
   be mentioned once and the constructor must keep published text.
-- A consuming receiver is a contract receiver (`contractReceiver`): a write
-  into a text field already requires ownerless text, so a moved field holds
-  what the caller published. Moving a view keeps its source's owner
-  dependence, and `ownerlessTextForwardingField` sees through the move.
+- A consuming receiver is a contract receiver (`contractReceiver`). Moving a
+  view keeps its source's owner dependence, and
+  `ownerlessTextForwardingField` sees through the move.
 - `noteDependentTextReturn` records `FunctionInfo::dependentTextReturn` when
   a returned value's single dependency designates the referent of one
   read-only reference formal: an Argument return summary at the text path.
@@ -4031,13 +4293,12 @@ A function may return a fresh value that holds one of its by-value text
 formals in a direct text field (phase 2a). Its `publishedTextFields` lists
 each such (formal, field) relay; it is a callee fact, not a return-borrow
 summary, so an ownerless call keeps no result borrow.
-- The relay is decided where the ownerless requirement used to be recorded.
-  `relayReturnedTextFormal` runs at a construction of the function's own
+- `relayReturnedTextFormal` runs at a construction of the function's own
   return type, and at a call of another relaying function. It applies when
   the expression is the function's `contextualReturnValue`, the argument is
   exactly the formal, the class is a publication owner, and the constructor
-  stores that formal in one field. Any other use of the formal there keeps
-  `requireOwnerlessTextParameter`.
+  stores that formal in one field. Any other use of the formal there is
+  checked as a borrow by MIR.
 - A generic function decides the relay in its open analysis, which records
   its conditional formal requirements today; an instance re-derives it after
   clearing its contract sets. A call reads the callee's relays from the
@@ -4055,17 +4316,18 @@ summary, so an ownerless call keeps no result borrow.
   `GTI-S2045`, as for constructors.
 - A callee whose body is in `bodiesInProgress` (recursion) may relay formals
   it has not recorded yet into a text field of its result. When the result has
-  one, possibly open, the call is marked `provisionalTextRelays`; a formal
-  argument there is required ownerless and a dynamic one is `GTI-S2045`. A
-  result with no such field is an ordinary call. An instance analysis puts no
-  body in progress, so a generic instance relays through its own recursive
-  call, while callers are checked against the open declaration's requirement.
+  one, possibly open, the call is marked `provisionalTextRelays` and
+  publishes nothing; its text arguments are checked as borrows by MIR (the
+  ownerless requirement the retired text contracts placed on them is gone).
+  A result with no such field is an ordinary call. An instance analysis puts
+  no body in progress, so a generic instance relays through its own
+  recursive call.
 
 A dependent argument or receiver records a `TextDependentRelay` with its
 designated fields, while its scope is live. The request's own finalization
-decides it, once every body that feeds the contracts is analyzed: it consumes
-the relay when the analyzed callee requires none of those fields, and
-otherwise reports `GTI-S2045` related to the callee. A callee that returns a
+consumes it once every body that feeds the relays is analyzed. A callee that
+keeps the text is checked by MIR through its store summary; the semantic
+`GTI-S2045` for a relay into such a callee is retired (L-OWN-02 phase 4). A callee that returns a
 reference to text records a relay only as a receiver relay: its
 `returnedTextReference` names the receiver's direct text field that each of
 its returns designates. `textReferenceReturnSummary` computes it before
@@ -4077,10 +4339,9 @@ switch observes `this.field` directly or through such an accessor, so
 a read of that field: it is a dependent text place when the receiver
 designates the field or is a contract formal, `storedBorrowDependencies`
 gives a copy the receiver's owner dependency, and a contract receiver's
-relay forwards the requirement on the field. Any other reference may
-designate the dependent field without a loan for the view copied from it,
-so it takes no relay, and a contract formal passed to such a callee is not a
-forward but a whole use, which requires each of its text fields. So is a
+relay forwards the field. Any other reference may designate the dependent
+field without a loan for the view copied from it, so it takes no relay, and
+a contract formal passed to such a callee is not a forward but a whole use. So is a
 returned reference that a call borrowed from a contract formal or the
 receiver (`noteReturnedFormalReference`): MIR sees that call's loan rooted
 at the whole formal. An instance analysis
@@ -4103,9 +4364,10 @@ field initializer, and an argument its callee publishes in a field or requires
 ownerless. The tracking is flow-insensitive, as MIR, which sees every write of
 a local, is: a local view that is ever given such text holds it for its whole
 scope. `finalizeCapturedText` decides the escapes when the body completes. A
-store or function return reports `GTI-S2045` with a captured-text hint, an
-argument becomes non-ownerless for `finalizeOwnerlessTextContracts`, and a
-lambda return sets the lambda's `capturedTextResult`, which makes each call of
+function return reports `GTI-S2045` with a captured-text hint; a store is
+checked as a borrow by MIR (L-OWN-02 phase 4); an argument's call use is
+marked as not ownerless; and a lambda return sets the lambda's
+`capturedTextResult`, which makes each call of
 it captured text again. Forming a GTI invocation pointer from such a lambda is
 `GTI-S2045` too: the erased invocation has no result-origin contract that
 could carry the text to its callers.
@@ -4434,7 +4696,11 @@ unchanged. Constructor-body edits require the canonical explicit field-write
 schedule. Unsupported executed operations in a mutation-capable staged closure
 are authoritative failures, not an invitation to retry a value-copy AST
 interpretation. The failure is mapped back through HIR to the executing source
-expression, including helpers in another unit.
+expression, including helpers in another unit. A failure on a block terminator
+with no source of its own, such as step exhaustion on a loop's back edge, maps
+to the last located instruction of that block, else to the condition of the
+statement the jump continues to. A call-depth failure on entry to a body ran
+none of it and keeps the requesting site, with the entering calls as notes.
 An AST compatibility caller cannot independently stage a mutable callee: its
 snapshots do not retain writable origins. The enclosing body must run as MIR.
 Existing reflection expansion
@@ -4444,6 +4710,24 @@ declaration defaults, explicit nested source constructions and generated default
 constructors now stage their canonical field initialization schedules. Stored
 references and initialization targets without that explicit MIR schedule remain
 outside constant execution.
+
+A counted text constant shares immutable bytes across MIR operand loads,
+projections and calls. Indexing reads a single unsigned byte. Constant equality,
+hashes, literal publication and staged cache keys still use the counted bytes,
+including embedded NULs. Narrowing checks the bounds relative to the current
+view and changes only that view's range. It traverses no bytes, so it incurs
+the ordinary instruction charge without a bulk copy charge. Staged memory
+accounting includes the retained backing even for a short slice.
+
+The private constant storage operations for text construct a checked slice
+of a counted view in vacant character slots and destroy a live character
+prefix in reverse order. Both require the exact writable pointer and object
+lifetime permission in verified MIR. Each charges the complete count before
+traversal and checks every slot against the request's typed allocation,
+bounds, epoch and liveness. Characters have no destructor. Other element
+types still drain through the ordinary source cleanup loop. Native code folds
+the constant-evaluation query to false and traps on any unguarded use of
+these evaluator-only operations.
 
 Ordinary scoped enums use the canonical MIR integral-enum catalog and
 `EnumConstant` operation. The executor reconstructs a nominal `ConstantEnum`
@@ -4547,8 +4831,8 @@ the remaining step and depth budgets suffice, and propagates any requirement
 for native layout. Rejected queries use the ordinary evaluation and diagnostic
 path. A result enters the table only when the enclosing attempt commits.
 
-Staged MIR lowering reuses a body between failure-effect refinement rounds when
-its queried callee effects match. The closure owns the immutable program after
+Staged MIR lowering uses the same callee-first order as runtime code.
+Only recursive groups iterate to refine failure effects. The closure owns the immutable program after
 full borrow, cleanup and whole-program verification. Each subsequent constant
 or procedural invocation runs against that same program with its own arguments
 and remaining resource budget. Passing raw MIR to the evaluator still requires
@@ -4645,6 +4929,34 @@ overload and owner separation, strict profile rejection and malformed bytes.
 keys now identify exports in the bounded `.gtilib` interface described below. The rest of
 F1 remains in the build plan.
 
+
+### Concrete instance identities
+
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17) adds a separate
+compiler-private identity table for the checked HIR snapshot. The scalar
+metadata grammar above remains unchanged. Lowering indexes the table by local
+handles and seals it with the rest of the program. Only the digest enters a
+private native name. No digest can authorize reuse of a checked body.
+
+The versioned recipe frames each component by byte length and uses BLAKE3.
+A named module uses its registered package and logical module name. The
+package entry path identifies an unnamed application target. Library modules
+share the library domain across producer and consumer. Source-local names add
+the relative unit. Standard library units use their logical import names and
+direct compilation uses the entry filename and relative sources. Moving the
+checkout changes none of these components.
+
+Function identity includes the qualified name, receiver, operator, generic
+parameter shape, declaration parameter patterns and concrete arguments.
+Generic binders use class or callable positions. Type recipes preserve nominal
+owners, native scalar kinds, reference and pointer access, array lengths,
+function signatures, concrete packs, value arguments and closure contexts.
+Constructors and destructors refer to their concrete class. Lambda ordinals
+are local to the creating instance in source order. Positions, body text and
+ordinary result types do not identify overloads. A conversion operator also
+needs its destination type. Missing owners, open concrete types, cycles,
+ambiguous matches and over-budget recipes yield no persistent key. Interface,
+effect, lifetime, layout and body equivalence remain separate obligations.
 
 ### Nominal references across semantic snapshots
 

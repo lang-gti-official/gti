@@ -70,3 +70,27 @@ void show() { inspect!({ name([value]) { nested } }); }
               (syntax_token)
               (syntax_group
                 (syntax_token)))))))))
+
+==================
+Parenthesis-free procedural invocation
+==================
+void show() { web::view! { <title> {name} </title> }; }
+
+---
+
+(source_file
+  (function_declaration
+    (type)
+    (identifier)
+    (parameter_clause)
+    (block
+      (expression_statement
+        (macro_invocation
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (syntax_group
+            (syntax_token)
+            (syntax_group
+              (syntax_token))
+            (syntax_token)))))))

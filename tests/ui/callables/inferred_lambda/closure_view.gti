@@ -1,0 +1,8 @@
+// Copying a view into a returned closure cannot hide its owner.
+import std.string_view;
+int main() {
+  auto make = [](std::string_view text) {
+    return [text]() { return text.size(); };  //~ ERROR GTI-S2027
+  };
+  return 0;
+}

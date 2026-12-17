@@ -1,0 +1,45 @@
+// An async member's task borrows its receiver at the receiver's access until
+// the task is consumed: the object cannot be mutated or moved meanwhile, and
+// a mutable member's task excludes even reads.
+import std.async;
+
+class Counter {
+  mut int32_t value = 0;
+
+public:
+  Counter() {}
+  async int32_t bump(int32_t by) mut {
+    await std::async::yield_now();
+    this.value += by;
+    return this.value;
+  }
+  async int32_t read() {
+    await std::async::yield_now();
+    return this.value;
+  }
+  void reset() mut { this.value = 0; }
+  int32_t peek() { return this.value; }
+};
+
+async int32_t mutate_while_pending() {
+  mut Counter counter{};
+  auto pending = counter.bump(1);
+  counter.reset();  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t move_while_pending() {
+  Counter counter{};
+  auto pending = counter.read();
+  Counter other = std::move(counter);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t read_while_mutating() {
+  mut Counter counter{};
+  auto pending = counter.bump(1);
+  int32_t seen = counter.peek();  //~ ERROR GTI-S2017
+  return await pending + seen;
+}
+
+int main() { return 0; }

@@ -1,0 +1,8 @@
+// An immediately invoked lambda has independent typed and generic parameters.
+//@ run-pass
+int main() {
+  return [](left, right, int offset) {
+    if (left) return right + offset;
+    return right;
+  }(true, 40, 2) - 42;
+}

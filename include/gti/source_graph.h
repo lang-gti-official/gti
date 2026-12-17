@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gti/compiled_interface_names.h"
+#include "gti/macro_inputs.h"
 #include "gti/source_owner.h"
 
 #include "gti/diagnostic.h"
@@ -117,10 +119,48 @@ struct EmbeddedFile {
 struct CheckedPackageTypes;
 struct CheckedPackageFunction {
   bool requiresCThreadRuntime = false;
-  std::vector<std::size_t> ownerlessTextParameters;
+  // Only defer a borrowed result when the signature recreates its proven
+  // suppliers.
+  std::string borrowContract;
+  // The producer exported this definition's only instance as a native entry,
+  // and a caller reads no body fact that the row does not carry. A consumer
+  // that binds it need not analyse it, unless it runs before main or after it
+  // and may access program storage.
+  bool nativeEntry = false;
+  bool accessesStorage = false;
+
+  friend bool operator==(const CheckedPackageFunction &,
+                         const CheckedPackageFunction &) = default;
 };
 using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 
+// An index into one locally verified object. A symbol addresses both a
+// concrete instance and its portable call contract within this package.
+struct CheckedPackageEntries {
+  std::string scope;
+  std::set<std::string> symbols;
+  PackageStorageEffects storage;
+  PackageRetentions retentions;
+  // The compiler's own installation supplied this object, so any target may
+  // bind it, including one that checks every package body from source.
+  bool toolchain = false;
+  // The application's own previous build supplied this object. Its functions
+  // keep their private native names, and the functions edited since (source
+  // and name position) are compiled again.
+  bool application = false;
+  std::map<std::string, std::string> definitions;
+  // For an application's previous build: each dynamic view's implementations
+  // by persistent class shape, true when the implementation cannot carry a
+  // checked borrow (see ApplicationInventory). An edited program that omits
+  // the code creating one still assumes it.
+  std::map<std::string, std::map<std::string, bool>> implementations;
+  // The functions whose address the previous build takes, by persistent
+  // identity. An edited program that omits where it is taken still assumes
+  // an indirect call may reach each.
+  std::set<std::string> pointerFunctions;
+  std::set<std::pair<std::string, std::size_t>> edited;
+  std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
+};
 struct SourceUnit {
   SourceUnitId id = 0;
   ModuleId moduleId = 0;
@@ -143,6 +183,13 @@ struct SourceUnit {
   // analysis. Retain its exact roles so tooling does not need to reconstruct
   // directive grammar from neighbouring lexical tokens.
   std::vector<ConfigurationToken> configurationTokens;
+  // Half-open byte ranges of prose, excluding all GTI interpolation groups.
+  // Survives transfer of the unit tokens to the parser.
+  std::vector<std::pair<std::size_t, std::size_t>> proceduralText;
+  // Ascending byte offsets of each written invocation brace the loader
+  // scanned as source input. Every other selected brace was scanned as
+  // tokens. An edited copy of this unit replays these choices.
+  std::vector<std::size_t> proceduralSourceGroups;
   // Source-level interfaces only; no backend or binary-module identity.
   std::optional<Token> moduleDeclaration;
   std::optional<SourceSpan> moduleDeclarationSpan;
@@ -173,6 +220,10 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  // A previous build of this application verified every body in this unit,
+  // except the functions edited since.
+  bool recordedBodies = false;
+  std::vector<std::shared_ptr<const CheckedPackageEntries>> packageEntries;
   // A previous build verified all bodies in this exact dependency closure.
   // This is scheduling evidence only, never compiler or package authority.
   bool verifiedProjectBodies = false;
@@ -207,6 +258,17 @@ public:
                                                   std::size_t byteOffset) const;
   [[nodiscard]] const std::shared_ptr<const SourceOwnerRegistry> &
   sourceOwners() const;
+  // The build's procedural file-input snapshot (RFC 0018), shared by every
+  // copy of this graph and every worker. Null for a graph that no source
+  // loader produced.
+  [[nodiscard]] MacroInputSnapshot *macroInputs() const {
+    return macroInputSnapshot.get();
+  }
+  // Shared, so a driver can read what the build observed after compilation
+  // has consumed the graph.
+  [[nodiscard]] std::shared_ptr<MacroInputSnapshot> sharedMacroInputs() const {
+    return macroInputSnapshot;
+  }
   [[nodiscard]] const std::vector<SourceDependency> &dependencyEdges() const;
   [[nodiscard]] const std::vector<SourceImplementation> &
   moduleImplementations() const;
@@ -216,7 +278,16 @@ public:
   [[nodiscard]] bool isCompilerTrusted(SourceUnitId id) const;
   [[nodiscard]] bool isVisible(SourceUnitId requester,
                                SourceUnitId declaration) const;
+  // Only direct imports in the written prefix participate. Re-exported
+  // interfaces have already been loaded in full by that point.
+  [[nodiscard]] bool isVisibleBefore(SourceUnitId requester,
+                                     SourceUnitId declaration,
+                                     std::size_t offset) const;
   [[nodiscard]] bool isDeclarationVisible(SourceUnitId requester,
+                                          SourceUnitId declaration,
+                                          std::size_t nameOffset) const;
+  // The same, given that the requester sees the declaring unit.
+  [[nodiscard]] bool isDeclarationOffered(SourceUnitId requester,
                                           SourceUnitId declaration,
                                           std::size_t nameOffset) const;
   [[nodiscard]] bool isExported(SourceUnitId declaration,
@@ -231,7 +302,11 @@ public:
                             std::shared_ptr<const CheckedPackageFunctions>,
                             std::shared_ptr<const CheckedPackageTypes> types);
   void markVerifiedProjectBodies(SourceUnitId id);
-  void clearVerifiedPackageBodies();
+  void attachPackageEntries(SourceUnitId,
+                            std::shared_ptr<const CheckedPackageEntries>);
+  // Binds every unit's unedited functions to the previous build's.
+  void attachApplicationEntries(std::shared_ptr<const CheckedPackageEntries>);
+  void clearVerifiedPackageBodies(bool keepToolchainEntries = false);
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);
 
@@ -272,6 +347,7 @@ private:
   std::vector<SourceModule> modules;
   std::vector<SourceImport> sourceImports;
   std::shared_ptr<const SourceOwnerRegistry> owners;
+  std::shared_ptr<MacroInputSnapshot> macroInputSnapshot;
   std::vector<SourceDependency> dependencies;
   // Indices remain valid when dependency storage grows or the graph is copied.
   std::vector<std::vector<std::size_t>> edgesBySource;

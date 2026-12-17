@@ -1,8 +1,10 @@
 #include "gti/formatter.h"
 
 #include "gti/lexer.h"
+#include "gti/parser.h"
 #include "gti/syntax_capture.h"
 
+#include "markup_format.h"
 #include "source_text.h"
 
 #include <algorithm>
@@ -25,7 +27,10 @@ public:
     }
   }
 
-  FormatResult format(std::string_view source, std::string sourceName) const {
+  FormatResult
+  format(std::string_view source, std::string sourceName,
+         std::span<const std::pair<std::size_t, std::size_t>> prose = {},
+         std::size_t baseColumns = 0, bool hasSnapshot = false) const {
     if (options.disableFormat) {
       return {.text = std::string(source)};
     }
@@ -34,8 +39,36 @@ public:
     // UTF-8 and lone carriage returns before scanning, and non-ASCII text
     // outside comments and literals while scanning.
     Lexer validationLexer;
-    static_cast<void>(
-        validationLexer.scan(std::string(source), std::move(sourceName)));
+    std::string code(source);
+    for (auto [begin, end] : prose) {
+      if (begin > end || end > source.size())
+        return {.text = std::string(source)};
+      for (auto i = begin; i < end; ++i)
+        if (code[i] != '\n' && code[i] != '\r')
+          code[i] = ' ';
+    }
+    std::unordered_map<std::size_t, const FormatOptions::EmbeddedFormat *>
+        providers;
+    if (!options.markupMacros.empty() || !options.embeddedMacros.empty())
+      validationLexer.selectProceduralSource(
+          format_detail::SourceSelection{source, options, providers, prose,
+                                         hasSnapshot},
+          CompileLimits{});
+    const auto checked = validationLexer.scan(code, std::move(sourceName));
+    // Standalone formatting has no import graph. If either interpretation
+    // can consume different bytes, leave the buffer alone until a checked
+    // snapshot is available. Never decide a grammar from which parse worked.
+    if (prose.empty() && !opaqueGroups(checked).empty() &&
+        !source_text::firstInvalidUtf8(source) &&
+        !source_text::firstLoneCarriageReturn(source)) {
+      Lexer alternate;
+      alternate.selectProceduralSource([](const auto &, auto) { return true; },
+                                       CompileLimits{});
+      const auto mixed = alternate.scan(code);
+      if (alternate.hadError() || validationLexer.hadError() ||
+          opaqueGroups(mixed) != opaqueGroups(checked))
+        return {.text = std::string(source)};
+    }
     std::vector<Diagnostic> rejections;
     for (const LexDiagnostic &diagnostic : validationLexer.errors()) {
       if (diagnostic.code == "GTI-L0013" || diagnostic.code == "GTI-L0014" ||
@@ -56,7 +89,13 @@ public:
       }
     }
 
-    const std::vector<Lexeme> lexemes = scan(normalizedSource);
+    // Keep original byte offsets and CRLF inside opaque captures. The
+    // layout scanner already treats a carriage return as whitespace.
+    const bool marked =
+        std::any_of(checked.begin(), checked.end(),
+                    [](const Token &t) { return t.kind == TokenKind::BANG; });
+    const std::vector<Lexeme> lexemes =
+        marked ? scan(source, &checked) : scan(normalizedSource);
     const auto delimiters = layoutDelimiters(lexemes);
     const auto methodLayout = methodChainLayout(lexemes, delimiters.closes);
     const std::vector<RequiresBrace> requiresLayout =
@@ -68,6 +107,7 @@ public:
     const std::unordered_set<std::string> declaredTypes =
         collectDeclaredTypes(lexemes);
     State state(options);
+    state.baseColumns = baseColumns;
 
     for (std::size_t index = 0; index < lexemes.size(); ++index) {
       const Lexeme &lexeme = lexemes[index];
@@ -106,6 +146,28 @@ public:
 
       switch (lexeme.kind) {
       case Kind::OpaqueSyntax:
+        if (previous && previous->text == "!")
+          state.space();
+        if (lexeme.selectedGroup) {
+          const auto provider = providers.find(*lexeme.selectedGroup);
+          if (provider != providers.end()) {
+            const auto rendered = embeddedGroup(lexeme.text, *provider->second,
+                                                state.indentationColumns());
+            state.append(rendered ? *rendered : lexeme.text);
+            break;
+          }
+          auto rendered =
+              format_detail::MarkupLayout(
+                  lexeme.text, options,
+                  [this](std::string_view body, std::size_t columns) {
+                    return markupExpression(body, columns);
+                  })
+                  .render(state.indentationColumns());
+          if (rendered) {
+            state.append(*rendered);
+            break;
+          }
+        }
         state.append(lexeme.text);
         break;
       case Kind::Directive:
@@ -493,7 +555,7 @@ public:
           --state.templateDepth;
           state.binaryOperator("=");
         } else if (lexeme.text == "&" &&
-                   isBorrowingCaptureMarker(lexemes, index)) {
+                   isLambdaBorrowMarker(lexemes, index, declaredTypes)) {
           if (previous != nullptr && previous->kind == Kind::Word)
             state.space();
           state.append("&");
@@ -516,7 +578,7 @@ public:
                    ((lexeme.text == "+" || lexeme.text == "-") &&
                     isUnaryContext(previous))) {
           if (previous != nullptr && previous->kind == Kind::Word &&
-              previous->text == "return") {
+              (previous->text == "return" || previous->text == "await")) {
             state.space();
           }
           state.append(lexeme.text);
@@ -553,6 +615,86 @@ public:
   }
 
 private:
+  // Only complete, unambiguous source groups reach this callback. A foreign
+  // layout may change whitespace, never GTI islands or the group boundary.
+  std::optional<std::string>
+  embeddedGroup(const std::string &group,
+                const FormatOptions::EmbeddedFormat &provider,
+                std::size_t columns) const {
+    const auto scan = [](const std::string &text) {
+      return Lexer().scanProceduralGroup(
+          text, {}, 0, ProceduralInputKind::Source, CompileLimits{});
+    };
+    const auto before = scan(group);
+    if (before.problem != ProceduralGroupScan::Problem::None ||
+        before.offset != group.size() || group.size() < 2)
+      return std::nullopt;
+    if (!provider)
+      return std::nullopt;
+    auto body = provider(std::string_view(group).substr(1, group.size() - 2),
+                         options, columns);
+    if (!body || body->size() > CompileLimits{}.syntaxBytes)
+      return std::nullopt;
+    std::string result = "{" + *body + "}";
+    auto after = scan(result);
+    if (after.problem != ProceduralGroupScan::Problem::None ||
+        after.offset != result.size() ||
+        before.interpolations.size() != after.interpolations.size())
+      return std::nullopt;
+    auto island = [](std::string_view text, const auto &parsed, std::size_t i) {
+      const auto [begin, end] = parsed.interpolations[i];
+      const auto &tokens = parsed.capture.tokens;
+      const auto start = tokens[begin].position;
+      return text.substr(start, tokens[end - 1].position + 1 - start);
+    };
+    for (std::size_t i = 0; i < before.interpolations.size(); ++i)
+      if (island(group, before, i) != island(result, after, i))
+        return std::nullopt;
+    auto compact = [](std::string_view text) {
+      std::string out;
+      for (char c : text)
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+          out += c;
+      return out;
+    };
+    if (compact(group) != compact(result))
+      return std::nullopt;
+    return result;
+  }
+
+  // An incomplete interpolation cannot authorize edits to its parent.
+  // Reuse GTI's expression parser and verify the emitted lexical stream.
+  std::string markupExpression(std::string_view body,
+                               std::size_t columns) const {
+    Lexer lexer;
+    const auto tokens = lexer.scan(std::string(body));
+    if (lexer.hadError())
+      return {};
+    Parser parser(tokens, body);
+    parser.setErrorLimit(1);
+    if (!parser.parseExpression() || parser.hadError())
+      return {};
+    auto child = options;
+    child.markupMacros.clear();
+    child.embeddedMacros.clear();
+    auto text =
+        FormatterImpl(std::move(child)).format(body, {}, {}, columns).text;
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+      return {};
+    text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+    const auto printed = lexer.scan(text);
+    if (lexer.hadError() ||
+        !std::equal(tokens.begin(), tokens.end(), printed.begin(),
+                    printed.end(), [](const Token &a, const Token &b) {
+                      return a.kind == b.kind &&
+                             (a.kind == TokenKind::END_OF_FILE ||
+                              a.lexeme == b.lexeme);
+                    }))
+      return {};
+    return text;
+  }
+
   enum class Kind {
     OpaqueSyntax,
     Word,
@@ -589,6 +731,7 @@ private:
   struct Lexeme {
     Kind kind;
     std::string text;
+    std::optional<std::size_t> selectedGroup = std::nullopt;
   };
 
   enum class ConstructorLayout { None, Colon, Separator, Body };
@@ -639,7 +782,8 @@ private:
     }
 
     [[nodiscard]] std::size_t indentationColumns() const {
-      return (indentLevel + methodChainIndentLevels) * options.indentWidth +
+      return baseColumns +
+             (indentLevel + methodChainIndentLevels) * options.indentWidth +
              constructorIndentColumns;
     }
 
@@ -931,6 +1075,7 @@ private:
 
     FormatOptions options;
     std::string output;
+    std::size_t baseColumns = 0;
     std::size_t indentLevel = 0;
     std::size_t methodChainIndentLevels = 0;
     std::size_t parenthesisDepth = 0;
@@ -1210,7 +1355,7 @@ private:
       }
       const std::string &name = lexemes[significant[position++]].text;
       if (name == "if" || name == "while" || name == "for" ||
-          name == "switch" || name == "return") {
+          name == "switch" || name == "return" || name == "await") {
         continue;
       }
       if (!skipGeneric(position) || !kindAt(position, Kind::LeftParen)) {
@@ -1541,8 +1686,9 @@ private:
         (typeEnd->text == "class" || typeEnd->text == "interface" ||
          typeEnd->text == "struct" || typeEnd->text == "union" ||
          typeEnd->text == "enum" || typeEnd->text == "namespace" ||
-         typeEnd->text == "return" || typeEnd->text == "else" ||
-         typeEnd->text == "case" || typeEnd->text == "default")) {
+         typeEnd->text == "return" || typeEnd->text == "await" ||
+         typeEnd->text == "else" || typeEnd->text == "case" ||
+         typeEnd->text == "default")) {
       return false;
     }
     const bool plausibleTypeEnd =
@@ -1798,7 +1944,8 @@ private:
             lexeme.text == "static" || lexeme.text == "thread_local" ||
             lexeme.text == "constexpr" || lexeme.text == "consteval" ||
             lexeme.text == "mut" || lexeme.text == "unsafe" ||
-            lexeme.text == "implicit" || lexeme.text == "#macro");
+            lexeme.text == "implicit" || lexeme.text == "async" ||
+            lexeme.text == "#macro");
   }
 
   static bool isDeclarationBoundary(const Lexeme *lexeme) {
@@ -1851,9 +1998,9 @@ private:
            word == "concept" || word == "continue" || word == "default" ||
            word == "do" || word == "else" || word == "enum" || word == "for" ||
            word == "if" || word == "interface" || word == "namespace" ||
-           word == "return" || word == "struct" || word == "switch" ||
-           word == "this" || word == "union" || word == "unsafe" ||
-           word == "using" || word == "while";
+           word == "return" || word == "await" || word == "struct" ||
+           word == "switch" || word == "this" || word == "union" ||
+           word == "unsafe" || word == "using" || word == "while";
   }
 
   static bool isDeclarationTypeLexeme(const Lexeme &lexeme) {
@@ -2114,24 +2261,43 @@ private:
     return parameters != nullptr && parameters->kind == Kind::LeftParen;
   }
 
-  static std::vector<Lexeme> scan(std::string_view source) {
-    std::vector<Lexeme> result;
-    Lexer lexer;
-    const auto tokens = lexer.scan(std::string(source));
+  static std::unordered_map<std::size_t, std::size_t>
+  opaqueGroups(const std::vector<Token> &tokens,
+               std::size_t extent = std::string::npos,
+               std::unordered_set<std::size_t> *markup = nullptr) {
     std::unordered_map<std::size_t, std::size_t> opaque;
     for (std::size_t i = 2; i < tokens.size(); ++i) {
-      if (tokens[i - 2].kind != TokenKind::BANG ||
-          tokens[i - 1].kind != TokenKind::LEFT_PAREN ||
-          tokens[i].kind != TokenKind::LEFT_BRACE)
+      if (tokens[i].kind != TokenKind::LEFT_BRACE ||
+          !(tokens[i - 1].kind == TokenKind::BANG ||
+            (tokens[i - 2].kind == TokenKind::BANG &&
+             tokens[i - 1].kind == TokenKind::LEFT_PAREN)))
         continue;
       const auto group = balancedSyntax(tokens, i);
+      if (markup && group.complete && tokens[i].proceduralSource &&
+          (tokens[i - 1].kind == TokenKind::BANG ||
+           (group.end + 1 < tokens.size() &&
+            tokens[group.end + 1].kind == TokenKind::RIGHT_PAREN)))
+        markup->insert(tokens[i].position);
       // Preserve incomplete editor input through EOF as well.
       opaque.emplace(tokens[i].position,
                      group.complete ? tokens[group.end].position +
                                           tokens[group.end].lexeme.size()
-                                    : source.size());
+                                    : extent);
       i = group.end;
     }
+    return opaque;
+  }
+
+  static std::vector<Lexeme> scan(std::string_view source,
+                                  const std::vector<Token> *known = nullptr) {
+    std::vector<Lexeme> result;
+    Lexer lexer;
+    std::vector<Token> scanned;
+    if (!known)
+      scanned = lexer.scan(std::string(source));
+    const auto &tokens = known ? *known : scanned;
+    std::unordered_set<std::size_t> markup;
+    const auto opaque = opaqueGroups(tokens, source.size(), &markup);
     std::size_t current =
         source_text::hasUtf8Bom(source) ? source_text::utf8Bom.size() : 0;
 
@@ -2143,6 +2309,8 @@ private:
       if (const auto found = opaque.find(current); found != opaque.end()) {
         add(Kind::OpaqueSyntax,
             source.substr(current, found->second - current));
+        if (markup.contains(current))
+          result.back().selectedGroup = current;
         current = found->second;
         continue;
       }
@@ -2364,7 +2532,7 @@ private:
   static bool retokenizes(const std::vector<const Lexeme *> &window) {
     // Captured syntax starts with '{' and, when complete, ends with '}'.
     // Those delimiters cannot fuse with adjacent tokens. Re-scanning a small
-    // window without the preceding '!(' loses the capture context and would
+    // window without the preceding '!' loses the capture context and would
     // mistake its contents for a changed token stream. Incomplete captures
     // consume EOF, so they have no following token to merge with either.
     if (std::any_of(window.begin(), window.end(), [](const Lexeme *lexeme) {
@@ -2814,10 +2982,11 @@ private:
         (previous->text == "sizeof" || previous->text == "alignof")) {
       return false;
     }
-    // `return` and the keyword operators `and` and `or` precede an operand,
-    // never a call's arguments: `a or (b and c)`.
+    // `return`, the prefix `await` and the keyword operators `and` and `or`
+    // precede an operand, never a call's arguments: `a or (b and c)`.
     if (previous->kind == Kind::Word &&
-        (previous->text == "return" || isKeywordOperator(previous->text))) {
+        (previous->text == "return" || previous->text == "await" ||
+         isKeywordOperator(previous->text))) {
       return true;
     }
     switch (options.spaceBeforeParens) {
@@ -2894,7 +3063,10 @@ private:
   static bool isLambdaCaptureStart(const std::vector<Lexeme> &lexemes,
                                    std::size_t index) {
     const Lexeme *previous = previousSignificant(lexemes, index);
-    if (canEndExpression(previous)) {
+    const bool asyncLambda = previous != nullptr &&
+                             previous->kind == Kind::Word &&
+                             previous->text == "async";
+    if (!asyncLambda && !isUnaryContext(previous)) {
       return false;
     }
     std::size_t depth = 0;
@@ -2909,17 +3081,24 @@ private:
     return false;
   }
 
-  static bool isBorrowingCaptureMarker(const std::vector<Lexeme> &lexemes,
-                                       std::size_t index) {
+  static bool
+  isLambdaBorrowMarker(const std::vector<Lexeme> &lexemes, std::size_t index,
+                       const std::unordered_set<std::string> &declaredTypes) {
     const Lexeme *previous = previousSignificant(lexemes, index);
     if (previous != nullptr && previous->kind == Kind::Word &&
         previous->text == "mut")
       previous = previousSignificant(
           lexemes, static_cast<std::size_t>(previous - lexemes.data()));
     if (previous == nullptr ||
-        (previous->kind != Kind::LeftBracket && previous->kind != Kind::Comma))
+        (previous->kind != Kind::LeftBracket &&
+         previous->kind != Kind::LeftParen && previous->kind != Kind::Comma))
       return false;
     for (std::size_t current = index; current-- > 0;) {
+      if (lexemes[current].kind == Kind::LeftParen) {
+        const auto *before = previousSyntaxLexeme(lexemes, current);
+        return before && before->kind == Kind::RightBracket &&
+               isFunctionParameterClause(lexemes, current, declaredTypes);
+      }
       if (lexemes[current].kind == Kind::LeftBracket)
         return isLambdaCaptureStart(lexemes, current);
       if (lexemes[current].kind == Kind::RightBracket ||
@@ -3057,7 +3236,8 @@ private:
 
   static bool isUnaryContext(const Lexeme *previous) {
     return previous == nullptr ||
-           (previous->kind == Kind::Word && previous->text == "return") ||
+           (previous->kind == Kind::Word &&
+            (previous->text == "return" || previous->text == "await")) ||
            !canEndExpression(previous);
   }
 
@@ -3092,6 +3272,12 @@ Formatter::Formatter(FormatOptions options) : options(std::move(options)) {
 
 std::string Formatter::format(std::string_view source) const {
   return FormatterImpl(options).format(source, {}).text;
+}
+
+std::string Formatter::format(
+    std::string_view source,
+    std::span<const std::pair<std::size_t, std::size_t>> prose) const {
+  return FormatterImpl(options).format(source, {}, prose, 0, true).text;
 }
 
 FormatResult Formatter::formatSource(std::string_view source,

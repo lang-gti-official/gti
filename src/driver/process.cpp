@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -48,7 +50,8 @@ void captureError(ProcessResult &result, std::string_view operation,
     result.exitCode = 74;
 }
 
-void readCapture(std::FILE *capture, ProcessResult &result) {
+void readCapture(std::FILE *capture, ProcessResult &result,
+                 std::optional<std::size_t> limit = {}) {
   errno = 0;
   if (std::fseek(capture, 0, SEEK_END) != 0) {
     captureError(result, "seek", errno);
@@ -58,6 +61,10 @@ void readCapture(std::FILE *capture, ProcessResult &result) {
   const long capturedSize = std::ftell(capture);
   if (capturedSize < 0) {
     captureError(result, "determine size of", errno);
+    return;
+  }
+  if (limit && static_cast<std::size_t>(capturedSize) > *limit) {
+    captureError(result, "read", EFBIG);
     return;
   }
   if (capturedSize == 0)
@@ -93,10 +100,11 @@ void readCapture(std::FILE *capture, ProcessResult &result) {
 }
 
 ProcessResult finishCapturedProcess(std::FILE *capture, int status,
-                                    bool captureSuccessfulOutput) {
+                                    bool captureSuccessfulOutput,
+                                    std::optional<std::size_t> limit = {}) {
   ProcessResult result{.exitCode = status};
   if (status != 0 || captureSuccessfulOutput)
-    readCapture(capture, result);
+    readCapture(capture, result, limit);
   errno = 0;
   if (std::fclose(capture) != 0)
     captureError(result, "close", errno);
@@ -308,7 +316,8 @@ ProcessResult invokeCaptured(const std::vector<std::string> &arguments,
 
 ProcessResult invokeProcess(const std::vector<std::string> &arguments,
                             ProcessInvocationOptions options) {
-  if (options.timeout || options.isolateProcessGroup) {
+  if (options.timeout || options.isolateProcessGroup || options.standardInput ||
+      options.captureLimit) {
     return startProcess(arguments, std::move(options)).wait();
   }
   if (arguments.empty() || arguments.front().empty()) {
@@ -327,7 +336,8 @@ StartedProcess::StartedProcess(StartedProcess &&other) noexcept
       captureSuccessfulOutput(other.captureSuccessfulOutput),
       description(std::move(other.description)),
       startFailure(std::move(other.startFailure)), deadline(other.deadline),
-      isolatedProcessGroup(other.isolatedProcessGroup) {
+      isolatedProcessGroup(other.isolatedProcessGroup),
+      captureLimit(other.captureLimit) {
   other.child = -1;
   other.capture = nullptr;
   other.startFailure.reset();
@@ -345,6 +355,7 @@ StartedProcess &StartedProcess::operator=(StartedProcess &&other) noexcept {
     startFailure = std::move(other.startFailure);
     deadline = other.deadline;
     isolatedProcessGroup = other.isolatedProcessGroup;
+    captureLimit = other.captureLimit;
     other.child = -1;
     other.capture = nullptr;
     other.startFailure.reset();
@@ -408,7 +419,8 @@ std::optional<ProcessResult> StartedProcess::poll() {
                                              description + ": " +
                                              std::strerror(errno)};
   }
-  return finishCapturedProcess(captureFile, status, captureSuccessfulOutput);
+  return finishCapturedProcess(captureFile, status, captureSuccessfulOutput,
+                               captureLimit);
 #else
   const pid_t waitedChild = static_cast<pid_t>(child);
   int status = 0;
@@ -449,9 +461,10 @@ std::optional<ProcessResult> StartedProcess::poll() {
                    : WIFEXITED(status)   ? WEXITSTATUS(status)
                    : WIFSIGNALED(status) ? 128 + WTERMSIG(status)
                                          : 127;
-  auto result = captureFile ? finishCapturedProcess(captureFile, code,
-                                                    captureSuccessfulOutput)
-                            : ProcessResult{.exitCode = code};
+  auto result =
+      captureFile ? finishCapturedProcess(captureFile, code,
+                                          captureSuccessfulOutput, captureLimit)
+                  : ProcessResult{.exitCode = code};
   if (WIFSIGNALED(status))
     result.signal = WTERMSIG(status);
   result.timedOut = expired;
@@ -463,6 +476,7 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
                             ProcessInvocationOptions options) {
   StartedProcess started;
   started.description = options.description;
+  started.captureLimit = options.captureLimit;
   started.captureSuccessfulOutput = options.captureSuccessfulOutput;
   started.isolatedProcessGroup = options.isolateProcessGroup;
   const auto maximumTimeout =
@@ -486,7 +500,7 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
 #if defined(_WIN32)
   if (options.outputMode == ProcessOutputMode::Inherit ||
       options.workingDirectory || !options.environment.empty() ||
-      options.timeout || options.isolateProcessGroup) {
+      options.timeout || options.isolateProcessGroup || options.standardInput) {
     started.startFailure = ProcessResult{
         .exitCode = 127,
         .driverDiagnostic = "gti: asynchronous inherited, bounded, isolated, "
@@ -581,6 +595,30 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
   // Close-on-exec handshake distinguishes an exec/setup error from a program
   // that deliberately returns 127. No shell or output parsing is involved.
   int errors[2];
+  // A child started meanwhile would keep the handshake open.
+  static std::mutex launching;
+  std::unique_lock launch(launching);
+  // Fill before fork. An anonymous file avoids pipe backpressure when an
+  // adapter consumes input and writes output in a different order.
+  // Keep libc's platform-specific fclose attributes out of the template type.
+  const auto closeInput = [](std::FILE *file) { std::fclose(file); };
+  std::unique_ptr<std::FILE, decltype(closeInput)> input(nullptr, closeInput);
+  if (options.standardInput) {
+    input.reset(std::tmpfile());
+    const auto &text = *options.standardInput;
+    if (!input || fileno(input.get()) < 3 ||
+        fcntl(fileno(input.get()), F_SETFD, FD_CLOEXEC) == -1 ||
+        std::fwrite(text.data(), 1, text.size(), input.get()) != text.size() ||
+        std::fseek(input.get(), 0, SEEK_SET) != 0) {
+      if (capture)
+        std::fclose(capture);
+      started.startFailure = ProcessResult{
+          .exitCode = 74,
+          .driverDiagnostic = "gti: failed to prepare private process input"};
+      return started;
+    }
+  }
+  const int inputDescriptor = input ? fileno(input.get()) : -1;
   if (pipe(errors) == -1) {
     if (capture)
       std::fclose(capture);
@@ -610,6 +648,8 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
     return started;
   }
   const pid_t child = fork();
+  if (child != 0)
+    launch.unlock();
   if (child == -1) {
     const int forkError = errno;
     close(errors[0]);
@@ -632,6 +672,8 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
       } while (sent == -1 && errno == EINTR);
       _exit(127);
     };
+    if (inputDescriptor != -1 && dup2(inputDescriptor, STDIN_FILENO) == -1)
+      failLaunch(errno);
     if (options.isolateProcessGroup && setpgid(0, 0) == -1)
       failLaunch(errno);
     if (capture) {

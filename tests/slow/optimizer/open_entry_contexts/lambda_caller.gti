@@ -1,0 +1,18 @@
+// A callee proved safe for main's input keeps its check for a lambda caller:
+// a lambda body is entered through its closure, so its callees see unknown inputs.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+int main() {
+  auto f = [](int64_t x) -> int64_t { return scale(x); };
+  int64_t small = scale(12);
+  return f(9000000000000000000i64) > small ? 0 : 1;
+}

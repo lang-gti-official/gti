@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gti/work_census.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -56,6 +58,8 @@ struct FrontendWorkMetrics {
   std::size_t semanticPreambleAdoptMicroseconds = 0;
   std::size_t semanticPreambleBodies = 0;
   std::size_t semanticPreambleReachedBodies = 0;
+  std::size_t applicationBodyHits = 0;
+  std::size_t applicationInstanceBodyHits = 0;
   std::size_t hirPasses = 0;
   std::size_t hirMicroseconds = 0;
   // Function instances HIR lowered, including any beyond the reachable prefix.
@@ -65,6 +69,8 @@ struct FrontendWorkMetrics {
   // entry failed validation (misses; `rejected` counts the latter), not
   // eligible for reuse (an argument names a non-trusted type, or the
   // declaration is not compiler-trusted), and entries this analysis stored.
+  bool traceInstanceRequests = false;
+  WorkCensus instanceWork;
   std::size_t semanticInstanceReuseHits = 0;
   std::size_t semanticInstanceReuseMisses = 0;
   std::size_t semanticInstanceReuseRejected = 0;
@@ -73,6 +79,8 @@ struct FrontendWorkMetrics {
   // Time spent looking up, validating and copying reusable entries (part of
   // HIR time, like the analyses they replace).
   std::size_t semanticInstanceReuseMicroseconds = 0;
+  // Concrete queries that matched package, declaration and lifecycle traits.
+  std::size_t semanticPackageInstanceTraitReuses = 0;
   // Requirements answered from, and proofs added to, the adopted preamble's
   // shared concept proofs (see SemanticPreamble::ConceptProofKey).
   std::size_t semanticConceptProofReuses = 0;
@@ -94,6 +102,8 @@ struct FrontendWorkMetrics {
   // adopted preamble's shared effect results.
   std::size_t semanticEffectQueryReuses = 0;
   std::size_t semanticEffectQueryRecords = 0;
+  // Subset of hirFunctionInstances restored from a previous revision.
+  std::size_t hirBodyReuses = 0;
   // Instance bodies HIR omitted as library-only; see
   // FrontendOptions::lowerLibraryOnlyInstanceBodies.
   std::size_t hirOmittedInstanceBodies = 0;
@@ -112,6 +122,8 @@ struct FrontendWorkMetrics {
   std::size_t mirRoundBodyReuses = 0;
   // Bodies verified directly after deriving their scoped loan endpoints.
   std::size_t mirEndpointBodyReuses = 0;
+  // Function checks already performed against the identical retaining program.
+  std::size_t mirLoweringProofReuses = 0;
   std::size_t mirDominanceReuses = 0;
   std::size_t mirBoundaryQueries = 0;
   std::size_t mirBoundaryReuses = 0;
@@ -136,6 +148,7 @@ struct FrontendWorkMetrics {
   // semantics.
   std::size_t stagedMirBodyLowerings = 0;
   std::size_t stagedMirBodyReuses = 0;
+  std::size_t stagedMirVerificationWorkers = 0;
 
   void clear() {
     loadedUnits.clear();
@@ -169,15 +182,19 @@ struct FrontendWorkMetrics {
     semanticPreambleAdoptMicroseconds = 0;
     semanticPreambleBodies = 0;
     semanticPreambleReachedBodies = 0;
+    applicationBodyHits = 0;
+    applicationInstanceBodyHits = 0;
     hirPasses = 0;
     hirMicroseconds = 0;
     hirFunctionInstances = 0;
+    instanceWork = {};
     semanticInstanceReuseHits = 0;
     semanticInstanceReuseMisses = 0;
     semanticInstanceReuseRejected = 0;
     semanticInstanceReuseIneligible = 0;
     semanticInstanceReuseStores = 0;
     semanticInstanceReuseMicroseconds = 0;
+    semanticPackageInstanceTraitReuses = 0;
     semanticConceptProofReuses = 0;
     semanticConceptProofRecords = 0;
     semanticQueryWorkers = 0;
@@ -187,12 +204,14 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryBaseReuses = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
+    hirBodyReuses = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
     mirLoweringWorkers = mirVerificationWorkers = 0;
     mirReachablePrefixReuses = mirReachablePrefixFallbacks = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = mirEndpointBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;
+    mirLoweringProofReuses = 0;
     semanticTextFieldOwnerQueries = 0;
     semanticBorrowSummaryCandidateInspections = 0;
     semanticBorrowSummaryFunctions = 0;
@@ -205,6 +224,7 @@ struct FrontendWorkMetrics {
     constexprClosureReuses = 0;
     semanticRawAuditQueries = 0;
     stagedMirBodyLowerings = stagedMirBodyReuses = 0;
+    stagedMirVerificationWorkers = 0;
   }
 };
 

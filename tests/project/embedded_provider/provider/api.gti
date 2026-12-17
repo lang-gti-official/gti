@@ -1,0 +1,5 @@
+export module main;
+import std.syntax;
+export #macro(proc) std::syntax::expr sql(std::syntax::source input) {
+  return std::syntax::parse(std::syntax::literal("0", std::syntax::raw_span(input, 0u64, 1u64)));
+}

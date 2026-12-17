@@ -1,0 +1,18 @@
+// The combinators take tasks with results: `all`, `race` and `timeout`
+// return their tasks' results, and there is no pair or alternative of
+// `void`. Await a `void` task directly, or wrap it in a task that returns a
+// value.
+import std.async;
+import std.chrono;
+
+async void nothing() { await std::async::yield_now(); }
+async int32_t one() { return 1; }
+
+async int32_t drive() {
+  auto both = await std::async::all(nothing(), one());  //~ ERROR GTI-S2029
+  auto raced = await std::async::race(one(), nothing());  //~ ERROR GTI-S2029
+  auto timed = await std::async::timeout(nothing(), std::chrono::milliseconds(1));  //~ ERROR GTI-S2029
+  return 0;
+}
+
+int main() { return 0; }

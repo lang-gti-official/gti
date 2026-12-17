@@ -1,0 +1,27 @@
+// A slice of a view rebound in an `if` to the same owner borrows that owner, not the local.
+//@ run-pass
+import std.string_view;
+
+bool rebound_while_sliced(std::string_view part, bool trim) {
+  mut auto section = part;
+  if (trim) section = part.substr(1u64);
+  auto slice = section.substr(0u64, 1u64);
+  section = section.substr(2u64);
+  return slice == "b" && section == "d";
+}
+
+bool slice_outlives_local(std::string_view part, bool trim) {
+  mut std::string_view slice = "";
+  {
+    mut auto section = part;
+    if (trim) section = part.substr(1u64);
+    slice = section.substr(1u64, 1u64);
+  }
+  return slice == "c";
+}
+
+int main() {
+  if (!rebound_while_sliced("abcd", true)) return 1;
+  if (!slice_outlives_local("abcd", true)) return 2;
+  return 0;
+}

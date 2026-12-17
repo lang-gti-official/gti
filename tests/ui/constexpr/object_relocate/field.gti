@@ -1,0 +1,21 @@
+// Relocating one field would also overwrite its siblings, so it is refused.
+import std.memory;
+class Pair {
+public:
+  mut int x = 0;
+  mut int y = 0;
+  constexpr Pair() {}
+};
+constexpr int move_field() {
+  mut Pair a{};
+  mut Pair b{};
+  a.y = 2;
+  b.x = 10;
+  b.y = 40;
+  unsafe {
+    std::destroy_at(&a.x);
+    std::relocate_at(&a.x, &b.x);
+  }
+  return a.x * 100 + a.y;
+}
+constexpr int value = move_field();  //~ ERROR GTI-S2057 Constant evaluation cannot relocate an element or field on its own

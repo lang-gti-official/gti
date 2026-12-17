@@ -181,6 +181,14 @@ failure propagates. Unlock synchronizes-with a later successful lock of the
 same mutex. There is no public manual unlock, recursive locking, fairness, or
 poisoning promise.
 
+`std.ref_cell` is the single-threaded counterpart and needs no execution
+profile. `std::ref_cell<T>` gives out any number of read guards (`borrow()`) or
+one write guard (`borrow_mut()`) from a read-only cell, so
+`std::shared_ptr<std::ref_cell<T>>` handles can change one value. A conflicting
+borrow is a defined failure at the caller; `try_borrow()` and
+`try_borrow_mut()` return an empty guard instead. Cells are never shared
+between threads.
+
 All three concurrency modules require
 `--execution-profile concurrent`; project profiles use
 `execution-profile = "concurrent"`.

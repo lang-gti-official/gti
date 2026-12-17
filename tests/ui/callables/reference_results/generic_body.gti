@@ -1,0 +1,63 @@
+// A generic body uses a required reference result as an argument, a local, a member base, a read-only reborrow and its own result.
+//@ run-pass
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+concept Reads<F, T, U> = requires(F& find, T&<a> state) { { find(state) } -> U&<a>; };
+
+class Visit<U> {
+  mut int hits_ = 0;
+public:
+  Visit() = default;
+  void enter(mut U& value) mut { this.hits_++; }
+  int hits() { return this.hits_; }
+};
+void visit<F, T, U>(F find, mut T& state, mut Visit<U>& visit) requires Finds<F, T, U> {
+  visit.enter(find(state));
+  mut U& again = find(state);
+  visit.enter(again);
+  U& seen = find(state);
+}
+int read<F>(F find, Page& page) requires Reads<F, Page, Counter> { return find(page).n; }
+int value<F>(F find, Page& page) requires Reads<F, Page, int> {
+  int copied = find(page);
+  return copied + find(page);
+}
+mut U&<a> relay<F, T, U, lifetime a>(F& find, mut T&<a> state, U& witness) requires Finds<F, T, U> {
+  mut U& found = find(state);
+  return found;
+}
+void forward<F>(F& find, mut Page& page) requires Finds<F, Page, Counter> { sequence(find, page); }
+// The result's loan ends at its last use.
+void sequence<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  mut Counter& first = find(page);
+  first.n += 1;
+  page.other.n += 1;
+  mut Counter& second = find(page);
+  second.n += 1;
+}
+class Picker {
+public:
+  Picker() = default;
+  mut Counter&<a> operator()<lifetime a>(mut Page&<a> page) { return page.other; }
+};
+mut Counter&<a> named<lifetime a>(mut Page&<a> page) { return page.counter; }
+mut Counter& elided(mut Page& page) { return page.other; }
+
+int main() {
+  mut Page page{};
+  mut Visit<Counter> seen{};
+  auto find = [](mut Page& p) -> mut Counter& { return p.counter; };
+  visit(find, page, seen);
+  visit(Picker(), page, seen);
+  visit(named, page, seen);
+  visit(elided, page, seen);
+  if (seen.hits() != 8) { return 1; }
+  forward(find, page);
+  if (page.counter.n != 2 || page.other.n != 1) { return 2; }
+  Counter witness{};
+  relay(find, page, witness).n += 5;
+  if (read([](Page& p) -> Counter& { return p.counter; }, page) != 7) { return 3; }
+  if (value([](Page& p) -> int& { return p.counter.n; }, page) != 14) { return 4; }
+  return 0;
+}

@@ -1,0 +1,60 @@
+// An owner's cleanup may have unresolved effects, but not on text that it never
+// receives: passing borrowed text beside such an owner is accepted.
+//@ check-pass
+import std.memory;
+import std.string;
+
+extern "C" { void opaque_effect(void* context); }
+
+struct Registry {
+  mut std::string_view title = "";
+  Registry() = default;
+};
+
+interface Shape { int32_t sides(); };
+class Triangle : public Shape {
+public:
+  Triangle() = default;
+  int32_t sides() override { return 3; }
+};
+class Logged : public Shape {
+public:
+  Logged() = default;
+  ~Logged() { unsafe { opaque_effect(nullptr); } }
+  int32_t sides() override { return 0; }
+};
+
+class Context {
+  mut Registry& registry;
+
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+  void open(std::string_view title, std::unique_ptr<Shape> shape) mut {}
+};
+
+std::unique_ptr<Shape> triangle() {
+  return std::upcast_unique<Shape, Triangle>(std::make_unique<Triangle>());
+}
+
+void launch<Start>(Start& start) {
+  mut Registry registry{};
+  mut Context cx{registry};
+  start(cx);
+}
+
+int main() {
+  // A captured view of a local owner.
+  std::string owner = std::string("Agency");
+  std::string_view name = owner.view();
+  launch([name](mut Context& cx) -> void {
+    cx.open(name, triangle());
+  });
+  // A captured view of literal text.
+  std::string_view literal = "Agency";
+  launch([literal](mut Context& cx) -> void {
+    cx.open(literal, triangle());
+  });
+  std::unique_ptr<Shape> logged =
+      std::upcast_unique<Shape, Logged>(std::make_unique<Logged>());
+  return logged->sides();
+}

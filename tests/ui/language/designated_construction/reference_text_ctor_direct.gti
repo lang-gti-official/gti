@@ -1,0 +1,17 @@
+// A stored view cannot lose its text owner beside a direct reference.
+import std.string;
+import std.string_view;
+
+struct Frame {
+  bool disabled = false;
+  std::string_view label;
+  int& count;
+  Frame(std::string_view text, int& n) : label(text), count(n) {}
+};
+int main() {
+  mut std::string title{"Title"};
+  int x = 1;
+  Frame p{title.view(), x};  //~ ERROR GTI-S2045
+  title.clear();
+  return p.label[0] == 'T' ? 1 : 0;
+}

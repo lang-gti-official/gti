@@ -1,0 +1,31 @@
+// A swapped object protects the owners whose borrows it received.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(std::move(reading)); }
+  int total() { return this.items.empty() ? 0 : this.items[0].read(); }
+};
+
+int main() {
+  mut int first = 1;
+  mut Shelf left{};
+  mut Shelf right{};
+  left.add(Reading(first));
+  std::swap(left, right);
+  first = 5;  //~ ERROR GTI-S2017
+  return right.total();
+}

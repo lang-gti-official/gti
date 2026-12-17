@@ -1,0 +1,53 @@
+// No body may leave a borrow it took where only its caller could protect it.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Counter {
+  mut int& value;
+
+public:
+  Counter(mut int& value) : value(value) {}
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+
+public:
+  Shelf(int& value) { this.items.push_back(Reading(value)); }  //~ ERROR GTI-S2045
+  Shelf() = default;
+  void add(int& value) mut { this.items.push_back(Reading(value)); }  //~ ERROR GTI-S2045
+};
+
+class Filler {
+  int count = 0;
+
+public:
+  Filler(mut std::vector<Reading>& kept, int& value) {
+    kept.push_back(Reading(value));  //~ ERROR GTI-S2045
+  }
+};
+
+void count(mut std::vector<Counter>& kept, mut int& value) {
+  kept.push_back(Counter(value));  //~ ERROR GTI-S2045
+}
+
+int main() {
+  mut int value = 1;
+  Shelf made = Shelf(value);
+  mut Shelf filled = Shelf();
+  filled.add(value);
+  mut std::vector<Reading> readings{};
+  Filler filler = Filler(readings, value);
+  mut std::vector<Counter> counters{};
+  count(counters, value);
+  return 0;
+}

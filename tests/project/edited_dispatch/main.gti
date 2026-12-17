@@ -1,0 +1,74 @@
+import std.format;
+import std.functional;
+import std.memory;
+
+class Shape {
+public:
+  Shape() = default;
+  virtual int sides() { return 0; }
+  virtual int area() { return 0; }
+  virtual int color() { return 7; }
+};
+
+class Square : public Shape {
+public:
+  Square() = default;
+  int sides() override { return 4; }
+  int area() override { return 9; }
+};
+
+int measure(Shape& shape) { return shape.sides(); }
+
+int total(Shape& shape) { return shape.color() + shape.area() + shape.sides(); }
+
+interface Worker {
+  int work();
+};
+
+class Counter : public Worker {
+public:
+  Counter() = default;
+  int work() override { return 3; }
+  ~Counter() { std::println("counter closed"); }
+};
+
+int owned() { return 0; }
+
+class Button {
+  mut std::function<int(int)> action{};
+
+public:
+  Button() = default;
+  void on_press<Action>(Action action) mut
+    requires std::copy_constructible<Action> {
+    this.action.replace(std::move(action));
+  }
+  int press(int value) { return this.action(value); }
+};
+
+void schedule(mut Button& button) {
+  int amount = 2;
+  button.on_press([amount](int value) -> int { return value + amount; });
+}
+
+int same(int value) { return value; }
+
+int apply<Operation>(Operation operation, int value) {
+  return operation(value);
+}
+
+int main() {
+  Square square{};
+  std::println("{} of {}", measure(square), total(square));
+  Counter counter{};
+  std::function<int(int)> handler{[](int value) -> int { return value; }};
+  auto copy = handler.clone();
+  mut Button button{};
+  auto seed = std::make_unique<int>(11);
+  std::move_only_function<int(int)> consumed{
+      [seed = std::move(seed)](int value) -> int { return *seed + value; }};
+  schedule(button);
+  std::println("{}", button.press(3) + counter.work() + copy(0) + consumed(-11));
+  std::println("same {}", apply(same, 42));
+  return owned();
+}

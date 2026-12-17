@@ -1,0 +1,20 @@
+// A lambda that stores into a list it captured by reference makes the list hold the stored text's owner: reading it after the owner ends is rejected.
+import std.string;
+import std.vector;
+import std.span;
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut std::vector<std::string_view> source{};
+    source.push_back(owner.view());
+    mut auto store = [mut &list](std::span<std::string_view> texts) -> void {
+      add(list, texts);
+    };
+    store(source.as_span());
+  }
+  return int(list[std::size_t(0)].size()); //~ ERROR GTI-S2017
+}

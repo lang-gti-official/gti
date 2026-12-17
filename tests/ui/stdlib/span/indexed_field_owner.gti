@@ -1,0 +1,27 @@
+// A read keeps its owner live and cannot prove a returned reference.
+import std.span;
+import std.vector;
+
+struct Entry<lifetime a> {
+  std::span<uint8_t, a> bytes;
+  Entry(std::span<uint8_t, a> bytes) : bytes(bytes) {}
+};
+
+class Table {
+  mut std::vector<Entry> entries{};
+public:
+  Table() = default;
+  uint8_t read() mut {
+    uint8_t& byte = this.entries[0].bytes[0];
+    this.entries.clear();  //~ ERROR GTI-S2017
+    return byte;
+  }
+  uint8_t& escape(std::size_t row) {
+    return this.entries[row].bytes[0];  //~ ERROR GTI-S2085 Cannot return this reference because the stored view
+  }
+};
+
+int main() {
+  mut Table table{};
+  return int(table.read()) + int(table.escape(0));
+}

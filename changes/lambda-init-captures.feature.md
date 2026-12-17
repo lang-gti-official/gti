@@ -1,0 +1,1 @@
+A lambda capture may be initialized by any expression: `[next = count + 1]`, `[name = this.name.clone()]`, `[taken = std::move(this.field)]` or `[made = make()]`. The initializer runs once in the enclosing scope when the closure is made, and the closure owns the value.

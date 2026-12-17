@@ -1,0 +1,23 @@
+// A caller's text stays borrowed while what it was stored in is used.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+class List {
+public:
+  mut std::vector<std::string_view> items{};
+  List() {}
+  void add(std::string_view item) mut { this.items.push_back(item); }
+};
+int main() {
+  mut Note note{};
+  mut List list{};
+  list.add(note.text());
+  note.body = std::string("changed"); //~ ERROR GTI-S2017
+  return int32_t(list.items.size());
+}

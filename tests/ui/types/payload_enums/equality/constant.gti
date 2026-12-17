@@ -1,0 +1,37 @@
+// Payload enum equality in constant evaluation agrees with run time.
+//@ run-pass
+
+enum class Inner { empty, value(int number) };
+enum class State { idle, busy(int job, bool urgent), inner(Inner inner) };
+
+constexpr bool same(State left, State right) { return left == right; }
+constexpr bool differ(State left, State right) { return left != right; }
+
+constexpr bool checks() {
+  State idle = State::idle;
+  State busy = State::busy(3, true);
+  State again = State::busy(3, true);
+  State calm = State::busy(3, false);
+  if (!(idle == idle) || idle != idle) { return false; }
+  if (idle == busy || !(busy != idle)) { return false; }
+  if (!(busy == again) || busy == calm || busy == idle) { return false; }
+  if (!same(State::inner(Inner::value(2)), State::inner(Inner::value(2)))) { return false; }
+  return differ(State::inner(Inner::value(2)), State::inner(Inner::empty));
+}
+
+constexpr int count() {
+  mut int found = 0;
+  for (mut int i = 0; i < 10; ++i) {
+    if (State::busy(i % 3, false) == State::busy(1, false)) { found += 1; }
+  }
+  return found;
+}
+
+static_assert(checks());
+static_assert(count() == 3);
+
+int main() {
+  if (!checks()) { return 1; }
+  if (count() != 3) { return 2; }
+  return 0;
+}

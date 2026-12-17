@@ -1,0 +1,19 @@
+// Mutating the owner while an accessor-derived subspan is live is rejected.
+import std.span;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> values{};
+  Holder() = default;
+  std::vector<int>& items() { return this.values; }
+};
+
+int main() {
+  mut Holder holder{};
+  holder.values.push_back(1);
+  holder.values.push_back(2);
+  holder.values.push_back(3);
+  std::span<int> view = holder.items().as_span().subspan(1, 2);
+  holder.values.push_back(4);  //~ ERROR GTI-S2017
+  return view.size() == 2 ? 0 : 1;
+}

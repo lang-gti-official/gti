@@ -4,6 +4,7 @@
 #include "gti/mir_effects.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
+#include "gti/source_loader.h"
 #include "temporary_directory.h"
 
 #include <algorithm>
@@ -284,7 +285,7 @@ int main() {
 
   const std::string snapshot = lang::MirPrinter().print(frontend.mir);
   const bool validSnapshot =
-      snapshot.starts_with("mir-v121 ") &&
+      snapshot.starts_with("mir-v125 ") &&
       snapshot.find("failure-metadata artifact=" +
                     metadata.artifactIdentity().hex()) != std::string::npos &&
       snapshot.find("failure-site @1 source=8:main.gti") != std::string::npos &&
@@ -1816,7 +1817,8 @@ void testModuleImplementationSourceIdentity() {
   const auto fixtureRoot = std::filesystem::weakly_canonical(
       gti_test::temporaryDirectory() / "gti-module-source-identity");
   const auto analyzeAt = [](const std::filesystem::path &root,
-                            std::string_view call = "Widget::read()") {
+                            std::string_view call = "Widget::read()",
+                            bool sibling = false) {
     const auto app = root / "app";
     const auto library = root / "library";
     const auto api = library / "api.gti";
@@ -1824,7 +1826,7 @@ void testModuleImplementationSourceIdentity() {
     const auto helper = library / "private/helpers.gti";
     const std::string appIdentity = "path:" + app.string();
     const std::string libraryIdentity = "path:" + library.string();
-    const std::vector<lang::PackageSourceRoot> packages{
+    std::vector<lang::PackageSourceRoot> packages{
         {.identity = appIdentity,
          .name = "app",
          .packageRoot = app,
@@ -1836,7 +1838,7 @@ void testModuleImplementationSourceIdentity() {
          .sourceRoot = library,
          .modules = {{"factory", api}},
          .moduleImplementations = {{"factory", {implementation}}}}};
-    const std::unordered_map<std::string, std::string> sources{
+    std::unordered_map<std::string, std::string> sources{
         {api.string(), "export module factory; export class Widget { public: "
                        "static int read();  public: Widget() = default; };"},
         {implementation.string(),
@@ -1846,6 +1848,22 @@ struct Local { int value; };
 int Widget::read() { Local local{.value = helper()}; return local.value; })GTIMODULE"},
         {helper.string(), R"GTIMODULE(export module helpers;
 export int helper() { return 7; })GTIMODULE"}};
+    if (sibling) {
+      const auto widgets = app / "widgets.gti";
+      packages.front().modules.emplace_back("widgets", widgets);
+      sources.emplace(widgets.string(),
+                      "export module widgets; import lib.factory; "
+                      "export int read() { return Widget::read(); }");
+      lang::SourceLoader loader;
+      auto graph = loader.load(
+          app / "main.gti", "int main() { return " + std::string(call) + "; }",
+          {}, sources, {}, {}, packages, lang::TargetInfo::host(), {}, {},
+          true);
+      expect(!loader.hadError(), "load the registered sibling module");
+      return lang::Frontend().analyzeLoaded(app / "main.gti", std::move(graph),
+                                            loader.sources(), {},
+                                            !loader.hadError());
+    }
     return lang::Frontend().analyze(app / "main.gti",
                                     "import lib.factory; int main() { return " +
                                         std::string(call) + "; }",
@@ -1871,6 +1889,17 @@ export int helper() { return 7; })GTIMODULE"}};
   expect(
       names(original) == names(relocated),
       "relocation must preserve dependency implementation source identities");
+  const auto sibling = analyzeAt(fixtureRoot, "0", true);
+  const auto moved = analyzeAt(fixtureRoot / "relocated", "0", true);
+  expect(
+      sibling.canGenerateCode() && moved.canGenerateCode() &&
+          names(sibling) == names(moved) &&
+          sibling.sourceGraph.sourceUnits().size() ==
+              original.sourceGraph.sourceUnits().size() + 1,
+      "dependencies reached only by a registered sibling have stable routes");
+  const auto hidden = analyzeAt(fixtureRoot, "read()", true);
+  expect(hidden.sourceValid && hidden.syntaxValid && !hidden.canGenerateCode(),
+         "a route for diagnostics never adds sibling visibility");
   const auto &registrations = original.sourceGraph.moduleImplementations();
   expect(registrations.size() == 1,
          "source graph retains private implementation loading provenance");

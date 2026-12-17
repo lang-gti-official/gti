@@ -93,6 +93,41 @@ GTI_UNIT_TEST(llvm_admission_memo) {
   return 0;
 }
 
+namespace lang {
+struct LoweredProgramTestAccess {
+  static void checkBodyHints(LoweredProgram &program) {
+    require(program.bodyRows_.size() == program.bodies_.size(),
+            "body hints must cover the completed inventory");
+    for (const auto &body : program.bodies_)
+      require(program.findBody(body.identity.address) == &body,
+              "kind and owner must select the original body");
+    auto &rows = program.bodies_;
+    require(rows.size() >= 2, "expected multiple body kinds");
+    std::swap(rows.front(), rows.back());
+    require(program.findBody(rows.front().identity.address) == &rows.front() &&
+                program.findBody(rows.back().identity.address) == &rows.back(),
+            "stale body hints must fall back to the inventory");
+    const auto removed = rows.back().identity.address;
+    rows.pop_back();
+    require(!program.findBody(removed), "a removed row cannot be a body");
+  }
+};
+} // namespace lang
+
+GTI_UNIT_TEST(llvm_body_row_lookup) {
+  auto frontend = Frontend().analyze(
+      "body-lookup.gti",
+      "struct Box { int value; Box(int n) : value(n) {} ~Box() {} }; "
+      "int main() { Box a{3}; return a.value; }");
+  require(frontend.canGenerateCode(), "lookup fixture did not compile");
+  auto lowered = gti_test::lowerOptimizedProgram(frontend);
+  auto copy = lowered;
+  LoweredProgramTestAccess::checkBodyHints(copy);
+  require(verifyLoweredProgram(lowered).empty(),
+          "corrupting copied rows changed the source program");
+  return 0;
+}
+
 GTI_UNIT_TEST(llvm_admission_walk_replay) {
   ValidationMode restore;
   const auto frontend = Frontend().analyze(

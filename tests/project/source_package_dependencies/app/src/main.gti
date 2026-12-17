@@ -1,0 +1,2 @@
+import frame;
+int main() { return frame::run() == 42 ? 0 : 1; }

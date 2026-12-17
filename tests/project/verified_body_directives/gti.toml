@@ -1,8 +1,0 @@
-manifest-version = 1
-[package]
-name = "verified-body-directives"
-version = "1.0.0"
-
-[targets.app]
-kind = "executable"
-root = "main.gti"

@@ -1,0 +1,21 @@
+// Temporary cleanup does not release the guard's borrow on the success path.
+import std.io;
+class Trace {
+public:
+  mut int id;
+  Trace(int id) : id(id) {}
+  int read() { return this.id; }
+  ~Trace() { std::println(this.id); }
+};
+class Guard {
+  Trace& owner;
+public:
+  Guard(Trace& owner, int a, int b) : owner(owner) {}
+  ~Guard() { std::println(this.owner.id); }
+};
+int main() {
+  mut Trace owner{1};
+  Guard guard{owner, Trace(2).read(), Trace(3).read()};
+  owner.id = 9;  //~ ERROR GTI-S2017
+  return 0;
+}

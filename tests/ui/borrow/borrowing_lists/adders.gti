@@ -1,0 +1,57 @@
+// An object that adds to a list through a reference keeps the borrows.
+//@ run-pass
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Adder {
+  mut std::vector<Reading>& kept;
+
+public:
+  Adder(mut std::vector<Reading>& kept) : kept(kept) {}
+  void add(Reading reading) mut { this.kept.push_back(reading); }
+};
+
+class Pair {
+public:
+  mut Reading reading;
+  mut int number;
+  Pair(Reading reading, int number) : reading(reading), number(number) {}
+};
+
+class Fixer {
+  mut Pair& pair;
+
+public:
+  Fixer(mut Pair& pair) : pair(pair) {}
+  void fix(Reading reading) mut { this.pair.reading = reading; }
+};
+
+int main() {
+  int first = 1;
+  int second = 2;
+  mut std::vector<Reading> kept{};
+  kept.push_back(Reading(first));
+  {
+    mut Adder adder = Adder(kept);
+    adder.add(Reading(second));
+  }
+  auto append = [](mut std::vector<Reading>& to, Reading reading) -> void {
+    to.push_back(reading);
+  };
+  append(kept, Reading(first));
+  if (kept[0].read() != 1 || kept[1].read() != 2 || kept[2].read() != 1)
+    return 1;
+  mut Pair pair = Pair(Reading(first), 5);
+  {
+    mut Fixer fixer = Fixer(pair);
+    fixer.fix(Reading(second));
+  }
+  return pair.reading.read() == 2 ? 0 : 2;
+}

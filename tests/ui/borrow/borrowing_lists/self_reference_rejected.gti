@@ -1,0 +1,43 @@
+// An object cannot be moved while it refers to itself.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Pair {
+public:
+  mut Reading reading;
+  mut int number;
+  Pair(Reading reading, int number) : reading(reading), number(number) {}
+};
+
+class Fixer {
+  mut Pair& pair;
+
+public:
+  Fixer(mut Pair& pair) : pair(pair) {}
+  void fix() mut {
+    mut Pair& target = this.pair;
+    target.reading = Reading(target.number);
+  }
+};
+Pair make(int& value) {
+  mut Pair pair = Pair(Reading(value), 7);
+  {
+    mut Fixer fixer = Fixer(pair);
+    fixer.fix();
+  }
+  return pair;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int value = 1;
+  Pair pair = make(value);
+  return pair.reading.read();
+}

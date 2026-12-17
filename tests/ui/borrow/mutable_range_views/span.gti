@@ -1,0 +1,39 @@
+// A mutable loop over a span can keep views of its elements.
+//@ run-pass
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+bool kept(mut std::vector<Label>& labels) {
+  mut std::vector<std::string_view> list{};
+  mut std::mutable_span<Label> span = labels.as_mutable_span();
+  for (mut Label& label : span) {
+    label.grow();
+    list.push_back(label.text());
+  }
+  if (list[0] != "one!" || list[1] != "three!")
+    return false;
+  for (mut Label& label : span)
+    label.grow();
+  return true;
+}
+
+int main() {
+  mut std::vector<Label> labels{};
+  labels.push_back(Label("one"));
+  labels.push_back(Label("three"));
+  if (!kept(labels))
+    return 1;
+  return labels[1].text() == "three!!" ? 0 : 2;
+}

@@ -1,0 +1,7 @@
+// An explicit wrapper signature can select a specialization for storage.
+//@ run-pass
+import std.functional;
+int main() {
+  std::move_only_function<int(int)> callback{[](n) { return n + 1; }};
+  return callback(41) - 42;
+}

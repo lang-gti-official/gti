@@ -1,0 +1,31 @@
+// A concrete pack element transfers its closure and derived capture exactly once.
+//@ run-pass
+import std.memory;
+import std.utility;
+
+mut int drops = 0;
+struct Base {
+  std::shared_ptr<int> value;
+  Base() : value(std::make_shared<int>(42)) {}
+  ~Base() { drops += 1; }
+};
+struct Buffer : public Base {
+  Buffer() = default;
+};
+
+int invoke<F>(F fn) { return fn(); }
+struct Result {
+  mut int value = 0;
+  Result<F>(int offset, F fn) { this.value = invoke(std::move(fn)) + offset; }
+};
+
+int main() {
+  {
+    Buffer buffer{};
+    auto result = std::make_shared<Result>(1, [saved = std::move(buffer)]() {
+      return *saved.value;
+    });
+    if (result->value != 43) return 1;
+  }
+  return drops == 1 ? 0 : 2;
+}

@@ -81,7 +81,8 @@ struct FakeRegistry : Registry {
     expect(false, "resolver must not publish");
   }
   void seed(std::string name, std::string version,
-            std::vector<RegistryDependency> dependencies = {}) {
+            std::vector<RegistryDependency> dependencies = {},
+            std::string_view extraManifest = {}) {
     RegistryPackageMetadata meta{.key = {"official", name},
                                  .name = "gti-" + name,
                                  .version = version,
@@ -96,6 +97,7 @@ struct FakeRegistry : Registry {
                     dep.key.registry + "\"}\n";
       }
     }
+    manifest += extraManifest;
     auto bytes = encodePackageArchive(
         {{"gti.toml", manifest},
          {"src/unit.gti", "namespace test { int answer() { return 42; } }\n"}});
@@ -262,6 +264,16 @@ void testResolution(const std::filesystem::path &cache) {
   (void)materializeRegistryPackage(graph.at({entry.registry, entry.package}),
                                    provider, {.allowMaterialization = true},
                                    &entry);
+  expect(registrySourceDisplayPath((source / "src/unit.gti").string()) ==
+             "gti-a@0.2.0/src/unit.gti",
+         "a cached package source is shown by package name and version");
+  expect(!registrySourceDisplayPath(source.string()) &&
+             !registrySourceDisplayPath(
+                 (project.root / "src/unit.gti").string()) &&
+             !registrySourceDisplayPath("src/unit.gti") &&
+             !registrySourceDisplayPath(
+                 (source / ".." / ".." / "src/unit.gti").string()),
+         "other paths keep their own spelling");
   write(source / "src/unit.gti", "changed");
   rejects(
       [&] {
@@ -269,6 +281,71 @@ void testResolution(const std::filesystem::path &cache) {
             graph.at({entry.registry, entry.package}), provider, {}, &entry);
       },
       "GTI-B1717");
+}
+void testUnsupportedRegistryField(const std::filesystem::path &cache) {
+  env(cache.string());
+  FakeProvider provider;
+  provider.fake.seed("other", "1.0.0");
+  provider.fake.seed("widgets", "1.2.3", {},
+                     "[[package.native.platforms]]\nos = 'macos'\n"
+                     "future-setting = ['not-for-display']\n");
+  const auto graph = resolveRegistryPackages(
+      {dep("other", "*"), dep("widgets", "*")}, {}, provider, false, false);
+  DependencyLock lock;
+  for (const auto &[key, selection] : graph) {
+    if (key.package == "other") {
+      lock.registryPackages.push_back(materializeRegistryPackage(
+          selection, provider,
+          {.allowAcquisition = true, .allowMaterialization = true}));
+      continue;
+    }
+    rejects(
+        [&] {
+          (void)materializeRegistryPackage(
+              selection, provider,
+              {.allowAcquisition = true, .allowMaterialization = true});
+        },
+        "GTI-B1714");
+    // Model a cache already populated by a newer toolchain.
+    const auto &meta = selection.metadata;
+    auto &entry = lock.registryPackages.emplace_back(LockedRegistryPackage{
+        .name = meta.name,
+        .version = meta.version,
+        .registry = key.registry,
+        .package = key.package,
+        .checksum = meta.checksum,
+        .metadataChecksum = packageChecksum(selection.metadataText)});
+    const auto source = registryPackageSource(entry);
+    expect(!std::filesystem::exists(source),
+           "invalid package was not published");
+    for (const auto &file :
+         decodePackageArchive(provider.fake.archives.at("widgets@1.2.3")))
+      write(source / file.path, file.contents);
+  }
+  Temporary project;
+  write(project.root / "gti.lock", renderDependencyLock(lock));
+  write(
+      project.root / "gti.toml",
+      "manifest-version = 1\n[package]\nname = 'consumer'\nversion = '0.1.0'\n"
+      "[dependencies]\nother = '*'\nui = {package = 'widgets', version = "
+      "'*'}\n");
+  std::filesystem::create_directory(project.root / "src");
+  const auto facts = resolveProjectFacts(project.root);
+  expect(!facts.succeeded() && facts.diagnostics.size() == 1,
+         "reject unsupported archive field");
+  if (facts.diagnostics.empty())
+    return;
+  const auto &error = facts.diagnostics.front();
+  expect(error.code == "GTI-B1714" && error.primary.line == 7 &&
+             error.message.contains("widgets@1.2.3/gti.toml:7") &&
+             error.message.contains(
+                 "Unknown native platform field 'future-setting'") &&
+             !error.message.contains("not-for-display") &&
+             error.hints.size() == 1 &&
+             error.hints.front().contains("toolchain") &&
+             !error.hints.front().contains("gti fetch"),
+         "name the package and unsupported field at the matching alias with "
+         "toolchain guidance");
 }
 void testMetadataAndDeclarations() {
   FakeProvider provider;
@@ -306,7 +383,7 @@ void testMetadataAndDeclarations() {
   const std::string prefix =
       "manifest-version = 1\n[package]\nname = \"consumer\"\nversion = "
       "\"0.1.0\"\n[dependencies]\n";
-  for (auto declaration : {"helper = \"^0.2\"\n",
+  for (auto declaration : {"helper = \"^0.2\"\n", "helper = \"not-a-range\"\n",
                            "Local = {version = \"~1.2\", package = \"helper\", "
                            "registry = \"alternate\"}\n"}) {
     write(project.root / "gti.toml", prefix + declaration);
@@ -317,7 +394,7 @@ void testMetadataAndDeclarations() {
         "short and renamed registry declarations are ordinary manifest data");
   }
   for (auto declaration :
-       {"helper = \"not-a-range\"\n",
+       {"helper = \"bad/tag\"\n",
         "helper = {version = \"^1\", path = \"src\"}\n",
         "helper = {version = \"^1\", registry = 123}\n",
         "helper = {version = true}\n",
@@ -406,6 +483,7 @@ GTI_UNIT_TEST(package_registry_model) {
   testArchives();
   testCheckoutChecksum(temporary.root / "checkout");
   testResolution(temporary.root / "cache");
+  testUnsupportedRegistryField(temporary.root / "fields");
   env(saved);
   return failures == 0 ? 0 : 1;
 }

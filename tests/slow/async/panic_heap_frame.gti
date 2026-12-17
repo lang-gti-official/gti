@@ -1,0 +1,22 @@
+// Frame placement does not change the report: `forward` gets a task its
+// caller does not keep, so that frame is on the heap.
+//@ slow
+//@ run-fail
+//@ exit-code: 70
+//@ stderr: main.gti:15: runtime error[GTI-R0017]: panic: "leaf"
+//@ stderr:   while running async function 'leaf'
+//@ stderr:   awaited in 'forward' at main.gti:18
+//@ stderr:   awaited in 'start' at main.gti:20
+import std.async;
+import std.panic;
+
+async int32_t leaf() {
+  await std::async::yield_now();
+  std::panic("leaf");
+}
+
+async int32_t forward(std::task<int32_t> task) { return await task; }
+
+async int32_t start() { return await forward(leaf()); }
+
+int main() { return std::async::run(start()); }

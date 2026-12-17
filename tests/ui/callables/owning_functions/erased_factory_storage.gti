@@ -1,0 +1,38 @@
+// Nested erased calls preserve the selected result model for inline and larger closures.
+//@ run-pass
+import std.functional;
+import std.utility;
+
+using Cleanup = std::move_only_function<void() &&>;
+using Setup = std::move_only_function<Cleanup() &&>;
+mut int seen = 0;
+
+struct Large {
+  int padding[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  Large() = default;
+};
+
+int run(bool invoke) {
+  int id = 42;
+  Setup small{[id]() -> Cleanup {
+    return Cleanup([id]() { seen += id; });
+  }};
+  Setup big{[]() -> Cleanup {
+    Large data{};
+    return Cleanup([data]() { seen += data.padding[9]; });
+  }};
+  auto first = std::move(small)();
+  auto second = std::move(big)();
+  if (seen != 0) return 1;
+  if (invoke) {
+    std::move(first)();
+    std::move(second)();
+  }
+  return 0;
+}
+
+int main() {
+  if (run(false) != 0 || seen != 0) return 1;
+  if (run(true) != 0 || seen != 52) return 2;
+  return 0;
+}

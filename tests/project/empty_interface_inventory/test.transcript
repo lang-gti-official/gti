@@ -1,0 +1,22 @@
+// A client can add a borrowing implementation after a library verified an empty selection.
+$ gti run --verbose
+stderr: reused compiled package code
+$ cp src/main.gti original
+$ cp add.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+$ cp original src/main.gti
+$ sh -c "sed 's/mut Slots slots{};/Stored<int> concrete{}; mut Slots slots{};/' lib/src/lib.gti > edit && mv edit lib/src/lib.gti"
+$ grep -q "Stored<int> concrete" lib/src/lib.gti
+$ gti run
+$ cp add.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017
+// The null clone alone stays valid even with the borrowing implementation.
+$ sh -c "sed 's/this.stored.items.swap(this.items);//' lib/src/lib.gti > edit && mv edit lib/src/lib.gti"
+$ gti run

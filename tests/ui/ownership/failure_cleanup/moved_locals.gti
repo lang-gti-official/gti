@@ -1,0 +1,71 @@
+// A failure drops what is still owned at that call, whichever calls share its
+// cleanup: values moved into an earlier call are never dropped again.
+//@ run-fail
+//@ exit-code: 70
+//@ revisions: first second third fourth inner
+//@[first] stdout: 3
+//@[first] stdout: 2
+//@[first] stdout: 1
+//@[second] args: x
+//@[second] stdout: 102
+//@[second] stdout: 2
+//@[second] stdout: 3
+//@[second] stdout: 1
+//@[third] args: x x
+//@[third] stdout: 102
+//@[third] stdout: 2
+//@[third] stdout: 103
+//@[third] stdout: 3
+//@[third] stdout: 1
+//@[fourth] args: x x x
+//@[fourth] stdout: 102
+//@[fourth] stdout: 2
+//@[fourth] stdout: 103
+//@[fourth] stdout: 3
+//@[fourth] stdout: 104
+//@[fourth] stdout: 4
+//@[fourth] stdout: 1
+//@[inner] args: x x x x
+//@[inner] stdout: 102
+//@[inner] stdout: 2
+//@[inner] stdout: 3
+//@[inner] stdout: 1
+import std.io;
+import std.memory;
+import std.panic;
+import std.string;
+import std.vector;
+
+class Loud {
+  int id;
+public:
+  Loud(int id) : id(id) {}
+  ~Loud() { std::println(this.id); }
+};
+
+[[noinline]] void step(int at, int mode) {
+  if (at == mode) {
+    std::panic("stop");
+  }
+}
+
+[[noinline]] void take(std::unique_ptr<Loud> value, int id, int mode) {
+  std::println(id);
+  step(5, mode);
+}
+
+int work(int mode) {
+  std::unique_ptr<Loud> a = std::make_unique<Loud>(1);
+  std::unique_ptr<Loud> b = std::make_unique<Loud>(2);
+  std::unique_ptr<Loud> c = std::make_unique<Loud>(3);
+  step(1, mode);
+  take(std::move(b), 102, mode);
+  step(2, mode);
+  take(std::move(c), 103, mode);
+  step(3, mode);
+  take(std::make_unique<Loud>(4), 104, mode);
+  step(4, mode);
+  return 0;
+}
+
+int main(int argc, std::vector<std::string> argv) { return work(argc); }

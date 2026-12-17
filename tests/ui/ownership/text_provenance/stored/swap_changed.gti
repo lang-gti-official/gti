@@ -1,0 +1,71 @@
+// Text that a swap or exchange moves into another container keeps its owner unchanged.
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+std::string text() { return std::string("text"); }
+
+void trade(mut Names& left, mut Names& right) { std::swap(left, right); }
+void trade_through(mut Names& left, mut Names& right) { trade(left, right); }
+
+class Holder {
+public:
+  mut Names names{};
+  Holder() = default;
+  void take(mut Names& other) mut { std::swap(this.names, other); }
+};
+
+uint64_t direct() {
+  mut std::string owner = text();
+  mut Names from{};
+  from.push_back(owner.view());
+  mut Names to{};
+  std::swap(to, from);
+  owner.clear(); //~ ERROR GTI-S2017
+  return to[0].size();
+}
+
+uint64_t helper() {
+  mut std::string owner = text();
+  mut Names from{};
+  from.push_back(owner.view());
+  mut Names to{};
+  trade_through(to, from);
+  owner.clear(); //~ ERROR GTI-S2017
+  return to[0].size();
+}
+
+uint64_t method() {
+  mut std::string owner = text();
+  mut Names from{};
+  from.push_back(owner.view());
+  mut Holder holder{};
+  holder.take(from);
+  owner.clear(); //~ ERROR GTI-S2017
+  return holder.names[0].size();
+}
+
+uint64_t field() {
+  mut std::string owner = text();
+  mut Names from{};
+  from.push_back(owner.view());
+  mut Holder holder{};
+  std::swap(holder.names, from);
+  owner.clear(); //~ ERROR GTI-S2017
+  return holder.names[0].size();
+}
+
+uint64_t exchanged() {
+  mut std::string owner = text();
+  mut Names from{};
+  from.push_back(owner.view());
+  Names empty{};
+  Names to = std::exchange(from, std::move(empty));
+  owner.clear(); //~ ERROR GTI-S2017
+  return to[0].size();
+}
+
+int main() { return int(direct() + helper() + method() + field() + exchanged()); }

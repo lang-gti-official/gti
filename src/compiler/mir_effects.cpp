@@ -1,6 +1,5 @@
 #include "gti/mir_effects.h"
 #include "gti/checked_integer.h"
-#include "gti/dependency_bodies.h"
 #include "gti/mir_verifier.h"
 #include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
@@ -99,6 +98,13 @@ constexpr auto instructionEffects = std::to_array<MirEffectTraits>({
                     .mayTrap = true,
                     .dropsValue = true}, // RetireProgramStorage is native-only.
     unknownEffects(), // CleanupProgramStorage invokes exact source cleanup.
+    harmless(),       // AsyncCurrentWaker names the running frame.
+    // Frame state is private to the frame this body runs in. AsyncComplete's
+    // schedule call can run only on a later resumption, after the awaiter
+    // registered: that is the resuming waker's effect, not the call's.
+    harmless(), // AsyncLoadState
+    harmless(), // AsyncStoreState
+    harmless(), // AsyncComplete
 });
 
 constexpr auto operationEffects = std::to_array<MirEffectTraits>({
@@ -171,6 +177,10 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     MirEffectTraits{.mayTrap = true}, // SyntaxText
     MirEffectTraits{.mayTrap = true}, // SyntaxKind
     MirEffectTraits{.mayTrap = true}, // SyntaxAdjacent
+    MirEffectTraits{.mayTrap = true}, // SyntaxRawText
+    MirEffectTraits{.mayTrap = true}, // SyntaxInterpolations
+    MirEffectTraits{.mayTrap = true}, // SyntaxLex
+    MirEffectTraits{.mayTrap = true}, // SyntaxRawSpan
     MirEffectTraits{.mayTrap = true}, // SyntaxSlice
     MirEffectTraits{.mayTrap = true}, // SyntaxGroup
     MirEffectTraits{.mayTrap = true}, // SyntaxSpan
@@ -189,6 +199,16 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     MirEffectTraits{.mayTrap = true}, // SyntaxReadStringLiteral
     MirEffectTraits{.mayTrap = true}, // SyntaxStringValue
     MirEffectTraits{.mayTrap = true}, // SyntaxSourceSpan
+    MirEffectTraits{.mayTrap = true}, // MacroCaller
+    MirEffectTraits{.mayTrap = true}, // MacroDefinition
+    MirEffectTraits{.mayTrap = true}, // MacroPackageName
+    MirEffectTraits{.mayTrap = true}, // MacroHasDependency
+    MirEffectTraits{.mayTrap = true}, // MacroDependency
+    MirEffectTraits{.mayTrap = true}, // MacroRead
+    MirEffectTraits{.mayTrap = true}, // MacroFileFound
+    MirEffectTraits{.mayTrap = true}, // MacroFileContents
+    MirEffectTraits{.mayTrap = true}, // MacroFilePath
+    MirEffectTraits{.mayTrap = true}, // MacroFileSpan
     MirEffectTraits{.mayTrap = true, .targetDependent = true},
     MirEffectTraits{.mayTrap = true, .targetDependent = true},
     MirEffectTraits{
@@ -359,6 +379,7 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     harmless(), // MetaFieldIsPublic
     harmless(), // MetaFieldHasDefault
     harmless(), // MetaTypeName
+    harmless(), // MetaTypeIdentity
     harmless(), // MetaTypeKind
     harmless(), // MetaFieldAttributeCount
     harmless(), // MetaFieldHasAttribute
@@ -500,6 +521,71 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     // TextViewNarrow: rewrites the referenced view's address and count; its
     // owner dependency is unchanged and the unsafe caller proves the extent.
     MirEffectTraits{.readsPlace = true, .writesPlace = true},
+    // Async frame operations (draft RFC 0015). Frame state lives behind the
+    // task/waker handle, outside any modeled place.
+    MirEffectTraits{.readsUnknownMemory = true}, // AsyncTaskReady
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true}, // AsyncTaskFrame
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .invokesRuntime = true,
+                    .movesValue = true,
+                    .initializesValue = true}, // AsyncTaskTake
+    // Ends the task's obligation; the frame keeps running.
+    MirEffectTraits{.movesValue = true,
+                    .initializesValue = true},   // AsyncTaskRelease
+    MirEffectTraits{.initializesValue = true},   // AsyncTaskAdopt
+    MirEffectTraits{.initializesValue = true},   // AsyncGroupMake
+    harmless(),                                  // AsyncGroupSlot
+    MirEffectTraits{.movesValue = true},         // AsyncGroupRelease
+    MirEffectTraits{.initializesValue = true},   // AsyncWakerNone
+    harmless(),                                  // AsyncWakerIsNone
+    MirEffectTraits{.readsUnknownMemory = true}, // AsyncWakerDone
+    // Header link fields (next, waiter, wait, sibling): each a handle read
+    // or a store; scalar fields (flags, park, wait_token, group) likewise.
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerNext
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetNext
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerWaiter
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetWaiter
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerWait
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetWait
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerSibling
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetSibling
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerFlags
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetFlags
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerPark
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetPark
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerWaitToken
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetWaitToken
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerGroup
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetGroup
+    // AsyncWakerResume runs another frame until it suspends or completes.
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .allocates = true,
+                    .invokesRuntime = true,
+                    .mayTrap = true,
+                    .invokesUserCode = true}, // AsyncWakerResume
+    // Failure reporting: runtime state no modeled place aliases.
+    MirEffectTraits{.writesUnknownMemory = true,
+                    .invokesRuntime = true}, // AsyncReportBegin
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .invokesRuntime = true}, // AsyncWakerReport
+    // Reads the thread's failure-cleanup context.
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .invokesRuntime = true}, // AsyncFailureCleanupActive
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .initializesValue = true}, // ConstantConstructText
+    MirEffectTraits{.writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .dropsValue = true}, // ConstantDestroyChars
 });
 
 constexpr auto synchronizationEffects = std::to_array<MirEffectTraits>({
@@ -596,6 +682,10 @@ constexpr auto instructionNames = std::to_array<std::string_view>({
     "begin-thread-locals",
     "retire-program-storage",
     "cleanup-program-storage",
+    "async-current-waker",
+    "async-load-state",
+    "async-store-state",
+    "async-complete",
 });
 
 constexpr auto operationNames = std::to_array<std::string_view>({
@@ -659,6 +749,10 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "syntax-text",
     "syntax-kind",
     "syntax-adjacent",
+    "syntax-raw-text",
+    "syntax-interpolations",
+    "syntax-lex",
+    "syntax-raw-span",
     "syntax-slice",
     "syntax-group",
     "syntax-span",
@@ -677,6 +771,16 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "syntax-read-string-literal",
     "syntax-string-value",
     "syntax-source-span",
+    "macro-caller",
+    "macro-definition",
+    "macro-package-name",
+    "macro-has-dependency",
+    "macro-dependency",
+    "macro-read",
+    "macro-file-found",
+    "macro-file-contents",
+    "macro-file-path",
+    "macro-file-span",
     "numeric-type-parameter-conversion",
     "numeric-alias-conversion",
     "default-type-parameter-construction",
@@ -761,6 +865,7 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "meta-field-is-public",
     "meta-field-has-default",
     "meta-type-name",
+    "meta-type-identity",
     "meta-type-kind",
     "meta-field-attribute-count",
     "meta-field-has-attribute",
@@ -832,6 +937,39 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "constant-allocate",
     "constant-release",
     "text-view-narrow",
+    "async-task-ready",
+    "async-task-frame",
+    "async-task-take",
+    "async-task-release",
+    "async-task-adopt",
+    "async-group-make",
+    "async-group-slot",
+    "async-group-release",
+    "async-waker-none",
+    "async-waker-is-none",
+    "async-waker-done",
+    "async-waker-next",
+    "async-waker-set-next",
+    "async-waker-waiter",
+    "async-waker-set-waiter",
+    "async-waker-wait",
+    "async-waker-set-wait",
+    "async-waker-sibling",
+    "async-waker-set-sibling",
+    "async-waker-flags",
+    "async-waker-set-flags",
+    "async-waker-park",
+    "async-waker-set-park",
+    "async-waker-wait-token",
+    "async-waker-set-wait-token",
+    "async-waker-group",
+    "async-waker-set-group",
+    "async-waker-resume",
+    "async-report-begin",
+    "async-waker-report",
+    "async-failure-cleanup-active",
+    "constant-construct-text",
+    "constant-destroy-chars",
 });
 
 constexpr auto synchronizationNames = std::to_array<std::string_view>({
@@ -1866,6 +2004,41 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
   return traits;
 }
 
+// Every function and lambda whose pointer the program forms: what a function
+// pointer can call. A pointer holds no captures, so nothing else can be one.
+void addressTakenTargets(const MirProgram &program,
+                         std::vector<MirBodyAddress> &addresses) {
+  const auto scan = [&](const MirBody &body) {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        if (instruction.functionPointerFunctionTarget)
+          addresses.push_back(
+              {.kind = MirBodyKind::Function,
+               .owner = static_cast<std::size_t>(
+                   *instruction.functionPointerFunctionTarget)});
+        if (instruction.functionPointerLambdaTarget)
+          addresses.push_back({.kind = MirBodyKind::Lambda,
+                               .owner = static_cast<std::size_t>(
+                                   *instruction.functionPointerLambdaTarget)});
+      }
+  };
+  for (const auto &instance : program.functionInstances())
+    scan(instance.body);
+  for (const auto &instance : program.constructorInstances())
+    scan(instance.body);
+  for (const auto &instance : program.destructorInstances())
+    scan(instance.body);
+  for (const auto &instance : program.lambdaInstances())
+    scan(instance.body);
+  // Those whose address omitted code of an edited application takes.
+  for (const auto id : program.assumedPointerTargets().functions)
+    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Function,
+                                                    id}) == addresses.end())
+      addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
+}
+
 [[nodiscard]] ExactTargets exactTargets(const MirProgram &program,
                                         const MirBody &body,
                                         const MirInstruction &instruction) {
@@ -1904,6 +2077,12 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
     result.addresses.push_back(
         {.kind = MirBodyKind::Constructor,
          .owner = static_cast<std::size_t>(*instruction.constructorTarget)});
+  } else if (instruction.kind == MirInstructionKind::Call &&
+             instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke) {
+    // Whatever the pointer selects runs here, with all of its effects.
+    addressTakenTargets(program, result.addresses);
+    if (result.addresses.empty())
+      result.boundary = true;
   } else if (instruction.kind == MirInstructionKind::Call &&
              (instruction.intrinsic != IntrinsicKind::None ||
               instruction.synchronization.kind !=
@@ -2440,7 +2619,12 @@ RelocationKind relocationKind(const MirProgram &program,
     if (owner->compilerCapability == CompilerCapabilityTypeKind::TextView ||
         owner->compilerCapability == CompilerCapabilityTypeKind::CString ||
         owner->compilerCapability ==
-            CompilerCapabilityTypeKind::FunctionPointer) {
+            CompilerCapabilityTypeKind::FunctionPointer ||
+        // One frame pointer: the frame itself never moves.
+        owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+        owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+        owner->compilerCapability ==
+            CompilerCapabilityTypeKind::AsyncTaskGroup) {
       result = RelocationKind::Bitwise;
     } else if (owner->compilerCapability ==
                    CompilerCapabilityTypeKind::SharedOwner ||
@@ -2869,8 +3053,8 @@ exactMirInvocationSummary(const MirProgram &program, const MirBody &body,
   return result;
 }
 
-static MirProgramEffectSummaries
-deriveSummaries(const MirProgram &program, const DependencyBodies *inputs) {
+MirProgramEffectSummaries
+deriveMirProgramEffectSummaries(const MirProgram &program) {
   std::vector<EffectNode> nodes;
   nodes.reserve(program.functionInstances().size() +
                 program.constructorInstances().size() +
@@ -2925,13 +3109,6 @@ deriveSummaries(const MirProgram &program, const DependencyBodies *inputs) {
   }
 
   for (EffectNode &node : nodes) {
-    // Only construction may consume a closed component's converged summary.
-    // Verification below always derives all local and transitive effects.
-    if (inputs && node.address.kind == MirBodyKind::Function)
-      if (const auto *saved = inputs->definition(node.address.owner)) {
-        node.local = saved->effects;
-        continue;
-      }
     node.local.traits = harmless();
     node.local.argumentsEscape.assign(node.parameterCount, false);
     if (!node.exactDefinition || node.body == nullptr) {
@@ -3087,7 +3264,8 @@ deriveSummaries(const MirProgram &program, const DependencyBodies *inputs) {
           capturingUnknownWrite |=
               instructionEffects.writesUnknownMemory &&
               !(targets.addresses.empty() && !targets.boundary &&
-                instruction.intrinsic == IntrinsicKind::ConstantRelease);
+                (instruction.intrinsic == IntrinsicKind::ConstantRelease ||
+                 mir_detail::constantCharacterStorage(program, instruction)));
           if (isInvocation(instruction) &&
               (targets.boundary ||
                (targets.addresses.empty() && !bodylessConstruction)) &&
@@ -3119,6 +3297,16 @@ deriveSummaries(const MirProgram &program, const DependencyBodies *inputs) {
       case MirTerminatorKind::Unreachable:
       // The continuation's own endpoint records the trap.
       case MirTerminatorKind::ContinueFailure:
+        break;
+      // The resume entry reads only the frame's own state.
+      case MirTerminatorKind::ResumeDispatch:
+        break;
+      // Code outside the frame runs before the body resumes.
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::SuspendReturn:
+        node.local.traits = merge(node.local.traits, unknownEffects());
+        node.unknownBoundary = true;
+        capturingUnknownWrite = true;
         break;
       }
     }
@@ -3212,16 +3400,6 @@ deriveSummaries(const MirProgram &program, const DependencyBodies *inputs) {
        ++index)
     result.threadLocalInitializers.push_back(std::move(summaries[next++]));
   return result;
-}
-
-MirProgramEffectSummaries
-deriveMirProgramEffectSummaries(const MirProgram &program) {
-  return deriveSummaries(program, nullptr);
-}
-
-MirProgramEffectSummaries
-DependencyBodies::loweringEffects(const MirProgram &program) const {
-  return deriveSummaries(program, this);
 }
 
 MirVerificationResult verifyMirEffectSummaries(const MirProgram &program) {

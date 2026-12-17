@@ -2,8 +2,11 @@
 
 #include "gti/lexer.h"
 #include "gti/source_graph.h"
+#include "gti/source_prefetch.h"
 
 #include <chrono>
+#include <optional>
+#include <string>
 #include <utility>
 
 namespace lang {
@@ -55,6 +58,7 @@ LoadedLexicalUnitLoader::load(const LexicalUnitRequest &request) const {
   lexer.setErrorLimit(request.errorLimit);
   const auto lexStart = std::chrono::steady_clock::now();
   std::vector<Token> scanned;
+  std::optional<std::string> early;
   if (request.exactSource) {
     scanned = request.completionOffset
                   ? lexer.scanForCompletion(std::string(*request.exactSource),
@@ -62,6 +66,9 @@ LoadedLexicalUnitLoader::load(const LexicalUnitRequest &request) const {
                                             request.canonicalPath)
                   : lexer.scan(std::string(*request.exactSource),
                                request.canonicalPath);
+  } else if (auto ready = SourcePrefetch::take(request.path)) {
+    scanned = std::move(ready->tokens);
+    early = std::move(ready->source);
   } else {
     scanned = lexer.consume(request.path);
   }
@@ -74,7 +81,7 @@ LoadedLexicalUnitLoader::load(const LexicalUnitRequest &request) const {
             .count());
   }
 
-  std::string source = lexer.sourceText();
+  std::string source = early ? std::move(*early) : lexer.sourceText();
   const std::uint64_t loadedDigest = sourceDigest(source);
   std::vector<Diagnostic> diagnostics = lexer.errors();
   const bool hadError = lexer.hadError();

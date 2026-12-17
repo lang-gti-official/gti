@@ -1,0 +1,53 @@
+// The report stops after 32 awaits and counts the rest.
+//@ slow
+//@ opt: O3
+//@ reason: the report must not depend on the optimization level
+//@ run-fail
+//@ exit-code: 70
+//@ stderr: main.gti:48: runtime error[GTI-R0017]: panic: "bottom"
+//@ stderr:   while running async function 'descend'
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   awaited in 'descend' at main.gti:50
+//@ stderr:   ... 8 more
+import std.async;
+import std.panic;
+
+async int32_t descend(int32_t depth) {
+  if (depth == 0) {
+    await std::async::yield_now();
+    std::panic("bottom");
+  }
+  return await descend(depth - 1);
+}
+
+int main() { return std::async::run(descend(40)); }

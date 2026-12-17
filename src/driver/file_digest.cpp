@@ -1,6 +1,10 @@
 #include "file_digest.h"
+#include "gti/build_inputs.h"
+#include "gti/driver/build_memo.h"
 #include <array>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <string_view>
 #if defined(__APPLE__)
 #include "sha256.h"
@@ -13,6 +17,7 @@ namespace lang::driver {
 
 std::optional<FileDigest> digestFile(const std::filesystem::path &path,
                                      std::string &errorMessage) {
+  BuildInputs::note(path);
   std::error_code error;
   const auto expectedSize = std::filesystem::file_size(path, error);
   if (error) {
@@ -48,6 +53,33 @@ std::optional<FileDigest> digestFile(const std::filesystem::path &path,
 #else
   return FileDigest{llvm::toHex(hash.final(), true), bytes};
 #endif
+}
+
+std::optional<FileDigest> digestCompilerImage(const std::filesystem::path &path,
+                                              std::string &errorMessage) {
+  static std::mutex mutex;
+  static std::map<std::filesystem::path, FileDigest> digests;
+  BuildInputs::note(path);
+  const std::lock_guard lock(mutex);
+  if (const auto found = digests.find(path); found != digests.end())
+    return found->second;
+  // As Cargo asks rustc about itself again only when its file changes.
+  const auto stamp = InputStamp::of(path);
+  std::string key = "compiler " + path.string();
+  std::string prefix;
+  for (const auto value :
+       {stamp.size, stamp.modifiedNs, stamp.changedNs, stamp.inode})
+    prefix += std::to_string(value) + ' ';
+  std::optional<FileDigest> digest;
+  if (const auto known = BuildMemo::find(key);
+      known && stamp != InputStamp{} && known->starts_with(prefix) &&
+      known->size() == prefix.size() + 64)
+    digest = FileDigest{known->substr(prefix.size()), stamp.size};
+  else if ((digest = digestFile(path, errorMessage)))
+    BuildMemo::set(std::move(key), prefix + digest->hash);
+  if (digest)
+    digests.emplace(path, *digest);
+  return digest;
 }
 
 } // namespace lang::driver

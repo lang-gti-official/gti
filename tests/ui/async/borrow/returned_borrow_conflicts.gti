@@ -1,0 +1,119 @@
+// What a task borrows stays borrowed while its awaited result is in use.
+import std.async;
+import std.string;
+import std.utility;
+import std.vector;
+
+class Box {
+public:
+  mut int32_t value;
+  mut std::string text;
+  Box(int32_t value) : value(value), text("text") {}
+  async int32_t& read() { return this.value; }
+  async mut int32_t& write() mut { return this.value; }
+  async std::string_view view() { return this.text.view(); }
+};
+class Holder {
+  Box& box;
+
+public:
+  mut int32_t own = 0;
+  Holder(Box& box) : box(box) {}
+  async int32_t& read() { return this.box.value; }
+  async int32_t& mine() { return this.own; }
+  async std::string_view view() { return this.box.text.view(); }
+};
+class Ref {
+public:
+  int32_t& value;
+  Ref(int32_t& value) : value(value) {}
+};
+async int32_t& same(int32_t& value) { return value; }
+async mut int32_t& writable(mut int32_t& value) { return value; }
+async int32_t& pick(bool first, int32_t& one, int32_t& two) {
+  if (first) {
+    return one;
+  }
+  return two;
+}
+async Ref hold(int32_t& value) { return Ref(value); }
+async std::string_view relay(std::string_view text) { return text; }
+async std::vector<std::string_view> parts(std::string_view text) {
+  mut std::vector<std::string_view> result{};
+  result.push_back(text);
+  return result;
+}
+
+async int32_t assigned() {
+  mut int32_t value = 1;
+  int32_t& result = await same(value);
+  value = 2;  //~ ERROR GTI-S2017
+  return result;
+}
+async int32_t from_stored_task() {
+  mut int32_t value = 1;
+  auto task = same(value);
+  int32_t& result = await task;
+  value = 2;  //~ ERROR GTI-S2017
+  return result;
+}
+// Either argument may be the result.
+async int32_t either() {
+  int32_t one = 1;
+  mut int32_t two = 2;
+  int32_t& result = await pick(true, one, two);
+  two = 3;  //~ ERROR GTI-S2017
+  return result;
+}
+async int32_t read_while_written() {
+  mut int32_t value = 1;
+  mut int32_t& result = await writable(value);
+  int32_t copy = value;  //~ ERROR GTI-S2017
+  result = 3;
+  return copy;
+}
+async int32_t held() {
+  mut int32_t value = 1;
+  auto result = await hold(value);
+  value = 2;  //~ ERROR GTI-S2017
+  return result.value;
+}
+async std::size_t text() {
+  mut std::string owner{"text"};
+  auto result = await relay(owner.view());
+  owner = std::string("other");  //~ ERROR GTI-S2017
+  return result.size();
+}
+async std::size_t collected() {
+  mut std::string owner{"text"};
+  auto result = await parts(owner.view());
+  owner = std::string("other");  //~ ERROR GTI-S2017
+  return result.size();
+}
+async int32_t receiver() {
+  Box box = Box(1);
+  int32_t& result = await box.read();
+  Box gone = std::move(box);  //~ ERROR GTI-S2017
+  return result;
+}
+async std::size_t behind_holder() {
+  mut Box box = Box(1);
+  Holder holder = Holder(box);
+  auto result = await holder.view();
+  box.text = std::string("other");  //~ ERROR GTI-S2017
+  return result.size();
+}
+async int32_t behind_holder_reference() {
+  mut Box box = Box(1);
+  Holder holder = Holder(box);
+  int32_t& result = await holder.read();
+  box.value = 2;  //~ ERROR GTI-S2017
+  return result;
+}
+async int32_t borrowed_holder(mut Holder& holder) {
+  int32_t& result = await holder.mine();
+  holder.own = 2;  //~ ERROR GTI-S2017
+  return result;
+}
+
+int main() { return 0; }

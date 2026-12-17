@@ -1,0 +1,20 @@
+// A subscript store whose right side constructs a class from the target element and selects a field of it is accepted.
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+struct Pair {
+  mut Pixel first{};
+  Pair() = default;
+  Pair(Pixel pixel) : first(pixel) {}
+};
+
+int main() {
+  mut std::vector<Pixel> values{};
+  values.push_back(Pixel());
+  values[0] = Pair(values[0]).first;
+  return 0;
+}

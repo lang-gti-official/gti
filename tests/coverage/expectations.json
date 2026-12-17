@@ -13,7 +13,7 @@
       "cases": [
         {
           "exit": 70,
-          "stderr": "<std/detail/memory_storage>:625: runtime error\\[GTI-R0010\\]: invalid_storage_state in occupied_relocation_destination\\n",
+          "stderr": "<std/detail/memory_storage>:631: runtime error\\[GTI-R0010\\]: invalid_storage_state in occupied_relocation_destination\\n",
           "stdout": "target 1\nsource 1\nsource 0\nouter guard\n"
         },
         {
@@ -21,7 +21,7 @@
             "a"
           ],
           "exit": 70,
-          "stderr": "<std/detail/memory_storage>:624: runtime error\\[GTI-R0010\\]: invalid_storage_state in invalid_relocation_source\\n",
+          "stderr": "<std/detail/memory_storage>:630: runtime error\\[GTI-R0010\\]: invalid_storage_state in invalid_relocation_source\\n",
           "stdout": "source 1\nsource 0\nouter guard\n"
         },
         {
@@ -30,7 +30,7 @@
             "b"
           ],
           "exit": 70,
-          "stderr": "<std/detail/memory_storage>:622: runtime error\\[GTI-R0010\\]: invalid_storage_state in relocation_capacity\\n",
+          "stderr": "<std/detail/memory_storage>:628: runtime error\\[GTI-R0010\\]: invalid_storage_state in relocation_capacity\\n",
           "stdout": "source 2\nsource 1\nsource 0\nouter guard\n"
         }
       ]
@@ -39,7 +39,7 @@
       "cases": [
         {
           "exit": 70,
-          "stderr": "<std/detail/memory_storage>:590: runtime error\\[GTI-R0007\\]: index_out_of_bounds in private_storage\\n",
+          "stderr": "<std/detail/memory_storage>:596: runtime error\\[GTI-R0007\\]: index_out_of_bounds in private_storage\\n",
           "stdout": "construct 0\ndrop 0\n"
         },
         {
@@ -47,7 +47,7 @@
             "x"
           ],
           "exit": 70,
-          "stderr": "<std/detail/memory_storage>:591: runtime error\\[GTI-R0010\\]: invalid_storage_state in duplicate_construction\\n",
+          "stderr": "<std/detail/memory_storage>:597: runtime error\\[GTI-R0010\\]: invalid_storage_state in duplicate_construction\\n",
           "stdout": "construct 0\ndrop 0\n"
         },
         {
@@ -66,7 +66,7 @@
             "x"
           ],
           "exit": 70,
-          "stderr": "<std/detail/memory_storage>:610: runtime error\\[GTI-R0010\\]: invalid_storage_state in uninitialized_access\\n",
+          "stderr": "<std/detail/memory_storage>:616: runtime error\\[GTI-R0010\\]: invalid_storage_state in uninitialized_access\\n",
           "stdout": "construct 0\nconstruct 10\nconstruct 20\ndrop 20\ndrop 10\ndrop 0\n"
         }
       ]
@@ -963,8 +963,8 @@
             "--package",
             "core"
           ],
-          "exit": 65,
-          "pattern": "GTI-B1201"
+          "exit": 0,
+          "pattern": "Checked core"
         },
         {
           "command": [
@@ -1132,8 +1132,7 @@
       "outcome": "rejected"
     },
     "cls-i04a-designated-order": {
-      "code": "GTI-S2091",
-      "outcome": "rejected"
+      "outcome": "pass"
     },
     "cls-i04b-designated-unknown-and-dup": {
       "code": "GTI-S2091",
@@ -1632,7 +1631,7 @@
       "outcome": "rejected"
     },
     "own-x13-optional-of-view-param": {
-      "code": "GTI-S2045",
+      "code": "GTI-S2017",
       "outcome": "rejected"
     },
     "own-x14-shared-ptr-mutation": {
@@ -2080,10 +2079,8 @@
       "outcome": "rejected"
     },
     "a61-designated-argument-diagnostic": {
-      "code": "GTI-S2091",
-      "forbid": ["Designated construction requires"],
       "issue": 69,
-      "outcome": "rejected"
+      "outcome": "pass"
     },
     "f1-generic-range-for-silent": {
       "outcome": "pass"

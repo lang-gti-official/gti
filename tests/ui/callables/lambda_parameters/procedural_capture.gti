@@ -1,0 +1,15 @@
+// A captured loan stays live until a generic closure from a macro is used.
+// --- main.gti
+import "wrap.gti";
+int main() {
+  mut int value = 1;
+  auto read = pass!({[&value](event) { return value + event; }});
+  value += 1;  //~ ERROR GTI-S2017
+  return read(10);
+}
+// --- wrap.gti
+export module wrap;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

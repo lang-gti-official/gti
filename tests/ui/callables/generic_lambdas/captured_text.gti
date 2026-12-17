@@ -1,0 +1,22 @@
+// A generic lambda returning the text it captured cannot have that text returned by another function.
+import std.utility;
+T relay<T, F>(T& like, F f)
+  requires requires(F& c) {
+    { c() } -> T;
+  } {
+  return f(); //~ ERROR GTI-S2045
+}
+T outer<T>(T value) {
+  auto f = [value]() -> T {
+    return value;
+  };
+  return relay(value, std::move(f));
+}
+void show(std::string_view text) {
+  std::println(outer(1));
+  std::println(outer(text));
+}
+int main() {
+  show("text");
+  return 0;
+}

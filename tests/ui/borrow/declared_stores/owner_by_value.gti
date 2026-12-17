@@ -1,0 +1,10 @@
+// A borrow of a by-value parameter cannot be kept in the caller's storage: the
+// parameter is destroyed when the function returns.
+import std.string;
+import std.vector;
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+
+void by_value(mut std::vector<std::string_view>& list, std::string owner) {
+  keep(list, owner); //~ ERROR GTI-S2045
+}
+int main() { return 0; }

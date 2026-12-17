@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "leaf"
+version = "1.0.0"
+[modules]
+"main" = "src/main.gti"
+"leaf" = "src/leaf.gti"

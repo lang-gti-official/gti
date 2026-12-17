@@ -1,0 +1,34 @@
+// Temporaries built in place for later short-circuit operands are read by reference, owning or borrowing.
+//@ run-pass
+class Handle {
+  int id;
+public:
+  Handle(int id) : id(id) {}
+  Handle(Handle& other) = delete;
+  Handle(Handle&& other) = default;
+  bool operator==(Handle& other) { return this.id == other.id; }
+};
+
+enum class Owner { none, handle(Handle handle) };
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+bool same(Owner& left, Owner& right) { return left == right; }
+bool seen(View& view, int expected) { return view.read() == expected; }
+
+int main() {
+  Owner one = Owner::handle(Handle(1));
+  if (!same(one, Owner::handle(Handle(1))) || same(one, Owner::handle(Handle(2)))) { return 1; }
+  if (same(one, Owner::handle(Handle(3))) && same(one, Owner::none)) { return 2; }
+  mut int x = 4;
+  int y = 5;
+  if (seen(View(x), 5) || !seen(View(y), 5)) { return 3; }
+  x = 6;
+  if (!seen(View(x), 6) || seen(View(y), 6)) { return 4; }
+  return 0;
+}

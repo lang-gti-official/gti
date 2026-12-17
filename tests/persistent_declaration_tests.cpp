@@ -271,7 +271,7 @@ void genericTests() {
   expect(writePersistentType(changed, producer) != bytes,
          "value arguments distinguish instances");
   changed = input;
-  changed.arguments.pop_back();
+  changed.arguments.resize(1);
   expect(readPersistentType(writePersistentType(changed, producer), consumer)
                  .arguments.size() == 1,
          "empty final pack");
@@ -316,7 +316,7 @@ void genericTests() {
     });
   rejects([&] { (void)readPersistentType("gti.type.1:3:i32", consumer); });
   auto huge = input;
-  huge.arguments.resize(257, SemanticType::Int32);
+  huge.arguments = std::vector<SemanticType>(257, SemanticType::Int32);
   rejects([&] { (void)writePersistentType(huge, producer); });
 }
 } // namespace

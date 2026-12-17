@@ -1,0 +1,69 @@
+// An async function taking two user-defined borrow carriers by value holds
+// both carriers' loans in its task, each at its own access: an exclusive
+// `View` and a shared `Peek`, or two exclusive views of different owners. The
+// frame writes through the views across suspensions, and the owners are free
+// again once the tasks are consumed.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's results and borrows
+//@ run-pass
+//@ stdout: 12
+//@ stdout: 2
+//@ stdout: 10
+//@ stdout: 14
+//@ stdout: 3
+//@ stdout: 11
+//@ stdout: 25
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+
+class View {
+public:
+  mut Buffer& buffer;
+  View(mut Buffer& buffer) : buffer(buffer) {}
+};
+
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+
+async int32_t write_and_read(mut View target, Peek source) {
+  await std::async::yield_now();
+  target.buffer.size += 1;
+  await std::async::yield_now();
+  return target.buffer.size + source.buffer.size;
+}
+
+async int32_t write_both(mut View first, mut View second) {
+  await std::async::yield_now();
+  first.buffer.size += 1;
+  await std::async::yield_now();
+  second.buffer.size += 1;
+  return first.buffer.size + second.buffer.size;
+}
+
+async int32_t caller() {
+  mut Buffer x{.size = 1};
+  Buffer y{.size = 10};
+  std::println(await write_and_read(View(x), Peek(y)));
+  std::println(x.size);
+  std::println(y.size);
+  mut Buffer z{.size = 10};
+  auto task = write_both(View(x), View(z));
+  int32_t both = await task;
+  std::println(both);
+  std::println(x.size);
+  std::println(z.size);
+  return both + await write_and_read(View(x), Peek(y)) - 3;
+}
+
+int main() {
+  int32_t result = std::async::run(caller());
+  std::println(result);
+  return result == 25 ? 0 : 1;
+}

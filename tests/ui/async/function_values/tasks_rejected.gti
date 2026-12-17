@@ -1,0 +1,16 @@
+// The task of a call through an async function value must be awaited, and its
+// arguments may not conflict.
+import std.async;
+import std.string;
+
+async int32_t answer() { return 42; }
+async void append(mut std::string& text, std::string& more) { text += more; }
+
+async int main() {
+  auto start = answer;
+  start();  //~ ERROR GTI-S2136
+  mut std::string text = "x";
+  auto extend = append;
+  await extend(text, text);  //~ ERROR GTI-S2017
+  return 0;
+}

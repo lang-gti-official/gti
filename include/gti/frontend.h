@@ -48,6 +48,9 @@ struct EditedLookupRange {
   // The full replacement for a name reported by this partial query.
   bool recheck = false;
   bool construction = false;
+  // An exact spelling fix may retire a completed local-name diagnostic only
+  // if the corrected use resolves to this declaration in a clean body.
+  std::optional<SourceSpan> requiredLocal;
 };
 
 struct FrontendOptions {
@@ -102,7 +105,6 @@ struct FrontendOptions {
   // stay serial unless the caller has assigned this invocation a budget.
   unsigned mirLoweringJobs = 1;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
-  DependencyBodies *dependencyBodies = nullptr;
   std::shared_ptr<TestCatalogHint> testCatalogHint;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;
@@ -141,6 +143,9 @@ struct FrontendOptions {
   // not be reachable from main, but unrelated trusted declarations must not
   // become imports or native dependencies.
   bool retainApplicationBodies = false;
+  // With `lowerReachableOnly`, see HirLoweringScope::executableRootsOnly. See
+  // Backend::reachedCodeOnly.
+  bool lowerExecutableRootsOnly = false;
   // Lower HIR only for the program roots and the entry source unit's own
   // declarations, discovering everything they reach. Concrete-instance
   // diagnostics are then reported for the entry unit's code and the library
@@ -180,6 +185,14 @@ struct FrontendOptions {
   // across snapshots (see InstanceAnalysisCache). Consulted only by
   // `Reachable` analysis; editor snapshots set it, builds and checks do not.
   std::shared_ptr<InstanceAnalysisCache> instanceCache;
+  // A `Reachable` analysis can keep its own concrete instance analyses
+  // alongside a preamble or trusted cross-snapshot cache. It
+  // reuses each for later requests of the same instance, such as HIR's
+  // request for an instance the program-effect sweep already analysed.
+  // Test-only off switch: tests turn it off for a baseline without reuse.
+  bool reuseInstancesWithinAnalysis = true;
+  // Differential tests can retain parsing while forcing fresh body checks.
+  bool reuseApplicationBodies = true;
   // Analysed trusted prefixes shared across snapshots (see
   // SemanticPreambleCache). With it set, and no raw-pointer audit, an
   // analysis adopts the preamble of its program's leading compiler-trusted
@@ -249,6 +262,9 @@ struct FrontendResult {
   // source-language (Semantics-phase) errors, so semanticValid is false too;
   // this records that the rejection came from MIR rather than semantics.
   bool mirBorrowRejected = false;
+  // The completed diagnostic set came entirely from loading, parsing and
+  // primary type checking. Later checks can also emit Semantics errors.
+  bool stoppedAtPrimaryCheck = false;
   bool confirmedWithLibraryBodies = false;
 
   [[nodiscard]] bool
@@ -284,7 +300,7 @@ private:
   std::shared_ptr<const SemanticVisitor> bodyQueryContext;
 };
 
-// An edited body can be type-checked against a verified declaration
+// An edited body can be type-checked against a completed declaration
 // environment. The context and the snapshot whose identities it uses have
 // one owner. A partial result is for editor diagnostics only.
 class EditorBodyDiagnostics {
@@ -292,6 +308,11 @@ public:
   static std::shared_ptr<const EditorBodyDiagnostics>
   takeFrom(const std::shared_ptr<FrontendResult> &snapshot);
   [[nodiscard]] bool matchesSource(std::string_view source) const;
+  // Only dependencies use these retained locations. The root must always
+  // be indexed against the text supplied to check().
+  [[nodiscard]] const SourceManager &baselineSources() const {
+    return baseline->sources;
+  }
   std::optional<std::vector<Diagnostic>>
   check(const std::string &source, const std::atomic<bool> *cancel = nullptr,
         bool *borrowProof = nullptr) const;
@@ -375,10 +396,11 @@ private:
 
   HirLoweringResult lowerHir(const FrontendResult &result,
                              SemanticVisitor &semantic,
-                             bool includeLibraryBodies) const;
+                             bool includeLibraryBodies, bool bindPackages,
+                             LoweringReuse *reuse) const;
   void verifyLowering(const std::filesystem::path &entryPath,
                       FrontendResult &result, HirLoweringResult &hir,
-                      const SemanticModel &model) const;
+                      const SemanticModel &model, LoweringReuse *reuse) const;
 
   FrontendOptions options;
 };

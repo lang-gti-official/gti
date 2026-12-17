@@ -1,0 +1,44 @@
+// A call's receiver is read before its arguments, so an argument cannot move it.
+class Owner {
+public:
+  mut int32_t n;
+  Owner(int32_t n) : n(n) {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+  int32_t show(int32_t n) { return this.n + n; }
+  int32_t bump(int32_t n) mut { this.n += n; return this.n; }
+  int32_t operator()(int32_t n) { return this.n + n; }
+  int32_t operator[](int32_t n) { return this.n + n; }
+  int32_t operator+(int32_t n) { return this.n + n; }
+  bool operator==(int32_t n) { return this.n == n; }
+  void operator+=(int32_t n) mut { this.n += n; }
+};
+class Pair {
+public:
+  mut Owner first;
+  Pair(int32_t n) : first(Owner(n)) {}
+  Pair(Pair& other) = delete;
+  Pair(Pair&& other) = default;
+};
+int32_t take(Owner owner) { return owner.n; }
+int32_t call<F>(F f) { return 1; }
+int32_t drop(Pair pair) { return 1; }
+int32_t method(mut Owner a) { return a.show(take(std::move(a))); } //~ ERROR GTI-S2018
+int32_t mutating(mut Owner a) { return a.bump(take(std::move(a))); } //~ ERROR GTI-S2018
+int32_t invoked(mut Owner a) { return a(take(std::move(a))); } //~ ERROR GTI-S2018
+int32_t indexed(mut Owner a) { return a[take(std::move(a))]; } //~ ERROR GTI-S2018
+int32_t added(mut Owner a) { return a + take(std::move(a)); } //~ ERROR GTI-S2018
+bool compared(mut Owner a) { return a == take(std::move(a)); } //~ ERROR GTI-S2018
+void compound(mut Owner a) { a += take(std::move(a)); } //~ ERROR GTI-S2018
+int32_t nested(mut Owner a) { return a.show(1 + a.show(2) * take(std::move(a))); } //~ ERROR GTI-S2018
+int32_t maybe(mut Owner a, bool b) { return a.show(b ? take(std::move(a)) : 2); } //~ ERROR GTI-S2018
+int32_t field(mut Pair a) { return a.first.show(drop(std::move(a))); } //~ ERROR GTI-S2018
+int32_t part(mut Pair a) { return a.first.show(take(std::move(a.first))); } //~ ERROR GTI-S2018
+int32_t closure(Owner a) {
+  auto f = [a = std::move(a)](int32_t n) -> int32_t { return a.n + n; };
+  return f(call(std::move(f))); //~ ERROR GTI-S2018
+}
+int main() {
+  Owner a{1};
+  return method(std::move(a));
+}

@@ -1,0 +1,13 @@
+// A generic relay rejects a callable class that lends its own storage.
+class Keeps {
+  int value = 0;
+public:
+  Keeps() = default;
+  int&<this> operator()(int& argument) { return this.value; }
+};
+int&<a> relay<F, lifetime a>(F& call, int&<a> value) { return call(value); }  //~ ERROR GTI-S2017
+int main() {
+  int value = 1;
+  Keeps keeps{};
+  return relay(keeps, value);
+}

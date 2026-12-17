@@ -1,0 +1,72 @@
+// A capture owns what its initializer makes, and drops it once, with the closure or when a later initializer leaves.
+//@ run-pass
+import std.format;
+
+class Noisy {
+  int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  ~Noisy() { std::println("drop {}", this.id); }
+  int32_t get() { return this.id; }
+  Noisy twin() { return Noisy(this.id + 100); }
+};
+
+class Base {
+public:
+  Base() {}
+  virtual int32_t value() { return 1; }
+};
+
+class Derived : public Base {
+  int32_t held;
+
+public:
+  Derived(int32_t held) : Base(), held(held) {}
+  int32_t value() override { return this.held; }
+};
+
+Noisy make(int32_t id) { return Noisy(id); }
+
+expected<int32_t, int32_t> small(int32_t value) {
+  if (value > 3) {
+    return unexpected(value);
+  }
+  return value;
+}
+
+expected<int32_t, int32_t> held(int32_t value) {
+  auto call = [first = make(7), second = make(8).twin(), checked = ?small(value)]() -> int32_t {
+    return first.get() + second.get() + checked;
+  };
+  return call();
+}
+
+class Owner {
+  mut Noisy field;
+
+public:
+  Owner(int32_t id) : field(make(id)) {}
+  int32_t take() && {
+    auto call = [taken = std::move(this.field), copied = this.count + 1]() -> int32_t { return taken.get() + copied; };
+    return call();
+  }
+  mut int32_t count = 1;
+};
+
+int main() {
+  {
+    Noisy local{1};
+    auto call = [a = local.twin(), b = make(3), c = std::move(local)]() -> int32_t { return a.get() + b.get() + c.get(); };
+    std::println("sum {}", call());
+  }
+  std::println("held {}", held(2).value());
+  std::println("left {}", held(4).error());
+  Owner owner{50};
+  std::println("took {}", std::move(owner).take());
+  auto base = [object = Derived(6)]() -> int32_t { return object.value(); };
+  std::println("dispatch {}", base());
+  return 0;
+}

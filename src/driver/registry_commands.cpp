@@ -49,7 +49,9 @@ void fail(RegistryCommandResult &result, const std::filesystem::path &path,
           const RegistryError &error) {
   auto diagnostic = makeDiagnostic(error.code, DiagnosticPhase::Driver,
                                    {path.string(), 0, 1, 1}, error.what());
-  if (error.code == "GTI-B1713") {
+  if (!error.hint.empty()) {
+    diagnostic.hints.push_back(error.hint);
+  } else if (error.code == "GTI-B1713") {
     diagnostic.hints.push_back(
         "Use `gti registry login <registry>` on macOS or set the configured "
         "token-env variable to a token with the required "
@@ -175,6 +177,29 @@ std::string approvalText(std::string text,
   return "build." + assignment + "\n" + text;
 }
 
+bool allowedDirectly(const ProjectBuildSettings &build,
+                     const LockedBuildScriptRequest &request) {
+  return std::all_of(request.scriptPackages.begin(),
+                     request.scriptPackages.end(), [&](const auto &script) {
+                       return std::find(build.allowedBuildScripts.begin(),
+                                        build.allowedBuildScripts.end(),
+                                        script) !=
+                              build.allowedBuildScripts.end();
+                     });
+}
+std::string carriedSummary(std::string_view alias) {
+  return "Kept the build-script approval for '" + std::string(alias) +
+         "'; its resolved scripts are unchanged.";
+}
+void publishManifest(const std::filesystem::path &path, std::string_view text) {
+  const auto stage = stagedArtifactPath(path);
+  TemporaryArtifact cleanup(stage, true);
+  write(stage, text);
+  if (!publishArtifact(stage, path).succeeded())
+    throw RegistryError("GTI-B1722",
+                        "Cannot publish the build-script approval.");
+}
+
 std::vector<PackageArchiveEntry>
 trackedFiles(const std::filesystem::path &root) {
   const auto process = invokeProcess(
@@ -248,10 +273,11 @@ addRegistryDependency(const std::filesystem::path &start,
   try {
     if (!validRegistryName(package) || !validRegistryName(registry) ||
         (!requirement.empty() &&
-         !PackageVersionRequirement::parse(requirement))) {
+         !PackageVersionRequirement::parse(requirement) &&
+         !validRegistryTag(requirement))) {
       throw RegistryError("GTI-B1710",
                           "Use a portable lowercase registry package name and "
-                          "a valid SemVer requirement.");
+                          "a valid SemVer requirement or package tag.");
     }
     const auto original = read(path);
     auto loaded = loadProjectManifest(path, original);
@@ -348,23 +374,19 @@ addRegistryDependency(const std::filesystem::path &start,
         build.transitiveBuildScriptApprovals.begin(),
         build.transitiveBuildScriptApprovals.end(),
         [&](const auto &entry) { return entry.dependency == alias; });
+    const bool covered =
+        request && previous != build.transitiveBuildScriptApprovals.end() &&
+        buildScriptApprovalCovers(*previous, request->approval);
+    // Unchanged scripts keep their approval; record the newly locked release.
+    const bool refresh = covered && *previous != request->approval;
     const bool needsApproval =
-        request &&
-        (previous == build.transitiveBuildScriptApprovals.end() ||
-         *previous != request->approval) &&
-        std::any_of(request->scriptPackages.begin(),
-                    request->scriptPackages.end(), [&](const auto &script) {
-                      return std::find(build.allowedBuildScripts.begin(),
-                                       build.allowedBuildScripts.end(),
-                                       script) ==
-                             build.allowedBuildScripts.end();
-                    });
+        request && !covered && !allowedDirectly(build, *request);
     // Snapshot the existing lock while the user reviews the resolved graph.
     // Re-approval must still refer to the lock the resolver verified.
     std::optional<std::string> originalLock;
     if (std::filesystem::exists(std::filesystem::symlink_status(destination)))
       originalLock = read(destination);
-    if (alreadyDeclared && needsApproval) {
+    if (alreadyDeclared && (needsApproval || refresh)) {
       const auto current = loadDependencyLock(workspace.workspace->root());
       if (!originalLock || !current.succeeded() ||
           renderDependencyLock(current.lock) != renderDependencyLock(lock))
@@ -379,9 +401,9 @@ addRegistryDependency(const std::filesystem::path &start,
                                    build.transitiveBuildScriptApprovals.end()
                                ? nullptr
                                : &*previous);
-    if (approved)
+    if (approved || refresh)
       final = approvalText(std::move(final), request->approval);
-    if (alreadyDeclared && !approved) {
+    if (alreadyDeclared && !approved && !refresh) {
       if (needsApproval)
         result.summary = "Dependency '" + alias +
                          "' is already declared. Its resolved scripts still "
@@ -406,14 +428,11 @@ addRegistryDependency(const std::filesystem::path &start,
                           "gti.lock changed during resolution or review; "
                           "retry the package addition.");
     if (alreadyDeclared) {
-      const auto stage = stagedArtifactPath(path);
-      TemporaryArtifact cleanup(stage, true);
-      write(stage, final);
-      if (!publishArtifact(stage, path).succeeded())
-        throw RegistryError("GTI-B1722",
-                            "Cannot publish the build-script approval.");
-      result.summary =
-          "Approved the resolved scripts requested through '" + alias + "'.";
+      publishManifest(path, final);
+      result.summary = approved ? "Approved the resolved scripts requested "
+                                  "through '" +
+                                      alias + "'."
+                                : carriedSummary(alias);
       return result;
     }
     const auto manifestStage = stagedArtifactPath(path),
@@ -461,10 +480,131 @@ addRegistryDependency(const std::filesystem::path &start,
   return result;
 }
 
-RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
-                                             std::string_view registry,
-                                             std::string_view publicName,
-                                             bool dryRun) {
+RegistryCommandResult
+reconcileBuildScriptApprovals(const ProjectWorkspace &workspace,
+                              const ReviewBuildScripts &reviewBuildScripts) {
+  RegistryCommandResult result;
+  const auto &selected = workspace.selectedPackage();
+  const auto path = selected.manifest.path();
+  try {
+    const auto original = read(path);
+    auto loaded = loadProjectManifest(path, original);
+    result.sources = loaded.sources;
+    if (!loaded.succeeded()) {
+      result.diagnostics = std::move(loaded.diagnostics);
+      return result;
+    }
+    const auto &build = loaded.manifest->build();
+    const auto &resolvedBuild = selected.manifest.build();
+    if (build.transitiveBuildScriptApprovals !=
+            resolvedBuild.transitiveBuildScriptApprovals ||
+        build.allowedBuildScripts != resolvedBuild.allowedBuildScripts)
+      throw RegistryError("GTI-B1723",
+                          "gti.toml changed during resolution; rerun `gti "
+                          "fetch` to review build-script approvals.");
+    auto final = original;
+    std::vector<std::string> notes;
+    for (const auto &dependency : selected.dependencies) {
+      const auto request = lockedBuildScriptRequest(workspace, dependency);
+      if (!request)
+        continue;
+      const auto &approvals = build.transitiveBuildScriptApprovals;
+      const auto previous = std::find_if(
+          approvals.begin(), approvals.end(), [&](const auto &entry) {
+            return entry.dependency == dependency.alias;
+          });
+      if (previous != approvals.end() &&
+          buildScriptApprovalCovers(*previous, request->approval)) {
+        if (*previous != request->approval) {
+          final = approvalText(std::move(final), request->approval);
+          notes.push_back(carriedSummary(dependency.alias));
+        }
+        continue;
+      }
+      if (allowedDirectly(build, *request))
+        continue;
+      if (reviewBuildScripts &&
+          reviewBuildScripts(request->approval, previous == approvals.end()
+                                                    ? nullptr
+                                                    : &*previous)) {
+        final = approvalText(std::move(final), request->approval);
+        notes.push_back("Approved the resolved scripts requested through '" +
+                        dependency.alias + "'.");
+      } else {
+        notes.push_back("Build scripts requested through '" + dependency.alias +
+                        "' require approval; run `gti fetch` in a terminal "
+                        "to review them.");
+      }
+    }
+    if (final != original) {
+      const auto validation = loadProjectManifest(path, final);
+      if (!validation.succeeded()) {
+        result.sources = validation.sources;
+        result.diagnostics = validation.diagnostics;
+        return result;
+      }
+      if (read(path) != original)
+        throw RegistryError("GTI-B1723",
+                            "gti.toml changed during review; no approval was "
+                            "recorded. Rerun `gti fetch`.");
+      publishManifest(path, final);
+    }
+    for (const auto &note : notes)
+      result.summary += (result.summary.empty() ? "" : "\n") + note;
+  } catch (const RegistryError &error) {
+    fail(result, path, error);
+  } catch (const std::filesystem::filesystem_error &) {
+    fail(result, path,
+         RegistryError("GTI-B1722",
+                       "Cannot safely access project package files."));
+  }
+  return result;
+}
+
+RegistryCommandResult registryTagCommand(std::string_view registry,
+                                         std::string_view package,
+                                         std::string_view version,
+                                         std::string_view tag) {
+  RegistryCommandResult result;
+  try {
+    if (!validRegistryName(registry) || !validRegistryName(package) ||
+        (!tag.empty() &&
+         (!validRegistryTag(tag) || !parsePackageVersion(version))) ||
+        (tag.empty() && !version.empty()))
+      throw RegistryError(
+          "GTI-B1710",
+          "Use a valid registry package, exact version and tag name.");
+    auto registries = configuredRegistries();
+    auto &backend = registries->get(registry);
+    if (tag.empty()) {
+      for (const auto &[name, target] : backend.tags(package)) {
+        if (!result.summary.empty())
+          result.summary += "\n";
+        result.summary += name + " " + target;
+      }
+      if (result.summary.empty())
+        result.summary = "No package tags.";
+    } else {
+      auto metadata = backend.metadata(package, version);
+      if (!metadata)
+        throw RegistryError("GTI-B1711",
+                            "Cannot tag an unpublished package version.");
+      (void)parseRegistryMetadata(
+          *metadata, {std::string(registry), std::string(package)}, version);
+      backend.setTag(package, version, tag);
+      result.summary = "Tagged " + std::string(package) + "@" +
+                       std::string(version) + " as " + std::string(tag) + ".";
+    }
+  } catch (const RegistryError &error) {
+    fail(result, "<registry>", error);
+  }
+  return result;
+}
+
+RegistryCommandResult
+publishRegistryPackage(const std::filesystem::path &start,
+                       std::string_view registry, std::string_view publicName,
+                       bool dryRun, const std::vector<std::string> &tags) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -473,6 +613,12 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
   }
   const auto path = *discovery.path;
   try {
+    for (const auto &tag : tags)
+      if (!validRegistryTag(tag))
+        throw RegistryError("GTI-B1710",
+                            "Invalid package tag '" + tag +
+                                "'. Use a letter followed by letters, digits, "
+                                "'.', '-' or '_' (up to 64 characters).");
     auto loaded = loadProjectManifest(path);
     result.sources = loaded.sources;
     if (!loaded.succeeded()) {
@@ -523,6 +669,14 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
                                      .description = package.description,
                                      .license = package.license,
                                      .licenseFile = package.licenseFile};
+    if (!manifest.buildDependencies().empty()) {
+      // Registry metadata records only ordinary dependencies, so a consumer
+      // could not resolve the program's imports.
+      throw RegistryError(
+          "GTI-B1710",
+          "Published packages cannot declare [build-dependencies] yet; keep "
+          "build-time code generation in the consuming project.");
+    }
     for (const auto &dep : manifest.dependencies()) {
       if (!dep.registry) {
         throw RegistryError(
@@ -560,6 +714,20 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
       registries->get(registry).publish(name, metadata.version, archive, text);
       result.summary = "Published " + name + "@" + metadata.version + " to " +
                        std::string(registry) + " (" + metadata.checksum + ").";
+      for (const auto &tag : tags) {
+        try {
+          registries->get(registry).setTag(name, metadata.version, tag);
+          result.summary += "\nTagged as " + tag + ".";
+        } catch (const RegistryError &error) {
+          throw RegistryError(error.code,
+                              result.summary +
+                                  " Tag update failed. Retry remaining tags "
+                                  "with `gti tag add " +
+                                  name + "@" + metadata.version + " " + tag +
+                                  " --registry " + std::string(registry) +
+                                  "`. " + error.what());
+        }
+      }
     }
   } catch (const RegistryError &error) {
     fail(result, path, error);

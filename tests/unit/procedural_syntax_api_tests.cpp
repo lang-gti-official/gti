@@ -12,6 +12,7 @@
 #include "gti/lexer.h"
 #include "gti/parser.h"
 #include "gti/procedural_syntax.h"
+#include "gti/semantic_model.h"
 #include "unit_test.h"
 
 #include <array>
@@ -189,5 +190,95 @@ GTI_UNIT_TEST(procedural_macro_parsing) {
 
 GTI_UNIT_TEST(procedural_syntax_arena) {
   arena();
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(procedural_input_discovery) {
+  using namespace lang;
+  using Capability = CompileTimeSyntaxKind;
+  using Mode = ProceduralInputKind;
+  check(classifyProceduralInput(Capability::Tokens, Capability::Expression) ==
+            Mode::Tokens,
+        "token capability selects GTI");
+  check(classifyProceduralInput(Capability::Source, Capability::Expression) ==
+            Mode::Source,
+        "source capability selects mixed capture");
+  check(!classifyProceduralInput(Capability::None, Capability::Expression) &&
+            !classifyProceduralInput(Capability::DecodedString,
+                                     Capability::Expression) &&
+            !classifyProceduralInput(Capability::Source, Capability::None),
+        "untrusted, decoded and invalid result types cannot select input");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(procedural_source_boundaries) {
+  using namespace lang;
+  using Mode = ProceduralInputKind;
+  using Problem = ProceduralGroupScan::Problem;
+  Lexer lexer;
+  const std::string prefix = "return ui::view!(\r\n  ";
+  const std::string group =
+      R"input({<button class="{}" onClick={[step](Click event) {
+  // } quoted delimiters and comments stay in GTI
+  auto s = R"sql( " } // )sql";
+  if (event.key == '}') { update([step](mut &n) { n += step; /* } */ }); }
+}}>Don't miss Café ☕ https://example.com \{text\} 5\" {count}</button>})input";
+  const auto mixed = lexer.scanProceduralGroup(
+      prefix + group + "); '", "caller.gti", prefix.size(), Mode::Source, {});
+  check(mixed.problem == Problem::None && mixed.capture.text == group &&
+            mixed.offset == prefix.size() + group.size(),
+        "source preserves exact bytes without reading caller suffix");
+  if (mixed.interpolations.size() != 2)
+    return 1;
+  SyntaxArena arena(10, 20, [] { return 100U; });
+  auto captured = arena.capture(mixed.capture);
+  for (auto [begin, end] : mixed.interpolations) {
+    auto expression = arena.slice(captured, begin + 1, end - 1);
+    check(arena.size(arena.group(captured, begin)) == end - begin,
+          "captured interpolation is one complete group");
+    (void)arena.parse(expression);
+  }
+  const auto count = mixed.interpolations[1].first + 1;
+  const auto &origin = mixed.capture.origins.at(count);
+  check(origin.source == "caller.gti" && origin.line == 6 &&
+            origin.start == prefix.size() + group.find("count") &&
+            origin.end == origin.start + 5,
+        "original UTF-8 byte span and line");
+  for (const auto *text : {"{1 // }\n - 1}", "{'}'}", "{1 /* } */ - 1}",
+                           R"src({R"sql( " } // )sql"})src"}) {
+    const auto scanned =
+        lexer.scanProceduralGroup(text, "caller.gti", 0, Mode::Tokens, {});
+    check(scanned.problem == Problem::None && scanned.capture.text == text &&
+              scanned.interpolations.empty(),
+          "entire GTI token group survives");
+  }
+  const auto failure = [&](std::string text, Problem expected,
+                           CompileLimits limits = {}) {
+    const auto result = lexer.scanProceduralGroup(std::move(text), "bad.gti", 0,
+                                                  Mode::Source, limits);
+    check(result.problem == expected && result.capture.tokens.empty() &&
+              result.capture.text.empty() && result.interpolations.empty(),
+          "failed scanner publishes no partial group");
+  };
+  failure("", Problem::ExpectedOpening);
+  failure("{a {([)]}}", Problem::Mismatched);
+  failure("{a {x}", Problem::Unterminated);
+  failure("{a \"} ", Problem::Unterminated);
+  failure("{a {import missing;}}", Problem::Directive);
+  failure("{a {#define X}}", Problem::Directive);
+  failure("{\xff}", Problem::InvalidSource);
+  failure("{\r}", Problem::InvalidSource);
+  failure("{abc}", Problem::Bytes, {.syntaxBytes = 4});
+  failure("{{a}}", Problem::Tokens, {.syntaxTokens = 4});
+  failure("{{(1)}}", Problem::Depth, {.syntaxDepth = 2});
+  const auto inert = lexer.scanProceduralGroup("{import missing; #define X}",
+                                               "data.gti", 0, Mode::Source, {});
+  check(inert.problem == Problem::None && inert.capture.tokens.size() == 2,
+        "source outside groups produces no directive tokens");
+  const auto cancelled = lexer.scanProceduralGroup(
+      "{a {x}}", "data.gti", 0, Mode::Source, {}, [] { return true; });
+  check(cancelled.problem == Problem::Cancelled &&
+            cancelled.capture.tokens.empty(),
+        "cancellation publishes no input");
   return failures == 0 ? 0 : 1;
 }

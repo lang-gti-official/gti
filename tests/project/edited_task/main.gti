@@ -1,0 +1,32 @@
+import std.panic;
+import std.thread;
+
+struct Guard {
+  int id;
+  bool fails;
+  Guard(int value, bool failure) : id(value), fails(failure) {}
+  ~Guard() {
+    std::println(id);
+    if (fails) { std::panic("cleanup failed"); }
+  }
+};
+
+void inner() {
+  Guard failing{82, true};
+  std::panic("primary failure");
+}
+
+void middle() {
+  Guard skipped{97, false};
+  std::println("middle 1");
+  inner();
+}
+
+int main() {
+  auto started = std::thread::start([]() -> void { middle(); });
+  if (!started) { return 99; }
+  mut std::thread worker = std::move(started).value();
+  auto joined = worker.join();
+  if (!joined) { return 98; }
+  return 0;
+}

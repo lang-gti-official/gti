@@ -1,0 +1,35 @@
+// A temporary span passed by value keeps its source borrowed by the container its text is stored in.
+//@ run-pass
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+class Names {
+  mut std::vector<std::string_view> list{};
+
+public:
+  Names() = default;
+  void add(std::span<std::string_view> texts) mut {
+    for (auto& text : texts) this.list.insert(uint64_t(0), text);
+  }
+  uint64_t size() { return this.list.size(); }
+};
+
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  add(list, source.as_span());
+  mut Names names{};
+  names.add(source.as_span());
+  names.add(source.as_span().subspan(uint64_t(0), uint64_t(1)));
+  bool stored = list.size() == uint64_t(1) && names.size() == uint64_t(2);
+  source.push_back("literal");
+  return stored ? 0 : 1;
+}

@@ -1,0 +1,9 @@
+export module numbers;
+export namespace numbers {
+    mut int total = 5;
+    mut int other = 1;
+    int read() { return total; }
+    int set() { total = 12; return total; }
+    int bump() { return set(); }
+    int& borrow(int& value) { return value; }
+}

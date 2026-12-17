@@ -1,0 +1,23 @@
+// A compiled package's std::string_view<static> fields and payloads stay
+// static text fields for its consumers after the producer is removed: values
+// over them are copied out of a borrowed span, and a local owner's text is
+// rejected where it would reach one.
+$ cd producer
+$ gti build styles
+$ sh -c "cp build/gti/dev/*/styles.gtilib ../consumer/styles.gtilib"
+$ cd ..
+$ rm -r producer
+$ cd consumer
+$ gti run client
+$ cp ../variants/construct.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2045
+$ cp ../variants/payload.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2045
+$ cp ../variants/function.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2045

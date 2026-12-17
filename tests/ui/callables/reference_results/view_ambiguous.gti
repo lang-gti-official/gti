@@ -1,0 +1,9 @@
+// A view rejects several mutable references that could supply a mutable result.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  auto target = [](mut Page& p, mut Page& q) -> mut Counter& { return p.counter; };  //~ ERROR GTI-S2017
+  std::function_ref<mut Counter&(mut Page&, mut Page&)> b{target};
+  return 0;
+}

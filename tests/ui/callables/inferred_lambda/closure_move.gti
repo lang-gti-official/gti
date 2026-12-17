@@ -1,0 +1,26 @@
+// A one-shot setup can transfer its noncopyable capture to a returned lambda.
+//@ run-pass
+import std.utility;
+mut int seen = 0;
+mut int dropped = 0;
+struct Owner {
+  int id;
+  Owner(int id) : id(id) {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+  ~Owner() { dropped++; }
+};
+int run() {
+  Owner token{42};
+  auto task = [id = std::move(token)]() {
+    return [key = std::move(id)]() { seen = key.id; };
+  };
+  auto cleanup = std::move(task)();
+  if (seen != 0 || dropped != 0) return 1;
+  cleanup();
+  return seen - 42;
+}
+int main() {
+  if (run() != 0) return 1;
+  return dropped - 1;
+}

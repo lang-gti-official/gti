@@ -83,11 +83,22 @@ auto SemanticVisitor::Impl::freezePreamble() -> void {
       requestSession.mutableLocalCandidates.size();
   requestSession.preambleGenericDefaultConstantUses =
       genericDefaultConstantUses.size();
+  semanticModel.expressions.freeze();
+  semanticModel.places.freeze();
+  semanticModel.ownershipEvents.freeze();
+  semanticModel.constants.freeze();
   requestSession.preambleOccurrenceCounts = semanticModel.occurrenceCounts();
   requestSession.preambleFirstLambda = nextLambdaId;
 }
 
 auto SemanticVisitor::Impl::detachFromCaller() -> void {
+  // Both preamble adoption and edited-body workers create fresh request
+  // caches. Don't pin staged HIR/MIR and idle query workers to the snapshot.
+  requestSession.stagedConstants.reset();
+  requestSession.completeReturnQueries.reset();
+  requestSession.rawResultQueries.reset();
+  requestSession.collectingRawResult.reset();
+  requestSession.openReanalyses.reset();
   sourceGraph = nullptr;
   sources = nullptr;
   workMetrics = nullptr;
@@ -123,6 +134,7 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
           declaration->isConstexpr() || declaration->isProceduralMacro());
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
   requestSession.programConcreteEffects =
@@ -154,6 +166,7 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
   // The prefix sealed its catalog; the rest of the program registers into it.
   catalog.sealed = false;
   catalog.sealedShape.reset();
+  catalog.typeFacts.reset();
   // HIR asks for a primary body it does not find analysed; a held-back body
   // is analysed again only in the sense that reaching it reports it.
   for (const FunctionDecl *declaration : requestSession.preambleBodyOrder)

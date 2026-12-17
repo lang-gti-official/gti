@@ -1,0 +1,46 @@
+// A generic function may start a thread whose task is a generic callable
+// class wrapping a generic task: the generic definition cannot know the
+// task's transfer capability, so each concrete instance decides it. Owned
+// state with a reviewed transfer assertion crosses with the wrapper.
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.meta;
+import std.thread;
+
+[[unsafe_transfer, no_share]] class Token {
+  int32_t value;
+public:
+  Token(int32_t value) : value(value) {}
+  Token(Token&) = delete;
+  Token(Token&&) = default;
+  ~Token() {}
+  int32_t get() { return this.value; }
+};
+
+class Wrapped<Result, Task> {
+  mut Task task;
+  Token token;
+public:
+  Wrapped(Task task, Token token) : task(std::move(task)), token(std::move(token)) {}
+  Wrapped(Wrapped<Result, Task>&) = delete;
+  Wrapped(Wrapped<Result, Task>&&) = default;
+  int32_t token_value() { return this.token.get(); }
+  Result operator()() mut { return this.task(); }
+};
+
+Result start_with<Result, Task>(Task task) {
+  mut std::thread_result<Result> worker{};
+  [[discard]] worker.start(Wrapped<Result, Task>(std::move(task), Token(1)));
+  return worker.join().value();
+}
+
+std::meta::callable_return_type<Task> start<Task>(Task task) {
+  return start_with<std::meta::callable_return_type<Task>, Task>(std::move(task));
+}
+
+int main() {
+  int32_t small = start([]() -> int32_t { return 42; });
+  int64_t large = start([]() -> int64_t { return int64_t(100); });
+  return small == 42 && large == int64_t(100) ? 0 : 1;
+}

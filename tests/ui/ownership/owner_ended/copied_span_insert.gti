@@ -1,0 +1,32 @@
+// Copying a borrow-free span element through vector insert stores no borrow.
+//@ run-pass
+import std.span;
+import std.vector;
+
+struct Item {
+  int value;
+  Item(int value) : value(value) {}
+};
+
+struct Rules {
+  mut std::vector<Item> stored{};
+  Rules() = default;
+
+  void add(std::span<Item> values) mut {
+    for (auto& value : values) {
+      this.stored.insert(this.stored.size(), value);
+    }
+  }
+
+  void refine(std::vector<Item>& values) mut {
+    this.add(values.as_span().subspan(0, values.size()));
+  }
+};
+
+int main() {
+  mut std::vector<Item> values{};
+  values.push_back(Item(7));
+  mut Rules rules{};
+  rules.refine(values);
+  return rules.stored[0].value - 7;
+}

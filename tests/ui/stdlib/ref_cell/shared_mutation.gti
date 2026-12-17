@@ -1,0 +1,35 @@
+// Shared handles change one value through read-only cells, in the default execution profile.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.vector;
+
+class Favorites {
+  mut std::vector<int> items{};
+
+public:
+  Favorites() = default;
+  void add(int value) mut { this.items.push_back(value); }
+  int size() { return int(this.items.size()); }
+};
+
+void add_twice(std::ref_cell<Favorites>& favorites) {
+  favorites.borrow_mut()->add(1);
+  favorites.borrow_mut()->add(2);
+}
+
+int main() {
+  auto favorites = std::make_shared<std::ref_cell<Favorites>>(Favorites());
+  auto other = favorites.clone();
+  favorites->borrow_mut()->add(42);
+  int n = other->borrow()->size();
+  if (n != 1) { return 1; }
+  // Each temporary guard ends with its full expression, so these never conflict.
+  for (mut int i = 0; i < 3; i++) { other->borrow_mut()->add(i); }
+  if (favorites->borrow()->size() + other->borrow()->size() != 8) { return 2; }
+  auto observer = favorites.downgrade();
+  add_twice(*favorites);
+  observer.lock()->borrow_mut()->add(3);
+  if (other->borrow()->size() != 7) { return 3; }
+  return 0;
+}

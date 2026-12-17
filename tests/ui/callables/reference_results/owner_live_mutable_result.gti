@@ -1,0 +1,30 @@
+// The argument stays exclusively borrowed while a mutable result is live.
+import std.functional;
+import std.utility;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+void own(Page p) {}
+void write(std::move_only_function<mut Counter&(mut Page&)>& find, mut Page& page) {
+  mut Counter& a = find(page);
+  page.other.n = 1;  //~ ERROR GTI-S2017
+  a.n = 2;
+}
+int peek(std::move_only_function<mut Counter&(mut Page&)>& find, mut Page& page) {
+  mut Counter& a = find(page);
+  int n = page.other.n;  //~ ERROR GTI-S2017
+  a.n = 2;
+  return n;
+}
+void move(std::move_only_function<mut Counter&(mut Page&)>& find) {
+  mut Page page{};
+  mut Counter& a = find(page);
+  own(std::move(page));  //~ ERROR GTI-S2017
+  a.n = 2;
+}
+void replace(std::move_only_function<mut Counter&(mut Page&)>& find) {
+  mut Page page{};
+  mut Counter& a = find(page);
+  page = Page();  //~ ERROR GTI-S2017
+  a.n = 2;
+}
+int main() { return 0; }

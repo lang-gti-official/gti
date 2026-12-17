@@ -1,0 +1,15 @@
+mut int g = 0;
+class Guard {
+public:
+  Guard() = default;
+  ~Guard() {}
+};
+int user() {
+  mut int& h = g;
+  {
+    Guard guard{};
+  }
+  h = h + 1;
+  return h;
+}
+int main() { return user(); }

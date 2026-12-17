@@ -1,4 +1,4 @@
-// Text reference accessors: a value over a local owner reaches no escaping accessor: std::println(t.kindOf());.
+// Text reference accessors: a value over a local owner may be read through its accessors while the owner lives (L-OWN-02 phase 4).
 import std.string;
 mut std::string_view kept = "";
 class Token {
@@ -19,5 +19,5 @@ public:
 };
 void keep(Token& token) { kept = token.ref(); }
 uint64_t width(Token& token) { return token.ref().size(); }
-int run() { std::string input{"input"}; Token t = Token(input.view(), 1); std::println(t.kindOf()); return 0; }  //~ ERROR GTI-S2045
+int run() { std::string input{"input"}; Token t = Token(input.view(), 1); std::println(t.kindOf()); return 0; }
 int main() { return run(); }

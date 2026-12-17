@@ -1,0 +1,2 @@
+import gears;
+int main() { return gears::positive(-1); }

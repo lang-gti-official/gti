@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +43,11 @@ public:
   // Optional, isolated per project build. Editor snapshots and standalone
   // compilations have no authority to reuse a dependency evaluation.
   std::shared_ptr<StagedDependencyCache> stagedDependencies;
+  // Each table belongs to one verified package closure, indexed by this
+  // invocation's source units. These results cannot answer application calls.
+  std::map<std::size_t, std::shared_ptr<StagedDependencyCache>>
+      packageExpansions;
+  std::size_t packageExpansionHits = 0;
   void recordStagedMacroReplay();
   void recordStagedConstantReplay();
   std::size_t restoredStagedConstantPrograms() const;
@@ -69,6 +75,8 @@ public:
 
 private:
   friend class mir_detail::VerificationSession;
+  friend class LoweringReuse;
+  std::unique_ptr<class LoweringStore> lowerings;
   struct Storage;
   std::unique_ptr<Storage> storage;
 };

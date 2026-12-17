@@ -1,0 +1,5 @@
+// Reject unknown build properties during parsing.
+//@ parse-fail
+#if build.fast  //~ ERROR GTI-P0003
+int value = 1;
+#endif

@@ -1,0 +1,4 @@
+// A private macro's helper builds a syntax record after another helper's
+// on-demand analysis returns, which keeps the helper's compile-time context.
+$ gti run
+stdout: 3

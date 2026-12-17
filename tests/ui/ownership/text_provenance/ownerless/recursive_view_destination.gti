@@ -1,14 +1,15 @@
-// A recursive record with a view field still needs a retention proof.
+// Text that a function only reads is not stored in a recursive record, whatever else the function does.
+//@ check-pass
 import std.string;
-extern "C" { void opaque_effect(); }
+extern "C" { void opaque_effect(void* context); }
 struct Node {
   mut std::string_view retained = "";
   mut Node* next = nullptr;
   mut int count = 0;
 };
 void update(mut Node& node, std::string_view key) {
-  opaque_effect();
+  unsafe { opaque_effect(nullptr); }
   node.count = key.empty() ? 0 : 1;
 }
-void apply(mut Node& node, std::string& key) { update(node, key.view()); }  //~ ERROR GTI-S2045
+void apply(mut Node& node, std::string& key) { update(node, key.view()); }
 int main() { return 0; }

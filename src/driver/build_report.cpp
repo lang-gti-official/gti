@@ -1248,6 +1248,14 @@ normalizeNativeCommandForComparison(const std::vector<std::string> &command) {
   std::vector<std::string> normalized = command;
   for (std::size_t index = 0; index + 1 < normalized.size(); ++index) {
     if (normalized[index] == "-o") {
+      // A linked library is staged beside the output of its own build.
+      const auto staging =
+          std::filesystem::path(command[index + 1]).parent_path();
+      for (auto &operand : normalized)
+        if (const std::filesystem::path path(operand);
+            path.parent_path() == staging &&
+            path.filename().string().starts_with("compiled-library-"))
+          operand = "<staged-library>/" + path.filename().string();
       normalized[index + 1] = "<staged-output>";
       ++index;
       continue;

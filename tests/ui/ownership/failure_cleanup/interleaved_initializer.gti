@@ -1,0 +1,53 @@
+// A freshly published local precedes older initializer temporaries on a failure edge.
+//@ run-pass
+//@ revisions: normal primary secondary
+//@[normal] stdout: 3
+//@[normal] stdout: 2
+//@[normal] stdout: 4
+//@[normal] stdout: 11
+//@[normal] stdout: 1
+//@[primary] run-fail
+//@[primary] args: x
+//@[primary] exit-code: 70
+//@[primary] stdout: 3
+//@[primary] stdout: 4
+//@[primary] stdout: 2
+//@[primary] stdout: 11
+//@[primary] stdout: 1
+//@[primary] stderr-contains: GTI-R0017
+//@[secondary] run-fail
+//@[secondary] args: x x
+//@[secondary] exit-code: 70
+//@[secondary] stdout: 3
+//@[secondary] stdout: 4
+//@[secondary] stderr-contains: GTI-R0014
+import std.io;
+import std.panic;
+import std.string;
+import std.vector;
+
+mut int mode = 0;
+class Trace {
+public:
+  int id;
+  Trace(int id) : id(id) {}
+  ~Trace() {
+    std::println(this.id);
+    if (this.id == 3 && mode > 1) std::panic("initializer");
+    if (this.id == 4 && mode > 2) std::panic("local");
+  }
+};
+class Guard {
+  Trace& owner;
+public:
+  Guard(Trace& owner) : owner(owner) {}
+  ~Guard() { std::println(this.owner.id + 10); }
+};
+Trace make(Trace& a, Trace& b) { return Trace(a.id + b.id - 1); }
+int main(int argc, std::vector<std::string> argv) {
+  mode = argc;
+  Trace owner{1};
+  Guard guard{owner};
+  auto result = make(Trace(2), Trace(3));
+  return 0;
+}

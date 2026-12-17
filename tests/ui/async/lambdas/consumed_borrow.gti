@@ -1,0 +1,26 @@
+// A kept task of an async lambda called in place holds what the lambda borrows.
+import std.async;
+import std.string;
+
+async int32_t changes_borrowed() {
+  mut std::string text{"abc"};
+  auto task = async [&text]() -> int32_t {
+    await std::async::yield_now();
+    return int32_t(text.size());
+  }();
+  text = std::string("x");  //~ ERROR GTI-S2017
+  return await task;
+}
+
+async int32_t moves_borrowed() {
+  std::string text{"abc"};
+  auto read = async [&text]() -> int32_t {
+    await std::async::yield_now();
+    return int32_t(text.size());
+  };
+  auto task = std::move(read)();
+  std::string other = std::move(text);  //~ ERROR GTI-S2017
+  return await task + int32_t(other.size());
+}
+
+int main() { return 0; }

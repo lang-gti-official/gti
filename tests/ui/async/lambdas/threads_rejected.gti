@@ -1,0 +1,17 @@
+// A task stays on its thread: neither a thread nor a blocking worker runs an
+// async lambda.
+//@ execution-profile: concurrent
+import std.async;
+import std.async.blocking;
+import std.thread;
+
+async int32_t worker(int32_t n) {
+  int32_t value = await std::async::blocking(async [n]() -> int32_t { return n; });  //~ ERROR GTI-S2134
+  return value;
+}
+
+int main() {
+  int32_t n = 4;
+  auto worker = std::thread::start(async [n]() -> int32_t { return n; });  //~ ERROR GTI-S2084
+  return 0;
+}

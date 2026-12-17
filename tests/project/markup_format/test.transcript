@@ -1,0 +1,33 @@
+// Project metadata selects markup without resolving the registry or running a build.
+$ cd app
+$ gti format --check
+? 1
+stdout: main.gti
+$ gti format
+stdout: main.gti
+$ cmp main.gti ../expected.txt
+$ cmp shadows.gti ../shadows.txt
+$ gti format --check
+!stdout: .gti
+// An unrelated project with the same macro spelling stays opaque.
+$ cd ../unrelated
+$ gti format --check
+!stdout: .gti
+// A malformed manifest must not opt in.
+$ cp ../invalid.txt gti.toml
+$ gti format --check
+!stdout: .gti
+// A named formatter binding is independent of dependency discovery.
+$ python3 -c "open('.gti-format','w').write('MarkupMacros: compact, widgets::render')"
+$ python3 -c "open('custom.gti','w').write('auto a = compact!{<A x = {1+2}/>}; auto b = widgets::render!{<B/>};')"
+$ gti format
+stdout: custom.gti
+!stdout: main.gti
+$ cat custom.gti
+stdout: auto a = compact! { <A x={1 + 2}/> };
+stdout: auto b = widgets::render! { <B/> };
+$ cd ../app
+$ python3 -c "open('.gti-format','w').write('MarkupMacros: None')"
+$ cp ../unrelated/main.gti preserved.gti
+$ gti format --check preserved.gti
+!stdout: preserved.gti

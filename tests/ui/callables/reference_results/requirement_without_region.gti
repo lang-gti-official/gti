@@ -1,0 +1,11 @@
+// A requirement whose reference result names no region says how to name one.
+//@ diagnostic-note: A reference result must name the parameter it borrows
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+
+concept Finds<F> = requires(F& find, mut Page& page) { { find(page) } -> mut Counter&; };
+void take<Finds F>(F find) {}
+int main() {
+  take([](mut Page& q) -> mut Counter& { return q.counter; });  //~ ERROR GTI-S2029
+  return 0;
+}

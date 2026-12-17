@@ -17,6 +17,55 @@ switch breaks retain their own targets; partial switches keep their unmatched
 continuation. Full-expression root/cleanup ordering remains independently
 verified, including when a generic compile-time branch contains the switch.
 
+## Checked package declarations
+
+A locally checked package function can enter MIR as a declaration with
+concrete parameter bindings. The package receipt belongs to the executable
+HIR inventory and follows the same reachable prefix as its instance. Staged
+evaluation cannot consume that receipt. MIR still constructs and verifies
+the caller, including loans, cleanup and defined-failure edges. Temporary
+arguments require provenance from a checked GTI definition. This fact is
+distinct from the proof of no ambient storage access and is excluded from
+staged archives. The ordinary producer, loan and result checks still apply.
+
+An override can need a helper's proof of no external stores even when
+the mapping of stored inputs is incomplete. For a function taking text
+views or C strings by value with a partial relation and no mapped stores,
+the package keeps the body available to verify that proof at the call site.
+An empty partial relation alone establishes neither safety nor return origins.
+
+MIR records absence of ambient storage access only for an entry whose
+producer proved it for the complete call graph. A checked entry that touches
+package scalar globals carries its transitive read and write set instead.
+The consumer rebinds each named root to a current symbol. The call contributes
+those accesses at the caller's live loan state, including through wrapper
+calls. A read can overlap another read. A write conflicts with a live loan
+of the same root. The exported set is the one the consumer would derive from
+the same source body; an unknown derivation prevents export.
+
+A checked entry carries no text-specific records: a text result is described
+by the general returned-origin record, like any borrow. The retired text
+contracts' records (`t:`, `r:`, `k:`, `h:`, L-OWN-02 phase 4) are no longer
+written; the reader skips them, so earlier packages still load. A function
+with a published or dependent text result is analyzed from its source by a
+caller that relays a value through it, while its compiled body is still
+bound. A function pointer to a definition with a
+text result is checked where it is formed: its target must return ownerless
+text whether it is a source or package definition.
+
+The lowered program checks the final instance identity, matches both MIR
+programs against the receipt and seals the function and storage mappings.
+LLVM must find each binding in the admitted object set. The storage proof
+is independent of the result's parameter and receiver loan dependencies.
+
+Constructors and destructors enter the same way, keyed by their concrete owner
+and checked source. A producer exports one only when the whole body stays local:
+no storage other than constants, no dispatch state, no function pointers, no
+returned or stored text and no owner whose lifetime carries a borrow. A bound
+constructor's retention row says which arguments the object keeps, as a
+function's does; a bound destructor has none. Generated and defaulted bodies,
+and bodies proven unable to fail, are always built from source.
+
 ## Projected references and existing-value allocation
 
 A local reference initialized from a projected address retains that exact
@@ -351,6 +400,51 @@ driver. Remaining construction schedules, mutable references,
 and returned-view loans remain migration work rather than new exclusions from
 the source language.
 
+### Native procedural execution
+
+The CLI, language server and test hosts can install an LLVM execution
+service at startup. The ordinary interpreter is the default.
+`GTI_NATIVE_MACROS=force` requires a native image for each procedural
+execution. `GTI_NATIVE_MACROS=prefer` permits interpretation if compilation
+fails before execution starts. Once a native body starts, failure propagates
+without a retry. Existing expansion hits still skip execution. To see which
+engine ran, set `GTI_NATIVE_MACRO_TRACE=1`. Each completed evaluation reports
+the engine, compiled body count, native entries, charged steps, native
+arithmetic count and separate compilation and execution times in microseconds.
+Those timings exclude staging, result sealing, caller checking and image
+teardown. Ordinary constant requests stay on their existing path.
+
+The native profile consumes the same verified, unoptimized MIR as the
+interpreter. A restored program needs current failure metadata and verification.
+The native path skips the fixed-dependency shortcut without that metadata.
+Normal staging can still rerun an authenticated dependency program after
+reverification. Only a restored program with the same input key and root
+counts as a replay. The application backend's admission rules
+are unchanged. This implements the execution part of
+[draft RFC 0019](https://github.com/lang-gti-official/rfcs/pull/21) with an
+invocation-local ORC JIT in the host process. It does not implement the
+proposed worker process, persistent images or image reuse. The image and its
+bound addresses die with the evaluation. Each fresh expansion pays the full
+cost of native generation, even for a repeated macro.
+
+LLVM emits a host function for each nonempty body, with direct control-flow
+edges, checked exits and calls to statically selected operation services.
+Calls, constructors, destruction and storage initialization enter the
+corresponding native functions through the same checked frame setup. Exact
+integer addition, subtraction and multiplication use LLVM overflow intrinsics
+at the GTI width. Other numeric and text operations use the existing constant
+kernels. Target layout queries, invocation-local syntax handles, ownership,
+memory, diagnostics, cancellation and work limits remain in the compiler
+services. A failed operation stops the generated frame before its next edge.
+Exceptions are captured at the service boundary and rethrown in the host.
+
+The generated module cannot name arbitrary symbols or receive GTI pointers
+as host pointers. Its only calls are to generated arithmetic and compiler
+operations bound at lowering. Process-symbol lookup is disabled. This keeps
+the language's operation restrictions in force but does not isolate the
+compiler from bugs in generated code or LLVM. The in-process engine is
+experimental and opt-in.
+
 ### Runtime representation
 
 A source `return expression;` in a void body evaluates the exact void-typed
@@ -372,7 +466,7 @@ selects the right-hand value. Deterministic printing remains in `mir_printer.cpp
 
 Lowering has three lifetimes. `mir_body_lowering.cpp` owns body-local IDs,
 scopes, loans, drops, CFG, and ordered source lowering;
-`mir_lowering.cpp` owns program inventory and the bounded effect fixed point;
+`mir_lowering.cpp` owns program inventory and publication in dependency order;
 and `mir_hosted_startup_builder.cpp` owns the generated entry schedule. No
 backend reconstructs hosted-startup policy.
 
@@ -458,7 +552,7 @@ and otherwise rejects represented synchronization in the single-threaded
 profile. Thus unused `<std/thread>` and `<std/atomic>` imports remain valid
 without granting a backend or transform executable concurrent authority.
 
-The combined deterministic serialization is currently `mir-v121`/`mir-body-v93`,
+The combined deterministic serialization is currently `mir-v125`/`mir-body-v96`,
 with `lowered-program-v35` declaration metadata. Function, constructor and
 destructor instances and their sealed
 declarations retain the resolved cold hint and default/hint/never inlining policy;
@@ -565,6 +659,13 @@ uses the guarded field path to select the external owner. The call still
 produces the runtime address. Copying an owned record of inline scalar data
 out of a fallible borrow carries its value independently of the access loan.
 
+When a borrowing object moves into an enum payload, its stored loan
+passes to the enum. For a guard, the transfer must match the staged
+argument and cleanup handoff. The enum keeps the owner borrowed through
+destruction. A pattern borrowing the object in place depends on the
+enum's guarded loan. An empty local alternative can omit this dependency
+only when its payload-free construction and absence of writes are proved.
+
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
 result contract is independently proved, the per-function return summary
@@ -593,10 +694,8 @@ dependency group rather than selecting one representative origin.
 A complete mapping may name static storage: its origin is `Global`, with the
 storage symbol in `globalRoot`, and its source path is built from that
 storage's own type. A capture-free `Symbol` place identifies that storage. The
-provisional failure-effect proof retains the real module and initialization
-inventory, so persistent-storage effects and exact receiver proofs have the same
-declaration authority as the final program; only hosted startup is omitted until
-the final lowering rounds.
+completed module, initialization plan and hosted startup adapter participate
+in independent whole-program verification after body lowering.
 A carrier whose contract names a global borrows the global's storage-typed
 place, not a place typed as the carrier. The per-input returned-field checks
 skip `Global` mappings, which have no call input; the global-origin check and
@@ -845,6 +944,11 @@ temporaries retain their own full-expression endpoints.
 An immediate temporary carrier receiver retains the same complete dependency
 set. Its materialized shell has a distinct call-only loan, while every stored
 dependency survives through full-expression destruction of owned fields.
+For a by-reference switch payload, the carrier's source may be the exact
+place-valued `PayloadExtract` from a named enum. It has no separate drop: the
+enum owns the selected field. Temporary carrier proof recognizes that exact
+extraction and its enum binding; loan flow still checks replacement and scope
+exit against the derived borrow.
 Independent verification rejects missing dependencies, changed permissions,
 forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.
@@ -859,6 +963,14 @@ result protects the receiver's own storage, lowering and independent verificatio
 select the exact producer-owned temporary and its full-expression drop, retaining
 the external stored dependency separately. An exact stored-field return instead
 selects that external referent; the two sources are not interchangeable.
+A by-value prepared parameter can carry an unbound, cleanup-bound `Stored` loan
+from a temporary owner. On a later argument's failure edge, MIR drops the
+prepared parameter and ends that loan before the owner's drop. After call
+transfer, the caller ends it once the callee has destroyed the parameter; a
+result retaining the dependency prevents retirement. For a value-stage
+receiver, the call-result verifier independently selects the exact produced
+receiver value, materialized place and full-expression drop before accepting a
+loan rooted in that temporary.
 Source prefix-capacity checks are ordinary control flow. Their selected calls,
 ordered inputs and object-lifetime operations remain visible to deterministic
 inspection and replay; the retired private construction-preflight identity is
@@ -870,9 +982,29 @@ initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
+formal transferred into an exclusive stored field or base remains usable while
+its initializer is evaluated. After the field's full-expression marker or the
+base's successful `InitializeBase`, loan flow rejects another access through
+that formal. Access through the constructed object's stored field remains
+valid. Publication state follows CFG joins, so a path that has transferred the
+formal cannot later regain its original exclusive access. A reference
 read out of a stored field through a reference formal transfers that formal's
 abstract `Stored` entry (after its shell ends), and one read out of a local
 composed carrier publishes only the dependency its field path designates.
+When that referent is itself a borrowed carrier (`X& f(Y& y) { return
+y.x; }`, or `w.y.x` at any depth), the entry group owns the referent and every
+reference it stores, so the group stays live and becomes the `Return` loan's
+stored dependency: the formal's `Parameter` shell, whose stored dependency is
+that group, publishes the `Return` loan and retires at the next instruction,
+exactly as a by-value carrier formal's body-local loan does. Body verification
+admits that shell only with the formal as its carrier and source, the same
+nonzero group on both loans, and a runtime place read through the formal past
+a stored reference. A local reference alias (`X& r = y.x; return r;`,
+`Y& m = w.y; X& r = m.x;`) publishes the same `Return` loan; verification
+composes the aliases' projections back to the formal and requires the first
+indirection past the formal's referent to cross one of the group's designated
+paths, so an alias that reaches past a stored reference cannot be passed off as
+storage of the formal's referent.
 The loan contract separates a physical carrier reference from its inherited
 external-owner authority. Ordinarily `storedDependency` names one exact `Stored`
 loan; unlike `parent`, it does not denote containment or suspend that loan. Dependency
@@ -883,7 +1015,17 @@ traverse the complete chain, and access authority is capped at each edge;
 retaining an outer shell cannot lose protection for an intermediate shell or
 the ultimate owner. Reference formals and receivers seed an abstract
 `Stored` entry naming their concrete reference-field paths, separate from the
-physical reference loan. Program verification independently binds function,
+physical reference loan. When a method borrows an owned field of a local
+carrier, the carrier's stored group cannot parent the physical result if
+every designated path diverges from the selected field. The same test keeps
+an unrelated receiver entry from becoming the stored dependency of a
+reference into a sibling field of `this`. Both checks require exact named
+field projections and compare the primary and all additional paths. An
+unknown path, a shared prefix without a divergence, or an intervening
+dereference retains the ordinary dependency rules. The selected field
+remains protected for the lifetime of the result.
+
+Program verification independently binds function,
 lambda and constructor-reference-formal entries to the exact formal (or the
 function/lambda receiver) and checks field access against
 the concrete class layout. Concrete parameter packs retain a separate entry for
@@ -1121,12 +1263,14 @@ view object in that field's external referent: its `CallResult` loan is a
 child of the carrier's non-entry `Stored` group, holding that group's stored
 dependency, so writes through it use the group's authority and writes to the
 owner conflict with it. An abstract entry group remains the separate stored
-dependency instead. A shell loan whose source is checked text storage (a
-record's text field or a text array element, `isOwnerlessTextStorageProjection`)
-owes no stored dependency even when its path crosses an abstract entry, as in
-`return this.box.text;` through a stored `Box&<o>`: the storage invariant,
-verified independently for the whole program, already proves the view holds
-ownerless text, and its physical source still names the external record.
+dependency instead. A shell loan whose source is a record's text field or a
+text array element, as in `return this.box.text;` through a stored
+`Box&<o>`, keeps its stored dependency as any borrow does (L-OWN-02 phase 4;
+the text field no longer counts as ownerless storage): storage reached
+through the receiver holds what the caller that supplied the receiver holds,
+an external dependency reached through the receiver is the caller's own
+entry, and a local's text storage holds what the carrier flow tracks, whose
+unprovable reads are rejected.
 A free function returning `T&<o>` through a reference formal to a borrow
 carrier (`int&<o> pick<lifetime o>(View<o>& view) { return view.get(); }`)
 relays a call result whose parent is that formal's abstract `Stored` entry:
@@ -1451,10 +1595,16 @@ in the existing Temporary-rooted join rather than inventing a second value slot.
 Verification requires one exact same-typed, source-identified Move transport
 from that temporary, and binds final publication to that SSA result. Prefix
 `?` error returns use the same pending-return protocol as explicit returns.
-Failure cleanup without lifecycle-bound loans drains temporary, lexical, and
-pending-return obligations together in reverse construction order; those
-lifetimes can interleave when an initializer publishes a binding before its
-older full-expression temporaries are retired.
+Failure cleanup drains temporary, lexical and pending-return obligations in
+reverse construction order. A binding can be initialized before destruction
+of its initializer's older temporaries. If a temporary destructor fails, the
+newer binding is destroyed before the remaining older temporaries. With
+lifecycle-bound loans, lowering merges overlapping lexical drops into the
+temporary cleanup sequence. At each such drop the inner and declaring
+scopes release ordinary aliases child-first, keeping dependencies of live
+temporaries. Each observing binding retains its loans through
+its own destructor and is then excluded from the remaining scope cleanup.
+Uncarried lifecycle loans still end after the last temporary.
 Program v71/body v61 retain zero-based capture projections in aggregate
 cleanup recipes. A closure recipe contains each active capture exactly once
 in reverse capture order; its source-destructor targets contribute to normal
@@ -1500,6 +1650,44 @@ validation and cleanup reach its non-failing commit. Each dimension of a
 chained array place is checked before accessing the next dimension. The
 verifier rejects missing or displaced bounds origins, early ownership
 publication, unpaired replacement, and altered success routing.
+
+A source destructor whose receiver can hold borrows observes the dependencies of
+the old value at both scope exit and replacement. This includes nested
+subobject cleanup and polymorphic dispatch. The ordinary borrow checks apply
+before the old contents are discarded. Passive disposal of a view alone
+does not read its referent. For indirect polymorphic values, a borrow-free
+classification requires complete knowledge of the selectable types. Cleanup
+effects include the union of their destructor targets. An async waker is a
+trivial scheduler handle. Frame dependencies stay with the task or group.
+The compiler-owned polymorphic slot has a narrower construction contract:
+MIR verifies each concrete payload's fields and bases hold no borrow, so
+invocation-only reference parameters do not count as stored state. An opaque
+native handle pointer is address-only; it contributes no checked borrow to a
+containing value. A separate view or reference field still contributes one.
+
+For a read after a local loan ends, or an initialization or assignment to
+represented storage, an abstract view may have no implementations in the
+program. A complete base graph proves the selection empty. The view's own
+fields, bases and type arguments still require proof. Known expired reads
+still reject. In particular, cloning an empty shared handle from a vector
+requires no dummy implementation, and swapping two such vectors does not
+store a borrow of the object that owns them.
+
+The loan receipt records when a read or store depends on that class inventory.
+A package or incremental client can introduce an implementation that holds
+borrowed state even if all existing implementations are borrow-free.
+Such reads, stores and their transitive callers stay available for
+source verification. The reverse direction matters too. Bodies that mention
+an implementation with checked dependencies or its abstract view cannot
+hide that implementation from the client. The dependency follows callback
+and function pointer formation as well as calls, without counting the
+deferred target's storage effects as an immediate invocation.
+
+For an owned initialization, a proof that the exact completed source type
+cannot hold a borrow makes the stored dependency set empty, including in
+symbolic call summaries. Copying such an element from a span into a vector
+therefore does not turn the span's access into a receiver store. Borrow-carrying
+elements still retain their source dependencies.
 
 Program v66/body v58 split represented plain owning assignment into
 `CleanupBeforeAssign` and its paired `Assign`. The preparation carries the
@@ -2189,6 +2377,12 @@ therefore survive through each iteration's last use, break, continue, return
 and defined-failure cleanup. Mutable iteration retains its existing direct
 exclusive parent/element contract; no shared access is widened.
 
+When retiring a reborrow, the child-first endpoint calculation folds in
+uncarried temporary ancestors up to the first entry loan. A reference field
+on a receiver can have no local carrier and still belong to the caller.
+Its entry survives a loop's cleanup so another traversal can borrow it.
+Explicit entry endpoints and independent verifier checks are unchanged.
+
 Targetless generated move construction preserves the source carrier's complete
 dependency set: origin places, permissions, ancestry and destination field
 paths. Its reference-shaped special-member formal does not describe an ordinary
@@ -2289,18 +2483,13 @@ upcast call argument borrows the carrier's place, a call relaying it borrows
 the carrier's shell, and an upcast reference return publishes the parameter's
 exact referent.
 
-A call returning text by value under a loan must carry borrowed state in its
-result when the loan's source may hold owner-dependent text
-(`text call result keeps a loan on owner-dependent text but carries no
-borrowed state`). `TextContracts` decides that from the source's ownerless
-provenance: the source is ownerless only when its text is known to hold no
-formal's text and no formal's text field, such as a literal-backed local,
-static text storage or an ownerless text field. An owner such as a
-`std::string`, a text formal and any text of unknown origin are dependent.
-Lowering keeps a conservative loan on the argument of a call that relays
-ownerless text, as `relay(text)` does over a literal-backed `text`, and
-semantics correctly gives that result no borrowed state; the provenance test
-keeps that relay valid while a dependent relay without borrowed state fails.
+A `std::string_view` or `c_string` is a borrow of its owner, checked by the
+MIR borrow check like any reference (L-OWN-02 phase 4). Lowering keeps a
+conservative loan on the argument of a call that relays text, as
+`relay(text)` does over a literal-backed `text`, even where semantics gives
+that result no borrowed state; the loan, not a separate text provenance
+check, decides the result's lifetime. The former text-call borrowed-state
+check is retired.
 
 A dynamic-text return summary is an upper bound on dependent alternatives,
 not a requirement to invent an owner for static storage. A read-only summarized
@@ -2308,15 +2497,21 @@ function may return a literal-backed text view or a null C-string alternative
 without an escaping loan. Program verification independently requires the exact
 typed string/null literal producer, with no borrowed state, input operands,
 loan, side effects or lifecycle events. A copied stored view is the other
-witness: semantics rejects storing a dynamic view in a field or fixed-array
-element, so one exact `Load` copying a place whose final `Field` or `Index`
+witness: one exact `Load` copying a place whose final `Field` or `Index`
 projection has the returned view type, with no borrowed state, loan,
-destination, receiver or lifecycle events, is also lifetime independent. A
-reference field ends in a dereference and never qualifies. A third witness
+destination, receiver or lifecycle events. This witness dates from when
+semantics rejected every dynamic view stored in a field or fixed-array
+element; since L-OWN-02 phase 4 a local record may hold a local owner's
+text, and returning a view copied from it is rejected at source by the
+semantic return rule (`GTI-S2045`, "cannot escape without one exact owner
+dependency"), not by this witness. A reference field ends in a dereference and never qualifies.
+A third witness
 is the result of a static call of a source text function that has no result
 dependency, or of a text field relay, carrying no loan and no borrowed state:
-the callee's own returns are proven ownerless, and a field relay without a
-loan reads a field that holds ownerless text. A method whose predeclared
+the callee's own returns hold no owner dependency, and a field relay without
+a loan reads a field of the caller's value. The retired text contracts used
+to prove these callee facts; the callee's own borrow check and summary now
+answer for them. A method whose predeclared
 receiver relay its body never uses therefore returns `this.inner.label()` as
 it returns a literal. Clearing a borrowed-state flag or a return loan does not
 establish any witness. A function whose returns are all stored views or
@@ -2344,33 +2539,73 @@ that success through its one exact designated reference path; the Return
 operand retains both the external owner loan and the separately verified
 runtime field/dereference place, never the carrier shell's address.
 
-`verifyOwnerlessTextContracts` independently derives every ownerless text
-input contract. A write to a text field, to a text array element wherever the
-array lives (each element of an array literal included), to a payload-enum
-text field, or any other checked text assignment outside a local text binding
-needs an operand whose source is known: a string or null literal (including
-`nullptr` for a `c_string` field), an ownerless field or array-element
-projection, unprojected static text storage, text read from raw memory, a
-temporary or block parameter whose every incoming value is known, a formal
-parameter, or the result of a call to a source function or lambda whose
-returns are known.
-A formal becomes a requirement of its function. Requirements propagate to a
-fixed point through calls and constructions and must equal the semantic
-`ownerlessTextParameters` exactly. Virtual, override or native dispatch,
-function items, lambdas and native exports cannot carry a nonempty
-requirement. A local text binding is not text storage and may hold dynamic
-text; a reader traces every write of it instead: its initialization and each
-assignment, in any order and in a loop. A local already being traced on that
-path adds nothing new, and a store through a mutable borrow of the local is a
-checked text store, which holds ownerless text or text its function requires
-ownerless. Semantics never nests
-dynamic text in an array (`L-OWN-02`), and every safe element write is a
-checked text store here, so an array element is ownerless text storage
-wherever the array lives: a by-value array formal holds what its caller's
-array held, and an element read is an ownerless result proof. Static text
-storage counts as ownerless because semantics admits only ownerless
-initializers and stores into it; MIR checks assignments to it but does not
-yet re-verify global initializers.
+A constructor that forwards a single shared borrow from a by-value
+parameter preserves the parameter’s entry loan in the store summary. The
+caller checks the actual owner when that wrapper enters caller storage.
+During function lowering, the HIR initialization plan identifies immutable
+data with no borrowed contents, including embedded byte arrays. Once the
+module exists, verification uses its storage places and initialization plan.
+A call whose verified global result names itself can take scalar selectors
+without reading its own result before initialization. Any dependencies
+reported by the callee still participate in the result.
+
+Text stores are ordinary borrow stores (L-OWN-02 phase 4). The ownerless
+text contracts that `verifyOwnerlessTextContracts` derived for parameters and
+fields, and their equality check against semantic `ownerlessTextParameters`
+and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
+`verifyGuardedStores`. In their place:
+- A write of text into a field, an array element, a payload or a capture is
+  a store of the text's loans, checked by the caller-storage and
+  expired-dependency checks like any borrow. A function that keeps its text
+  parameter is described by its store summary (`retainingStores`), and its
+  callers are checked against that summary, through forwarding functions,
+  capturing lambdas (whose stores through a by-reference capture name the
+  capture's root and map to what the closure borrows) and constructors (a
+  construction applies its constructor's global stores with the arguments'
+  loans).
+- Static storage starts empty in the carrier flow and has a root. A body's
+  store of its own borrows there is rejected, and a callee's store of its
+  caller's borrows there is part of its summary, rejected at that caller.
+  Text-only static storage, which the program learns from its initialized
+  text globals before any body is lowered, rejects a store holding any borrow
+  of a body owner: a call result's borrow of its receiver, a construction's
+  or call argument's loan designating a carrier's text field, or any
+  designating loan of a whole text value. A direct field read keeps only its
+  own field's loan, so a field that holds only literal text stays storable.
+- A call whose stores are unknown cannot be passed both a mutable
+  destination this body owns (a reference or a mut receiver) and text
+  borrowing this body's owners; literal and parameter text is exempt. A
+  callee keeps its text input only where one of its own unknown-effect
+  instructions reads it (`keepsTextInput`), through static callees and
+  through virtual calls, whose overrides keep only what the named method
+  declares. Assumed writes take text inputs' loans, and a callee whose
+  outside writes are unknown leaves the call's effects incomplete.
+  When checking an override's static helper, an incomplete source mapping
+  with no known retaining writes can still have a complete, empty set of
+  caller-visible store targets. That independent proof discharges only the
+  dispatch store check. Unknown targets and known writes remain obligations,
+  and the proof supplies no information about the returned owners.
+- A read of a value that can hold a borrow, whose owners the carrier flow
+  does not know, at a point where one of the body's local loans has
+  ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
+  hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
+  polymorphic classes judged by their own members, and a polymorphic object
+  held by value, which is exactly its class) has an empty fact. The same
+  rule applies at each nested unique-owner edge. An owned polymorphic
+  callable's invocation parameters add no stored dependencies. Its fields,
+  bases and the enclosing object's other fields are still inspected. Syntax text
+  of a procedural request and a caller's source file and function names hold
+  no owner.
+- An erased function pointer's target may not keep one input's borrows in
+  another; the declared-store verifier checks that.
+
+For an unannotated external C declaration returning `c_string` with one
+`c_string` parameter and optionally one `c_int*` in either position, semantic
+analysis conservatively binds the result to the text input. The usual
+argument loan keeps an inline observer's owner live through the last use.
+This bound does not guarantee that native scratch storage stays valid
+across calls. Unsafe callers still have to check the native API's lifetime
+requirements. Multiple text inputs and other pointer types do not qualify.
 
 An external C declaration returning an untracked `c_string` is also an exact
 text producer. Its pointer validity and retention obligations belong to the
@@ -2387,8 +2622,13 @@ referent elsewhere and keeps the ordinary rules. Likewise a borrowed-carrier she
 through a raw dereference has no checked owner: its shell loan carries no
 stored dependency, and the raw-pointer audit owns that access.
 
-A call's result holds what its callee's returns hold, mapped through the
-call's arguments and receiver. `TextContracts` summarizes each source
+What remains of `TextContracts` (`mir_text_contracts.cpp`) after L-OWN-02
+phase 4 is the constructor field-relay analysis (`initializerTextInputs`)
+that the view-field verifier uses for publication, with the shared type
+queries and the return summaries that analysis reads; it no longer verifies
+or rejects anything itself. A call's result holds what its callee's returns
+hold, mapped through the call's arguments and receiver. `TextContracts`
+summarizes each source
 function's returns once, from bodies alone and never from a declared
 contract, so declarations cannot justify one another cyclically. A summary
 is the least fixpoint over the returns of each set of mutually recursive
@@ -2405,11 +2645,9 @@ returns hold in its own body; a lambda has no relay contract, so a returned
 formal or capture there is unknown text. Semantics rejects every escape of a
 capture's text (`L-OWN-02`), so such a result reaches only local uses, which
 need no proof. An invocation through a GTI function
-pointer holds what one of its targets returns. A virtual call to a root
-without a result dependency holds ownerless text: each override keeps its
-root's summary, which the dispatch table verification requires, and each
-source override's returns are proven ownerless as any function's are under
-that summary. A pointer value only comes
+pointer holds what one of its targets returns. A virtual call's text result
+is bounded by what its inputs hold: each override keeps its root's summary,
+which the dispatch table verification requires. A pointer value only comes
 from a forming site naming one stateless function or lambda, so the
 program's forming sites of the pointer's type are every target it can reach;
 a target's returned formal or field is unknown text there. This covers
@@ -2421,18 +2659,16 @@ mapped through the call. A place rooted at a value, which is how a reference
 pattern binds a payload, holds that value's text, so a payload accessor such
 as `expected::error()` reads the extracted payload. A method that returns a
 reference to its receiver's direct text field lowers it as a plain borrow of
-that field. The text is the caller's, ownerless or under the method's field
-contract, so the borrow needs no stored dependency in the body. Over a
+that field. The text is the caller's, so the borrow needs no stored
+dependency in the body. Over a
 receiver that carries a `Stored` loan designating that field, a view copied
 through the reference carries the call's result loan, whose stored
-dependency is that owner loan. MIR derives that the view holds the owner's
-text and requires the binding to carry a loan that retains it, as for a view
-copied from a field read (see the derived-carrier rule below). A method that
+dependency is that owner loan, so the borrow check keeps the owner borrowed
+while the view is used, as for a view copied from a field read. A method that
 returns another call's text reference
 publishes a `Return` loan that reborrows the call's result loan.
-`TextContracts` follows that reborrow to the call, and the verifier's carrier
-shell rule takes the expected stored dependency exactly from the forwarded
-result loan, which is none when the callee's receiver holds ownerless text.
+The verifier's carrier shell rule takes the expected stored dependency
+exactly from the forwarded result loan.
 
 A local text value copied from a stored reference field retains the receiver's
 abstract external owner entry. The exact typed field-and-dereference `Load`
@@ -2444,48 +2680,22 @@ rejects removing either identity. This changes neither permitted escapes nor
 the lifetime required of the backing text owner.
 
 A construction may instead publish dynamic text (`L-OWN-02`, phase 1). Its
-`dependentTextPublication` flag marks borrow facts that belong to the call: the
-target constructor's own summary stays empty, because its other call sites
-store ownerless text. The call has one `BorrowedFieldOrigin` from an argument
-to a direct text field of a class without borrowed state. Its result carries a
-read-only `Stored` loan that designates exactly that field. The
-constructor-summary match accepts the call, and the text contracts waive that
-argument's ownerless requirement, only when the constructor's sole text
-initializer of the field reads exactly that formal and no other text
-initializer does. The constructor body must not also store the formal as
-ownerless text. Inside such a constructor, `TextContracts` reads a
-publishable field back through `this` as that formal's text. A read in
-another initializer makes the formal non-exclusive, and a read reaching
-ownerless storage from the body fails the publication.
+`dependentTextPublication` flag marks borrow facts that belong to the call:
+the target constructor's own summary stays empty. The call has one
+`BorrowedFieldOrigin` from an argument to a direct text field of a class
+without borrowed state. Its result carries a read-only `Stored` loan that
+designates exactly that field. The constructor-summary match accepts the
+call only when the constructor's sole text initializer of the field reads
+exactly that formal and no other text initializer does
+(`initializerTextInputs`). A read in another initializer makes the formal
+non-exclusive.
 
-In a function that can carry a field-level contract (`fieldContractFunction`:
-a non-generic source function or method, or a method of a generic class's
-instance), `TextContracts` independently derives `ownerlessTextFields`:
-- a formal's or the receiver's text-field projection is a field source, not
-  ownerless text;
-- so is a text payload extracted from a formal's enum field reached through
-  that formal's accessor: a statically dispatched, non-virtual source call
-  whose every return borrows `this.field`, or another such accessor's result
-  on its own receiver (`accessorResultFields`, read from the callee's
-  verified body);
-- a use of the reference such an accessor returns, other than a payload
-  extraction, uses each field its returns name, and so does a payload
-  extraction when they name several (`accessorOperandFields`); an accessor's
-  own returned borrows are its designation (`accessorReturnLoans`);
-- field sources that reach ownerless storage or a `None`-summary text return
-  become requirements;
-- each other use of the whole formal or receiver requires all of its text
-  fields, except a `CallInput` that a call consumes as a same-class formal or
-  receiver of an in-scope callee, which inherits that callee's requirements.
-  An accessor's returned reference is not a whole use of its receiver.
-  The consuming call may be in a later block than its input, after a checked
-  argument such as `n - 1`;
-- a fixpoint shared with the text-formal requirements closes forwarding.
-
-The derived set must be contained in the declared contract. A declared
-requirement MIR does not derive only rejects more relays. A `CallInput` whose
-operand is a dependent carrier must feed an in-scope callee that requires
-none of its designated fields.
+The field-level ownerless contracts (`ownerlessTextFields`,
+`fieldContractFunction`, `accessorResultFields`, `heldFieldSources`) that
+`TextContracts` once derived and checked against the declared contract are
+retired with the rest of the text-contract verifier (L-OWN-02 phase 4). A
+callee that keeps what a reference argument holds keeps every field's owner,
+as a Rust signature with one lifetime on that argument does.
 
 A payload construction that publishes dynamic text (`dependentTextPublication`
 on its `PayloadConstruct`) is staged like a borrowed-field construction. Its
@@ -2494,10 +2704,6 @@ the payload symbol, with no variant condition.
 - `dependentTextPayloadPublication` admits it in the variant-table check.
   The result value has the enum's traits as a dependent value has them, and
   it carries no complete dependency set.
-- `TextContracts` exempts the published operand from the ownerless payload
-  requirement. A `PayloadExtract` of a text payload is ownerless unless
-  `dependentDesignation` finds the subject's loan designating that payload
-  (`directTextPayload`).
 - A non-consuming switch's by-value binding of that payload carries the
   subject's own MIR loan when that is an active `Stored` group: after the
   binding's `Initialize` lowering records the binding as its carrier, so a
@@ -2512,19 +2718,12 @@ fields.
   requirements, and a formal that alone fills one payload is a published input
   at that path. The input is not exclusive when the body reads `this` or that
   field back (`readsPlace`). The initializer's own payload construction is
-  then accounted by the initializer (`fieldInitializerValue`), not by the
-  ownerless payload rule. `publishesText` and `dependentTextFieldFormal` match
+  then accounted by the initializer (`fieldInitializerValue`). `publishesText` and `dependentTextFieldFormal` match
   the call's loan path against it, and `directTextPath` checks the path's
   types.
 - `dependentDesignationPath` finds a carrier's designation within an operand:
   from the carrier binding, from a field projection of it that prefixes the
   path (`switch (line.word)`), or from the producing construction.
-- In a field-contract function, a `PayloadExtract` of a text payload from a
-  contract formal's or the receiver's payload-enum field is that formal's
-  payload source (`contractPayloadExtraction`), so stores require it and
-  reference returns relay it. A whole use requires each text field and each
-  text payload of its payload-enum fields (`formalTextFields`), and
-  `heldFieldSources` maps a payload source onto the caller's argument.
 - A loan that a call returning a reference to text produced is not a whole
   use of the formal it is rooted at, and neither is the receiver it borrows
   for that call: readers resolve the text through `returnSources`, so a
@@ -2535,20 +2734,12 @@ Phase 2c adds re-rooting constructions and dependent returns:
   `borrowFields` mapping with one `sourceFields` entry. The verifier's
   `dependentTextPublication` admits it when `dependentTextFieldRelay`, read
   from the constructor's initializers, maps that parameter's field to exactly
-  the mapping's `resultFields`. In `TextContracts`, a dependent CallInput into
-  such a construction is re-rooted (`publishesFieldRelay`), and a re-rooted
-  formal field must reach no ownerless text storage in the constructor
-  (`constructorBodyFieldNeeds`). `contractPlace` treats a constructor's
-  by-value class formal as a contract place. `dependentDesignationPath`
+  the mapping's `resultFields`. `dependentDesignationPath`
   follows a value that a Move or Load produced, so a moved dependent argument
   is checked too; before 0.468.0 it skipped the relay check.
 - A consuming receiver is a contract formal (`readOnlyContractFormal`). A
   consuming call whose result is a text field result of its receiver is
   exempt from the consuming-call borrow rule.
-- In a field-contract function, an instruction other than a `PayloadExtract`
-  that names a contract formal's payload-enum field place (a copy, move or
-  borrow of the field) requires every text payload of that field. A switch
-  observes its subject in place, in its terminator.
 - `dependentTextReturnSummary` admits a function flagged
   `dependentTextReturn`: one Argument mapping over a read-only reference
   parameter, with no source fields, at a direct text path, or at a payload of
@@ -2566,19 +2757,14 @@ Phase 3 verifies nested paths:
   any depth. `TextContracts` records a nested text class formal stored whole
   (relay key `(parameter, 0)`) or a class field of one, read directly or
   through an accessor whose every return moves that receiver field
-  (`classFieldSource`). `publishesFieldRelay` and the verifier's
-  `dependentTextRelayPath` accept a designated path through either, and the
-  relay's own producers are exempt from the constructor's whole-use check.
+  (`classFieldSource`). The verifier's `dependentTextRelayPath` accepts a
+  designated path through either.
 - A call publishing a dependent class argument that its callee returns whole
-  (`publishesWholeCallText`, `dependentTextCallPublication`) nests the path
-  under the published field; returned fresh constructions derive those relays
-  for class formals.
+  (`dependentTextCallPublication`) nests the path under the published field.
 - `classReferenceRelay` derives the receiver payload that a reference to a
   nested text class designates, through payload reference bindings and
   composed accessors. Text read under such a call's result resolves to the
-  origin's prefix (`classReferenceSources`), and a whole use of the result
-  requires it. A relay of a nested path is contracted only through a payload
-  prefix.
+  origin's prefix (`classReferenceSources`).
 - A reference to text that an accessor returned (a `CallResult` loan whose
   operand is `string_view&` or `c_string&`) designates no path:
   `dependentDesignationPath` would otherwise read the path of the accessor's
@@ -2593,19 +2779,14 @@ dependency the caller's value holds in that field:
   return-origin loan on a by-value formal; a reference formal keeps its
   ordinary entry loan, ended at the return. A return is the exact stored-field
   load, another field result's call, or a by-value text relay of the field
-  such as `relay(label.text)`. `TextContracts` requires every return to read
-  exactly the declared field or ownerless text.
+  such as `relay(label.text)`.
 - A by-value text call relaying a formal's or the receiver's text field
   (`L-OWN-02`) keeps its result loan on that field place, never on the whole
   referent the formal's entry loan names (`formalTextFieldPlace`), so the
-  relay is a use of that one field, which the field contract tracks, and its
+  relay is a use of that one field, and its
   return publishes exactly the declared source field. Program verification
   admits a call-result loan that names a text field of the selected argument
   source for a by-value text result.
-- At a call, `TextContracts` analyzes the callee under its field contracts and
-  maps each returned field source onto the argument or receiver:
-  `heldFieldSources` gives that formal's field here, unknown text for a
-  dependent carrier designating the field, or ownerless text.
 - Lowering creates a result loan only when the origin's retained `Stored` loan
   designates the field. A call without one is valid when its origin holds no
   dependency at that field, or is a formal or the receiver of the enclosing
@@ -2620,19 +2801,12 @@ dependency the caller's value holds in that field:
   or call in place of an ephemeral-borrow result.
 
 A function's `publishedTextFields` (phase 2a) are formals its returned fresh
-value holds in a direct text field. `TextContracts` derives them
-independently, in the same fixpoint as requirements, and the derived set must
-equal the declared one:
-- A Construct of the function's return type whose result a Return yields
-  relays the formal that `exactTextFormal` finds at a published constructor
-  input: a call stage over an exact load or move of the formal's binding. It
-  derives no requirement for that input.
-- A Call whose callee relays an input publishes a dynamic argument under its
-  own read-only `Stored` loan designating the field (`publishesCallText`). A
-  returned call relays this function's exact formal, and any other text there
-  needs an ownerless proof.
-- A call semantics marks `provisionalTextRelays` (recursion) requires every
-  text argument ownerless and relays nothing.
+value holds in a direct text field. Semantics declares them, and the HIR
+cross-check compares them with the semantic relay proof
+(`HIR text relay contract differs from its exact semantic signature and
+proof`); since L-OWN-02 phase 4 that check compares only the published
+relays, and MIR no longer re-derives them. A call semantics marks
+`provisionalTextRelays` (recursion) relays nothing.
 The verifier admits a publishing call's borrow facts against its target's
 `publishedTextFields` (`dependentTextCallPublication`), as it admits a
 publishing construction against its constructor.
@@ -2643,59 +2817,33 @@ designated argument, not that temporary. The temporary-argument result check
 therefore admits `dependentTextCallPublication` only when its source argument
 differs from the temporary's input index. The declared publication, exact
 source mapping, stored result dependency, call-scoped loan, and full-expression
-drop obligations remain independently verified; an ownerless declaration
-summary alone does not authorize a dependent result.
+drop obligations remain independently verified.
 
-`isOwnerlessTextStorageProjection` excludes a direct text-field
-place whose object carries a `Stored` loan designating the field: a carrier
-binding of that loan, or the construction's own result value. A write into
-such a field still requires ownerless text. A temporary's field view, whose
-value has no unprojected place, takes its record type from that value.
+For a static source call with no result loan, concrete carrier flow can
+also prove that a fresh record holds no owner when its published text
+comes from ownerless by-value views. Each reference input must be a
+read-only temporary borrowed for this call alone, with no stored borrow
+and a borrow-free referent. All other inputs must have known empty
+dependencies. Each result field must either be borrow-free or a direct
+text field mapped to a view parameter by the publication contract.
+This does not establish the callee's store effects. For example,
+`std::regex_search("ab", std::regex("^b"), 1)` keeps the literal and
+owns its match metadata. A dynamic subject still requires its own loan.
 
-A text field a base class declares is a field of each derived value, which
-`isOwnerlessTextStorageProjection` finds through the instance's
-non-interface bases. A class with a base keeps its text fields ownerless.
-`initializerTextInputs` gives a constructor each requirement of the base
-constructor its base initializer passes a formal to, settled over every base
-chain, and `scan` applies a body's `InitializeBase` operands to the base
-constructor's requirements as it does a `Construct`'s.
+A derived value carries its base constructor's receiver stores. MIR propagates
+their inputs through construction and forwarding calls, including inherited
+text fields. For a single view field sharing a named region with one
+read-only reference parameter, semantics publishes that parameter as the
+constructor's supplier. MIR checks the receiver store against its formal
+binding and tracks the caller's loan through the resulting value. Forwarded
+in-place packs still require an explicit destination owner and a checked
+transfer.
 
-That exclusion, `dependentDesignationPath` and the relay-result check read
-carrier lists, so a list must not omit a binding that holds a published
-owner's text. `TextContracts` derives those bindings in every body
-(`verifyDependentTextCarriers`) from the publications, never from carriers:
-- A publication is a read-only `Stored` loan that a value-producing
-  instruction designates at a direct text field or payload path of the value's
-  type (`textPublicationLoan`): a publishing construction, payload
-  construction or call. Its value holds the loan's owner text at that path.
-- `Load`, `Move`, `CallInput`, `Initialize`, `Assign`, `Identity`,
-  `std::move`, block parameters and hidden temporaries pass what they read
-  on. A field projection keeps what is designated within the field, so
-  reading the whole designated path yields a view of the owner. A
-  `PayloadExtract` of the designated payload binds such a view, also through
-  a payload-enum field.
-- A source call's text result holds what the callee's body-derived returns
-  (`returnSources`) map through its arguments and receiver: a returned text
-  formal, or a formal's or the receiver's returned field. A call returning a
-  reference to text records that for its loan's referent, and a `Borrow` of a
-  holding place records the place's texts. A loan's referent also holds the
-  text of each publication its stored-dependency chain reaches, so a view
-  copied through a returned reference holds it.
-- Holding is typed. A view, or a reference to one, holds owner text only
-  as a whole, and a class or payload-enum value only at a designated path.
-  An `int` read through a dependent value's `int&` accessor holds none,
-  although that accessor's loan has the publication as its stored
-  dependency.
-- Each local binding that holds a publication's text must carry a loan that
-  retains it: the publication's loan, a loan whose stored-dependency chain
-  reaches it, or a relay call's own read-only `Stored` loan on the same owner
-  place, which carries a relayed temporary's text past its full expression.
-  Another loan on the owner does not retain a publication. A reference result
-  observed within its full expression, which no binding holds, is not
-  covered.
-
-The rule changes no lowering. It makes the carrier lists that semantics
-records evidence MIR checks, rather than a semantic decision MIR trusts.
+`dependentDesignationPath` and the relay-result check read carrier lists.
+The separate check that derived publication-holding bindings
+(`verifyDependentTextCarriers`) is retired (L-OWN-02 phase 4): each binding
+holding a published owner's text is checked by the borrow check through its
+loans.
 
 Plain and fallible reference returns share the exact runtime-alias selection
 for a reference parameter's entry loan. If a local alias stores an accessor's
@@ -2735,7 +2883,13 @@ Read-only right-operand loans may coexist with that reservation; writes, raw-
 memory effects, synchronization, and use through the reserved loan are
 rejected. One explicit `ActivateBorrow` instruction requires all overlapping
 loans to have ended, suspends the mutable parent, and must be followed
-immediately by the one `Assign` through that loan. Failure cleanup may end the
+immediately by the one `Assign` through that loan. When the right operand
+completes to an owned value without borrowed state, lowering ends its
+remaining transient `CallResult` loans, child first, immediately before that
+activation, except a loan the committed operand still reads through. A class
+copied out of the target container into an argument, receiver or constructor
+(`values[i] = keep(values[i])`) therefore no longer keeps its read loan live
+to the full-expression endpoint. Failure cleanup may end the
 reservation without activation. Symbol-rooted targets retain the ordinary
 exclusive loan because body-local MIR cannot prove that an intervening call
 does not mutate the same global. The C++ representation consumes the verified
@@ -2891,10 +3045,9 @@ version 20's vector. Bodyless declarations, runtime bindings,
 recursive cycles, unsupported signatures or operations, and open call targets
 therefore remain `true` in the applicable vector. Program verification
 independently recomputes the proof and rejects an unproved `false` claim while
-permitting a conservative `true` claim. Lowering itself is stricter: it first
-builds and verifies a provisional all-conservative program, derives the
-three-kind summary, lowers a second time with those facts, then requires the
-final re-derived result and stored bits to agree before accepting the program.
+permitting a conservative `true` claim. Lowering requires exact agreement. It derives the
+three-kind summary in callee-first order and compares the stored bits with
+an independent derivation over the finished program.
 An exact static GTI call to a proved-failure-free target carries
 `FailurePropagationKind::None`; a static GTI call to a target that remains
 failure-capable carries `DirectCall`.
@@ -2976,6 +3129,12 @@ schedule for concrete ordinary constructor invocations with supported
 arguments. A scheduled constructor has
 one exact constructor target, no receiver, source-ordered argument checkpoints,
 and a final `Construct` that consumes only those one-use prepared values.
+A reordered designated construction marks prepared stages with a one-based
+`designatedOrdinal`. The verifier checks a complete evaluation sequence
+independently of parameter indices and checks rollback against that sequence.
+The final operands retain field order. Staged package format GTI-STAGED-MIR-3
+carries the new ordering data and rejects older records.
+
 Version 12 added exact global/static borrow-origin places to function summaries
 and call instructions. Version 11 added exact class-copy and class-move
 parameter checkpoints to the
@@ -3268,47 +3427,62 @@ IDs are body-local and start at one.
 
 ## Lowering And Verification
 
-Editor verification derives failure effects from conservative inputs on every
-revision. Within that fixed point, body lowering records the function,
-constructor and destructor effects it reads, including targets still lacking a
-summary. A later round can move a previously lowered body into the new program
-when all those answers agree. A changed answer rebuilds its caller, and further
-changes propagate through following rounds. A reused body also needs the same
-source program for retaining calls. When the seed and the independently
-verified program differ, the first final round rebuilds under the verified
-retaining context. Later rounds share that immutable context. The module
-rebuilds its initialization plan on each round. Reuse ends with the current HIR
-and cleanup-sharing attempt. The assembled program goes through ordinary
-interprocedural verification.
+The compiler builds one signature table before lowering any implementation.
+It registers the native callback types and thread-local data initializers
+at this point so the failure analysis can distinguish creating a callback
+from invoking it, and a data read from running an initializer. Each callback
+receives its target's failure effect once the target is solved.
+`MirFunctionContract` holds the resolved return type, calling convention,
+reference and text dependencies, effect traits, escapes and failure policy.
+`MirFunctionSummary` combines this contract with whole-value copying through
+a shared formal, retained and returned inputs, opaque owner reads and ambient
+storage accesses. The carrier solver resolves concrete pack lanes before
+publishing a transfer. Instruction-local write sites stay with the verifier.
+An unknown return set differs from a proven empty set. Expensive projections
+are computed on demand. The structural encoder orders set-valued projections
+and preserves ordered argument and projection sequences. Its identity is
+local to the current instance numbering. It grants no verification authority.
 
-Project builds can lower independent functions concurrently within a round.
-The driver assigns up to four jobs. Small programs (fewer than 64 functions)
-and inputs without dense owner IDs keep the serial loop. The caller builds
-the signature table and allocates a callee-effect list for each function
-before dispatch. Each worker reads the same sealed HIR, failure effects and
-retaining program, and exclusively owns the current and previous body for
-its assigned ID. The caller joins all workers and collects diagnostics and
-cleanup fallback statistics in function order before it lowers constructors
-or advances the failure fixed point.
+`mir_lowering_schedule.cpp` derives dependencies from concrete HIR calls,
+initializers and cleanup obligations. A cleanup depends on every destructor
+in its recipe, including destructors of enum payloads and closure captures.
+An iterative strongly connected component
+walk orders callees before callers, including constructors, destructors, field
+initializers and lambdas. Independent bodies at one depth can run concurrently.
+Workers read an immutable inventory and produce detached bodies. The coordinator
+joins them before publishing summaries, then orders diagnostics by body address.
+Calls outside the known graph retain conservative effects.
 
-The same job budget applies to body checks on the provisional and final
-programs. Workers keep flow caches and recursion stacks private. A shared
-solver finishes the whole reachable call graph before handing a worker a
-callee summary. This sharing stays within one immutable
-program. Only verification of the program’s own bodies transfers flows
-back to the caller after the join. Detached bodies under construction do
-not contribute cached flows. The caller consumes results in inventory
-order alongside the remaining structural checks, then runs the normal
-whole-program storage, cleanup and lifetime checks. Optimizer comparisons
-against a verified input keep their separate loan recheck path.
+Each acyclic body is scheduled once. Only a recursive group starts with
+provisional bodies and iterates against its previous results. Publication
+requires stable bodies, opaque owner reads and all observed failure answers.
+Failure to converge rejects the program. Once workers join, an acyclic
+batch can publish the closed retaining relations it computed for earlier
+bodies. An unfinished dependency prevents publication. Recursive attempts
+discard their local relations. Downstream reads solve the finished cycle.
+Module and thread-local initializer bodies follow their callees. A rejected
+shared cleanup schedule can still trigger the existing unshared fallback.
 
-Seed and provisional MIR describe application bodies before the hosted entry
-adapter exists. The final rounds publish the entry declaration and its adapter
-together. Lowering verifies the provisional program in place. It retains the
-seed only while the next round can move bodies out of it, and releases
-provisional MIR after failure effects converge. The whole-program verifier
-caches final snapshots for later consumers. Its two-entry cache evicts the
-oldest snapshot before making a replacement copy.
+The verifier independently derives failure and escape information on the
+complete program and checks call contracts, carrier flow, storage, cleanup and
+lifetimes. No provisional body check substitutes for this verification.
+The whole-program verifier caches final snapshots for later consumers. Its
+two-entry cache evicts the oldest snapshot before making a replacement copy.
+
+The same process can also retain [scalar HIR leaves](hir.md#reusing-a-scalar-return-across-revisions)
+and their lowered MIR in the shared verification cache. An acyclic function
+with a current HIR hit can copy its body after rebinding places, ownership
+events and local failure sites against current metadata. Missing sites force
+fresh lowering. The scheduler still publishes current summaries and processes
+callers. Library confirmation, checked-prefix narrowing, loan and structural
+receipt checks and final program verification keep their original scope.
+
+One immutable generation is shared by readers. A successful diagnostic-free
+request can replace it if no newer lowering attempt has started. Each attempt
+considers up to 128 candidates with at most eight parameters and 32 expression
+nodes each. An 8 MiB estimate covers the main retained arrays and keys.
+Debug and raw-pointer audit requests bypass this path. These bodies stay in
+memory and are excluded from exported verification receipts.
 
 Across revisions the editor's bounded MIR cache retains two structural facts.
 Dominance depends on the entry and successor lists of a validated CFG.
@@ -3388,8 +3562,8 @@ that require a unique instance reject duplicate matches. The index belongs to
 the immutable verification session. Queries outside that session scan the current
 program.
 
-Text-contract verification likewise retains each body's Stored dependencies in
-inventory order for its read-only invocation. Operand designation checks still
+The remaining `TextContracts` analysis likewise retains each body's Stored
+dependencies in inventory order for its read-only invocation. Operand designation checks still
 apply their complete field/path predicates and first-match rules, but do not
 rescan unrelated call-argument loans. The filtered inventory cannot survive
 mutation or a subsequent verifier invocation.
@@ -3656,11 +3830,10 @@ Native tests also bind the returned mutable reference, copy its borrowed payload
 and use that copy after container growth while protecting both external owners.
 
 A checked mutable accessor assignment widens the physical owner's retained
-contents. Earlier element copies keep their original dependencies. The text
-contract verifier can discharge an ownerless-storage requirement for this write
-only when it independently reconstructs a static owner-aware accessor, a local
-owned destination, and a known nonempty shared dependency set transferred to
-that exact destination. This does not waive access or lifetime verification.
+contents. Earlier element copies keep their original dependencies. Since
+L-OWN-02 phase 4 the write is an ordinary borrow store with no separate
+ownerless-storage requirement; access and lifetime verification apply as to
+any store.
 Focused tests cover valid replacement, both old and new owner protection,
 expired replacement inputs, and malformed write authority/source metadata.
 An unrelated generic source-defined storage class also passes replacement and
@@ -3708,13 +3881,16 @@ reports a relayed view with its source's groups as well. A view returned by
 `std::syntax::text` or `std::syntax::kind` holds no group in carrier flow, as
 a string literal does not: the staged executor copies that text into an owning
 constant. A text view returned by a source function with no borrow origin
-holds none either, since text contracts prove such a function returns only
-ownerless text, and neither does a view borrowed from by-value text arguments
+holds none either, since that function's own returns are checked as borrows
+against its signature, and neither does a view borrowed from by-value text arguments
 that hold none, such as a slice of a literal. The program verifier checks a
 call that borrows a whole local view
 or carrier against the groups that local holds when the call copies it, not
 against every value it ever held: one shared source is that source, and
-several after a join root the result at the local itself, as lowering does.
+several after a join root the result at the local itself. Lowering publishes
+the same source: a text result borrowed from a joined view whose groups are all
+root loans of one owner borrows that owner, so it survives rebinding the local
+or the end of its scope, while any other joined set stays rooted at the local.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the
@@ -3765,8 +3941,8 @@ owner set; that is not authority to borrow its physical element storage.
 Initialization preserves an actual stored group even when an earlier expression
 trait says ownerless. A physical loan used only to copy an owned value is not
 extended merely because its type could hold dependencies. Fixed-array source
-admission and the text-storage contract verifier remain restricted while the
-complete storage and boundary proof is implemented.
+admission remains restricted while the complete storage and boundary proof is
+implemented.
 For an explicitly named result region, semantic signature contracts recognize
 inline arrays of text views (including nested arrays and C-string views) as
 possible dependency carriers. Suppliers come from the written region relation,
@@ -3863,14 +4039,20 @@ to `deriveLoanEnds`. Unmodelled retaining calls, raw storage, unsupported effect
 or failed convergence retain conservative liveness. A receiver text write is
 discharged only by a complete, instruction-specific retaining effect covering
 every scalar text formal supplying that write. Other escapes of the same
-parameter retain their ownerless requirement. Records with such retaining
-methods cannot be assumed to contain only ownerless text.
+parameter are checked against the function's store summary, as any borrow's
+are.
 
 At a retaining call, each text input must have an independently reconstructed
 origin or represented caller dependencies. A known-empty carrier-flow set is
 not by itself an ownerless proof: an unsupported captured result may have lost
 its owner representation. These failures produce a source diagnostic at the
 call. The check keeps each formal's input facts separate before receiver unions.
+
+For a direct lambda call, the absence of a writable receiver or parameter
+does not rule out a write to static storage. Carrier flow checks the target's
+outer writes, including constructor effects. A known static text symbol
+retains the input loans even if the caller has no local place for the symbol.
+The static lifetime check at the caller can then diagnose an owner's view.
 
 Lambda signatures currently publish no retaining-input relationship. A lambda
 may retain a parameter in invocation-local storage, but a store through another
@@ -3891,7 +4073,11 @@ conservative, and a produced borrow still needs its independent loan proof.
 Invocation pointers publish no input-to-storage retaining relation. Their
 invocation intrinsic can therefore supply a non-retention effect only alongside
 the independent target-conversion and lambda-boundary checks above; this is not
-a purity claim or permission to ignore result provenance. An unresolved static
+a purity claim or permission to ignore result provenance. A verified invocation
+pointer is a fieldless code address. Its signature contributes no writable
+storage to the containing object's retention analysis, including during
+cleanup of a partially constructed object. Other fields, captured environments
+and unresolved layouts still need their own proofs. An unresolved static
 helper with a mutable destination capable of holding text cannot accept an
 unrepresented text input. Destination capacity is structural: owned byte storage
 is distinct from storage containing borrowed views. Recursive layouts are checked
@@ -3920,12 +4106,10 @@ summaries at static calls and widen the actual caller storage; it
 evaluates all source inputs before updating any aliased destination. Each
 destination retains its own input set: independent writes in one invocation do
 not acquire each other's owners, while aliased destinations union both sets. Copies
-continue to carry independent dependency sets. An initial conservative lowering
-supplies transfer shapes for a second lowering that constructs caller retention
-and cleanup. The initial shape is not executable proof authority. Whole-program
-verification then reconstructs the callee effects and checks the rebuilt callers;
-subsequent failure-effect refinement uses that verified provisional program when
-deriving loan ends.
+continue to carry independent dependency sets. A caller uses its already lowered callees to
+construct retention and cleanup. Recursive peers start from a conservative
+shape and see only the preceding iteration. Whole-program verification
+then reconstructs callee effects and checks the assembled callers.
 Static helper summaries compose through the same analysis and are cached within
 one immutable-program analysis session. A nested constructor or destructor
 summary is reusable when its computation encountered no recursive cutoff and
@@ -4248,13 +4432,15 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A local shell that holds borrowed state, such as a
+capture, that capture). A local shell with a concrete `Stored` owner loan, such as a
 view of an owner, a class holding a reference or a borrowing lambda, carries
 the `Stored` loan protecting its owners rather than its own storage. Borrowing
 it lends the shell as an owned local, with no parent, and adds each owner that
 loan protects, prefixed by the capture's environment field and parented by
 that loan, as a reference to the shell keeps it as its stored dependency. The
-program verifier derives that owner list from the binding's own loan. A copied
+loan itself is evidence even when structural traits omit references stored in
+dynamic contents, such as a vector of views. The program verifier derives the
+owner list from the binding's own loan. A copied
 reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment
 field; copying reborrows those owners below the source's loan, moving
@@ -4315,7 +4501,10 @@ carrier's references; a reference to a plain field reached through a carrier
 keeps its parent's stored dependency. A shell-stored carrier depends on its
 argument's group, or on the group retaining a loan-free argument's place (a
 receiver). Which loan a reference binding carries is MIR's decision. A
-read-only reference joins the held loan its referent is reached through as one
+result that borrows a named carrier's physical shell has no parent in an
+unrelated `Stored` group protecting the carrier's dynamic contents. The binding
+continues to carry that group independently while the result borrows its shell.
+A read-only reference joins the held loan its referent is reached through as one
 more carrier, taking no loan of its own, when that is a shared reborrow of
 shared authority: the loan is read-only, or every reference holding it is
 read-only (a read-only reference retaining a mutable call result). Such a
@@ -4459,11 +4648,11 @@ carries the source span of the HIR value or statement involved and uses the
 same diagnostic codes as the corresponding ownership errors, with the loan's
 origin and its later use as related notes. `mirBorrowDiagnostics` in
 `src/compiler/frontend.cpp` maps MIR rejections to them, and the LSP publishes
-the same diagnostics. A represented external dependency passed to ownerless
-storage or an ownerless call parameter is an `OwnerlessRequirement` rejection:
-its instruction and block identify the actual storage or call site, and the
-frontend reports GTI-S2017 there. Missing producer evidence remains a verifier
-failure rather than being treated as proof of ownerless data. MIR types and
+the same diagnostics. The `OwnerlessRequirement` rejection kind, which the
+frontend reports as GTI-S2017 at the storage or call site, has no producer
+since the text contracts were retired (L-OWN-02 phase 4). Missing producer
+evidence remains a verifier failure rather than being treated as proof of
+ownerless data. MIR types and
 both backends see only erased types; lifetimes never change MIR shape, layout
 or emitted code, so a lifetime-free program produces the same MIR as before
 RFC 0004.
@@ -4477,8 +4666,12 @@ Carrier analysis may reuse converged helper-call summaries within one
 `MirCarrierAnalysis` session over an immutable program. Lowering uses a session
 for the previous immutable program snapshot across its body-construction and
 loan-end passes. The new output program is separate. Detached bodies are
-analysed afresh on every query, including partially lowered join prefixes;
-only the immutable snapshot's callee summaries are reused. Each newly reached
+analysed afresh on every query, including partially lowered join prefixes.
+During a prefix query the lowerer has exclusive access to the unfinished body.
+It temporarily seals open blocks as unreachable and rebuilds the use index
+for liveness, then restores the open blocks and the previous index on exit.
+This avoids copying the entire body for each join. Only the immutable
+snapshot's callee summaries are reused. Each newly reached
 helper graph reaches its fixed point before publication; cached unknown facts
 remain unknown. The session ends with its lowering or verification pass and must
 be rebuilt after any mutation to that immutable program snapshot. Standalone
@@ -4558,6 +4751,12 @@ entries plus distinct cleanup transitions instead of failure sites times live
 owners. The `stdlib_surface_json` fixture's `main`, for example, went from
 61,225 blocks and 29,941 failure drops to 3,362 blocks and 145 drops.
 
+In ordinary function and lambda bodies, a pending carrier destructor that
+may observe a stored borrow uses the same failure cleanup schedule as a
+lifecycle-bound loan. This includes generic storage that destroys its element
+out of line. The schedule keeps the borrow through the observing drop while
+respecting the local referent's scope.
+
 **Representation.**
 - A shared suffix is a *continuation* failure record
   (`MirFailureRecordKind::Continuation`). It has no producer and one parameter
@@ -4606,10 +4805,9 @@ activated by the producer's parameter block spans the shared suffix.
 
 **Lowering rules.** A step is shared only when its meaning does not depend on
 the path that reaches it:
-- A drop's failure propagation must equal its destructor's own summary. A
-  drop proved to retire a moved-from shell has no destructor on that path,
-  but the proof walks back to its producer, so the drop stays in its edge's
-  private prefix.
+- A drop proved to retire a moved-from shell has no destructor on that path.
+  It is shared only between failure edges that all have the proof, which walks
+  back through every edge into the shared cleanup.
 - A fallible call ends its temporary argument loans in reverse order in its
   own failure successor, after any provisional result loan. This prefix stays
   private so the following cleanup can join a shared continuation.
@@ -5227,7 +5425,9 @@ owning declaration initializers arm rollback on the field's binding place
 (their place domain roots fields in bindings rather than `this`), they route
 defined-failure edges under the same body-wide unarmed-transfer rule, and
 the emission analysis treats a fully armed body as carrying its complete
-construction schedule.
+construction schedule. Both the instruction verifier and the checked-integer
+contract verifier decide routing once per immutable body during their pass.
+They still check each instruction and failure record independently.
 Initializer bodies may also evaluate lexical locals inside scoped result
 regions. HIR exempts only exact program-storage and declared-field binding
 identities from lexical obligations; those locals retain ordinary `Binding`
@@ -5603,8 +5803,8 @@ Editor analysis omits the bodies of library-only instances in HIR (see
 constructor or destructor arrives marked `bodyOmitted` with its parameter
 bindings and signature facts. MIR lowers it as a `Declaration`: the exact
 bodyless skeleton above, with the instance's recorded parameter types, return
-and constructor borrow summaries, owned-pointee projection and ownerless-text
-facts unchanged, and no initializers. Code generation and `gti check` never
+and constructor borrow summaries, owned-pointee projection and published text
+relay facts unchanged, and no initializers. Code generation and `gti check` never
 omit bodies, so their MIR is unchanged.
 
 A declaration is not yet a complete signature contract for every MIR rule.
@@ -5622,6 +5822,503 @@ when MIR accepts it and otherwise analyses again with the bodies (see
 [lsp.md](lsp.md)). Accepting signature-only callees exactly as lowered bodies
 requires a signature-only definition kind whose summaries come from the
 signature contract in those rules.
+
+### Async frames
+
+RFC 0015, slice 1. Frontend MIR gives an async function an ordinary body
+marked `async` whose awaits end in `Suspend` terminators; borrow checking,
+carrier flow and the task-consumption audit treat each `Suspend` as an ordinary
+edge to its resume block. A loan may stay open across it, including a call
+argument borrowing a fresh temporary (`use(make(), await next())`) and a
+reserved subscript store (`cell[0] = await next()`): the body's storage lives
+in a frame that does not move, and other code reaches a frame local while the
+task is suspended only through a loan the body itself granted, as described
+below.
+
+Task loans (slice 1f). An async instance's result contract is synthesized from
+its signature, never inferred from its body: semantics treats the declaration
+as an explicit contract (`hasExplicitBorrowContract`) whose region every
+parameter is written in (`genericReturnBorrowContract`). The task is supplied
+by exactly the reference parameters and the by-value parameters that hold
+borrowed state, each at its own access, with a mutable supplier first; with no
+such parameter it is implicitly `static` (origin `Global`), like any carrier
+result no input can supply. An async member's task (slice 4) is supplied by its
+receiver, the primary supplier at the receiver's access (origin `Receiver`),
+and by every reference or borrowed-state parameter at its own access
+(`returnBorrowParameters`): the receiver-plus-lanes shape a class region
+already names for synchronous results. The program verifier checks that a
+member instance's contract is exactly that union (origin, receiver access,
+sorted supplier list, no complete contract, field map or place), and at each
+call that the task loan holds the receiver and every argument supplier at its
+own access, with the carrier shell of a reference-to-carrier argument, as it
+does for a free function's. A call is then an ordinary borrow-carrier call:
+the caller's MIR gets a `Stored` loan on the first supplier with the others as
+`additionalDependencies` (slice 3a: the primary at the call's declared access,
+so a shared task relayed through a task parameter is held exclusively; every
+other supplier at its argument's own access, found through the loan its value
+retains when it is a temporary or a moved carrier, and recorded even when it
+lends the primary's own place at another access; the program verifier checks
+exactly that), carried by the binding that owns the task and moved with it, and the loan ends with the task's last use, which the
+task-consumption audit makes its consumption by `await` (`await_resume` passes
+it to `async_task_take`) or by `std::async::run`. So the caller cannot use a
+borrowed owner in a conflicting way while the task lives, and the frame's own
+uses of the parameter, across its suspensions, need no rule of their own: the
+referent is unavailable to everyone else until the frame has completed.
+Every `await` of a task resumes through `async_task_take`. A result that can
+lend (a reference, text, or a type with `containsBorrowedState`) gets a loan of
+its own from that call, which holds each place the task's loans hold:
+`verifyMirTaskTakes` compares the two sets, with carrier flow naming the task's
+loans, and rejects an unknown set as `AwaitedBorrow`. An owned result that may
+keep text (`mir_detail::textReach`) has no loan; carrier flow gives it the text
+operands' loans instead. In the callee, `verifyMirAsyncReturn` proves that each
+loan a returned value carries, with everything it depends on, is of a supplier
+or of static storage, and that an owned result stores only text of the text
+parameters.
+A reference parameter is kept by the frame itself, so when its referent is a
+borrow carrier (a task, or any type with `containsBorrowedState`) the task
+lends the carrier's own storage too, not only what the carrier references:
+the call's relay (`borrowedSourcePlace`) records the carried referents, and
+the call-result loan also gets a dependency on the argument's place at the
+reference's access (the carrier shell). A relayed referent reached through a
+reference parameter is recorded at the primary's declared access when it is
+the primary supplier and at the reference's access otherwise, with the
+argument's own non-entry loan as its parent. A receiver that is a borrow carrier lends its own storage in the same way. In
+`deriveRetainedShape` the shell dependency keeps no parent, because the shell
+is not storage the carried referent's loan protects; neither does any other
+input of the task's call that the parent group does not protect.
+An async lambda (slice 6c) has an async member's contract with the closure as
+receiver: `MirLambdaInstance::returnType` is the task, the body returns `T`,
+`returnBorrowOrigin` is `Receiver`, mutable exactly when a capture borrows
+mutably, and `returnBorrowParameters` lists the borrowing parameters. Its frame
+record is `MirLambdaInstance::async`; records refer to a frame's body by
+`MirBodyAddress`, so a callee may be a function or a lambda. The frame keeps
+the closure's address, and the caller keeps a closure that is a temporary in
+its own frame: a call's inputs share the residency of the task they supply. A
+fresh closure whose captures own their state is lent as its own value; one that
+borrows lends its captured referents, and semantics admits a temporary closure
+only when its call is awaited or run in the same full expression.
+An async `main` is an ordinary async function: the parser adds the synchronous
+entry, whose body semantics binds to `std::async::run` by declaration
+identity, so no later stage knows of it. The program verifier checks the shell with
+a physical canonical origin (`canonicalBorrowOrigin(..., true)`), so a
+contract that drops it or weakens its access is rejected; a synchronous call
+needs no such rule, because its result can hold the reference only as a
+field of matching type (`storesCarrierReference`).
+`std::task<T>` is a borrow carrier (`containsBorrowedState`) whose one
+mutable stored-reference field the prelude declares, never initialized or
+read, so the existing carrier vocabulary names its loans; the representation
+remains the frame pointer. The contract is a multi-supplier base origin, not a
+`completeReturnBorrow`: a complete contract cannot map several mutable
+suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
+instance's contract against its parameter types instead of its returns, which
+produce `T`, not the task.
+
+A synchronous function that returns a task has the same form of contract, over
+the inputs its body ties the task to. Once its body is checked, semantics
+records the inputs its returned expressions may reach (`FunctionInfo::taskInputs`,
+`returnedTaskInputs`); until then, and for good once a call has read the
+contract before the body was complete, the contract names every input an async
+function's would. `verifyMirTaskReturn` then checks each reachable return: every
+loan the returned task carries or depends on must be of an input the contract
+names, of a call whose task no input supplies, or of read-only static storage.
+Semantics therefore only has to cover what the body does, and a missing input
+rejects the body (`GTI-S2017`, or `GTI-S2045` for an input) instead of freeing
+the caller's owner. A function with a written
+region keeps an ordinary carrier result's contract. A virtual member or an
+operator always has the full contract, an async function's over its receiver
+and parameters: an override's contract must be its root's, which the dispatch
+table's verification compares, and an operator's call does not wait for its
+body. That holds too where a class's type argument makes a virtual member's
+result a task (`dispatchedTaskResult`), so the source-defined erased callables
+need no rule of their own: each model's body is verified against the contract
+that callers of the interface rely on. A call through an open callable type is
+accepted in the generic body and its loans are checked in each instance.
+
+A parameter that may hold text (`mayHoldText`: a `std::string_view`, a
+`c_string`, or a type that contains one) is a supplier too, although its type
+holds no borrowed state: the task keeps the text, so it holds the loan of the
+text's owner. Text with no local owner, such as a literal, has no loan to hold,
+so one call's contract may name fewer suppliers than its target's.
+`narrowTaskSuppliers` drops those inputs from the call and
+`narrowedTaskSuppliers` derives the same set again when the verifier compares
+the call with its target.
+A relay's own text parameter is the caller's text, so a relayed task may hold
+it: `verifyMirTaskReturn` accepts a `Stored` loan of a by-value text parameter
+where a task-returning call took that parameter, or fields of it, by value and
+took everything else from elsewhere. A text element of a parameter pack has an
+entry loan of its own, which the expanding call's task loan names. What a class
+parameter holds has no loan, so semantics treats a kept task's copy of one as a
+use that stores its text (`recordTextFieldUses`), and refuses callers whose text
+has an owner. A lambda keeps no trace of captured text either, so
+`storesTextLambda` refuses it to a unique allocation, which is how the erased
+callables own their models.
+
+A task that reads a receiver which a call returned for writing (an element of
+a mutable container) holds the receiver for reading, as a reference argument's
+does, with the returned reference as its parent.
+
+The task-consumption audit sees a task that any owner holds: a drop obligation
+whose type owns a task through a field, base, payload, capture, array element
+or type argument (an owning pointer, a library container) counts as a task, so
+destroying an aggregate that may still own a running task is `GTI-S2137`. A type
+argument of a source class counts only where a field may reach a task, through
+a raw pointer too: an interface or an erased callable's model may name the task
+in a signature alone.
+Without that rule the aggregate's destruction would end the loan while the
+frame could still run from the queue and write through it. Moving out the one
+field that owns the aggregate's task empties it as moving the aggregate does.
+The await-hold audit (slice 6, question 17; `auditMirAwaitHolds`, beside the
+task audit and sharing its lifecycle dataflow) reports each value of a
+`[[not_across_await]]` type, or of a type that owns one, that may be owned at
+a `Suspend`. The attribute is a declaration fact of the semantic class; the
+audit finds the owning types structurally from MIR's concrete class, enum and
+lambda types, so MIR carries no extra field and the program verifier has no
+rule: nothing generated depends on it. The frontend runs the audit on the
+application program's valid MIR and turns a finding into `GTI-S2141`. An
+obligation counts while its lifecycle may be active and its place may still
+hold the value, per owning field of an aggregate, so a guard moved out of a
+field is gone. Storage without an obligation (an SSA value of a type without
+cleanup, an enum without cleanup) counts from its definition to its last use.
+The RFC states the check on the liveness that builds the frame; the audit does
+not use that analysis (`analyzeStorage` below), because it is conservative
+about moves, joins unrelated storage and runs only when a backend is reached.
+
+A consuming (`&&`) member owns its receiver as a by-value parameter owns its
+argument, but its body has no drop obligation for `this`: the audit gives the
+body one must-finish unit per task-owning field of the receiver's class and
+its bases (the whole receiver when only the class or a type argument owns a
+task), ended by a move of `this`, of that field, or of a path below it that
+is its owner's only task, and reports a normal `Return` that may still hold
+one. The caller's side matches: a consuming call ends the obligation of a
+caller-owned receiver temporary it aliases (a receiver with active cleanup),
+and a non-consuming call whose moved receiver is transferred into the call
+(`TransferOut`) is a destruction point for a task that receiver may own.
+Failure cleanup still ends a task without consuming it. Its frame stays
+allocated and may stay queued, or await a queued frame, while holding loans
+whose referents the same cleanup destroys, so `std::async::run` refuses to
+run during failure cleanup (described below) and the frame never resumes.
+
+`lowerMirAsyncFrames` runs as the last optimizer stage at every level,
+including O0, on bodies no pass has edited. It keeps the body, its blocks and
+identities and turns it into the frame's resume body (`asyncResume`):
+
+- a new entry block runs `AsyncLoadState` and ends in `ResumeDispatch`, whose
+  one successor is the original entry; state `k` enters the resume block of
+  the `k`-th suspension, recorded in the frame's state table;
+- each suspension block runs `AsyncStoreState(k)` and ends in `SuspendReturn`,
+  whose successor is its resume block;
+- each `Return` block ends with `AsyncComplete`, which publishes the result,
+  marks the frame done and calls the function's recorded `completionTarget`
+  with the frame itself;
+- each `PropagateFailure` becomes `ContainFailure`.
+
+`ResumeDispatch` and `SuspendReturn` present the CFG before lowering, so every
+existing lifecycle, loan, dominance and failure proof applies to the resume
+body unchanged. Representation is what that CFG hides, and the instance's
+`MirAsyncFunction` record states it: the result type, the ramp (the call entry
+that allocates the frame, or builds it in a caller's child-frame storage,
+moves each by-value parameter into `ramp.parameterSlots[i]`, runs the resume
+body until its first suspension and returns the task), the state table, the
+slot table and the placement of each async call. `completionTarget`
+names the scheduler's completion hook, described below.
+
+Residency (RFC 0015 question 6) is decided here, once, from the body, and is
+identical at every optimization level. Every by-value parameter keeps a slot.
+Other storage is in the frame only when a suspension separates two of its
+uses, so storage used only between two suspensions stays a stack slot of the
+resume function. The analysis (`analyzeStorage` in `mir_async_frames.cpp`)
+works over the virtual CFG, where each suspension's `Suspend` or
+`SuspendReturn` leads to its resume block:
+
+- storage entities are binding and temporary roots, SSA values and loans.
+  Entities that may alias form one storage class: an instruction's outputs
+  (result, destination, retained owner, allocation) join each other and its
+  non-scalar inputs, since a result may hold or point into an input; a
+  lifecycle transfer joins its source with its target only; a scalar value
+  joins nothing; a drop or end of borrow only uses its operand. A loan's
+  protected sources join its class, as does every output of an instruction
+  that starts or carries the loan, and the loan is live from its start to
+  every reachable `EndBorrow`;
+- a class whose address escapes (an `Address` operand) is resident and never
+  shares storage;
+- otherwise a class is resident exactly when it may be live across a
+  suspension: some use reaches the suspension block's exit and some use is
+  still needed from the resume block's entry. A scope-end drop of a binding
+  with no cleanup (a scalar or a class without a destructor or droppable
+  children) is not a use;
+- each place of a resident root carries its root's `frameSlot`; a resident loan
+  gets a `Loan` slot; an SSA value gets a slot when it is live into some resume
+  block or belongs to a resident class and is not scalar. A slotted value lives
+  in its slot from its definition, so lowering adds no spill or reload.
+
+Slots then share storage. Each slot's `storage` names a frame storage; each
+parameter owns one, and other slots are packed greedily, in slot order, into
+the first storage no interfering slot holds. Two slots interfere when their
+classes are joined, when either escapes, or when their lifetimes (per-block
+intervals, from first reach to last need) overlap. A body that never suspends
+keeps only its parameter slots. The LLVM backend lays out one frame field per
+storage ([backend](backend.md#llvm-async-frames)).
+
+Placement (RFC 0015 question 6, slice 6 phase 1b) is also decided here, by a
+fixed rule over the bodies and the call graph, never by the optimizer, so a
+program allocates the same frames at every level. `MirAsyncFrame::calls` lists
+every call of an async function the body makes (`planPlacements`), with one
+`MirAsyncPlacement`:
+
+- `Inline` when the body keeps the task until one of its own awaits takes it.
+  `taskStaysInBody` follows the task from the call's result through every
+  storage that may hold it: the places rooted at a carrier value, a binding or
+  temporary it initializes, and the value a `Move` or by-value `CallInput`
+  produces from a carrier. Every other mention of a carrier must be a
+  read-only borrow (`await_suspend`, `await_cancel`, any `T&` argument; a
+  reference can neither move a task out, `GTI-S2018`, nor replace it while it
+  is owned), a drop, an end of borrow, a lifecycle event, or the by-value
+  operand of the `await_resume` call of an await of this body (the call whose
+  HIR value is a suspension's await), which takes it: only `std.async`
+  declares awaitable conformance, and a task's `await_resume` calls
+  `async_task_take`. Roots are followed as a whole, whatever they hold at a
+  given point, which only over-approximates. So a directly awaited call, and
+  a local that is only awaited or passed by reference, are inline;
+- `Moved` (heap) when anything else may happen to the task: a move into
+  another call (`std::async::cancel`, a combinator, a group's `spawn`, a
+  wrapper), a copy, a mutable borrow, an address, a field projection, a
+  return, a store, or a block argument;
+- `Recursive` (heap) for a call that would otherwise be inline when its caller
+  is reachable from its callee over inline candidates (direct or mutual
+  recursion). Inline placements therefore form an acyclic graph and every
+  frame has a finite size;
+- `External` (heap) when the callee is not an async source body of this
+  program (`definitionKind` other than `Source`). No such call exists today:
+  the compiled-library interfaces of ADR 032 admit no task-returning function,
+  so every async callee's body is in the program.
+
+A task created by a synchronous function is not in any table and always gets
+a heap frame. Each inline call gets a `ChildFrame` slot (`callee`, the call
+`instruction`, and the call's task value), appended after the other slots in
+call order. Its storage class is the task's, so the child frame lives from the
+call until the await's `await_resume` takes the task, a span that always
+contains that await's suspension; the ordinary interference test then lets
+child frames of awaits never live at once share one storage
+(`frame_placement.gti`: the two awaits of `sequential` share storage 7, and a
+loop's one await reuses its slot every iteration). The analysis has no kills,
+so two awaits inside one loop body, or within one full expression (whose
+moved-out task temporaries are dropped at its end), keep separate storages.
+A child frame's size is the callee's frame size, which only a backend knows
+([backend](backend.md#llvm-async-frames)).
+
+A child frame stays valid in every state in which the scheduler can reach it.
+The scheduler reaches a frame only through its task (owned by the caller's
+storage until the take), its waiter link (cleared before the take), the run
+queue, timer heap, reactor and group lists, and a frame is in none of those
+once it is done; the take requires it done. The owner frame cannot complete
+first: a normal return while a task is owned is `GTI-S2137`, and a `?` exit
+waits for the tasks its locals own. A failure inside an async body terminates
+(or, on a managed worker, abandons the thread's frames, which never resume),
+and an inline frame is part of an owner chain that ends in a heap frame,
+which then also leaks, so a leaked inline frame is never overwritten while
+reachable.
+
+The final verifier checks the record against the body: states `1..n` match
+their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
+no unrecorded `SuspendReturn` remain; the dispatch is the entry; the frame
+instructions appear only in their positions; `PropagateFailure` is absent; the
+call placements equal the ones it re-derives from the whole program; the ramp
+and slot table equal the ones it re-derives from the body, with storage
+numbering included; no two slots that share a storage may both be live; and
+the record's `completionTarget` is the instance's own. A forged table that
+leaves a live root out of the frame, that puts two live slots in one storage,
+that inlines a moved task or a call on a recursion cycle, that heap-allocates
+a frame the rule places inline, or that gives a synchronous function a frame
+record, is rejected (`gti_unit_tests` `async_frame_lowering`). Coherence
+replays the lowering on the source program and requires exactly the recorded
+`AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
+
+The scheduler (slices 1e and 3d) is the standard module `std.async`
+(`stdlib/std/async.gti`, namespace `std::async`; `async` is a keyword but an
+ordinary name as a later path segment, see the
+[lexical chapter](../language/lexical-and-syntax.md)). It owns every
+scheduling policy; the compiler provides frame-header storage, plain accessor
+intrinsics for it (prelude `gti_internal::async_*`, each a fixed-offset read
+or write that cannot fail; the program verifier checks each accessor's handle,
+field type, result and empty failure contract), and one call. Semantic
+analysis marks exactly one function as the completion hook: the non-generic,
+non-member `gti_internal::async_completed` declared in that standard unit. The
+mark is the declaration's identity in that unit, never a name lookup, so a
+program that declares the same spelling is not the hook. HIR lowering enqueues
+the hook beside every async instance and records it as
+`asyncCompletionTarget`; MIR copies it to the instance and frame lowering to
+`completionTarget`. The verifier requires the target to exist, to be another,
+non-async function, to return `void`, and to take one waker. Closed-world
+optimization keeps it as an open root. Every completing frame calls the hook
+with itself, unconditionally; the compiler reads no waiter. The hook decides
+whom to wake: a task group member's group (below), else the frame's recorded
+waiter, if that waiter is parked.
+
+The source scheduler keeps one invariant: a frame is exactly one of running,
+queued (its park kind is none and it is linked through `next`), parked (its
+park kind names what it waits for: a task, a timer or a task group) or done. A task await
+that must wait records the awaiter as the child's waiter and parks the
+awaiter on the child; a sleep parks on its timer; whoever queues a parked
+frame (`async_wake`, timer expiry) clears its park kind first, so a frame is
+never queued twice. `async_enqueue` appends to the run queue;
+`async_wake(waiter, finisher)` queues a parked waiter and ignores a running or
+queued one.
+
+Cancellation (slice 3e) is source policy over the same fields and adds no
+compiler contract. `async_cancel(frame)` ignores a done frame and one whose
+sticky cancel-requested flag bit is already set; otherwise it sets the bit
+and ends the frame's current wait: a frame parked on a task forwards the
+request to that task (a loop down the chain of awaits), a frame parked on a
+timer leaves the timer heap, gets the interrupted flag bit, has its park kind
+cleared and is queued, and a running or queued frame keeps only the flag. A
+sleep's `await_suspend` under a set flag marks the wait interrupted and does
+not suspend; a task await under a set flag forwards the request before it
+parks; `await_resume` of a sleep reads and clears the interrupted bit and
+reports `wait_error::cancelled`. Each parked sleeper's `wait_token` holds its
+timer heap index, rewritten on every swap, so removal is swap-with-last and a
+sift up or down, O(log n). A request never resumes, frees or tears down a
+frame; it only queues one whose park it cleared, so the state invariant
+holds. A frame cannot reach its own task (its owner holds it), so no request
+targets the running frame except through that frame's own flag.
+
+Task groups (slice 3g). `std::async::task_group<T>` is an ordinary
+`std.async` class whose one field is a prelude token class,
+`gti_internal::async_group`, bound by trusted-prelude identity to the
+`AsyncTaskGroup` compiler capability: a pointer-sized, bitwise-relocatable,
+unique, non-copyable value with no destructor and no borrowed state, whose
+word holds the group's registry slot. The task audit's `ownsTask` counts
+`AsyncTaskGroup` like `AsyncTask`, so a group and every aggregate that owns
+one must finish (`GTI-S2136`, `GTI-S2137`), a `?` exit waits for a local
+group (semantics `isMustFinishType` feeds the plan's `exitWaits`), and the
+verifier's normal-path drop rule applies unchanged. Five trusted intrinsics
+carry the representation, each checked by the program verifier's exact
+frame-operation contract (handle and value shapes, empty failure contract):
+`async_task_release<T>` consumes a task and returns its frame as a waker,
+ending the task's obligation while the frame lives on (effects: moves its
+operand); `async_task_adopt<T>` re-wraps a frame as a fresh task owner that
+must again be consumed; `async_group_make` initializes a token from a slot;
+`async_group_slot` reads a token's slot without consuming it; and
+`async_group_release` consumes a token and returns its slot, which is the
+only way to end a group's obligation. `await group`'s `await_resume` takes the
+group by value and moves the token into that release, so the audit's
+emptied-aggregate rule sees the group end there. The token field is public
+but its type is compiler-private, so application source cannot name it
+(`GTI-S2058`). Everything else is `std.async` source: a thread-local
+registry of group records (running members doubly linked in spawn order
+through the header's `sibling` field and, backward, the `waiter` field that a
+member never otherwise uses; finished members in a completion-order list
+through `next`; the parked owner; join mode; the sticky cancelled bit) with a
+free list, and a completion-hook branch that moves a member whose `group`
+header field is set from the running chain to the finished list and wakes the
+owner (at every completion while it waits in `next()`, at the last one while
+it joins). A frame parked on a group (park kind 3, `wait_token` the slot)
+forwards a request to every running member.
+
+Combinators (slice 3h) need no compiler support. `all`, `race`, `timeout`
+and `timeout_at` are generic `async` functions in `std.async` whose tasks are
+ordinary by-value task parameters, so the synthesized multi-supplier contract
+(3a) makes the combinator's task hold both tasks' loans. They wait on a
+private `gti_internal::async_select` awaitable holding both members' frames:
+the frame parks with park kind 4, `wait` naming the first member and that
+member's `sibling` the second, and both members name it as their waiter; the
+first completion wakes it, and a request on it forwards to both members.
+Every completing frame stores a thread-local completion sequence number in
+its `wait_token` (free once the frame is done), which orders two members that
+both finished before the waiting frame looked.
+
+The no-borrow rule of `spawn`. Releasing a task into a group ends the
+caller's loans on it while the frame keeps running, so the task must hold
+none. A standard-library declaration states this with the function attribute
+`[[unborrowed(parameter)]]` (reserved to standard units until RFC 0004;
+`GTI-S2099` elsewhere), which the function instance carries as
+`unborrowedParameters` through HIR and MIR (printed as `unborrowed=[...]`).
+Semantics accepts an argument whose complete borrow dependency set is known
+and empty: a value of a type without borrowed state, a call whose result
+borrows nothing (no reference or borrowed-state argument, non-intrinsic), or
+an `std::move` of a local that cannot be reassigned, retained no dependency
+and was initialized by such a value; anything else is `GTI-S2140`, checked in
+every generic instance. MIR re-checks it (`firstMirBorrowedUnborrowedArgument`,
+`mir_task_audit.cpp`): a forward may-live dataflow over the body's loans (a
+loan starts at the instruction that names it, or body entry, and ends at its
+`EndBorrow`) rejects a call whose unborrowed operand may carry a live loan
+that protects storage outside the operand's own value: a loan produced with
+the operand's value or relayed through the operations that staged it, a live
+loan carried by a binding the operand moves or copies out, or borrow
+dependencies on the operand value. A loan whose every source is rooted at a
+value protects only that value's own shell, as the stored-dependency loan of
+a task call that received no borrowed argument does, and is not carried.
+
+Propagation exit waits (slice 3f). A `?` in an async instance whose HIR plan
+carries `exitWaits` emits them on the residual path, after the residual
+return value is formed, its return-expression loans have ended and the
+propagation's own temporaries are dropped, and before the scope exit
+destroys the locals. Each wait is emitted as its own full expression: the
+cancel calls first, then each await, whose `Suspend` is an ordinary edge, so
+borrow checking, carrier flow, the task audit and frame lowering need no
+rule of their own: the awaits consume the tasks (with drop flags cleared, as
+for any move), the audit still proves no other task survives, and frame
+lowering numbers their suspensions like any other. Loan liveness is
+statement-granular, so each exit await ends the loans of the tasks its full
+expression moves before the next wait begins; a task waited for after a task
+that borrows it is therefore free. A task mutably borrowed by another live
+task stays a conflict (`GTI-S2017`): its cancel request, issued before any
+await, uses it while the borrower lives. The formed residual stays
+live across those suspensions, so its return slot gets the fallible-return
+rollback lifetime a cleanup that may fail would give it. A reference to a
+waited task that is still live conflicts with the await's move (`GTI-S2017`);
+since the wait has no source, the conflict anchors at the `?`. Tasks the
+exit cannot wait for remain `GTI-S2138`, whose hint distinguishes a
+synchronous function, a maybe-moved binding, an aggregate owner and a task
+the propagating expression still uses.
+
+`std::awaitable` is declared by `std.async` too, with its blocks, and the
+compiler binds `await` to it by declaration identity in that unit. A unit that
+writes `await` without `std.async` visible (imported) is rejected with
+`GTI-S2134`, never an internal error.
+
+A program that does not import `std.async` has no completion hook. Its async
+instances carry no target, and the driver stops an artifact that still holds
+one after optimization with `GTI-S2131`, telling the author to import
+`std.async` and start the outermost task with `std::async::run`. Executables
+lower reachable bodies only, and synchronous code consumes a task only through
+`std::async::run`, so in practice the stop is reached when application bodies
+are retained. Safety-check discharge skips async bodies: a discharge must
+replay on the frame-lowered body, whose resume dispatch enters suspension
+blocks past the guards that proved it.
+
+Only `std::async::run` resumes frames (through `async_waker_resume`, which is
+compiler-private), and it first asks the `async_failure_cleanup_active`
+intrinsic whether the thread is inside a failure-cleanup scope, panicking if
+so. The argument that this suffices: the task audit rejects every normal path
+that may destroy a task, so only a failure chain destroys one; every body
+whose failure chain runs code enters the thread's cleanup scope at the
+chain's first instruction and leaves it only to propagate, and a chain never
+rejoins normal execution, so every later call to `run` on that thread is
+inside a scope until the process or managed worker ends. A failure inside a
+task `run` drives is contained in that frame and terminates without returning
+to the loop. The abandoned frames are never released; the failing process
+ends first (a managed worker's failure re-raises when it is joined).
+Cancellation does not change this: a cancelled frame must run to observe its
+error, and failure cleanup cannot suspend.
+
+Await locations (slice 6d, question 16). `MirBody::awaitLocations` gives the
+source unit and line of each await of an async body: the `await` token's, the
+`?` token's for an exit wait, or the macro call's inside an expansion. They
+come from the semantic await record through HIR's await plan, because an exit
+wait has no source of its own. The verifier requires exactly one row, with a
+known source and a line, for every frame state, and none in a body that is not
+async. Only a failure report reads them.
+
+Debug ranges (slice 6d). MIR proves where a source local is initialized, which
+in a resume body does not mean its storage still holds it: a local outside the
+frame is gone after a suspension, and one in the frame may have given its
+storage to another slot. `mirAsyncLostStorage` derives those points from the
+same lifetimes that assign frame storage, and the lowered program cuts its
+readable ranges there. A debugger therefore shows no value rather than a wrong
+one.
+
+The LLVM backend's frame representation is described in
+[the backend document](backend.md#llvm-async-frames).
 
 ## Controlled Optimization Edits
 
@@ -5833,7 +6530,11 @@ receiver. Lowering parents a fresh temporary receiver's call-result loan to
 the ancestry of the stored dependency its complete source field path designates
 (the primary path or the matching additional dependency), so the shell may
 end with its full expression while only that region's external owner stays
-borrowed. A returned call result parented to a carrier formal's stored entry
+borrowed. A carrier result that maps the same single source field to its own
+fields (a subview such as `holder.items().as_span().subspan(i, n)`) is the
+same relay: its Stored group takes that ancestry too, rather than the
+temporary's group, and the verifier admits it when the group designates
+exactly the mapped result fields. A returned call result parented to a carrier formal's stored entry
 relays that entry, as returning the designated field does; when the carrier
 is a local relayed by a reference formal, `canonicalPlace` identifies the
 dereferenced field as the formal's whole referent. The verifier admits the
@@ -5939,6 +6640,13 @@ keeps its existing carrier lifetime. Calls, loads, mutations and returns do not
 gain a general suspended-parent exception. This supports read-only nested
 container references and unrelated source-defined accessors without changing
 overload selection, escape rules, IR serialization or runtime loan tracking.
+
+For a field or element projected from a fresh accessor result through a
+shared local alias, lowering retains the checked call-result chain before
+considering a shared join with the alias. In `auto& x = path[i].item`, the
+accessor publishes the row address, the projection selects `item`, and the
+ancestor loan still protects `path`. Joining the ancestor alone would leave
+the field address without its typed base.
 
 A reference binding that retains a borrowed call result keeps that call
 result's own loan and adds itself as a carrier, whether the loan is a root or
@@ -6194,6 +6902,17 @@ instead of a read-only child. Verification still requires the declared
 element access to be read-only in that case, and a mutable element access
 requires a mutable range loan.
 
+A mutable plan whose `disjointElements` holds lends elements that never
+overlap. Loan verification uses this for a parentless shared Stored group that
+a call or construction borrows from that plan's element, from a reborrow of it,
+or from a value holding only such borrows: once the traversal
+has entered its increment block, the group no longer conflicts with accesses
+and reborrows made through the plan's own range loan. From the group's producer
+until that edge it conflicts as usual, on any path. Only the traversal's hidden
+bindings may carry the range loan, so every access that does not go through it
+conflicts throughout: one to the owner after the loop, or the borrow that
+starts another traversal.
+
 Verification requires semantic, HIR, and MIR access modes to agree; a mutable
 element loan must be a non-escaping child of the exact mutable range parent.
 It rejects a detached or widened child, overlapping active owner use, missing
@@ -6285,6 +7004,15 @@ early dependency retirement or transfer of the ephemeral receiver obligation;
 ordinary returned/stored carriers keep their independently verified transfer
 rules. Program verification checks the exact ordinary producer and selected
 non-borrowing method, and the backend consumes this same verified schedule.
+
+For a conditional `std::string_view`, lowering keeps the union of the arms'
+stored loans on the loaded result. Each completing arm initializes the same
+hidden slot. The verifier reconstructs the possible shared groups from the
+initialization operands. This permits conditional join and cleanup only.
+A read-only call argument can borrow that exact slot through its matching
+copy load and full-expression drop. The argument aliases the slot, so carrier
+flow observes its current and expired contents again at invocation. The shell
+loan has no single external owner to stand in for the arm set.
 
 Calls inside conditional and short-circuit arms retain these dependencies
 through the arm's existing conditional value drop. Only dependencies proven

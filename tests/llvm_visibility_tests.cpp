@@ -67,8 +67,7 @@ extern "C" { int foreign(int value); void install(Unary value); }
                             source.mayRaiseDefinedFailure);
       seed = llvm::Function::Create(
           plan.type, llvm::GlobalValue::ExternalLinkage,
-          "__gti_native_v" + std::to_string(executionAbiVersion) + "_f" +
-              std::to_string(source.id),
+          session.privateSymbol({MirBodyKind::Function, source.id}),
           session.module());
     }
     auto *function = session.abi().declareFunction(source.id);
@@ -143,8 +142,7 @@ void existingSourceObligation() {
                           source.mayRaiseDefinedFailure);
     auto *function = llvm::Function::Create(
         plan.type, llvm::GlobalValue::ExternalLinkage,
-        "__gti_native_v" + std::to_string(executionAbiVersion) + "_f" +
-            std::to_string(source.id),
+        session.privateSymbol({MirBodyKind::Function, source.id}),
         session.module());
     if (session.abi().declareFunction(source.id) != function)
       throw std::runtime_error("existing source declaration was not reused");

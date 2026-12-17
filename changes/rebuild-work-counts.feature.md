@@ -1,0 +1,1 @@
+`gti build`, `gti run` and `gti test` report the per-body work a command did under `--verbose`: function bodies analysed, generic instance analyses, functions lowered to HIR, MIR bodies lowered and checked, and LLVM functions emitted. A cached build reports zeros.

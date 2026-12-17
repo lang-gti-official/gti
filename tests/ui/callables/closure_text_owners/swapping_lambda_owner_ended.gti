@@ -1,0 +1,17 @@
+// A lambda that swaps its reference inputs makes the caller's list hold the other's text owner: reading it after the owner ends is rejected.
+import std.string;
+import std.vector;
+import std.utility;
+int main() {
+  mut std::vector<std::string_view> left{};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut std::vector<std::string_view> right{};
+    right.push_back(owner.view());
+    auto trade = [](mut std::vector<std::string_view>& a, mut std::vector<std::string_view>& b) -> void {
+      std::swap(a, b);
+    };
+    trade(left, right);
+  }
+  return int(left[std::size_t(0)].size()); //~ ERROR GTI-S2017
+}

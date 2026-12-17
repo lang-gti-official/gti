@@ -1,0 +1,24 @@
+// A constexpr function a procedural macro calls may slice a view it rebound in an `if`.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  if (tail_size!({"abcd"}) != 2) return 1;
+  if (tail_size!({"abcdef"}) != 3) return 2;
+  return 0;
+}
+// --- library.gti
+export module library;
+import std.string_view;
+import std.syntax;
+constexpr uint64_t tail_of(std::string_view part) {
+  mut auto section = part;
+  if (part.size() > 6u64) section = part.substr(1u64, 4u64);
+  return section.substr(1u64).size();
+}
+export #macro(proc) std::syntax::expr tail_size(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, uint64_t(0), uint64_t(1));
+  auto size = tail_of(std::syntax::text(std::syntax::slice(input, uint64_t(1), uint64_t(2))));
+  if (size == 3u64) return std::syntax::parse(std::syntax::literal("3", origin));
+  return std::syntax::parse(std::syntax::literal("2", origin));
+}

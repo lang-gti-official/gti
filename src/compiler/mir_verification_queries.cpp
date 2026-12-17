@@ -580,6 +580,52 @@ referenceInitializerCall(const MirProgram &program,
   return call;
 }
 
+bool storedGroupReachesProjections(
+    const MirLoan &group, const std::vector<MirPlaceProjection> &projections) {
+  if (group.kind != MirLoanKind::Stored || !group.entry ||
+      !group.conditions.empty() || group.designatedFields.empty() ||
+      projections.size() < 3 ||
+      projections.front().kind != MirProjectionKind::Dereference)
+    return false;
+  const auto plain = [](const MirPlaceProjection &projection) {
+    return projection.index == 0 && !projection.constantIndex &&
+           projection.selection == 0;
+  };
+  std::vector<SymbolId> path;
+  std::size_t index = 1;
+  for (; index < projections.size(); ++index) {
+    const auto &projection = projections[index];
+    if (!plain(projection))
+      return false;
+    if (projection.kind == MirProjectionKind::Dereference)
+      break;
+    if (projection.kind != MirProjectionKind::Field || projection.field == 0)
+      return false;
+    path.push_back(projection.field);
+  }
+  // The first indirection past the formal's referent must cross one of the
+  // group's designated stored references.
+  if (path.empty() || index == projections.size() ||
+      (group.designatedFields != path &&
+       std::none_of(group.additionalDependencies.begin(),
+                    group.additionalDependencies.end(),
+                    [&](const auto &dependency) {
+                      return dependency.designatedFields == path &&
+                             dependency.conditions.empty() &&
+                             dependency.source == group.source;
+                    })))
+    return false;
+  // Past it, the group owns the referent and what that referent stores.
+  return std::all_of(
+      std::next(projections.begin(), static_cast<std::ptrdiff_t>(index)),
+      projections.end(), [&](const auto &projection) {
+        return plain(projection) &&
+               (projection.kind == MirProjectionKind::Dereference ||
+                (projection.kind == MirProjectionKind::Field &&
+                 projection.field != 0));
+      });
+}
+
 bool referenceParameterReturnPublication(const MirBody &body,
                                          const MirBlock &block,
                                          const MirInstruction &instruction) {
@@ -633,10 +679,36 @@ bool referenceParameterReturnPublication(const MirBody &body,
         carrier->type.arguments.front() != instruction.info.type)
       return false;
   } else {
+    // A referent reached through one of the formal's declared stored
+    // references is not storage of the formal's referent, so the parameter
+    // loan does not contain it. The formal's entry Stored group owns it: the
+    // Return loan must name that group as its stored dependency, exactly as
+    // the parameter loan does.
+    const auto storedGroupReferent =
+        [&](const MirPlace &address,
+            const std::vector<MirPlaceProjection> &projections,
+            AccessMode access) {
+          const MirLoan *group = body.findLoan(retained->storedDependency);
+          return group != nullptr && produced.storedDependency == group->id &&
+                 group->kind == MirLoanKind::Stored && group->entry &&
+                 !group->escapes && group->parent == 0 &&
+                 group->source == retained->source &&
+                 address.root == MirPlaceRootKind::Binding &&
+                 address.binding == carrier->binding &&
+                 address.symbol == carrier->symbol &&
+                 (access != AccessMode::Mutable ||
+                  (address.access == AccessMode::Mutable &&
+                   group->access == AccessMode::Mutable)) &&
+                 storedGroupReachesProjections(*group, projections);
+        };
+    // `suffix` holds the projections each enclosing alias applies past its
+    // own referent; an indirection among them reaches past a stored
+    // reference, which only the formal's entry group can cover.
     const auto exactRuntimeAlias =
         [&](const auto &self, const MirPlace *runtime,
             const MirBlock &consumerBlock, const MirInstruction &consumer,
-            std::size_t depth) -> bool {
+            std::size_t depth,
+            const std::vector<MirPlaceProjection> &suffix) -> bool {
       if (depth > body.places.size() || runtime == nullptr ||
           runtime->root != MirPlaceRootKind::Binding ||
           runtime->binding == carrier->binding ||
@@ -647,8 +719,11 @@ bool referenceParameterReturnPublication(const MirBody &body,
           !std::all_of(std::next(runtime->projections.begin()),
                        runtime->projections.end(),
                        [](const auto &projection) {
-                         return projection.kind == MirProjectionKind::Field &&
-                                projection.field != 0 &&
+                         return (projection.kind == MirProjectionKind::Field ||
+                                 projection.kind ==
+                                     MirProjectionKind::Dereference) &&
+                                (projection.kind != MirProjectionKind::Field ||
+                                 projection.field != 0) &&
                                 projection.index == 0 &&
                                 !projection.constantIndex &&
                                 projection.selection == 0;
@@ -713,16 +788,30 @@ bool referenceParameterReturnPublication(const MirBody &body,
             !dominance->dominates(initializeBlock->id, consumerBlock.id))
           return false;
       }
+      std::vector<MirPlaceProjection> reached(
+          std::next(runtime->projections.begin()), runtime->projections.end());
+      reached.insert(reached.end(), suffix.begin(), suffix.end());
+      const bool pastStoredReference =
+          std::any_of(reached.begin(), reached.end(), [](const auto &step) {
+            return step.kind == MirProjectionKind::Dereference;
+          });
       if (address->root == MirPlaceRootKind::Binding) {
-        if (address->binding == carrier->binding)
-          return mir_detail::referenceParameterContainsPlace(body, *retained,
-                                                             address->id) &&
-                 (runtime->access == AccessMode::ReadOnly ||
-                  address->access == AccessMode::Mutable);
-        return self(self, address, *initializeBlock, *initialize, depth + 1);
+        if (address->binding == carrier->binding) {
+          if (!pastStoredReference &&
+              mir_detail::referenceParameterContainsPlace(body, *retained,
+                                                          address->id) &&
+              (runtime->access == AccessMode::ReadOnly ||
+               address->access == AccessMode::Mutable))
+            return true;
+          std::vector<MirPlaceProjection> composite = address->projections;
+          composite.insert(composite.end(), reached.begin(), reached.end());
+          return storedGroupReferent(*address, composite, runtime->access);
+        }
+        return self(self, address, *initializeBlock, *initialize, depth + 1,
+                    reached);
       }
       const auto *resultLoan = body.findLoan(address->loan);
-      return address->root == MirPlaceRootKind::Loan &&
+      return !pastStoredReference && address->root == MirPlaceRootKind::Loan &&
              address->projections.empty() && resultLoan != nullptr &&
              resultLoan->kind == MirLoanKind::CallResult &&
              resultLoan->parent == retained->id &&
@@ -817,7 +906,7 @@ bool referenceParameterReturnPublication(const MirBody &body,
     };
     if (!carrierFieldReferent(body.findPlace(source.place)) &&
         !exactRuntimeAlias(exactRuntimeAlias, body.findPlace(source.place),
-                           block, instruction, 0))
+                           block, instruction, 0, {}))
       return false;
   }
   const auto current =
@@ -1289,6 +1378,37 @@ bool exactWithIntrinsicCallerContract(const MirProgram &program,
   return instruction == exact;
 }
 } // namespace
+
+bool constantCharacterStorage(const MirProgram &program,
+                              const MirInstruction &instruction) {
+  if ((instruction.intrinsic != IntrinsicKind::ConstantConstructText &&
+       instruction.intrinsic != IntrinsicKind::ConstantDestroyChars) ||
+      instruction.info.type != SemanticType::Void ||
+      instruction.info.category != ValueCategory::Value ||
+      instruction.info.access != AccessMode::ReadOnly ||
+      instruction.info.traits != semanticTraits(SemanticType::Void) ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
+      !constantCharacterStorageParameters(instruction.intrinsic,
+                                          instruction.parameterTypes) ||
+      instruction.operands.size() != instruction.parameterTypes.size())
+    return false;
+  for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+    if (instruction.operands[i].kind != MirOperandKind::Value ||
+        instruction.operands[i].type != instruction.parameterTypes[i])
+      return false;
+  const MirInstruction exact{.id = instruction.id,
+                             .kind = MirInstructionKind::Call,
+                             .hirValue = instruction.hirValue,
+                             .hirStatement = instruction.hirStatement,
+                             .callSite = instruction.callSite,
+                             .unsafeOperation =
+                                 UnsafeOperationKind::ObjectLifetime,
+                             .operands = instruction.operands,
+                             .parameterTypes = instruction.parameterTypes,
+                             .intrinsic = instruction.intrinsic,
+                             .info = instruction.info};
+  return exactWithIntrinsicCallerContract(program, instruction, exact);
+}
 
 bool objectRelocate(const MirProgram &program,
                     const MirInstruction &instruction) {
@@ -2598,8 +2718,8 @@ const SemanticType *functionPointerSignature(const MirProgram &program,
              : nullptr;
 }
 
-// A signature whose result is a read-only reference carries a result-origin
-// contract: exactly one read-only reference parameter owns the result. A
+// A signature whose result is a reference carries a result-origin contract:
+// exactly one reference parameter of the result's access owns the result. A
 // reference to an erased object is a weak candidate, considered only when no
 // typed reference parameter is eligible (semantics applies the same rule).
 std::optional<std::size_t>
@@ -2607,9 +2727,9 @@ functionPointerSignatureOrigin(const MirProgram &program,
                                const SemanticType &signature) {
   if (signature.kind != SemanticType::FunctionSignature ||
       signature.arguments.empty() ||
-      signature.arguments.front().kind != SemanticType::Reference ||
-      signature.arguments.front().referenceAccess != AccessMode::ReadOnly)
+      signature.arguments.front().kind != SemanticType::Reference)
     return std::nullopt;
+  const AccessMode access = signature.arguments.front().referenceAccess;
   std::vector<SemanticType> parameters;
   for (const auto &parameter : std::span(signature.arguments).subspan(1))
     SemanticType::appendExpandedArgument(parameters, parameter);
@@ -2622,18 +2742,18 @@ functionPointerSignatureOrigin(const MirProgram &program,
                                     CompilerCapabilityTypeKind::ErasedObject;
                        });
   };
-  const auto readOnlyReference = [&](const SemanticType &parameter) {
+  const auto eligible = [&](const SemanticType &parameter) {
     return parameter.kind == SemanticType::Reference &&
-           parameter.referenceAccess == AccessMode::ReadOnly;
+           parameter.referenceAccess == access;
   };
   const bool typedCandidate = std::any_of(
       parameters.begin(), parameters.end(), [&](const SemanticType &parameter) {
-        return readOnlyReference(parameter) && !erased(parameter);
+        return eligible(parameter) && !erased(parameter);
       });
   std::optional<std::size_t> origin;
   for (std::size_t index = 0; index < parameters.size(); ++index) {
     const SemanticType &parameter = parameters[index];
-    if (!readOnlyReference(parameter) || (typedCandidate && erased(parameter)))
+    if (!eligible(parameter) || (typedCandidate && erased(parameter)))
       continue;
     if (origin)
       return std::nullopt;
@@ -2789,7 +2909,7 @@ bool functionPointerOperation(const MirProgram &program,
           instruction.info.type != result.arguments.front() ||
           instruction.borrowOrigin != BorrowOriginKind::Argument ||
           instruction.borrowArgument != *origin + 1 ||
-          instruction.borrowAccess != AccessMode::ReadOnly)
+          instruction.borrowAccess != result.referenceAccess)
         return false;
     } else if (instruction.info.type != result ||
                instruction.borrowOrigin != BorrowOriginKind::None ||
@@ -2809,10 +2929,13 @@ bool functionPointerOperation(const MirProgram &program,
         if (!origin)
           return targetOrigin == BorrowOriginKind::None;
         if (targetOrigin != BorrowOriginKind::Argument ||
-            targetAccess != AccessMode::ReadOnly)
+            targetAccess != result.referenceAccess)
           return false;
         if (origins.empty())
-          return targetParameter == *origin;
+          return targetParameter == *origin &&
+                 std::all_of(
+                     targetSeveral.begin(), targetSeveral.end(),
+                     [&](std::size_t supplier) { return supplier == *origin; });
         // Under the union contract the target borrows any subset of them.
         const auto eligible = [&](std::size_t supplier) {
           return std::find(origins.begin(), origins.end(), supplier) !=
@@ -2829,7 +2952,7 @@ bool functionPointerOperation(const MirProgram &program,
     return target && targetType.hasFunctionItemShape() &&
            targetType.functionId == target->declaration && !target->owner &&
            target->linkage == LanguageLinkage::Gti && !target->requiresUnsafe &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           program.definedFunction(*target) &&
            originMatches(
                target->returnBorrowOrigin, target->returnBorrowParameter,
                target->returnBorrowAccess, target->returnBorrowParameters) &&

@@ -1,0 +1,6 @@
+import numbers;
+int& escape() {
+    int local = 3;
+    return numbers::borrow(local);
+}
+int main() { return numbers::answer(); }

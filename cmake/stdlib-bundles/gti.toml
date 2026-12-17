@@ -76,6 +76,10 @@ root = "stdlib/std/detail/charconv_parse.gti"
 kind = "gti-library"
 root = "stdlib/std/detail/charconv_types.gti"
 
+[targets.detail_float_text]
+kind = "gti-library"
+root = "stdlib/std/detail/float_text.gti"
+
 [targets.detail_cmath_declarations]
 kind = "gti-library"
 root = "stdlib/std/detail/cmath_declarations.gti"
@@ -248,6 +252,10 @@ root = "stdlib/std/json.gti"
 kind = "gti-library"
 root = "stdlib/std/list.gti"
 
+[targets.macro]
+kind = "gti-library"
+root = "stdlib/std/macro.gti"
+
 [targets.map]
 kind = "gti-library"
 root = "stdlib/std/map.gti"
@@ -299,6 +307,10 @@ root = "stdlib/std/queue.gti"
 [targets.std_random]
 kind = "gti-library"
 root = "stdlib/std/random.gti"
+
+[targets.ref_cell]
+kind = "gti-library"
+root = "stdlib/std/ref_cell.gti"
 
 [targets.regex]
 kind = "gti-library"
@@ -363,3 +375,19 @@ root = "stdlib/std/unordered_set.gti"
 [targets.utility]
 kind = "gti-library"
 root = "stdlib/std/utility.gti"
+
+[targets.detail_tcp_readiness]
+kind = "gti-library"
+root = "stdlib/std/detail/tcp_readiness.gti"
+
+[targets.async]
+kind = "gti-library"
+root = "stdlib/std/async.gti"
+
+[targets.async_channel]
+kind = "gti-library"
+root = "stdlib/std/async/channel.gti"
+
+[targets.async_tcp]
+kind = "gti-library"
+root = "stdlib/std/async/tcp.gti"

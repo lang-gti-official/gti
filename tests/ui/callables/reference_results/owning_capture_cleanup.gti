@@ -1,0 +1,44 @@
+// A stored callback destroys its owning captures exactly once, on replacement and with the wrapper.
+//@ run-pass
+import std.functional;
+import std.memory;
+import std.utility;
+mut int alive = 0;
+class Token {
+  int value;
+public:
+  Token(int value) : value(value) { alive++; }
+  ~Token() { alive--; }
+  int read() { return this.value; }
+};
+struct Page { mut int n = 0; Page() = default; };
+std::move_only_function<mut int&(mut Page&)> adding(int amount) {
+  auto token = std::make_unique<Token>(amount);
+  return std::move_only_function<mut int&(mut Page&)>([token = std::move(token)](mut Page& p) -> mut int& {
+    p.n += token->read();
+    return p.n;
+  });
+}
+int run() {
+  mut Page page{};
+  mut auto find = adding(2);
+  if (alive != 1) { return 1; }
+  find(page) += 10;
+  if (page.n != 12) { return 2; }
+  mut auto owner = adding(3);
+  if (alive != 2) { return 3; }
+  find = std::move(owner);
+  if (alive != 1 || find(page) != 15) { return 4; }
+  mut int& kept = find(page);
+  find.reset();
+  if (alive != 0) { return 5; }
+  kept = 1;
+  auto held = adding(4);
+  if (alive != 1 || page.n != 1) { return 6; }
+  return 0;
+}
+int main() {
+  int result = run();
+  if (result != 0) { return result; }
+  return alive;
+}

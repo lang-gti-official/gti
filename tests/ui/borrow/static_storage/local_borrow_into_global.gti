@@ -1,0 +1,20 @@
+// A borrow of a local cannot go into static storage, directly or through a call that stores it there.
+import std.vector;
+import std.utility;
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+mut std::vector<View> shared{};
+void global() {
+  int n = 3;
+  mut std::vector<View> views{};
+  views.push_back(View(n));
+  std::swap(shared, views); //~ ERROR GTI-S2045
+}
+void direct() {
+  int n = 3;
+  shared.push_back(View(n)); //~ ERROR GTI-S2045
+}
+int main() { global(); direct(); return 0; }

@@ -1,0 +1,20 @@
+// A call through an interface stores what the interface's signature declares.
+// An override's body is not known there.
+import std.string;
+import std.vector;
+interface Sink<lifetime a> { void add(std::string_view<a> text) mut; };
+class Recorder<lifetime a> : public Sink<a> {
+  mut std::vector<std::string_view<a>> lines;
+public:
+  Recorder() : lines(std::vector<std::string_view<a>>()) {}
+  void add(std::string_view<a> text) mut override { this.lines.push_back(text); }
+  uint64_t first() { return this.lines[0u64].size(); }
+};
+void fill(mut Sink& sink, std::string_view text) { sink.add(text); }
+int main() {
+  mut std::string owner{"a text long enough to be on the heap"};
+  mut Recorder recorder{};
+  fill(recorder, owner.view());
+  owner.clear(); //~ ERROR GTI-S2017
+  return int(recorder.first());
+}

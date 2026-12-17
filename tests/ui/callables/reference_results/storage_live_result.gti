@@ -1,0 +1,43 @@
+// Generic-class storage and an owned wrapper field lend their argument, not a local.
+import std.functional;
+import std.utility;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+void two(mut Counter& a, mut Counter& b) { a.n = 1; b.n = 2; }
+void use(Counter& c) {}
+void own(Page p) {}
+
+class Lens<F> {
+  F find;
+public:
+  Lens(F find) : find(std::move(find)) {}
+  void twice(mut Page& page) requires Finds<F, Page, Counter> {
+    mut Counter& a = this.find(page);
+    mut Counter& b = this.find(page);
+    two(a, b);  //~ ERROR GTI-S2017
+  }
+};
+void run<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  Lens<F> lens{std::move(find)};
+  lens.twice(page);
+}
+class Owner {
+  std::move_only_function<mut Counter&(mut Page&)> find;
+public:
+  Owner(std::move_only_function<mut Counter&(mut Page&)> find) : find(std::move(find)) {}
+  void twice(mut Page& page) {
+    mut Counter& a = this.find(page);
+    mut Counter& b = this.find(page);
+    two(a, b);  //~ ERROR GTI-S2017
+  }
+  mut Counter&<a> local<lifetime a>(mut Page&<a> page) {
+    mut Page made{};
+    return this.find(made);  //~ ERROR GTI-S2017
+  }
+};
+int main() {
+  mut Page page{};
+  run([](mut Page& q) -> mut Counter& { return q.counter; }, page);
+  return 0;
+}

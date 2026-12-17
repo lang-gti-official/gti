@@ -6,9 +6,11 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace lang {
+class LoweringReuse;
 class SourceGraph;
 class SemanticModel;
 class HirProgram;
@@ -23,6 +25,7 @@ class VerificationSession final {
 public:
   VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work,
                       bool procedural = false);
+  const LoweringReuse *lowerings = nullptr;
   unsigned bodyJobs = 1;
   void recordBodyWorkers(unsigned workers) {
     if (work && work->mirVerificationWorkers < workers)
@@ -32,6 +35,8 @@ public:
   void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
   bool functionReceiptsEnabled() const;
+  // The verified program goes on to a package's backend.
+  bool producesPackage = false;
   void prepareFunctionIdentities(const HirProgram &, const SourceGraph &,
                                  const SemanticModel &,
                                  const FailureMetadata &);

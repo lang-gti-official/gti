@@ -1,0 +1,16 @@
+// Text of a local cannot be left in a global.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+mut std::vector<std::string_view> all{};
+int main() {
+  Note note{};
+  all.push_back(note.text()); //~ ERROR GTI-S2045
+  return 0;
+}

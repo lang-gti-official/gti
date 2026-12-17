@@ -1,0 +1,8 @@
+// An ordinary text parameter does not guarantee an ownerless field.
+import std.string_view;
+struct Frame { std::string_view name; int& count; };
+Frame get(std::string_view name, int& count) {
+  Frame frame{.name = name, .count = count};  //~ ERROR GTI-S2045
+  return frame;
+}
+int main() { return 0; }

@@ -1,6 +1,7 @@
 #include "native_dependency_fingerprints.h"
 
 #include "build_source_identity.h"
+#include "gti/build_inputs.h"
 #include "gti/driver/build.h"
 #include "sha256.h"
 
@@ -119,6 +120,7 @@ bool NativeFileStamp::settledBefore(std::uint64_t observationNs) const {
 
 std::optional<NativeHeaderFingerprint>
 NativeDependencyFingerprints::header(const std::filesystem::path &path) {
+  BuildInputs::note(path);
 #if defined(_WIN32)
   // No verified Windows file-ID/change-time backend yet. Read on every lookup.
   const auto before = nativeFileStamp(path);
@@ -175,6 +177,7 @@ NativeDependencyFingerprints::header(const std::filesystem::path &path) {
 
 std::optional<std::string>
 NativeDependencyFingerprints::directory(const std::filesystem::path &path) {
+  BuildInputs::note(path);
   std::vector<std::string> names;
 #if defined(_WIN32)
   std::error_code error;

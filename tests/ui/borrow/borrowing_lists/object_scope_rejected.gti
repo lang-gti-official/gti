@@ -1,0 +1,36 @@
+// An object cannot outlive what another object stored in it.
+//@ check-fail
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Pair {
+public:
+  mut Reading reading;
+  mut int number;
+  Pair(Reading reading, int number) : reading(reading), number(number) {}
+};
+
+class Fixer {
+  mut Pair& pair;
+
+public:
+  Fixer(mut Pair& pair) : pair(pair) {}
+  void fix(Reading reading) mut { this.pair.reading = reading; }
+};
+
+int main() {
+  int value = 1;
+  mut Pair pair = Pair(Reading(value), 5);
+  {
+    int inner = 2;
+    mut Fixer fixer = Fixer(pair);
+    fixer.fix(Reading(inner));
+  }
+  return pair.reading.read();  //~ ERROR GTI-S2017
+}

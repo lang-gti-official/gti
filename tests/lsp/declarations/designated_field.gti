@@ -4,7 +4,8 @@
 //@ definition @designator: @decl
 //@ references @designator: @decl @designator @use
 struct Point { int /*@decl*/x = 0; int y = 0;  public: Point() = default; };
-int main() { Point p = {./*@designator*/x = 3}; return p./*@use*/x; }
+int read(Point p) { return p./*@use*/x; }
+int main() { return read({.y = 1, ./*@designator*/x = 3}); }
 // --- step 2
 struct Point { int x = 0; int y = 0;  public: Point() = default; };
 int main() { Point p = {.missing = 3}; return p.x; }  //~ ERROR GTI-S2091

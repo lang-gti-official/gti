@@ -581,7 +581,8 @@ builder seals the value only after every inventory check passes, never
 re-checking a seal it has just computed, and each consumer verifies the seal
 once; an unsealed program is rejected. Outside validation mode neither prints
 the program. Each consumer verifies the complete inventory once in either
-mode. `verifiedLoweredProgram` returns a
+mode, and verifies the optimized MIR itself only in validation mode: the
+frontend verified the MIR it was built from. `verifiedLoweredProgram` returns a
 `VerifiedLoweredProgram`, owning evidence about that exact immutable value.
 A seal match alone is insufficient: the deterministic inspection print is not
 an exhaustive serialization of every verified invariant. For example, changing
@@ -637,10 +638,12 @@ The LLVM backend applies the same rule to its inline hierarchy-storage query.
 `native_llvm::HierarchyStorageScope` is opened by `LlvmBackend::generate` for
 admission, lowering and emission, and by `planLlvmAdmission` when it runs
 alone. While it is open, each type's complete outcome for that exact program is
-computed once: `Contains`, `Excludes`, or `Unknown` with its original reason.
-`classifyHierarchyStorage` returns that outcome without throwing an unsupported
-error. `containsHierarchyStorage` remains a throwing wrapper: unknown storage
-still rejects with exactly the same reason. Admission's dispatch-witness query,
+computed once as `Contains`, `Passive`, `Excludes`, or `Unknown` with its
+original reason. `classifyHierarchyStorage` returns that outcome without
+throwing an unsupported error. `containsHierarchyStorage` counts passive
+hierarchies while `needsHierarchyTransfer` counts only those requiring special
+transport. Both wrappers reject unknown storage with the original reason.
+Admission's dispatch-witness query,
 fresh aggregate candidate query, and thread inline-storage predicate consume
 the outcome directly; layout, relocation and cleanup preflight catches remain
 because those operations can reject independently of hierarchy classification.
@@ -3010,8 +3013,10 @@ function name copies and moves like any passive class. A text view's
 dependency on its owner, when it has one, exists only as a MIR loan, which has
 no representation, so it changes neither the copy nor the destruction. A class
 that only holds text views is therefore passive and not a borrowed carrier.
-Semantics keeps ownerless text in such a by-value field of another class, and
-MIR records no loan, value or rollback obligation for moving it. So
+Text in such a by-value field of another class is a borrow its owner's
+loans describe where the value is checked, not part of the field's
+representation, and MIR records no loan, value or rollback obligation for
+moving it. So
 `shelf(Name name) : v(std::vector<int32_t>()), name(std::move(name))`, where
 `Name` holds one `std::string_view`, publishes in body order exactly like a
 class of scalar fields, and `name(name)` uses the native parameter copy below.
@@ -3031,9 +3036,10 @@ consumer. The body emits the `Move` and its field store in MIR order, and the
 field keeps its passive native default state until then, as in
 `shelf(std::string_view name) : v(std::vector<int32_t>()),
 name(std::move(name))`. A text view or C string also carries its caller's text
-as the formal's entry loan. A by-value field may hold only ownerless text
-(semantics reports `GTI-S2045` otherwise), so the move publishes no dependency
-and MIR records no `Stored` loan for that field. The proof admits borrowed
+as the formal's entry loan. That text is the caller's: since L-OWN-02 phase 4
+the caller is checked against what the construction keeps (its publication
+or the constructor's store summary), so the move publishes no dependency in
+the constructor body and MIR records no `Stored` loan for that field. The proof admits borrowed
 state only in exactly that shape: the formal carries it through one entry loan
 with no producer, escape, stored field, lifecycle binding, two-phase
 reservation or extra dependency. No loan derives from that entry loan, every
@@ -4771,7 +4777,9 @@ cases with the C++ oracle at O0-O3.
 
 A mutex may also protect a payload holding hierarchy storage
 (`NativeHierarchyMutexStorage`). Dispatch metadata covers exact mutex storage
-through its payload. Construction relocates the payload into the shell, and a
+through its payload. A passive inherited payload retains the same storage
+witness and uses ordinary value transport. For a dispatch-bearing payload,
+construction relocates the payload into the shell, and a
 move into a fresh shell, with the payload's generated relocation, which
 rebuilds its dispatch state. A guard's loan of the shell is the native
 capability's own address, not a dispatch view; a guard read selects the
@@ -5290,15 +5298,23 @@ representation, not permission for global or thread-local storage.
 `NativeBorrowedDispatchView` describes checked selected class/base/interface
 addresses with preserved access. A selected plain base alias is classified by its
 presented place, even when its provenance loan protects a larger derived object;
-forwarding that alias does not repeat the original base adjustment. A retained
-owned receiver may invoke a readonly or mutable member as well as a consuming
-member: the caller retains its existing cleanup obligation through the full
-expression, including failure. `NativeVirtualInvocation` requires the exact
+forwarding that alias does not repeat the original base adjustment.
+A range cursor can protect the container while an accessor selects the
+element. For a local reborrow of that distinct call result, admission and
+emission use the child loan's exact, type-matched source place. The selected
+place still requires its own access and dispatch proofs.
+A retained owned receiver may invoke a readonly or mutable member as well as
+a consuming member. The caller retains its existing cleanup obligation through
+the full expression, including failure. `NativeVirtualInvocation` requires the exact
 sealed root, one evaluated receiver and physical adjustment, through the
 root's shared ABI and MIR failure edge. Its signature is otherwise general:
 arguments, results and their loans keep their own proofs, a reference result
 is planned as a place of its referent, and a call-result loan whose
 non-hierarchy referent a proved member call selected is proved by that call.
+A following member can borrow that plain result in turn. Its staged receiver
+must select the unprojected parent loan with matching source, type and access.
+The parent protects the outer owner. The second call uses the first call's
+returned address without adjusting it again.
 By-value hierarchy arguments remain transfers. Abstract interface metadata is
 not an executable pure active state.
 `NativeFreshHierarchyPublication` admits an ordinary hierarchy construction or
@@ -5306,8 +5322,13 @@ by-value GTI call result published directly in its exact final storage: the
 body's own ABI return destination when every return does so, a fresh whole
 local, or its own full-expression temporary that is only borrowed through its
 value-rooted places (including the verifier-owned argument loan) and dropped
-there. The callee's own returns carry the proof for a call result. Returning a
-named local, by-value arguments and other copies/moves stay `PolymorphicTransfer`.
+there. The callee's own returns carry the proof for a call result. An exact
+synchronous lambda invocation can publish through this same channel, including
+when an erased callback's virtual implementation forwards the result. The
+sealed lambda must match the invocation capability and result type, with a
+receiver and no result loan. Async, native and thread adapters retain their
+own contracts. Only the success edge publishes the result's cleanup. Copies
+and moves still require independent transfer proofs.
 
 Admission first records excluded transfers and complete required-body demand,
 then independently preflights exact uses in an options/snapshot-bound temporary
@@ -5398,6 +5419,13 @@ The backend uses that address when the store activates the loan. Replacing a bas
 inside a larger object could change that object's dynamic type and stays
 `PolymorphicTransfer`.
 
+A verified `ObjectTake` publishes a fresh owned result directly into the
+planned destination, including a caller's return slot. The source is one
+initialized complete object in raw storage. MIR verifies the exact pointer,
+result and failure-free relocation contract. The existing typed relocation
+rebuilds dispatch state and transfers cleanup ownership. A consuming range
+retires the extracted slot and remains responsible for its unread elements.
+
 A restoring exchange or swap of objects containing hierarchy storage relocates
 each whole object with the type's generated relocation, which rebuilds the
 dispatch state in its destination. The moved replacement of `std::exchange`
@@ -5428,6 +5456,21 @@ into the final storage, nested arrays included. Elements are complete objects
 selected through checked index projections. Cleanup runs each element's
 complete cleanup in reverse order. Whole-array copies and by-value array
 transport stay `PolymorphicTransfer`.
+
+An inherited record can use ordinary value storage when its full base and
+field graph has a generated byte copy and move. Physical and structural
+bases must agree. Each record must be concrete, free of dispatch state,
+borrowed state and cleanup, and have generated copy, move and destruction.
+The storage query checks every inline identity and cycle before applying
+this rule. Its cached `Passive` outcome still reports hierarchy storage
+through containing records, enums and inline mutex storage. Only the transfer
+query excludes these bases. Any other inline hierarchy still requires the
+specialized path, and unknown storage fails closed in both queries.
+A base initializer still requires its exact staged constructor,
+destination projection and layout. Such a record can travel inside an
+ordinary payload enum through copies, replacements, arguments and returns.
+For remaining hierarchy payloads, a copy of the enum cannot use the class
+copy plan. Unsupported transfers report `PolymorphicTransfer`.
 
 `NativeHierarchyPayload` admits payload enums that hold hierarchy storage,
 such as `std::optional` of an erased callable. Each payload field of an
@@ -5497,11 +5540,32 @@ this covers a whole closure binding moved into a fresh local and a by-value
 closure parameter moved into a managed-thread spawn. The closure's cleanup
 ends its captures in reverse declaration order.
 
+A concrete element of a by-value parameter pack can also be an owned closure.
+When forwarding it directly, MIR moves the element's entry cleanup to the
+prepared parameter without an intermediate value drop. The transfer requires
+the whole pack element, its exact move event, a single argument destination
+and matching cleanup recipes. Generated relocation rebuilds the captured
+objects in that destination. Only the new owner runs cleanup on either exit.
+
 A moved closure binding also relocates into a by-value argument's prepared
 storage, through a return into its caller's destination, and into its slot of
 another closure, whose body calls it in place as an owned capture. Each
 publication must take the moved value's drop obligation: the prepared
 parameter's, the return's transfer-out, or the outer aggregate's.
+
+A constructor can also move a closure into its own field. The initializer
+must name the exact field and closure type. For an active environment, the
+field's construction rollback obligation takes over the moved value's cleanup
+until construction succeeds. The wrapper can invoke that complete environment
+in place through a direct field of `this`, including a retained receiver in
+a consuming wrapper. Its captures still use the same layout, relocation and
+cleanup checks as a standalone closure.
+A once-callable closure can move a whole owned derived capture into a
+prepared argument. The capture index, symbol, type and mode must identify
+the owned slot in that lambda. Its environment retains aggregate cleanup
+while the moved value starts a separate obligation. If a later argument
+fails, cleanup destroys the moved value and the remaining live captures
+exactly once.
 
 Copies of hierarchy storage use the generated copy and never transport bytes.
 A by-copy capture `[leaf]` of a complete object reads a checked source. If the
@@ -5808,7 +5872,13 @@ without attaching a guessed weight to a source value or forcing an inlining
 decision. It adds no `nounwind`, `noreturn`, alias or memory-effect promise;
 ordinary startup/thread-local services do not inherit this classification.
 
-All GTI functions use deterministic `__gti_native_v2_f<instance-id>` names.
+Private GTI functions use `__gti_native_v2_fs1_<digest>` when their concrete
+instance has a stable identity. Constructors, destructors, closure bodies,
+record initializers, pointer adapters and LLVM record types use the same
+suffix within their respective name spaces. Unrepresentable or ambiguous
+instances retain the build-local numeric suffix. C linkage, imported bindings,
+explicit module symbols and the executable entry point keep their existing
+names. Only the sealed lowered program supplies these identities to LLVM.
 Declaration planning retains source spans as private metadata and records
 definition obligations before body emission, enabling recursion without name
 lookup or upstream access. Unlowered required definitions cannot be emitted as
@@ -6658,6 +6728,139 @@ ordinary source construction, publication, transfer and cleanup integration.
 Cleanup-bearing structural relocation, boxed dynamic cleanup, and full callable
 execution remain prerequisites before admitting existing source wrappers.
 
+### LLVM Async Frames
+
+RFC 0015, slice 1. The LLVM backend lowers each frame-lowered async
+function ([MIR async frames](mir.md#async-frames)) to two functions and uses no
+LLVM coroutine intrinsics.
+
+A task and a waker are one pointer to a frame: a heap allocation, or a
+child-frame slot of the caller's frame when MIR places the call inline
+([MIR async frames](mir.md#async-frames)). The frame begins with a 64-byte
+header (on 64-bit targets) `{ptr resume, ptr next, ptr waiter, i32 state, i8
+done, i8 flags, i8 park, i8 storage, ptr wait, i64 wait_token, ptr sibling,
+i64 group}`. The compiler owns `resume` (the resume function), `state` (what
+the resume function dispatches on), `done` (whether the body has returned)
+and `storage` (offset 31, formerly padding: 0 for a heap frame, 1 for a frame
+in its caller's frame).
+Every other field is `std.async`'s, read and written only through the header
+accessors and never interpreted by the backend: the run-queue link, the
+waker to wake on completion, the cancellation flags, what a parked frame waits
+for and its wait token, a sibling link and a group slot. A task group's token
+(`AsyncTaskGroup`, slice 3g) is a pointer-sized word that holds the group's
+registry slot: `async_group_make` is an `inttoptr` of the slot,
+`async_group_slot` and `async_group_release` a `ptrtoint`, and
+`async_task_release`/`async_task_adopt` pass the frame address through
+unchanged. The result follows at
+the header size rounded up to the result's alignment, then one slot per
+frame storage (`Layouts::asyncFrame`). An async member
+(slice 4) also keeps its receiver address in a frame slot: the ramp stores
+its `Receiver` ABI argument there, and the resume function's entry block
+reloads it on every resumption as the body's `this`. An async lambda with
+captures keeps its closure's address the same way; its symbols end in
+`lambda_<lambda id>` where a function's end in its id.
+
+The ramp is the function's ordinary ABI entry. It allocates the frame with the
+aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a
+contract failure), writes every header field (state 0, storage 0, every
+`std.async` field zero or null), moves each by-value argument
+into its parameter slot, calls the resume function once, and returns the frame
+address as the task. A function some frame places inline also gets an inline
+ramp, `__gti_native_v1_inline_<function id>`: the ramp's ABI with one more,
+last, `nonnull` pointer argument, the caller's child-frame storage, in which
+it builds the frame exactly as the ramp does but without allocating, and with
+storage 1. A call MIR places inline calls the inline ramp with that storage;
+every other call, including every call from a synchronous function, calls the
+ramp. A child-frame slot is an entry-block slot of the caller's resume
+function, `[size x i8]` aligned for the callee's frame, which
+`finishAsyncFrame` places at the offset of its MIR storage like any other
+resident slot, so child frames whose MIR storages are shared share bytes. Its
+size is the callee's frame size, so `asyncBody` lays out every callee a frame
+places inline before that frame; MIR's acyclic placement guarantees an order,
+and the backend rejects a cycle as an internal error. The internal resume function
+`__gti_native_v1_resume_<function id>` takes the frame address and returns
+nothing. Its body is the MIR resume body emitted by the ordinary body emitter
+over the CFG that `ResumeDispatch` and `SuspendReturn` present; afterwards the
+backend installs the real control flow:
+
+- the dispatch becomes `switch` on the loaded state: 0 enters `async.start`,
+  where the body's one-time initialization (drop flags, the cleanup token, the
+  publication of loans open at entry) runs, and `k` enters the `k`-th resume
+  block;
+- each suspension stores its state and returns `void`;
+- a `Return` stores `done` and then always calls the MIR completion target,
+  `std.async`'s `gti_internal::async_completed`, with the frame's own
+  address, before returning. The backend reads no waiter and branches on
+  nothing; a failure inside the hook terminates the process.
+
+An SSA value that no longer dominates a use across a suspension is demoted to
+a stack slot in the entry block. Residency is MIR's decision (RFC 0015
+question 6, [MIR async frames](mir.md#async-frames)), consumed in
+`finishAsyncFrame`: the storage of a binding or temporary root, a loan's
+published-address slot and a value temporary (`temporaries`) live in the
+frame exactly when MIR's slot table names them, at the offset of their slot's
+storage; slots that share a MIR storage share frame bytes, sized and aligned
+for the largest. Storage MIR leaves out stays an ordinary stack slot of the
+resume function, created afresh at each resumption, so the optimizer can
+promote it. The backend decides residency only for storage MIR does not
+describe:
+
+- failure channels (one per channel slot of the body's failure records, and
+  the write-only scratch channel) stay on the stack when no suspension block
+  or resume block lies on a failure's cleanup chain. A channel carries a
+  failure only from the failing call along that failure's chain, which never
+  rejoins normal execution, so no suspension separates a channel's write from
+  its reads. Otherwise they stay in the frame;
+- every other entry-block slot (by-value parameters, the receiver address,
+  drop flags, the cleanup token, demoted SSA values, and helper storage the
+  emitter allocates for its own operations) keeps a frame slot of its own,
+  unshared. Drop flags and the cleanup token are initialized once in
+  `async.start`, so they must survive every resumption; the demoted values
+  are by construction live across one; helper storage is kept resident
+  because nothing proves it dead at a suspension.
+
+A backend slot that would hold two MIR storages at once (one alloca for two
+MIR roots) gets frame storage of its own. A body that never suspends keeps
+only its parameter slots in the frame. Lifetime markers on frame-resident
+slots are removed. A deep `await` chain's frame (`chain` in the async
+benchmarks) fell from 1336 to 144 bytes, chiefly the two 576-byte failure
+channels that no suspension crosses.
+
+Failure reports (slice 6d, RFC 0015 question 16). `async_report_begin` passes
+the runtime the constant `gti_async_report_v1`, emitted once, after every async
+body, and only in a program that calls `std::async::run`: one row per async
+body with its resume function, source name and the location of each state's
+await, and the cold function `__gti_native_v1_async_report`, which calls the
+completion hook with the report header
+([runtime](standard-library-and-runtime.md)). `async_waker_report` passes a
+frame's resume function and state to the runtime.
+
+Debug information (slice 6d). An unoptimized resume function describes its
+source locals as a synchronous function does, from the lowered program's
+readable ranges. A frame-resident local is an address record: the frame
+argument plus the slot's offset, with one more dereference for `this`, whose
+address the frame holds. `DebugInfo::finishAsyncResume` writes these once
+`finishAsyncFrame` has placed the storage. They replace records on the entry
+block's address computations, which instruction selection folds away; and they
+are address records, not offset value records, because LLVM places the
+dereference of a value record wrongly once the argument is spilled. An address
+record on an argument takes effect at its position, so ranges still begin and
+end where MIR says. The branches of an await have no line of their own, so a
+breakpoint on an `await` stops where locals are readable. Optimized resume
+functions describe no locals. None of this changes generated code.
+
+The intrinsics operate on the header: `async_task_ready` reads `done`;
+`async_task_frame` returns the task's frame address as a waker;
+`async_task_take` moves the result out of the frame and releases it when its
+`storage` byte is 0 (a heap frame); an inline frame is storage of its owner's
+frame, reused once the take returns;
+`async_waker_done` reads `done`; the plain accessors
+`async_waker_{next,waiter,wait,sibling,flags,park,wait_token,group}` and their
+`async_waker_set_*` counterparts are one load or store each; and
+`async_waker_resume` calls the stored resume function. `async_failure_cleanup_active` reads the thread's
+failure-cleanup context: the generated thread-local record under managed-worker
+containment, otherwise the runtime's `gti_rt_failure_cleanup_active_v1`.
+
 ### LLVM code generation units
 
 [RFC 0006](https://github.com/lang-gti-official/rfcs/pull/7) places code
@@ -6668,26 +6871,26 @@ names and hidden external linkage. Local-only definitions keep their original
 linkage and name. The partition keeps a single definition for text literals,
 TLS, and startup and shutdown data.
 
-A managed, uninstrumented O0 executable without debug information can place
-runtime text in a separate native data object. The frontend identifies a
-written literal and its concrete body and HIR value uses. The driver passes
-those sites to LLVM through a frontend-independent header. It also declares
-`checkedBodyInputValue`, which checks scalar tokens against a recorded type.
-Only the frontend identifies eligible sites and proves the caller contract.
-Each matching source literal in MIR loads its counted view from a
-site-specific hidden symbol. LLVM
-reports a site as replaceable only after it emitted all identified uses. The
-data object defines the view with the target's ordinary pointer and length
-layout and owns NUL-terminated storage shared by equal byte strings. This
-preserves native pointer identity when two sites diverge or an edited literal
-becomes equal to a fixed C string. For an admitted edit the driver regenerates
-the data object with LLVM and passes it and the original code objects to the
-native linker.
+A build that may later be
+[extended with edited functions](build-and-driver.md#rebuilding-edited-functions)
+defines its functions weakly and gives its program storage hidden external
+linkage (`Session::publishBaseDefinitions`). An edit's object defines the
+replaced functions strongly, declares that storage, and keeps everything else
+internal (`Session::linkReplacement`).
 
-The owning thread serializes each partition to bitcode. Bounded workers parse
+LLVM reachability looks up lowered bodies by kind and owner. The completed
+inventory supplies row numbers. Each lookup checks the row’s current address
+and falls back to the inventory scan if the hint is missing or stale.
+
+After recording cross-unit uses, the owning thread prunes unused declarations
+from source-partition clones before writing bitcode. Definitions, IR uses,
+metadata references and attached metadata survive this early pruning. The
+ordinary worker cleanup and linkage restoration still run. Bounded workers parse
 one unit at a time into their own LLVM contexts and create their own target
 machines. They run machine-code generation without a second IR optimization
-pipeline. The driver links and caches the resulting objects in unit order.
+pipeline. An incremental `-O2` or `-O3` executable instead
+[optimizes each unit separately](build-and-driver.md#optimizing-in-units).
+The driver links and caches the resulting objects in unit order.
 Failures are reported in unit order after joining all workers, with no
 partial backend artifact returned. Compiler validation checks definition
 coverage, linkage and the LLVM verifier for each partition.
@@ -6749,6 +6952,11 @@ capabilities whose storage policy itself requires allocation still compose with
 O-LLVM-08, and polymorphic callable wrappers still compose with O-LLVM-10.
 When a wrapper copies its concrete callable model into owned storage, a
 by-value integral enum capture copies its underlying integer representation.
+A by-value class capture copies its fields when the class has generated copy,
+move and destruction, no base, dispatch state, cleanup or borrowed state, and
+only fields that copy bitwise under the same rule, recursively through records
+and fixed arrays. No constructor runs for that copy. Any other class capture
+keeps its own class-level contract.
 
 Several instantiated lambda bodies may have the same fully concrete lambda type,
 for example when a default field initializer is retained both as its own body

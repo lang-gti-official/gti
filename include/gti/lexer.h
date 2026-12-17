@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compile_limits.h"
 #include "gti/diagnostic.h"
 #include "gti/token.h"
 
@@ -50,10 +51,25 @@ struct StringLiteralEscapeEnd {
   std::size_t written;
 };
 
+struct ProceduralGroupScan;
+enum class ProceduralInputKind;
+
 class Lexer {
 public:
   Lexer() = default;
+  // Called just before a marked brace, with only the already scanned prefix.
+  using SourceSelection =
+      std::function<bool(const std::vector<Token> &, std::size_t)>;
+  void selectProceduralSource(SourceSelection selection,
+                              const CompileLimits &limits,
+                              std::function<bool()> cancelled = {}) {
+    sourceSelection = std::move(selection);
+    inputLimits = limits;
+    inputCancelled = std::move(cancelled);
+  }
   void setErrorLimit(std::size_t limit) { errorLimit = limit; }
+  // During a SourceSelection call: the byte offset of the marked brace.
+  [[nodiscard]] std::size_t scanOffset() const { return current; }
   Lexer(Lexer &&) = default;
   Lexer(const Lexer &) = delete;
   Lexer &operator=(Lexer &&) = default;
@@ -62,6 +78,12 @@ public:
 
   std::vector<Token> consume(const std::filesystem::path &path);
   std::vector<Token> scan(std::string sourceText, std::string sourceName = {});
+  // Scan one written braced group with an already selected input kind.
+  // The suffix beyond its closing delimiter belongs to the caller.
+  [[nodiscard]] ProceduralGroupScan
+  scanProceduralGroup(std::string unit, std::string name, std::size_t opening,
+                      ProceduralInputKind kind, const CompileLimits &limits,
+                      const std::function<bool()> &cancelled = {});
   // Project discovery reads only a leading module declaration, not its body.
   std::vector<Token> scanModuleHeader(std::string sourceText,
                                       std::string sourceName = {});
@@ -82,6 +104,13 @@ public:
                    const std::function<void(StringLiteralEscapeEnd)> &onEscape);
 
 private:
+  SourceSelection sourceSelection;
+  CompileLimits inputLimits;
+  std::function<bool()> inputCancelled;
+  ProceduralGroupScan scanGroup(std::size_t opening, ProceduralInputKind kind,
+                                const CompileLimits &limits,
+                                const std::function<bool()> &cancelled,
+                                bool clipped, bool inlineGroup);
   void reset(std::string sourceName = {});
   [[nodiscard]] bool isAtEnd() const;
   bool match(char expected);

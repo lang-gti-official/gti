@@ -1,0 +1,65 @@
+// A written type argument is not deduced: an argument of another type converts
+// to the parameter as it does for a function that is not generic.
+//@ run-pass
+
+class Meters {
+  int32_t count;
+
+public:
+  implicit Meters(int32_t count) : count(count) {}
+  int32_t value() { return this.count; }
+};
+class Base {
+public:
+  int32_t id;
+  Base() : id(6) {}
+};
+class Derived : public Base {
+public:
+  Derived() : Base() {}
+};
+class Host {
+public:
+  Host() {}
+  T member<T>(T value) { return value; }
+  static T shared<T>(T value) { return value; }
+};
+
+int32_t unused<T>(T value) { return 1; }
+T same<T>(T value) { return value; }
+T second<T>(T first, T value) { return value; }
+constexpr T constant<T>(T value) { return value; }
+int32_t referent<T>(T& value) { return 2; }
+int32_t defaulted<T, U = T>(T first, U value) { return 3; }
+int32_t extent<T, uint64_t N>(T value, T[N] values) { return int32_t(N); }
+int32_t packed<T, Rest...>(T value, Rest... rest) { return 4; }
+
+int32_t chosen<T>(T value) { return 5; }
+int32_t chosen<T>(T first, T value) { return 6; }
+
+int32_t swapped<A, B>(A a, B b, int32_t depth) {
+  if (depth == 0) { return 7; }
+  return swapped<B, A>(b, a, depth - 1);
+}
+int64_t inside<T>(T value) { return same<int64_t>(8); }
+
+static_assert(constant<uint8_t>(200) == 200);
+
+int main() {
+  if (unused<int64_t>(4) + unused<int64_t>(int64_t(4)) != 2) { return 1; }
+  if (same<int64_t>(4) != int64_t(4) || same<uint8_t>(255) != uint8_t(255)) { return 2; }
+  if (second<int64_t>(4, int64_t(5)) + second<int64_t>(int64_t(4), -6) != int64_t(-1)) { return 3; }
+  if (same<Meters>(7).value() != 7) { return 4; }
+  Derived derived{};
+  if (referent<Base>(derived) != 2) { return 5; }
+  Host host{};
+  if (host.member<int64_t>(8) + Host::shared<int64_t>(9) != int64_t(17)) { return 6; }
+  if (defaulted<int64_t>(1, 2) + defaulted<int64_t>(1, true) != 6) { return 7; }
+  int64_t[2] values = {1, 2};
+  if (extent<int64_t>(4, values) + extent<int64_t, 3>(4, {1, 2, 3}) != 5) { return 8; }
+  if (packed<int64_t>(4, 5) + packed<int64_t, uint8_t>(4, 5) != 8) { return 9; }
+  if (chosen<int64_t>(4) * 10 + chosen<int64_t>(4, 5) != 56) { return 10; }
+  if (swapped<int32_t, bool>(1, true, 3) != 7) { return 11; }
+  if (inside(true) != int64_t(8)) { return 12; }
+  return 0;
+}

@@ -1,0 +1,22 @@
+// An edited function leaves a task whose cleanup failed as the rest of the program does.
+$ gti run app --verbose
+? 70
+stdout: middle 1
+!stdout: 97
+stderr: GTI-R0014
+$ python3 edit.py main.gti "middle 1" "middle 2"
+$ gti run app --verbose
+? 70
+stdout: middle 2
+!stdout: 97
+stderr: GTI-R0014
+stderr: compiled only 1 edited function;
+// A thread-local object's destructor can fail in code that was not edited.
+$ gti run local --verbose
+? 70
+stderr: local.gti:9: runtime error[GTI-R0002]
+$ python3 edit.py local.gti "!started) { return 1; }" "!started) { return 2; }"
+$ gti run local --verbose
+? 70
+stderr: local.gti:9: runtime error[GTI-R0002]
+stderr: compiled only

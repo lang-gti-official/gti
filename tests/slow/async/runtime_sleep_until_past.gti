@@ -1,0 +1,69 @@
+// A deadline that has already passed, a zero duration and a negative one
+// all still suspend. The sleepers resume at the scheduler's next timer
+// check, after every task that was already runnable, earliest deadline
+// first: one second ago, then five milliseconds ago, then now.
+//@ slow
+//@ run-pass
+//@ stdout: past suspended
+//@ stdout: zero suspended
+//@ stdout: negative suspended
+//@ stdout: yielder ran
+//@ stdout: past woke
+//@ stdout: negative woke
+//@ stdout: zero woke
+import std.async;
+import std.chrono;
+
+enum class Kind { past, zero, negative };
+
+struct Order {
+  Kind kind;
+  std::string_view name;
+};
+
+async expected<void, std::async::wait_error> sleeper(Order order) {
+  if (order.kind == Kind::past) {
+    auto now = std::chrono::steady_clock::now().value();
+    auto past = std::chrono::steady_time_point(std::chrono::nanoseconds(
+        now.time_since_origin().count() - 1000000000i64));
+    auto pending = std::async::sleep_until(past);
+    std::print(order.name);
+    std::println(" suspended");
+    ?await pending;
+  } else if (order.kind == Kind::zero) {
+    auto pending = std::async::sleep(std::chrono::seconds(0));
+    std::print(order.name);
+    std::println(" suspended");
+    ?await pending;
+  } else {
+    auto pending = std::async::sleep(std::chrono::milliseconds(-5));
+    std::print(order.name);
+    std::println(" suspended");
+    ?await pending;
+  }
+  std::print(order.name);
+  std::println(" woke");
+  return;
+}
+
+async void yielder() {
+  await std::async::yield_now();
+  std::println("yielder ran");
+}
+
+async int32_t all() {
+  Order past{.kind = Kind::past, .name = "past"};
+  Order zero{.kind = Kind::zero, .name = "zero"};
+  Order negative{.kind = Kind::negative, .name = "negative"};
+  auto a = sleeper(past);
+  auto b = sleeper(zero);
+  auto c = sleeper(negative);
+  auto d = yielder();
+  auto ra = await a;
+  auto rb = await b;
+  auto rc = await c;
+  await d;
+  return ra.has_value() && rb.has_value() && rc.has_value() ? 0 : 1;
+}
+
+int main() { return std::async::run(all()); }

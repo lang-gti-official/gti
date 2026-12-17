@@ -1,0 +1,29 @@
+// A task that a normal path may still own where its scope ends is rejected
+// (GTI-S2137); awaiting it on only one branch is not enough. The check is
+// MIR's, over the verified lifecycle of the task's owner.
+import std.async;
+
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async int32_t forgets() {
+  std::task<Reply> later = answer();  //~ ERROR GTI-S2137
+  return 1;
+}
+async int32_t maybe(bool flag) {
+  std::task<Reply> later = answer();  //~ ERROR GTI-S2137
+  if (flag) {
+    Reply reply = await later;
+    return reply.code;
+  }
+  return 0;
+}
+int32_t sync_owner() {
+  std::task<Reply> started = answer();  //~ ERROR GTI-S2137
+  return 0;
+}
+int main() { return 0; }

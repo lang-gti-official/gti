@@ -302,6 +302,8 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
   result.sourceGraph.preludeRoots = sourceGraph->preludeRoots();
   result.sourceGraph.units.reserve(sourceGraph->sourceUnits().size());
   for (const SourceUnit &unit : sourceGraph->sourceUnits()) {
+    const auto *module =
+        sourceGraph->findModule(sourceGraph->moduleForUnit(unit.id));
     result.sourceGraph.units.push_back(
         {.id = unit.id,
          .path = unit.path.generic_string(),
@@ -314,7 +316,8 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations});
+         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(
       sourceGraph->dependencyEdges().size());
@@ -333,6 +336,18 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .includeOccurrence = dependency.includeOccurrence});
   }
   return result;
+}
+
+bool staticTextDeclaration(const TypeRef &written,
+                           const SemanticType &resolved) {
+  // Only the direct view spelling: a lifetime inside a generic argument, an
+  // alias or another lifetime keeps the ordinary text field rules.
+  return resolved.kind == SemanticType::StringView &&
+         written.lifetimeArguments.size() == 1 &&
+         written.lifetimeArguments.front().name.segments.size() == 1 &&
+         written.lifetimeArguments.front().name.last().lexeme == "static" &&
+         !written.reference && written.pointers.empty() &&
+         written.arrayExtents.empty() && !written.packExpansion;
 }
 
 bool SemanticAnalysisSeal::matchesProgram(const Program &program,
@@ -366,6 +381,14 @@ SymbolId SemanticDatabase::symbolIdentityCeiling() const {
   return baseSymbolCount + symbolRecords.size();
 }
 
+bool SemanticDatabase::identityUnassigned(SymbolId id) const {
+  if (id == 0 || id <= baseSymbolCount)
+    return false;
+  const SymbolId local = id - baseSymbolCount;
+  return local > symbolRecords.size() ||
+         symbolRecords[local - 1].sourceUnit == 0;
+}
+
 [[nodiscard]] const SymbolRecord *
 SemanticDatabase::findSymbol(SymbolId id) const {
   if (id == 0) {
@@ -389,7 +412,7 @@ SemanticDatabase::occurrencesForSymbol(SymbolId id) const {
     return result;
   }
   for (const auto &[_, unitOccurrences] : occurrencesByUnit) {
-    for (const SemanticOccurrence &occurrence : unitOccurrences) {
+    for (const SemanticOccurrence &occurrence : *unitOccurrences) {
       if (occurrence.symbol == id) {
         result.push_back(&occurrence);
       }
@@ -402,7 +425,7 @@ SemanticDatabase::occurrencesForSymbol(SymbolId id) const {
 SemanticDatabase::occurrences(SourceUnitId sourceUnit) const {
   static const std::vector<SemanticOccurrence> empty;
   const auto found = occurrencesByUnit.find(sourceUnit);
-  return found == occurrencesByUnit.end() ? empty : found->second;
+  return found == occurrencesByUnit.end() ? empty : *found->second;
 }
 
 [[nodiscard]] const SemanticOccurrence *
@@ -632,7 +655,8 @@ void SemanticDatabase::record(SemanticOccurrence occurrence) {
       occurrence.span.end <= occurrence.span.start) {
     return;
   }
-  occurrencesByUnit[occurrence.sourceUnit].push_back(std::move(occurrence));
+  editable(occurrencesByUnit[occurrence.sourceUnit])
+      .push_back(std::move(occurrence));
 }
 
 void SemanticDatabase::setToolingOccurrencesEnabled(bool enabled) {
@@ -641,7 +665,7 @@ void SemanticDatabase::setToolingOccurrencesEnabled(bool enabled) {
 
 void SemanticDatabase::finalize() {
   for (auto &[_, unitOccurrences] : occurrencesByUnit) {
-    finalizeUnit(unitOccurrences);
+    finalizeUnit(editable(unitOccurrences));
   }
 }
 
@@ -649,8 +673,17 @@ void SemanticDatabase::finalize(const std::unordered_set<SourceUnitId> &units) {
   for (const SourceUnitId unit : units) {
     if (const auto found = occurrencesByUnit.find(unit);
         found != occurrencesByUnit.end())
-      finalizeUnit(found->second);
+      finalizeUnit(editable(found->second));
   }
+}
+
+SemanticDatabase::Occurrences &
+SemanticDatabase::editable(UnitOccurrences &records) {
+  if (!records)
+    records = std::make_shared<Occurrences>();
+  else if (records.use_count() != 1)
+    records = std::make_shared<Occurrences>(*records);
+  return *records;
 }
 
 void SemanticDatabase::finalizeUnit(
@@ -698,10 +731,8 @@ void SemanticDatabase::finalizeUnit(
 // AST identities remain valid while the analyzed Program is alive.
 [[nodiscard]] const ExpressionInfo *
 SemanticModel::findExpression(const Expr &expression) const {
-  const auto found = expressions.find(&expression);
-  if (found != expressions.end()) {
-    return &found->second;
-  }
+  if (const auto *fact = expressions.lookup(&expression))
+    return fact;
   return base == nullptr ? nullptr : base->findExpression(expression);
 }
 
@@ -845,10 +876,8 @@ bool SemanticModel::isProgramConstantSubstitution(
 
 [[nodiscard]] const PlaceKey *
 SemanticModel::findPlace(const Expr &expression) const {
-  const auto found = places.find(&expression);
-  if (found != places.end()) {
-    return &found->second;
-  }
+  if (const auto *fact = places.lookup(&expression))
+    return fact;
   const PlaceKey *inherited =
       base == nullptr ? nullptr : base->findPlace(expression);
   if (inherited != nullptr)
@@ -858,10 +887,8 @@ SemanticModel::findPlace(const Expr &expression) const {
 
 [[nodiscard]] const OwnershipEvent *
 SemanticModel::findOwnershipEvent(const Expr &expression) const {
-  const auto found = ownershipEvents.find(&expression);
-  if (found != ownershipEvents.end()) {
-    return &found->second;
-  }
+  if (const auto *fact = ownershipEvents.lookup(&expression))
+    return fact;
   return base == nullptr ? nullptr : base->findOwnershipEvent(expression);
 }
 
@@ -989,10 +1016,8 @@ SemanticModel::findType(const Expr &expression) const {
 
 [[nodiscard]] std::optional<ConstantValue>
 SemanticModel::findConstant(const Expr &expression) const {
-  const auto found = constants.find(&expression);
-  if (found != constants.end()) {
-    return found->second;
-  }
+  if (const auto *fact = constants.lookup(&expression))
+    return *fact;
   return base == nullptr ? std::nullopt : base->findConstant(expression);
 }
 
@@ -1045,7 +1070,7 @@ SemanticModel::findArrayExtent(const ArrayExtentExpr &extent) const {
 }
 
 [[nodiscard]] bool SemanticModel::hasType(const Expr &expression) const {
-  return expressions.contains(&expression) ||
+  return expressions.lookup(&expression) ||
          (base != nullptr && base->hasType(expression));
 }
 
@@ -1317,6 +1342,27 @@ SemanticModel::shareMacroExpansion(const Call &call) const {
   return inherited;
 }
 
+std::optional<ProceduralInputKind>
+SemanticModel::proceduralInputKind(const FunctionDecl &declaration) const {
+  if (!declaration.isProceduralMacro() ||
+      !declaration.genericParameters().empty() ||
+      declaration.requiresClause() || declaration.parameters().size() != 1 ||
+      declaration.parameters().front().pack ||
+      declaration.parameters().front().hasDefault())
+    return std::nullopt;
+  const auto *function = findFunction(declaration);
+  const auto capability = [&](const SemanticType &type) {
+    const auto *info = type.kind == SemanticType::Class && type.classId
+                           ? findClassType(type.classId)
+                           : nullptr;
+    return info ? info->syntaxKind : CompileTimeSyntaxKind::None;
+  };
+  if (!function || function->parameterTypes.size() != 1)
+    return std::nullopt;
+  return classifyProceduralInput(capability(function->parameterTypes.front()),
+                                 capability(function->returnType));
+}
+
 const FunctionDecl *
 SemanticModel::findMacroDeclaration(const Call &call) const {
   if (const auto found = macroValueDeclarations.find(&call);
@@ -1502,6 +1548,39 @@ SemanticModel::findLambda(const Lambda &declaration) const {
       base == nullptr ? nullptr : base->findLambda(id);
   noteBaseLambda(inherited);
   return inherited;
+}
+
+std::optional<SemanticType>
+projectCallableSignature(const SemanticType &subject,
+                         const LambdaInfo *lambda) {
+  if (subject.kind == SemanticType::FunctionSignature)
+    return subject;
+  const auto *result = subject.callableReturnType();
+  if (!result)
+    return std::nullopt;
+  ReceiverMutability receiver = ReceiverMutability::ReadOnly;
+  std::span<const SemanticType> parameters;
+  if (subject.hasLambdaShape()) {
+    if (!lambda || lambda->id != subject.lambdaId)
+      return std::nullopt;
+    switch (lambda->capability) {
+    case CallableInvocationCapability::Read:
+      break;
+    case CallableInvocationCapability::Mutable:
+      receiver = ReceiverMutability::Mutable;
+      break;
+    case CallableInvocationCapability::Once:
+      receiver = ReceiverMutability::Consuming;
+      break;
+    }
+    parameters = subject.lambdaParameterTypes();
+  } else if (subject.hasFunctionItemShape()) {
+    parameters = subject.functionItemParameterTypes();
+  } else {
+    parameters = subject.nativeFunctionParameterTypes();
+  }
+  return SemanticType::functionSignature(
+      *result, {parameters.begin(), parameters.end()}, receiver);
 }
 
 [[nodiscard]] std::vector<LambdaCaptureLink>
@@ -2020,6 +2099,17 @@ void SemanticModel::recordTryablePropagation(
   tryablePropagations.insert_or_assign(&propagation, std::move(info));
 }
 
+const ResolvedAwaitInfo *SemanticModel::findAwait(const Unary &await) const {
+  const auto found = awaits.find(&await);
+  if (found != awaits.end())
+    return &found->second;
+  return base == nullptr ? nullptr : base->findAwait(await);
+}
+
+void SemanticModel::recordAwait(const Unary &await, ResolvedAwaitInfo info) {
+  awaits.insert_or_assign(&await, std::move(info));
+}
+
 [[nodiscard]] const ResolvedConstructorInitializerInfo *
 SemanticModel::findConstructorInitializer(
     const ConstructorInitializer &initializer) const {
@@ -2285,6 +2375,7 @@ void SemanticModel::clear() {
   collections.clear();
   protocolConcepts.clear();
   tryablePropagations.clear();
+  awaits.clear();
   constructorInitializers.clear();
   resolvedSymbols.clear();
   semanticDatabase.clear();
@@ -2692,7 +2783,7 @@ void SemanticModel::rebaseReusedInstance(const SemanticModel &baseModel) {
 std::size_t SemanticModel::estimatedInstanceBytes() const {
   std::size_t occurrences = 0;
   for (const auto &[_, unit] : semanticDatabase.occurrencesByUnit)
-    occurrences += unit.size();
+    occurrences += unit->size();
   std::size_t borrowedDependencies = 0;
   for (const auto &[_, complete] : expressionBorrowDependencies) {
     if (!complete)
@@ -2757,7 +2848,7 @@ SemanticModel::materializeFunction(const FunctionDecl &declaration) {
 }
 
 void SemanticModel::record(const Expr &expression, ExpressionInfo info) {
-  expressions.insert_or_assign(&expression, std::move(info));
+  expressions.record(&expression, std::move(info));
 }
 
 void SemanticModel::recordDefinedFailure(const Expr &expression,
@@ -2830,7 +2921,7 @@ void SemanticModel::recordFullExpression(
 
 void SemanticModel::recordConstant(const Expr &expression,
                                    ConstantValue value) {
-  constants.insert_or_assign(&expression, std::move(value));
+  constants.record(&expression, std::move(value));
 }
 
 void SemanticModel::recordUnsafeOperation(const Expr &expression,
@@ -2839,15 +2930,15 @@ void SemanticModel::recordUnsafeOperation(const Expr &expression,
 }
 
 void SemanticModel::recordPlace(const Expr &expression, PlaceKey place) {
-  places.insert_or_assign(&expression, std::move(place));
+  places.record(&expression, std::move(place));
 }
 
 void SemanticModel::recordOwnershipEvent(const Expr &expression,
                                          OwnershipEvent event) {
-  if (!ownershipEvents.contains(&expression)) {
+  if (!ownershipEvents.lookup(&expression)) {
     ownershipEventOrder.push_back(&expression);
   }
-  ownershipEvents.insert_or_assign(&expression, std::move(event));
+  ownershipEvents.record(&expression, std::move(event));
 }
 
 void SemanticModel::recordImplicitReturnMove(const Expr &expression,
@@ -2864,7 +2955,10 @@ void SemanticModel::recordLambdaCaptureMode(SymbolId symbol,
 
 void SemanticModel::markOwnershipEventsUnreachableFrom(std::size_t first) {
   for (std::size_t index = first; index < ownershipEventOrder.size(); ++index) {
-    ownershipEvents[ownershipEventOrder[index]].reachable = false;
+    const auto *key = ownershipEventOrder[index];
+    auto event = *ownershipEvents.lookup(key);
+    event.reachable = false;
+    ownershipEvents.record(key, std::move(event));
   }
 }
 
@@ -2879,6 +2973,18 @@ void SemanticModel::record(const ArrayExtentExpr &extent,
 }
 
 void SemanticModel::record(const VariableDecl &declaration, BindingInfo info) {
+  // A text initializer can add an owner dependency after declaration.
+  // Keep a local's symbol in step with that refinement, including locals
+  // first introduced by a selected generic branch. Never edit a base symbol.
+  if (info.traits.containsBorrowedState &&
+      info.symbol > semanticDatabase.baseSymbolCount) {
+    const auto index = info.symbol - semanticDatabase.baseSymbolCount - 1;
+    if (index < semanticDatabase.symbolRecords.size()) {
+      auto &symbol = semanticDatabase.symbolRecords[index];
+      if (symbol.kind == SymbolKind::LocalVariable && symbol.type == info.type)
+        symbol.traits = info.traits;
+    }
+  }
   variableBindings.insert_or_assign(&declaration, std::move(info));
 }
 
@@ -3080,6 +3186,38 @@ void SemanticModel::recordClassType(const ClassDecl &declaration,
   classTypesById.insert_or_assign(found->second.id, &declaration);
 }
 
+bool SemanticModel::containsProceduralSyntax(const SemanticType &type) const {
+  if (type.kind == SemanticType::Class) {
+    const auto *info = findClassType(type.classId);
+    if (info && (info->syntaxKind != CompileTimeSyntaxKind::None ||
+                 info->containsSyntax))
+      return true;
+  }
+  return std::any_of(
+      type.arguments.begin(), type.arguments.end(),
+      [&](const SemanticType &arg) { return containsProceduralSyntax(arg); });
+}
+
+void SemanticModel::classifySyntaxRecords() {
+  // Identities and field types are now complete. Propagate independently of
+  // declaration order, including through generic arguments and base classes.
+  bool changed;
+  do {
+    changed = false;
+    const auto carries = [&](const auto &field) {
+      return containsProceduralSyntax(field.type);
+    };
+    for (auto &[_, info] : classTypes) {
+      if (!info.containsSyntax &&
+          (std::any_of(info.fields.begin(), info.fields.end(), carries) ||
+           std::any_of(info.bases.begin(), info.bases.end(), carries))) {
+        info.containsSyntax = true;
+        changed = true;
+      }
+    }
+  } while (changed);
+}
+
 void SemanticModel::recordExactClassSpecialization(
     ClassId primary, ClassId specialization,
     std::vector<SemanticType> typeArguments,
@@ -3114,6 +3252,13 @@ void SemanticModel::recordEnumInstanceType(SemanticType type,
     enumInstanceTypes.emplace_back(std::move(type), std::move(info));
   else
     found->second = std::move(info);
+}
+
+std::vector<SemanticType> SemanticModel::recordedEnumInstances() const {
+  std::vector<SemanticType> result;
+  for (const auto &[type, info] : enumInstanceTypes)
+    result.push_back(type);
+  return result;
 }
 
 void SemanticModel::record(const QualifiedName &expression,
@@ -3333,6 +3478,34 @@ void SemanticModel::record(const ClassDecl &declaration,
   classLifecycles.insert_or_assign(&declaration, std::move(info));
 }
 
+std::vector<std::size_t> ResolvedConstructionInfo::designatedEvaluationOrder(
+    const DirectInitializer &initializer) const {
+  // Use the resolved input identities. Keep omitted defaults at their
+  // declaration positions and fill only explicit slots in written order.
+  const auto &written = initializer.arguments();
+  if (written.size() < 2)
+    return {};
+  std::vector<std::size_t> order;
+  for (const auto &expr : written) {
+    const auto field = std::find(designatedArguments.begin(),
+                                 designatedArguments.end(), expr.get());
+    if (field == designatedArguments.end())
+      throw std::logic_error("designated field lost its selected input");
+    order.push_back(field - designatedArguments.begin());
+  }
+  if (std::is_sorted(order.begin(), order.end()))
+    return {};
+  if (order.size() == designatedArguments.size())
+    return order;
+  std::vector<std::size_t> slots(designatedArguments.size());
+  for (const auto field : order)
+    slots[field] = 1;
+  auto next = order.begin();
+  for (std::size_t i = 0; i < slots.size(); ++i)
+    slots[i] = slots[i] ? *next++ : i;
+  return slots;
+}
+
 void SemanticModel::record(const Expr &expression,
                            ResolvedConstructionInfo info) {
   noteConstruction(info.declaration);
@@ -3487,7 +3660,7 @@ std::unordered_map<SourceUnitId, std::size_t>
 SemanticModel::occurrenceCounts() const {
   std::unordered_map<SourceUnitId, std::size_t> counts;
   for (const auto &[unit, occurrences] : semanticDatabase.occurrencesByUnit)
-    counts.emplace(unit, occurrences.size());
+    counts.emplace(unit, occurrences->size());
   return counts;
 }
 
@@ -3580,7 +3753,8 @@ void SemanticModel::finalizeCallableArguments(
     const auto found = semanticDatabase.occurrencesByUnit.find(unit);
     if (found == semanticDatabase.occurrencesByUnit.end())
       continue;
-    for (SemanticOccurrence &occurrence : found->second) {
+    for (SemanticOccurrence &occurrence :
+         SemanticDatabase::editable(found->second)) {
       if (occurrence.selectedCall) {
         finalizeCallableArguments(*occurrence.selectedCall);
       }
@@ -3593,7 +3767,8 @@ void SemanticModel::finalizeCallableArguments() {
     finalizeCallableArguments(call);
   }
   for (auto &[_, occurrences] : semanticDatabase.occurrencesByUnit) {
-    for (SemanticOccurrence &occurrence : occurrences) {
+    for (SemanticOccurrence &occurrence :
+         SemanticDatabase::editable(occurrences)) {
       if (occurrence.selectedCall) {
         finalizeCallableArguments(*occurrence.selectedCall);
       }

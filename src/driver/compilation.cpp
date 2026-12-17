@@ -1,7 +1,11 @@
 #include "gti/driver/compilation.h"
 
+#include "gti/background_release.h"
+
+#include "application_records.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
+#include "edit_comparison.h"
 #include "gti/driver/borrow_dependencies.h"
 
 #ifndef GTI_HAS_CPP_BACKEND
@@ -13,15 +17,13 @@
 #include "gti/frontend.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
-#include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program_builder.h"
 #include "gti/mir_backend.h"
 #include "gti/mir_printer.h"
 #include "gti/native_header.h"
-#include "gti/runtime_text_literals.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
-#include "runtime_text_replay.h"
+#include "verified_units.h"
 
 #include <algorithm>
 #include <exception>
@@ -37,7 +39,7 @@ namespace {
 // declaration's diagnostics, so it lowers library declarations completely.
 FrontendResult analyze(const CompilationRequest &request,
                        CompilationInputs inputs, ProgressObserver *progress,
-                       bool artifact) {
+                       bool artifact, bool reachedCodeOnly = false) {
   // Compilation and `check` consume diagnostics, semantics, and symbols; only
   // editor position queries read the occurrence table, so it is not built on
   // this path.
@@ -68,11 +70,26 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerReachableOnly = true;
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
-  if (!artifact || request.applicationBodies() || request.program().testSuite ||
-      options.rawPointerAudit != RawPointerAuditMode::Off)
-    inputs.sourceGraph.clearVerifiedPackageBodies();
+  options.lowerExecutableRootsOnly = reachedCodeOnly;
+  const bool sourceBodies = !artifact || request.program().testSuite ||
+                            options.rawPointerAudit != RawPointerAuditMode::Off;
+  // Imported package tables have source IDs scoped to this graph. Detach
+  // them before include-fix trials and on exceptional exit. Producers use
+  // a fresh, write-only table on their private verification cache.
+  struct ExpansionScope {
+    MirVerificationCache *cache = nullptr;
+    void clear() {
+      if (cache)
+        cache->packageExpansions.clear();
+      cache = nullptr;
+    }
+    ~ExpansionScope() { clear(); }
+  } expansions;
+  if (sourceBodies || request.applicationBodies())
+    inputs.sourceGraph.clearVerifiedPackageBodies(!sourceBodies);
   else if (!inputs.packageFunctionReceipts.empty() ||
            !inputs.packageStagedPrograms.empty() ||
+           !inputs.packageExpansions.empty() ||
            !inputs.packageHirExpressions.empty()) {
     if (!options.hirExpressions)
       options.hirExpressions = std::make_shared<HirExpressionCache>();
@@ -81,6 +98,8 @@ FrontendResult analyze(const CompilationRequest &request,
     if (!options.mirVerificationCache)
       options.mirVerificationCache = std::make_shared<MirVerificationCache>();
     auto &cache = *options.mirVerificationCache;
+    expansions.cache = &cache;
+    cache.packageExpansions = std::move(inputs.packageExpansions);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
@@ -92,6 +111,7 @@ FrontendResult analyze(const CompilationRequest &request,
     cache.setStagedMacroStore(std::move(programs));
   }
   const auto finish = [&](FrontendResult result) {
+    expansions.clear();
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
     // report the same advice without one.
@@ -140,14 +160,11 @@ FrontendResult analyze(const CompilationRequest &request,
                          std::move(inputs.diagnostics), inputs.sourceValid);
   if (inputs.unitQueries) {
     inputs.unitQueries->schedule(result);
-    options.dependencyBodies = &inputs.unitQueries->bodies;
     result =
         Frontend(options).analyzeParsed(request.entry(), std::move(result));
     if (!result.canGenerateCode() || !result.diagnostics.empty() ||
         result.hadSuppressedDiagnostics)
       inputs.unitQueries->current.clear();
-    else
-      inputs.unitQueries->capture(result);
   }
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
@@ -155,17 +172,21 @@ FrontendResult analyze(const CompilationRequest &request,
 }
 
 LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
-                                     FrontendResult frontend,
-                                     OptimizedProgram optimizedProgram) {
+                                     const FrontendResult &frontend,
+                                     OptimizedProgram &optimizedProgram) {
   const PhaseTimeScope timeScope("gti-lowered-program");
-  // The pipeline verified its input and the coherence of its output on
-  // exactly these programs and records; the builder need not repeat them.
+  // The frontend verified the source MIR. Under validation, the pipeline also
+  // verified its input and the coherence of its output on exactly these
+  // programs and records, which the builder need not repeat; an ordinary
+  // compile does not check the optimizer's work at all.
   const OptimizationReport &report = optimizedProgram.report;
+  const bool validate = loweredProgramSealValidation();
   const LoweredProgramVerifiedInputs verified{
-      .sourceMirVerified =
-          report.verificationEnabled && report.inputVerification.valid(),
+      .sourceMirVerified = report.inputVerification.valid(),
+      .optimizedMirVerified = !validate,
       .optimizationCoherenceVerified =
-          report.verificationEnabled && report.outputVerification.valid()};
+          !validate ||
+          (report.verificationEnabled && report.outputVerification.valid())};
   return LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir,
       optimizedProgram.sourceMir, std::move(optimizedProgram.mir),
@@ -177,13 +198,15 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
 FrontendResult detail::analyzeForArtifact(const CompilationRequest &request,
                                           CompilationInputs inputs,
                                           ProgressObserver *progress) {
-  return analyze(request, std::move(inputs), progress, true);
+  return analyze(request, std::move(inputs), progress, true,
+                 request.backend() == BackendKind::Llvm);
 }
 
 CompilationResult detail::generateArtifact(const CompilationRequest &request,
                                            FrontendResult frontend,
                                            Backend &backend,
-                                           ProgressObserver *progress) {
+                                           ProgressObserver *progress,
+                                           FrontendResult *retain) {
   CompilationResult result;
   result.testCases = std::move(frontend.testCases);
   if (!frontend.canGenerateCode()) {
@@ -199,12 +222,13 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     const PhaseTimeScope timeScope("gti-optimize");
     const OptimizationResult optimizations = optimizationPipeline.run(
         frontend.hir, request.optimization(), request.target());
-    return optimizationPipeline.run(
-        OptimizationRequest{.hir = frontend.hir,
-                            .mir = std::move(frontend.mir),
-                            .level = request.optimization(),
-                            .target = request.target(),
-                            .compatibility = &optimizations});
+    return optimizationPipeline.run(OptimizationRequest{
+        .hir = frontend.hir,
+        .mir = std::move(frontend.mir),
+        .level = request.optimization(),
+        .target = request.target(),
+        .options = {.verifyMir = loweredProgramSealValidation()},
+        .compatibility = &optimizations});
   }();
   optimizationProgress.finish();
   if (!optimizedProgram.valid()) {
@@ -230,6 +254,61 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.optimizationReport = optimizedProgram.report;
   }
 
+  // Draft RFC 0015: a completing frame calls the scheduler's completion
+  // hook, which `std.async` declares.
+  // Synchronous code consumes a task only through `std::async::run`, so an
+  // executable whose async bodies are reachable imports that module. A frame
+  // without the target (an async body kept for a program that lacks the run
+  // queue) stops here with a source diagnostic instead of reaching a backend.
+  std::vector<Diagnostic> asyncStops;
+  const auto asyncStop = [&](std::optional<SourceSpan> span) {
+    if (!span) {
+      const SourceUnit *entryUnit =
+          std::as_const(frontend.sourceGraph)
+              .findUnit(frontend.sourceGraph.entryUnit());
+      span = SourceSpan{entryUnit ? entryUnit->path.string()
+                                  : request.entry().string(),
+                        0, 0, 1};
+    }
+    asyncStops.push_back(makeDiagnostic(
+        "GTI-S2131", DiagnosticPhase::Semantics, *span,
+        "An async function in a program needs the task run queue: import "
+        "std.async and start the outermost task with std::async::run."));
+  };
+  for (const MirLambdaInstance &instance :
+       optimizedProgram.mir.lambdaInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    const HirLambda *source = frontend.hir.findLambda(instance.id);
+    asyncStop(source != nullptr && source->source != nullptr &&
+                      source->source->asyncKeyword()
+                  ? std::optional{tokenSpan(*source->source->asyncKeyword())}
+                  : std::nullopt);
+  }
+  for (const MirFunctionInstance &instance :
+       optimizedProgram.mir.functionInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    std::optional<SourceSpan> span;
+    if (const HirFunctionInstance *source =
+            instance.id <= frontend.hir.functionInstances().size()
+                ? &frontend.hir.functionInstances()[instance.id - 1]
+                : nullptr;
+        source != nullptr && source->id == instance.id &&
+        source->source != nullptr)
+      span = tokenSpan(source->source->name());
+    asyncStop(std::move(span));
+  }
+  if (!asyncStops.empty()) {
+    result.status = CompilationStatus::FrontendFailure;
+    result.sources = std::move(frontend.sources);
+    result.diagnostics = std::move(frontend.diagnostics);
+    result.diagnostics.insert(result.diagnostics.end(),
+                              std::make_move_iterator(asyncStops.begin()),
+                              std::make_move_iterator(asyncStops.end()));
+    return result;
+  }
+
   std::string backendName = "unknown";
   try {
     backendName = backend.name();
@@ -241,7 +320,10 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
                                 .findUnit(frontend.sourceGraph.entryUnit());
   const SourceSpan entrySpan{
       entry ? entry->path.string() : request.entry().string(), 0, 0, 1};
-  result.sources = std::move(frontend.sources);
+  if (retain)
+    result.sources = frontend.sources;
+  else
+    result.sources = std::move(frontend.sources);
   result.diagnostics = std::move(frontend.diagnostics);
   const auto backendFailure = [&](std::string detail) {
     Diagnostic diagnostic = makeDiagnostic(
@@ -274,8 +356,15 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
 
   const ProgressScope emissionProgress(progress, ProgressPhase::Emitting,
                                        backendName);
-  LoweredProgramBuild loweredBuild = sealBackendInput(
-      request, std::move(frontend), std::move(optimizedProgram));
+  LoweredProgramBuild loweredBuild =
+      sealBackendInput(request, frontend, optimizedProgram);
+  if (retain) {
+    *retain = std::move(frontend);
+    retain->mir = std::move(optimizedProgram.sourceMir);
+  } else {
+    BackgroundRelease::release(std::exchange(frontend, {}));
+    BackgroundRelease::release(std::exchange(optimizedProgram, {}));
+  }
   if (!loweredBuild.valid()) {
     const std::string detail =
         loweredBuild.issues.empty()
@@ -321,6 +410,10 @@ CompilationRequest::CompilationRequest(
       packageWarningPolicy(std::move(packageWarnings)),
       sourceDebugInfo(debugInfo), rawPointerAuditMode(rawPointerAudit),
       reportLibraryAuditFindings(rawPointerAuditLibraryFindings) {
+  if (targetInfo.build.profile == "direct") {
+    targetInfo.build.optimization = static_cast<unsigned>(optimization);
+    targetInfo.build.debugInfo = debugInfo;
+  }
   normalizeConfigurationFlags(configuredFlags);
   normalizeConfigurationFlags(declaredFlags);
 }
@@ -448,7 +541,7 @@ CompilationInputs loadCompilationInputs(
     const CompilationRequest &request, SourceLoader &sourceLoader,
     ProgressObserver *progress,
     const std::unordered_map<std::string, std::string> &overrides) {
-  sourceLoader.setErrorLimit(request.compileLimits().errorLimit);
+  sourceLoader.setCompileLimits(request.compileLimits());
   CompilationInputs inputs;
   std::vector<std::filesystem::path> preludes{
       request.standardLibrary().prelude};
@@ -489,9 +582,10 @@ CompilationResult compileWithBackend(const CompilationRequest &request,
 CompilationResult compileWithBackend(const CompilationRequest &request,
                                      CompilationInputs inputs, Backend &backend,
                                      ProgressObserver *progress) {
-  return detail::generateArtifact(
-      request, detail::analyzeForArtifact(request, std::move(inputs), progress),
-      backend, progress);
+  return detail::generateArtifact(request,
+                                  analyze(request, std::move(inputs), progress,
+                                          true, backend.reachedCodeOnly()),
+                                  backend, progress);
 }
 
 CheckResult checkCompilation(const CompilationRequest &request,
@@ -577,7 +671,6 @@ namespace {
 std::unique_ptr<Backend>
 selectedBackend(const CompilationRequest &request,
                 LlvmCodegenUnitCache *unitCache = nullptr,
-                LlvmRuntimeTextPlan *runtimeText = nullptr,
                 LlvmPackageCode *packageCode = nullptr) {
   switch (request.backend()) {
   case BackendKind::Cpp:
@@ -585,7 +678,6 @@ selectedBackend(const CompilationRequest &request,
   case BackendKind::Llvm: {
     auto options = llvmBackendOptions(request);
     options.unitCache = unitCache;
-    options.runtimeText = runtimeText;
     options.packageCode = packageCode;
     return std::make_unique<LlvmBackend>(options);
   }
@@ -602,26 +694,91 @@ CompilationResult compileToSelectedBackend(const CompilationRequest &request,
                             progress);
 }
 
-CompilationResult compileToSelectedBackend(const CompilationRequest &request,
-                                           CompilationInputs inputs,
-                                           ProgressObserver *progress,
-                                           LlvmCodegenUnitCache *unitCache,
-                                           LlvmRuntimeTextPlan *runtimeText) {
+CompilationResult
+compileToSelectedBackend(const CompilationRequest &request,
+                         CompilationInputs inputs, ProgressObserver *progress,
+                         LlvmCodegenUnitCache *unitCache,
+                         detail::ApplicationRecords *records) {
   auto compile = request.withDefinitionClosure();
   auto packageCode = inputs.packageCode;
+  if (records) {
+    if (records->load(inputs)) {
+      if (auto result =
+              detail::compileEdited(compile, inputs, progress, *records))
+        return std::move(*result);
+    }
+    auto frontend =
+        detail::analyzeForArtifact(compile, std::move(inputs), progress);
+    LlvmBaseDefinitions definitions;
+    auto options = llvmBackendOptions(compile);
+    options.unitCache = unitCache;
+    options.packageCode = packageCode.get();
+    options.baseDefinitions = &definitions;
+    LlvmBackend backend(options);
+    FrontendResult built;
+    auto result = detail::generateArtifact(compile, std::move(frontend),
+                                           backend, progress, &built);
+    if (result.succeeded() && !definitions.bodies.empty()) {
+      const PhaseTimeScope timeScope("gti-save-records");
+      records->save(built, definitions, result.diagnostics,
+                    result.artifact->objects);
+    }
+    return result;
+  }
   FrontendResult frontend =
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
-  if (runtimeText) {
-    *runtimeText = {};
-    runtimeText->sites = verifiedRuntimeTextLiterals(
-        frontend, compile.llvmCodegenUnits().units > 1
-                      ? &runtimeText->bodies.inputs
-                      : nullptr);
-  }
-  auto backend =
-      selectedBackend(compile, unitCache, runtimeText, packageCode.get());
+  auto backend = selectedBackend(compile, unitCache, packageCode.get());
   return detail::generateArtifact(compile, std::move(frontend), *backend,
                                   progress);
+}
+
+std::optional<CompilationResult>
+detail::compileEdited(const CompilationRequest &request,
+                      CompilationInputs inputs, ProgressObserver *progress,
+                      ApplicationRecords &records) {
+  const auto packageCode = inputs.packageCode;
+  FrontendResult frontend;
+  std::optional<LlvmReplacement> replacement;
+  CompilationInputs current;
+  // Each change to what the callers of a function rely on adds them.
+  for (int round = 0; !replacement; ++round) {
+    if (round == 4)
+      return records.miss("too many functions depend on the edited ones"),
+             std::nullopt;
+    current = inputs;
+    current.sourceGraph.attachApplicationEntries(records.entries());
+    // Kept only for the comparison of an accepted edit.
+    frontend =
+        analyzeForArtifact(request,
+                           detail::compareEdits() ? CompilationInputs(current)
+                                                  : std::move(current),
+                           progress);
+    if (!frontend.canGenerateCode() ||
+        !ApplicationRecords::recordable(frontend.diagnostics))
+      return records.miss("an edited function has errors or other warnings"),
+             std::nullopt;
+    const PhaseTimeScope timeScope("gti-match-records");
+    replacement = records.replacement(frontend);
+    if (!replacement && !records.widened())
+      return std::nullopt;
+  }
+  auto options = llvmBackendOptions(request);
+  options.codegen = {};
+  options.packageCode = packageCode.get();
+  options.replacement = &*replacement;
+  LlvmBackend backend(options);
+  auto result =
+      generateArtifact(request, std::move(frontend), backend, progress);
+  if (!result.succeeded() || result.artifact->objects.size() != 1)
+    return records.miss("an edited function needs more than its own code"),
+           std::nullopt;
+  result.diagnostics = records.warnings(std::move(result.diagnostics));
+  if (detail::compareEdits())
+    detail::compareAcceptedEdit(request, inputs, current, *replacement,
+                                result.diagnostics, progress);
+  result.artifact->objects =
+      records.link(std::move(result.artifact->objects.front()));
+  return result;
 }
 
 CompilationResult compileToCpp(const CompilationRequest &request,

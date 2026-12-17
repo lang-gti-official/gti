@@ -1,0 +1,24 @@
+// A temporary metadata supplier does not release a dynamic subject.
+import std.memory;
+import std.string;
+import std.utility;
+struct Result {
+  std::string_view subject;
+  std::shared_ptr<int> metadata;
+  Result(std::string_view text, std::shared_ptr<int> data)
+      : subject(text), metadata(std::move(data)) {}
+};
+struct Pattern {
+  std::shared_ptr<int> data;
+  Pattern(int value) : data(std::make_shared<int>(value)) {}
+  Result match(std::string_view text) { return Result(text, this.data.clone()); }
+};
+Result search(std::string_view text, Pattern& pattern) {
+  return pattern.match(text);
+}
+int main() {
+  mut std::string text{"abc"};
+  auto result = search(text.view(), Pattern(3));
+  text.append("d");  //~ ERROR GTI-S2017
+  return result.subject == "abc" && *result.metadata == 3 ? 0 : 1;
+}

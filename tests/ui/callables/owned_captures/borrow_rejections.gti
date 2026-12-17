@@ -1,0 +1,41 @@
+// Owned captures: inside the body a capture follows the borrow rules of a
+// local.
+import std.utility;
+import std.vector;
+
+int eat(std::vector<int> values) { return int(values.size()); }
+
+int growth(std::vector<int> a, std::vector<int> b, std::vector<int> c) {
+  mut auto push = [mut a = std::move(a)]() -> int {
+    int& first = a[0u64];
+    a.push_back(2);  //~ ERROR GTI-S2017
+    return first;
+  };
+  mut auto iterate = [mut b = std::move(b)]() -> void {
+    for (int& value : b) {
+      b.push_back(value);  //~ ERROR GTI-S2017
+    }
+  };
+  auto consume = [c = std::move(c)]() -> int {
+    int& first = c[0u64];
+    int size = eat(std::move(c));  //~ ERROR GTI-S2017
+    return first + size;
+  };
+  return push() + std::move(consume)();
+}
+
+int nested(std::vector<int> a, std::vector<int> b) {
+  mut auto shared = [mut a = std::move(a)]() -> int {
+    auto read = [&a]() -> int { return a[0u64]; };
+    a.push_back(1);  //~ ERROR GTI-S2017
+    return read();
+  };
+  auto moved = [b = std::move(b)]() -> int {
+    int& first = b[0u64];
+    auto next = [b = std::move(b)]() -> int { return int(b.size()); };  //~ ERROR GTI-S2017
+    return next() + first;
+  };
+  return shared() + std::move(moved)();
+}
+
+int main() { return 0; }

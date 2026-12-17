@@ -161,7 +161,7 @@ private:
     }
     std::string result = info->qualifiedName;
     const std::vector<SemanticType> &typeArguments =
-        info->exactSpecializationPrimary == 0 ? type.arguments
+        info->exactSpecializationPrimary == 0 ? type.arguments.items()
                                               : info->exactTypeArguments;
     const std::vector<CompileTimeValue> &valueArguments =
         info->exactSpecializationPrimary == 0 ? type.valueArguments

@@ -20,6 +20,9 @@ successors(const MirTerminator &terminator) {
   switch (terminator.kind) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     result.push_back(terminator.target);
     break;
   case MirTerminatorKind::Branch:
@@ -368,28 +371,23 @@ bool MirPreservedAnalyses::preserves(MirAnalysisKind analysis) const {
 
 MirBodyAnalysisManager::Entry &
 MirBodyAnalysisManager::entry(MirBodyAddress address) {
-  const auto found =
-      std::find_if(entries.begin(), entries.end(), [&](const Entry &candidate) {
-        return candidate.address == address;
-      });
-  if (found != entries.end()) {
-    return *found;
-  }
-  entries.push_back({.address = address});
-  return entries.back();
+  const auto [found, inserted] =
+      entryIndex.try_emplace({address.kind, address.owner}, entries.size());
+  if (inserted)
+    entries.push_back({.address = address});
+  return entries[found->second];
 }
 
 const MirBodyAnalysisManager::Entry *
 MirBodyAnalysisManager::findEntry(MirBodyAddress address) const {
-  const auto found =
-      std::find_if(entries.begin(), entries.end(), [&](const Entry &candidate) {
-        return candidate.address == address;
-      });
-  return found == entries.end() ? nullptr : &*found;
+  const auto found = entryIndex.find({address.kind, address.owner});
+  return found == entryIndex.end() ? nullptr : &entries[found->second];
 }
 
 MirVerificationResult
 MirBodyAnalysisManager::verifyEditedProgram(const MirProgram &candidate) const {
+  if (!verifyEdits)
+    return {};
   return mir_detail::verifyMirProgramWithVerifiedBodies(candidate,
                                                         verifiedInput);
 }

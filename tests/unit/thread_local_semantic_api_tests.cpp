@@ -103,11 +103,14 @@ void effectQueryBudgetKeys() {
   // The effect budget is an uncertified exact query, not an empty-effects
   // proof. Direct provider calls do not run recursive HIR discovery, so this
   // exercises the retained failure when that ordinary body would be valid.
+  // Only initializer and cleanup roots select effect queries.
   const std::string chain = R"(
 void chain<uint64_t N>() {
   if constexpr (N != 0) { chain<N - 1>(); }
 }
-int main() { chain<65>(); return 0; }
+int start() { chain<65>(); return 0; }
+int seeded = start();
+int main() { return seeded; }
 )";
   lang::FrontendOptions options;
   options.stopAfter = lang::FrontendPhase::Semantics;

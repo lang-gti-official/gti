@@ -1,0 +1,26 @@
+// The no-borrow rule is checked per generic instance: spawning from a
+// generic helper is accepted for an owned type (owned_members.gti) and
+// rejected (GTI-S2140) for the instance whose type argument borrows.
+import std.async;
+struct Counter { mut int32_t value; };
+class CounterView {
+  Counter& counter;
+public:
+  CounterView(Counter& counter) : counter(counter) {}
+  CounterView(CounterView& other) = default;
+  int32_t value() { return this.counter.value; }
+};
+async int32_t look(CounterView view) { return view.value(); }
+async T echo<T>(T value) { return value; }
+void add<T>(mut std::async::task_group<T>& group, T value) {
+  group.spawn(echo(value));  //~ ERROR GTI-S2140
+}
+async int32_t drive() {
+  Counter counter{.value = 3};
+  mut std::async::task_group<CounterView> group{};
+  CounterView view{counter};
+  add(group, view);
+  await std::move(group);
+  return 0;
+}
+int main() { return std::async::run(drive()); }

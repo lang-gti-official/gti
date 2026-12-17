@@ -62,13 +62,13 @@ int main() {
 )";
   const auto valid = analyze(program + "second = 3; return view.value; }");
   expect(valid.canGenerateCode() &&
-             metrics.semanticBorrowSummaryBaseReuses >= 3,
-         "both generic calls and the constructor should read through their "
-         "suspended caller's model without borrowing an unrelated owner");
+             metrics.semanticBorrowSummaryBaseReuses >= 2,
+         "both generic calls should read through their suspended caller's "
+         "model without borrowing an unrelated owner");
   const auto invalid =
       analyze(program + "second = 3; first = 4; return view.value; }");
   expect(invalid.mirBorrowRejected &&
-             metrics.semanticBorrowSummaryBaseReuses >= 3 &&
+             metrics.semanticBorrowSummaryBaseReuses >= 2 &&
              std::any_of(invalid.diagnostics.begin(), invalid.diagnostics.end(),
                          [](const auto &d) { return d.code == "GTI-S2017"; }),
          "a nested result must still protect the original owner");

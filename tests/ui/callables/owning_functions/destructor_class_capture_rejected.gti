@@ -1,0 +1,12 @@
+// A by-value capture cannot copy a class that has a destructor.
+struct Owner {
+  uint64_t id = 3;
+  Owner() = default;
+  ~Owner() {}
+};
+
+int main() {
+  Owner owner{};
+  auto call = [owner]() -> uint64_t { return owner.id; };  //~ ERROR GTI-S2027
+  return 0;
+}

@@ -1,0 +1,31 @@
+// A conditional initializer's chosen value moves into the closure.
+//@ run-pass
+import std.format;
+import std.io;
+import std.memory;
+
+class Noisy {
+  int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  int32_t get() { return this.id; }
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+
+int main() {
+  for (mut int32_t i = 0; i < 2; i++) {
+    Noisy a{i * 10 + 1};
+    Noisy b{i * 10 + 2};
+    auto f = [v = i == 0 ? std::move(a) : std::move(b), n = i == 0 ? 5 : 6]() -> int32_t {
+      return v.get() * 100 + n;
+    };
+    auto g = [v = i == 0 ? std::make_unique<Noisy>(100) : std::make_unique<Noisy>(200)]() -> int32_t {
+      return v->get();
+    };
+    std::println("{} {}", f(), g());
+  }
+  return 0;
+}

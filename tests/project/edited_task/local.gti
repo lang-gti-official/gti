@@ -1,0 +1,20 @@
+import std.thread;
+
+class Fail {
+public:
+  Fail() = default;
+  int read() { return 1; }
+  ~Fail() {
+    int zero = 0;
+    int failed = 1 / zero;
+  }
+};
+thread_local mut Fail failing{};
+
+int main() {
+  auto started = std::thread::start([]() -> void { std::println(failing.read()); });
+  if (!started) { return 1; }
+  mut std::thread worker = std::move(started).value();
+  auto joined = worker.join();
+  return 0;
+}

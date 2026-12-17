@@ -3,12 +3,12 @@
 Status: Current implementation.
 
 The procedural macro frontend recognizes `#macro(proc)` and the explicit
-`name!({...})` invocation. This spelling was selected by the owner during RFC
-0001 implementation. All macro invocations now require the marker; typed generic
-calls spell `name<T>!(...)`, while ordinary functions keep `name(...)`.
+`name! {...}` and `name!({...})` invocations. All macro invocations require
+the marker. Typed generic calls spell `name<T>!(...)`, while ordinary functions
+keep `name(...)`.
 `SyntaxCapture` retains immutable tokens, exact input text, source spans and
-text-relative token ranges. Brackets, braces and parentheses balance using GTI
-lexical rules; embedded-language structure is not a frontend grammar.
+text-relative token ranges. Token inputs and embedded GTI groups balance
+delimiters using GTI lexical rules. Libraries own the surrounding markup.
 Procedural string reads use the decoded token payload. The syntax arena
 maps substrings lazily using escape boundaries from the ordinary lexer decoder
 and the captured token's written source origin. Generated tokens carry only an
@@ -30,6 +30,57 @@ cache includes the library and transitive helper source graph, so body, input,
 trivia and helper edits cannot reuse a stale executable. See
 [RFC 0001](https://github.com/lang-gti-official/rfcs/pull/1).
 
+The compiler also has a bounded lexical operation for one already selected
+braced group, `Lexer::scanProceduralGroup`. It accepts an input kind and
+opening byte offset and returns the exact group, its end and half-open token
+ranges for interpolations. The token mode uses ordinary GTI throughout. The
+source mode treats unescaped braces outside double quotes as delimiters.
+Backslashes protect braces, double quotes and backslashes without changing the
+bytes. Inside interpolations the ordinary lexer owns comments, strings,
+characters and nested delimiters. A failed scan returns a problem and offset
+without a partial capture. Both modes check syntax byte, token and depth
+limits and reject directive tokens. Literal text has no loader effects.
+
+The loader and the standalone lexical operation share the group scanner.
+For a marked braced invocation, the loader advances a `ProceduralPrefix`
+through the tokens preceding the opening brace. It resolves earlier imports
+once, following their re-exports. A per-load `ProceduralInputs` index reads
+the providers’ declaration syntax, including inactive branches. Only
+compiler-bound types from the trusted syntax module establish a grammar.
+Aliases, namespace scopes and earlier using declarations contribute possible
+bindings. A conditional binding leaves its fallback in consideration.
+Conflicting grammars produce GTI-S2124 before the suffix can supply imports.
+An unavailable grammar leaves ordinary token scanning in force.
+
+For split modules the loader stages private signatures from each proven
+prefix before loading the other registered members. The temporary parser
+can close an unfinished body to extract its header. It never publishes a
+body. When another member supplies a grammar, discovery can advance past
+that call and expose later declarations. An unresolved call with a common
+closing byte under both grammars can be crossed without choosing either
+interpretation for execution. A circular dependency on divergent boundaries
+requires a declaration before the calls. These scans use only the proven
+imports of the file being scanned. Module membership does not import a
+sibling's private dependencies. The registration pass retains authority
+over runtime initialization order.
+
+The opening brace records the selected grammar. A source group contains
+delimiter tokens and the GTI islands. The unit retains the complementary
+prose byte intervals for tooling. Semantic analysis checks the active
+binding and its parameter again before admitting an expansion. See
+[the language contract](../language/execution.md#procedural-expression-macros)
+and [draft RFC 0016](https://github.com/lang-gti-official/rfcs/pull/19).
+
+The lexical cache retains the original independent scan of marked callers.
+Each load reselects their groups with the current imports before accepting
+diagnostics or processing directives. Their processed tokens cannot replace
+that independent row. Parsed-unit, body and expansion keys distinguish the
+selected grammar, even for identical empty groups. Portable body records
+use a zero line tag followed by the source opening offset and the real
+line for source captures. Restoration validates the group and wrapper and
+reconstructs the original token locations. Existing token records keep
+their encoding.
+
 The frontend converts one entry source and its dependency graph into a
 syntax-preserving `Program`, then hands that owned tree to semantic analysis.
 
@@ -38,9 +89,13 @@ implicit void or explicit typed result and a retained macro declaration identity
 text replacement directives consumed by `SourceLoader`. Names, generic
 parameters, exact typed value parameters, defaults, constraints, attributes and
 braced bodies use the ordinary parsed syntax; semantics owns eligibility and
-expansion. A marked `Call` retains the `!` token and both raw capture and parsed
-expression arguments. The parser attempts the typed argument grammar under its
-existing nesting budget, retaining any errors on that alternative. Semantic name
+expansion. A marked `Call` retains the `!` token and its raw capture with
+the written opening and closing delimiters. A bare brace group has no typed
+alternative. Its tokens go directly to procedural execution after declaration
+lookup, and compiled bodies retain the braces and their original locations.
+A parenthesized invocation can also carry parsed expression arguments. The
+parser attempts the typed argument grammar under its existing nesting budget,
+retaining any errors on that alternative. Semantic name
 resolution selects typed arguments or opaque procedural input before argument
 analysis; raw input never executes parser or loader directives. This keeps typed
 macro substitution structural even when macros invoke other macros, without
@@ -82,7 +137,10 @@ and are removed before parsing, without substituting tokens. Imported modules
 start from compiler-supplied flags and restore the importer's flag state on
 return. Definitions in an inactive branch do not leak. The loader records the
 source-ordered value on each `defined(NAME)` token while retaining every branch
-for the parser; semantic selection owns target comparisons and composition.
+for the parser; semantic selection owns target and build comparisons and
+composition. The loader evaluates build conditions against the same immutable
+build facts as the parser's condition tree. Selection contributes to unit syntax
+digests and the build facts are part of the frontend cache context.
 
 Quoted imports select relative GTI interfaces within the owning package.
 Named package imports resolve only through the driver's immutable package graph
@@ -267,9 +325,10 @@ every body they declare.
 ### Reusable lexical and parsed units
 
 `FrontendCache` is an optional frontend input owned by a coordinator such as
-the LSP. It reuses only source text/tokens or immutable parsed statement trees;
-it never retains semantic records, snapshot-local symbol IDs, HIR, MIR, or
-backend state. A unit key contains its canonical path, coordinator-supplied
+the LSP. It holds lexical and parsed units and one immutable generation of
+[application return facts](semantic-analysis.md#application-return-reuse).
+The latter carries no syntax pointers, snapshot-local symbol IDs, HIR, MIR
+or backend state. A unit key contains its canonical path, coordinator-supplied
 source generation, stable exact-content digest, normalized target data layout
 and configuration flags, and an entry completion offset when present. Parsed
 rows additionally key the exact post-directive token-stream digest, including
@@ -289,7 +348,13 @@ can reuse the same unchanged library syntax. Semantic reuse identities still
 include these policies, and each analysis applies its own program request.
 
 The cache uses one process-local, thread-safe least-recently-used policy across
-lexical and parsed rows. The default limits are 256 rows and 64 MiB of
+lexical, parsed and application rows. The application generation counts as
+one row charged for its context, keys and answer vectors. Each semantic
+attempt gets a ticket and reads a compatible generation. Only the latest
+attempt can publish, after clean verified MIR with no suppressed diagnostics
+or observed cancellation. An error leaves the preceding answers available.
+Explicit invalidation drops the generation and invalidates outstanding
+tickets. The default limits are 256 rows and 64 MiB of
 conservatively estimated storage. Coordinators advance only changed source
 generations; older rows become unreachable and are reclaimed by normal
 eviction. This keeps invalidation explicit without allowing a protocol thread
@@ -298,8 +363,8 @@ the dependency graph and resolves every import directive for every
 snapshot, so the cache cannot bypass path, overlay, visibility, or active-branch
 authority.
 
-A lexical row whose unit has no configuration directive, lexical diagnostic, or
-token-level loading diagnostic also carries that unit's processed form, which
+A lexical row whose unit has no configuration directive, dependency-selected
+macro input, lexical diagnostic or token-level loading diagnostic also carries that unit's processed form, which
 replaces its raw tokens. No incoming flag set can change such a unit's selected
 syntax. The processed form holds:
 
@@ -351,6 +416,15 @@ native C++ emission. `sizeof` and `alignof` have dedicated reserved token kinds
 and are classified as word operators, not ordinary identifiers or declaration
 keywords. Source loading validates module import components independently
 from ordinary declaration identifiers.
+
+`async` is the one path-segment keyword (`isPathSegmentKeyword`): the lexer
+emits it as `IDENTIFIER` after `IDENTIFIER ::`, as an import component after
+the first, and as a module-header component, judging only the tokens it has
+already emitted ([rule](../language/lexical-and-syntax.md#23-tokens-and-identifiers)).
+Because the lexer decides, the parser, the source loader's import and header
+scans, the formatter and the LSP's semantic tokens see one classification and
+need no contextual-keyword cases. `isModuleName` accepts `async` in any
+component of an owner-local module name; an import alias stays strict.
 
 Decimal scanning retains an exact GTI-owned `BinaryFloat`: unsuffixed
 spellings select binary32 and `d`/`D` selects binary64. The compiled lexer
@@ -592,6 +666,39 @@ and releases them after taking their diagnostics (see
 generation stays disabled. The
 semantic model is moved out of the analyzer once its last reader (HIR instance
 reanalysis) has finished rather than deep-copied.
+
+### Checking incremental function predictions
+
+The [RFC 0017](https://github.com/lang-gti-official/rfcs/pull/18) stage 3
+probe in [frontend_shadow.h](../../include/gti/frontend_shadow.h) compares two
+in-process revisions. It is an explicit compiler library experiment. Normal
+builds and the language server pay no comparison cost. Each revision runs the
+frontend through verified MIR with fresh state. The probe only predicts
+reuse of caller-visible application facts and direct HIR demands. It cannot
+provide diagnostics, locations, executable bodies or verification receipts.
+
+The supported scope is a closed file of uniquely named top-level `int`
+functions with explicit `int` parameters and a single return expression.
+Admission uses a token allowlist followed by ordinary parsing, semantic
+checking, HIR discovery and MIR verification. Overloads, imports, defaults,
+directives, generics, methods, dispatch and compile-time code are outside
+the experiment. Any diagnostic, missing definition or unavailable identity
+or contract prevents recording a revision.
+
+| Read | Evidence required |
+| --- | --- |
+| Compilation environment | Same in-process compiler, host defaults, absolute normalized entry path and profile. Build requires an entry and definitions. Editor requests entry-unit lowering and reachable trusted bodies. Neither profile supplies external inputs or prior caches. |
+| Lookup, visibility, declaration order and signature | Exact ordered bytes around every parser-identified body using the unit scheduler's eligibility and range checks. Any difference invalidates the file. The unique name within this outline selects a declaration before lowering. Each must map one-to-one to a distinct persistent instance identity after discovery. |
+| Body, parameters, literals and built-in arithmetic | Exact bytes including braces. All local names are parameters. The restricted input has no program storage declarations, implicit cleanup or observable source locations. |
+| Concrete calls | Every static HIR call target in value order, including duplicates. The outline fixes the candidate set. A changed body contributes fresh edges. Pending cycles and their dependents receive no predictions of reuse. |
+| Callee effects | Compare the entire verified application summary, including the driver fact comparison, failure, contract, storage and retention. The entry has no callers. A changed body can stop invalidation at a matching summary. |
+
+The scheduler visits callees first. A predicted hit contributes the old
+answer to callers. Only misses supply fresh results during prediction.
+A second traversal uses the fresh graph and actual summaries throughout,
+checking the decisions, replayed demands and predicted outputs. The
+[unit test](../../tests/unit/frontend_shadow.cpp) also injects wrong answers
+and edges to check that the comparison reports discrepancies.
 
 ## Boundaries
 

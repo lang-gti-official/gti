@@ -173,6 +173,19 @@ private:
   std::array<TargetTypeLayout, targetScalarKindCount> scalarLayouts;
 };
 
+// Immutable source selection inputs. The profile is the consumer's choice,
+// independent of target ABI, optimizer level and debug symbols.
+struct BuildFacts {
+  std::string profile = "direct";
+  unsigned optimization = 0;
+  bool debugInfo = false;
+  bool test = false;
+  bool operator==(const BuildFacts &) const = default;
+
+  [[nodiscard]] std::optional<bool> boolean(std::string_view name) const;
+  [[nodiscard]] std::string key() const;
+};
+
 struct TargetInfo {
   std::string os;
   std::string vendor;
@@ -185,6 +198,7 @@ struct TargetInfo {
     friend bool operator==(const RuntimeCapabilities &,
                            const RuntimeCapabilities &) = default;
   } runtimeCapabilities;
+  BuildFacts build{};
 
   friend bool operator==(const TargetInfo &, const TargetInfo &) = default;
 

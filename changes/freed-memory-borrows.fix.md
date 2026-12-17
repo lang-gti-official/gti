@@ -1,0 +1,1 @@
+Two ways for safe code to use freed memory are now errors: moving an object inside an argument of its own call, as in `p.show(take(std::move(p)))`, and storing or returning text where nothing keeps its owner unchanged.

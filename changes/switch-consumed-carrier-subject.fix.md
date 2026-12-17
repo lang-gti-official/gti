@@ -1,0 +1,1 @@
+Fix an internal compiler error ("derived branch endpoint refers to inactive loan") for a `switch` or loop whose subject or condition moves a borrow carrier into a call that returns it, when not every path ends in the switch arms.

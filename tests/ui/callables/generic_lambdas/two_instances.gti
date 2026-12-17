@@ -1,0 +1,86 @@
+// One body that holds two instances of the same lambda calls each of them.
+//@ run-pass
+import std.utility;
+concept valued<T> = requires(T& x) {
+  { x.value() } -> int;
+};
+struct Small {
+  int n;
+  Small(int v) : n(v) {}
+  int value() {
+    return this.n;
+  }
+};
+struct Big {
+  int a;
+  int b;
+  int c;
+  Big(int v) : a(v), b(v + 1), c(v + 2) {}
+  int value() {
+    return this.c * 100;
+  }
+};
+class Both<F, G> {
+  F f;
+  G g;
+public:
+  Both(F a, G b) : f(std::move(a)), g(std::move(b)) {}
+  uint64_t go() {
+    uint64_t a = this.f();
+    uint64_t b = this.g();
+    return a * 100 + b;
+  }
+};
+uint64_t sizes<F, G>(F f, G g)
+  requires requires(F& c) {
+    { c() } -> uint64_t;
+  } && requires(G& c) {
+    { c() } -> uint64_t;
+  } {
+  Both<F, G> both{std::move(f), std::move(g)};
+  return both.go();
+}
+// The lambdas differ by signature here and by nothing but their body below.
+int values<T, U, F>(T& t, U& u, F f)
+  requires valued<T> && valued<U>&& requires(F& c, U& x) {
+    { c(x) } -> int;
+  } {
+  auto own = [](T& x) -> int {
+    return x.value();
+  };
+  int mine = own(t);
+  int theirs = f(u);
+  if constexpr (sizeof(T) > 4) {
+    return mine * 10 + theirs;
+  } else {
+    return values(u, t, std::move(own));
+  }
+}
+uint64_t bodies<T, U, F>(T& t, U& u, F f)
+  requires requires(F& c) {
+    { c() } -> uint64_t;
+  } {
+  auto own = []() -> uint64_t {
+    return sizeof(T);
+  };
+  if constexpr (sizeof(T) > 4) {
+    return sizes(std::move(own), std::move(f));
+  } else {
+    return bodies(u, t, std::move(own));
+  }
+}
+int main() {
+  Small s{1};
+  Big b{2};
+  if (values(s, b, [](Big& x) -> int {
+    return 5;
+  }) != 4001) {
+    return 1;
+  }
+  if (bodies(s, b, []() -> uint64_t {
+    return 5;
+  }) != 1204) {
+    return 2;
+  }
+  return 0;
+}

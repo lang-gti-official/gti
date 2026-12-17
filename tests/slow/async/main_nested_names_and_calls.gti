@@ -1,0 +1,30 @@
+// 'main' is an ordinary async function where it is not the entry point, and
+// the entry itself may be called: its call returns a task.
+//@ slow
+//@ run-fail
+//@ exit-code: 12
+import std.async;
+import std.string;
+import std.vector;
+
+namespace tools {
+async int32_t main() {
+  await std::async::yield_now();
+  return 3;
+}
+} // namespace tools
+
+class Program {
+public:
+  Program() {}
+  async int32_t main() {
+    await std::async::yield_now();
+    return 4;
+  }
+};
+
+async int main(int argc, std::vector<std::string> argv) {
+  if (argc < 5) { return await main(argc + 1, std::move(argv)); }
+  Program program{};
+  return argc + await tools::main() + await program.main();
+}

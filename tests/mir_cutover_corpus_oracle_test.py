@@ -34,7 +34,7 @@ import advisory_checks as advisory
 import census_budget as budget
 import census_store as store
 import mir_census_baseline as reviewed
-from example_case_context import LLVM_ONLY_EXAMPLES, require_cpp_limitation
+from example_case_context import CONCURRENT_EXAMPLES, LLVM_ONLY_EXAMPLES, require_cpp_limitation
 from backend_modes import native_modes, is_cpp_mode, cpp_standard, optimization_level
 
 
@@ -97,8 +97,7 @@ def build_and_run(gti: Path, root: Path, scratch: Path, source: Path,
                         keep_cpp=backend == "cpp")
     executed = execute(
         gti, root, case, source, endpoint, env,
-        concurrent=source.name in {"066-managed-threads.gti", "076-scalar-atomics.gti",
-                                  "175-thread-local-storage.gti"},
+        concurrent=source.name in CONCURRENT_EXAMPLES,
     )
     if executed.error:
         return CaseResult(source.name, optimization, standard, frozenset(),

@@ -171,6 +171,7 @@ class GitHub:
         self.queue.discard(number)
         sha = format(len(self.runs) + 1, "040x")
         self.runs.append({"id": len(self.runs) + 1, "head_sha": sha, "status": status,
+                          "created_at": "2026-10-29T06:00:00Z",
                           "head_branch": f"gh-readonly-queue/main/pr-{number}-{'a' * 40}",
                           "html_url": f"https://example.invalid/runs/{len(self.runs) + 1}"})
         if conclusion:
@@ -328,6 +329,24 @@ class Compose(Repositories):
         self.assertEqual(self.api.queue, {member["number"]})
         self.assertEqual(len(self.api.prs), 1)
         self.assertEqual(self.bot().compose()["members"], [])
+
+    def test_a_head_the_queue_rejected_is_not_queued_again(self):
+        member = self.member("only")
+        number, head = member["number"], member["head"]["sha"]
+        self.bot().compose()
+        self.api.drop(number, "failure")
+        for _ in range(2):
+            report = self.bot().compose()
+            self.assertEqual(report["enqueued"], [])
+            self.assertEqual(report["skipped"], [{"pr": number, "reason": "the merge queue rejected this head"}])
+            self.assertEqual(self.api.queue, set())
+        self.assertEqual(sum(head[:12] in c["body"] for c in self.api.prs[number]["comments"]), 1)
+        self.assertEqual(self.api.labels(number), [rollup.MAYBE])
+        # A later gate on the pull request retries, and so does a drop without a verdict.
+        self.api.set_gate(head, completed="2026-10-29T07:00:00Z")
+        self.assertEqual(self.bot().compose()["enqueued"], [number])
+        self.api.drop(number, None)
+        self.assertEqual(self.bot().compose()["enqueued"], [number])
 
     def test_single_member_dry_run_does_not_enqueue(self):
         member = self.member("only")

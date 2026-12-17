@@ -1,4 +1,4 @@
-// Accessor subject relays: an accessor subject's text is checked at source: kept = line.viaCall();.
+// Accessor subject relays: an accessor's text result borrows its receiver, so a local owner's text cannot reach a global through it: kept = line.viaCall();.
 import std.panic;
 import std.string;
 mut std::string_view kept = "";
@@ -27,5 +27,5 @@ public:
     }
   }
 };
-int run() { mut std::string input{"input"}; Line line = Line(input.view()); kept = line.viaCall(); return 0; }  //~ ERROR GTI-S2045
+int run() { std::string input{"input"}; Line line = Line(input.view()); kept = line.viaCall(); return 0; } //~ ERROR GTI-S2045
 int main() { return run(); }

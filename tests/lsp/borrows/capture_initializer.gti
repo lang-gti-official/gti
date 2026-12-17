@@ -1,0 +1,15 @@
+// A capture with an initializer is a symbol of its own: hover shows its value's type, its uses rename with it, and the
+// initializer's names belong to the enclosing scope.
+//@ hover @count: int64_t
+//@ hover @count_use: int64_t
+//@ definition @count_use: @count
+//@ definition @base_use: @base
+//@ rename @count_use total: @count @count_use
+//@ rename @base start: @base @base_use
+//@ formatting: [count = base + 2, other = twice(3)]
+int twice(int value) { return value * 2; }
+int main() {
+  int64_t /*@base*/base = 1;
+  auto call = [/*@count*/count = /*@base_use*/base + 2, other = twice(3)]() -> int { return int(/*@count_use*/count) + other; };
+  return call() - 9;
+}

@@ -1,0 +1,12 @@
+// An oversized shift during procedural execution names the macro, not an empty message.
+// --- main.gti
+import "library.gti";
+int main() { return shift!{0}; }  //~ ERROR GTI-S2124 A shift count exceeded the width of the shifted integer type while evaluating procedural macro 'shift'.
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr shift(std::syntax::tokens input) {
+  uint64_t count = 70u64;
+  uint64_t shifted = 1u64 << count;
+  return std::syntax::parse(input);
+}

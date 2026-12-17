@@ -1,0 +1,45 @@
+// A captured value that borrows keeps its loan in the closure: the owner cannot change while the closure is used.
+import std.string;
+
+class View {
+  int32_t& value;
+
+public:
+  View(int32_t& value) : value(value) {}
+  int32_t get() { return this.value; }
+};
+
+class Writer {
+  mut int32_t& value;
+
+public:
+  Writer(mut int32_t& value) : value(value) {}
+  int32_t get() { return this.value; }
+};
+
+View view(int32_t& value) { return View(value); }
+Writer writer(mut int32_t& value) { return Writer(value); }
+
+int32_t changed() {
+  mut int32_t n = 1;
+  auto reads = [seen = view(n)]() -> int32_t { return seen.get(); };
+  n = 4;  //~ ERROR GTI-S2017
+  return reads();
+}
+
+int32_t read_exclusively() {
+  mut int32_t n = 1;
+  auto writes = [made = writer(n)]() -> int32_t { return made.get(); };
+  int32_t now = n;  //~ ERROR GTI-S2017
+  return writes() + now;
+}
+
+int32_t text_changed() {
+  mut std::string owner{"abc"};
+  std::string_view view = owner.view();
+  auto call = [named = view]() -> int32_t { return int32_t(named.size()); };
+  owner.append("d");  //~ ERROR GTI-S2017
+  return call();
+}
+
+int main() { return changed() + read_exclusively() + text_changed(); }

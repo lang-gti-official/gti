@@ -1,0 +1,26 @@
+// Owned captures: every instance of a generic function's lambda is called the
+// same way, so an `if constexpr` cannot decide whether it moves out a capture.
+import std.memory;
+import std.utility;
+
+int take(std::unique_ptr<int> owner) { return *owner; }
+
+int dependent<uint64_t consume>(std::unique_ptr<int> owner) {
+  auto f = [owner = std::move(owner)]() -> int {  //~ ERROR GTI-S2018
+    if constexpr (consume == 1) { return take(std::move(owner)); }
+    else { return *owner; }
+  };
+  int result = std::move(f)();
+  return result;
+}
+int always<uint64_t unused>(std::unique_ptr<int> owner) {
+  auto f = [owner = std::move(owner)]() -> int { return take(std::move(owner)); };
+  int result = std::move(f)();
+  return result;
+}
+
+int main() {
+  int a = dependent<0>(std::make_unique<int>(1));
+  int b = dependent<1>(std::make_unique<int>(1));
+  return a + b + always<1>(std::make_unique<int>(1));
+}

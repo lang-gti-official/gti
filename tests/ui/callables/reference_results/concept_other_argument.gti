@@ -1,0 +1,15 @@
+// A result that may come from another argument does not satisfy the requirement; one from the named argument does.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+
+concept First<F> = requires(F& f, mut Page&<a> p, mut Page&<b> q) { { f(p, q) } -> mut Counter&<a>; };
+void take<First F>(F f) {}
+mut Counter&<b> second<lifetime b>(mut Page& p, mut Page&<b> q) { return q.counter; }
+mut Counter&<b> either<lifetime b>(mut Page&<b> p, mut Page&<b> q) { return q.counter; }
+mut Counter&<a> first<lifetime a>(mut Page&<a> p, mut Page& q) { return p.counter; }
+int main() {
+  take(first);
+  take(second);  //~ ERROR GTI-S2029
+  take(either);  //~ ERROR GTI-S2029
+  return 0;
+}

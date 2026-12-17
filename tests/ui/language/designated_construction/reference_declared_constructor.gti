@@ -1,0 +1,10 @@
+// A user-supplied constructor remains the only route to a reference binding.
+struct Reader {
+  int& value;
+  Reader(int& input) : value(input) {}
+};
+int main() {
+  int n = 4;
+  Reader reader{.value = n};  //~ ERROR GTI-S2091
+  return 0;
+}

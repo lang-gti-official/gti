@@ -1,0 +1,25 @@
+// The viewed text must outlive the record whose cleanup reads it.
+import std.string;
+import std.vector;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+class Box {
+public:
+  mut std::vector<Label> labels{};
+  Box() = default;
+};
+
+int main() {  //~ ERROR GTI-S2017
+  mut Box box{};
+  box.labels.push_back(Label());
+  {
+    std::string owner{"dynamic"};
+    box.labels[0u64].text = owner.view();
+  }
+  return 0;
+}

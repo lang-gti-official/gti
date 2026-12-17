@@ -17,4 +17,9 @@ struct FileDigest {
 std::optional<FileDigest> digestFile(const std::filesystem::path &path,
                                      std::string &errorMessage);
 
+// digestFile for the running compiler's own executable. Its bytes identify
+// the implementation in this process, so one process hashes it once.
+std::optional<FileDigest> digestCompilerImage(const std::filesystem::path &path,
+                                              std::string &errorMessage);
+
 } // namespace lang::driver

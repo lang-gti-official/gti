@@ -1,0 +1,58 @@
+// A task started on a temporary object cannot be kept, or join a group that
+// keeps it, beyond the full expression that ends the temporary. What the
+// temporary borrows stays borrowed while its call is evaluated.
+import std.async;
+
+class Counter {
+  mut int32_t value = 2;
+
+public:
+  Counter() = default;
+  async int32_t read() {
+    await std::async::yield_now();
+    return this.value;
+  }
+  async int32_t grow() mut {
+    await std::async::yield_now();
+    this.value += 1;
+    return this.value;
+  }
+};
+Counter make() { return Counter(); }
+
+F same<F>(F f) { return f; }
+
+async int32_t member() {
+  auto task = Counter().read();  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t changing_member() {
+  auto task = make().grow();  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t lambda(int32_t base) {
+  auto task = same(async [base]() -> int32_t {
+    await std::async::yield_now();
+    return base;
+  })();  //~ ERROR GTI-S2045
+  return await task;
+}
+async void grouped() {
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(Counter().read());  //~ ERROR GTI-S2140
+  await std::move(group);
+}
+class holder {
+  Counter& counter;
+
+public:
+  holder(Counter& counter) : counter(counter) {}
+  std::task<int32_t> operator()(int32_t n) { return this.counter.read(); }
+};
+int32_t size(Counter counter) { return 1; }
+async int32_t moved() {
+  Counter counter{};
+  return await holder(counter)(size(std::move(counter)));  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

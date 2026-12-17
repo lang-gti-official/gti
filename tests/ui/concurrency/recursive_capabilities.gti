@@ -1,0 +1,66 @@
+// A recursive type is transferable or shareable only when its own cycle agrees.
+import std.memory;
+import std.vector;
+
+[[no_share]] class Confined<T> {
+  mut T value;
+
+public:
+  Confined(T value) : value(std::move(value)) {}
+};
+
+// A shared owner needs sharing, which the cycle itself denies.
+struct Node {
+  mut std::weak_ptr<Confined<Node>> self{};
+
+public:
+  Node() = default;
+};
+static_assert(!std::transferable<Node>);
+static_assert(!std::transferable<Confined<Node>>);
+static_assert(!std::transferable<std::weak_ptr<Confined<Node>>>);
+
+struct Holder {
+  mut Confined<int> value{1};
+  mut std::weak_ptr<Holder> self{};
+
+public:
+  Holder() = default;
+};
+static_assert(!std::transferable<Holder>);
+
+struct Left {
+  mut std::weak_ptr<Confined<Right>> right{};
+
+public:
+  Left() = default;
+};
+struct Right {
+  mut std::shared_ptr<Left> left{};
+
+public:
+  Right() = default;
+};
+static_assert(!std::transferable<Left> && !std::transferable<Right>);
+static_assert(!std::transferable<Confined<Right>>);
+
+// A generic owner met again inside itself still answers for its own element.
+struct Inner<T> {
+  mut std::vector<int*> raw{};
+  T value;
+  Inner(T value) : value(std::move(value)) {}
+};
+static_assert(!std::transferable<std::vector<Inner<int>>>);
+
+// Cycles that deny nothing stay capable.
+struct List {
+  mut std::shared_ptr<List> next{};
+  mut std::unique_ptr<List> owned{};
+
+public:
+  List() = default;
+};
+static_assert(std::transferable<List> && std::shareable<List>);
+static_assert(std::transferable<std::vector<List>>);
+
+int main() { return 0; }

@@ -1,0 +1,15 @@
+// A callback slot borrowed by the loop must stay live until its last use.
+import std.functional;
+import std.vector;
+
+using Job = std::move_only_function<void()>;
+
+int main() {
+  mut std::vector<Job> jobs{};
+  jobs.push_back(Job([]() {}));
+  for (mut auto& slot : jobs) {
+    jobs.clear();  //~ ERROR GTI-S2017
+    slot();
+  }
+  return 0;
+}

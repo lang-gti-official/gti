@@ -1,0 +1,18 @@
+// A combinator keeps its tasks' results, so those cannot borrow; a task whose
+// result does is awaited instead.
+import std.async;
+import std.chrono;
+
+async std::string_view relay(std::string_view text) { return text; }
+async int32_t one() { return 1; }
+
+async void combined() {
+  auto a = await std::async::all(relay("a"), one());  //~ ERROR GTI-S2079 std::async::all returns owned results
+  auto b = await std::async::race(one(), relay("a"));  //~ ERROR GTI-S2079 std::async::race returns an owned result
+  auto c = await std::async::timeout(relay("a"), std::chrono::nanoseconds(5));  //~ ERROR GTI-S2079 std::async::timeout returns an owned result
+}
+
+int main() {
+  auto text = std::async::run(relay("a"));  //~ ERROR GTI-S2079 std::async::run returns an owned result
+  return 0;
+}

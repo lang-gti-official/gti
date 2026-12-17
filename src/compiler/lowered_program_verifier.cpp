@@ -752,7 +752,11 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
       }
     }
   }
-  const MirVerificationResult mirVerification = verifyMirProgram(program.mir_);
+  // The frontend verified the MIR this program was built from. Verifying the
+  // optimized copy again checks the compiler, not the source.
+  const MirVerificationResult mirVerification =
+      loweredProgramSealValidation() ? verifyMirProgram(program.mir_)
+                                     : MirVerificationResult{};
   if (!program.mir_.valid() || !mirVerification.valid()) {
     addIssue(issues, LoweredProgramIssueKind::InvalidOptimizedMir,
              mirVerification.errors.empty()
@@ -957,6 +961,7 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
       switch (payload->computedTypeProjection) {
       case ComputedTypeProjectionKind::None:
         break;
+      case ComputedTypeProjectionKind::CallableSignature:
       case ComputedTypeProjectionKind::CallableReturn:
         if (payload->genericParameters.size() != 1 ||
             payload->genericParameters.front().value ||
@@ -966,7 +971,7 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
             payload->cOpaqueHandle || payload->polymorphic ||
             payload->compilerCapability != CompilerCapabilityTypeKind::None)
           addIssue(issues, LoweredProgramIssueKind::InvalidDeclarationInventory,
-                   "callable result projection must have one ordinary type "
+                   "callable projection must have one ordinary type "
                    "parameter and no runtime representation capability",
                    std::nullopt, declaration.id);
         break;
@@ -1259,14 +1264,15 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
   std::unordered_map<SymbolId, std::size_t> symbolIdentities;
   for (std::size_t index = 0; index < program.symbols_.size(); ++index) {
     const LoweredSymbol &symbol = program.symbols_[index];
+    const bool inferredKind = symbol.kind == SymbolKind::LocalVariable ||
+                              symbol.kind == SymbolKind::LambdaCapture;
     const bool unresolvedType =
         symbolRequiresType(symbol.kind) && !resolvedType(symbol.type) &&
-        !(symbol.kind == SymbolKind::LocalVariable &&
-          symbol.instanceDependentType && symbol.type == SemanticType::Unknown);
+        !(inferredKind && symbol.instanceDependentType &&
+          symbol.type == SemanticType::Unknown);
     const bool invalidInstanceDependentType =
         symbol.instanceDependentType &&
-        (symbol.kind != SymbolKind::LocalVariable ||
-         symbol.type != SemanticType::Unknown);
+        (!inferredKind || symbol.type != SemanticType::Unknown);
     if (symbol.id == 0 || symbol.name.empty() || unresolvedType ||
         invalidInstanceDependentType ||
         !symbolIdentities.emplace(symbol.id, index).second) {

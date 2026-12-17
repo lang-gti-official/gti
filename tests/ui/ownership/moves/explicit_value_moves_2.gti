@@ -30,7 +30,5 @@ int main() {
   mut int self_move = 5;
   self_move = std::move(self_move);  //~ ERROR GTI-S2018
 
-  int captured = 4;
-  auto closure = [captured]() -> int { return std::move(captured); };  //~ ERROR GTI-S2018
-  return twice + maybe_moved + closure();
+  return twice + maybe_moved;
 }

@@ -3027,7 +3027,7 @@ int main() { return execute() + execute(4) + execute(7, true) - 9; }
         if (parameter.type.arguments.empty())
           parameter.type.arguments.push_back(lang::SemanticType::Int32);
         else
-          parameter.type.arguments.pop_back();
+          parameter.type.arguments.clear();
       } else if (mutation == 4)
         parameter.symbol = target.parameters.front().symbol;
       else if (mutation == 5)

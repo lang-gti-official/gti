@@ -1,0 +1,30 @@
+// An unrelated call between two stores does not release either owner.
+//@ check-fail
+import std.io;
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int main() {
+  int first = 10;
+  mut int second = 20;
+  mut std::vector<Reading> values{};
+  values.push_back(Reading(first));
+  auto report = [](int amount) -> int {
+    std::println(amount);
+    return amount;
+  };
+  [[discard]] report(1);
+  values.push_back(Reading(second));
+  second = 30;  //~ ERROR GTI-S2017
+  auto position = values.begin();
+  auto selected = *position;
+  return selected.read();
+}

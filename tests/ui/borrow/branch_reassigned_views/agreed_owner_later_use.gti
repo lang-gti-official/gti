@@ -1,0 +1,13 @@
+// A view reassigned inside a branch still protects its owner until its last use.
+//@ check-fail
+import std.string;
+import std.string_view;
+uint64_t trimmed(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim)
+    section = owner.view();
+  owner.clear();  //~ ERROR GTI-S2017
+  return section.substr(1u64).size();
+}
+int main() { return trimmed(true) == 3u64 ? 0 : 1; }

@@ -344,7 +344,7 @@ private:
       auto copy = std::make_unique<Lambda>(
           tok(node.bracket()), std::move(captures),
           parameters(node.parameters()), tok(node.arrow()),
-          type(node.returnType()), std::move(body));
+          type(node.returnType()), std::move(body), tok(node.asyncKeyword()));
       copy->setInterfaceBodySpan(node.interfaceBodySpan());
       return copy;
     }

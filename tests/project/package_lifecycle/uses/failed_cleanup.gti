@@ -1,0 +1,5 @@
+import gauges;
+int main() {
+    { gauges::Gauge gauge{200}; }
+    return 0;
+}

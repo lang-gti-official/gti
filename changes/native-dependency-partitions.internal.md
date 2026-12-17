@@ -1,0 +1,1 @@
+Incremental LLVM builds keep unrelated callers reusable when an application demands additional overloads or generic instances. Package builds spread dependency support code across separate object files.

@@ -1,0 +1,19 @@
+// Navigation and completion cross prose without treating a URL as a GTI comment.
+//@ disk-only: library.gti
+//@ definition @use: @decl
+//@ token @use: variable
+//@ completion @partial: count
+//@ formatting: Don't miss Café ☕ https://example.org
+// --- main.gti
+import "library.gti";
+int main(){
+  int /*@decl*/count = 42;
+  return view! { Don't miss Café ☕ https://example.org {/*@use*/cou/*^partial*/nt} };
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));
+}

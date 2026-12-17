@@ -442,7 +442,9 @@ MirEditResult MirEditor::applyImpl(MirBodyAnalysisManager *analyses) {
       continue;
     }
     if (!sourceVerified) {
-      sourceVerified = verifyMirProgram(program).valid();
+      sourceVerified = (analyses ? analyses->verifyEditedProgram(program)
+                                 : verifyMirProgram(program))
+                           .valid();
     }
     if (!*sourceVerified || !mir_detail::canRewriteVerifiedMirDeadInstruction(
                                 program, cleanup.body, cleanup.instruction)) {
@@ -777,7 +779,9 @@ MirEditResult MirEditor::applyImpl(MirBodyAnalysisManager *analyses) {
   std::optional<bool> candidateVerified;
   for (const MirInstructionKey &cleanup : queuedDeadInstructions) {
     if (!candidateVerified) {
-      candidateVerified = verifyMirProgram(candidate).valid();
+      candidateVerified = (analyses ? analyses->verifyEditedProgram(candidate)
+                                    : verifyMirProgram(candidate))
+                              .valid();
     }
     const std::optional<MirDeadInstructionRewrite> rewrite =
         *candidateVerified ? mir_detail::rewriteVerifiedMirDeadInstruction(

@@ -1,4 +1,5 @@
 #include "gti/driver/bindgen_import.h"
+#include "gti/build_inputs.h"
 
 #include "gti/bindgen/bindgen.h"
 #include "gti/driver/artifact.h"
@@ -37,6 +38,7 @@ constexpr std::string_view kKeyFilename = "bindings.key";
 
 [[nodiscard]] std::optional<std::string>
 readFileText(const std::filesystem::path &path) {
+  BuildInputs::note(path);
   std::ifstream stream(path, std::ios::binary);
   if (!stream) {
     return std::nullopt;

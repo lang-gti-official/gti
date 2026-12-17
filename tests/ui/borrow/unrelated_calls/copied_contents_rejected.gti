@@ -1,0 +1,25 @@
+// A copy of a container keeps the borrows that a later store added.
+//@ check-fail
+import std.io;
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int main() {
+  mut std::vector<Reading> values{};
+  {
+    int first = 10;
+    std::vector<Reading> empty{};
+    values = empty.clone();
+    std::println(1);
+    values.push_back(Reading(first));
+  }
+  return values[0].read();  //~ ERROR GTI-S2017
+}

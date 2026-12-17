@@ -1,0 +1,3 @@
+// A disjoint-elements assertion belongs on a class or struct.
+[[unsafe_disjoint]] interface Invalid {};  //~ ERROR GTI-S2059
+int main() { return 0; }

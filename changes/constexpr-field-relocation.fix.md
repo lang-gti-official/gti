@@ -1,0 +1,1 @@
+Constant evaluation now rejects relocating a single field or array element (for example `std::relocate_at(&a.x, &b.x)`). It used to relocate the whole enclosing object and silently overwrite the other fields, so a `constexpr` result could differ from the same code at run time.

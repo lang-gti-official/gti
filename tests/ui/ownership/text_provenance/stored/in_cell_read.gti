@@ -1,0 +1,50 @@
+// What a temporary guard lends can be read within the same expression.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Person {
+public:
+  mut std::string name;
+  Person(std::string_view name) : name(std::string(name)) {}
+  std::string& get() { return this.name; }
+  std::string_view view() { return this.name.view(); }
+  mut std::string& edit() mut { return this.name; }
+};
+
+using People = std::ref_cell<std::vector<Person>>;
+
+uint64_t length(std::string& text) { return text.size(); }
+
+int main() {
+  People people{std::vector<Person>()};
+  people.borrow_mut()->push_back(Person("one"));
+  {
+    mut auto guard = people.borrow_mut();
+    (*guard)[0].edit().push_back('s');
+    (*guard)[0].name.push_back('!');
+  }
+  mut uint64_t size = (*people.borrow())[0].name.size() + (*people.borrow())[0].get().size()
+      + (*people.borrow())[0].view().size() + length((*people.borrow())[0].name);
+  std::string copy{(*people.borrow())[0].view()};
+  people.borrow_mut()->clear();
+
+  auto shared = std::make_shared<People>(std::vector<Person>());
+  shared->borrow_mut()->push_back(Person("two"));
+  size = size + (*shared->borrow())[0].view().size() + copy.size();
+
+  std::ref_cell<std::vector<std::string_view>> words{std::vector<std::string_view>()};
+  words.borrow_mut()->push_back("word");
+  {
+    mut std::vector<std::string_view> others{};
+    others.push_back("others");
+    mut auto guard = words.borrow_mut();
+    *guard = std::move(others);
+    guard->emplace_back("more");
+  }
+  return int(size + (*words.borrow())[0].size()) - 34;
+}

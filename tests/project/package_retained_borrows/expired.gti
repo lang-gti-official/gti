@@ -1,0 +1,13 @@
+import labels;
+import std.string;
+int main() {
+    mut labels::Slot slot{};
+    {
+        labels::Label owner{3};
+        unsafe { slot.fill(owner.view()); }
+    }
+    unsafe {
+        std::string_view view = slot.get();
+        return view == "label" ? 0 : 1;
+    }
+}

@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "base": "076acc893452eb008ed948b6ebefe3401a89e24d",
+  "members": [
+    {
+      "pr": 873,
+      "head": "f8e033a2c212b0ee3b01b02262ae2c722b83eb48",
+      "plan": {
+        "tier": "T1",
+        "rationale": "Rollup member #873: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "gti_test_ui"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #873; a rollup reproduces no member failure"
+        }
+      }
+    },
+    {
+      "pr": 872,
+      "head": "ef7087f69835e0507c3be5246faddde4003dd68d",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #872: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "gti_unit_tests"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #872; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_unit_tests"
+        ]
+      }
+    }
+  ]
+}

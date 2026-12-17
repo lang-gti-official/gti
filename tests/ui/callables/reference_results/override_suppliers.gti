@@ -1,0 +1,10 @@
+// An override cannot lend a parameter the base contract does not keep borrowed.
+interface Base {
+  int&<a> pick<lifetime a>(int&<a> x, int& y);
+};
+class Both : public Base {
+public:
+  Both() = default;
+  int&<b> pick<lifetime b>(int&<b> x, int&<b> y) override { return y; }  //~ ERROR GTI-S2042
+};
+int main() { return 0; }

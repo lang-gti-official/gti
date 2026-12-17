@@ -17,6 +17,18 @@
 #include <vector>
 
 namespace lang::native_llvm {
+namespace {
+// These operations relocate an owned object directly into the supplied
+// result destination. Placement and the hierarchy publication proof must
+// agree on the producer, including extraction from initialized raw storage.
+bool relocatesIntoResult(IntrinsicKind intrinsic) {
+  return intrinsic == IntrinsicKind::ObjectTake ||
+         intrinsic == IntrinsicKind::ThreadResultTake ||
+         intrinsic == IntrinsicKind::AsyncTaskTake ||
+         intrinsic == IntrinsicKind::RestoringExchange;
+}
+} // namespace
+
 bool isFreshObjectProducer(const MirProgram &program,
                            const MirInstruction &producer) {
   // A closure returned by value is published by its callee in the result
@@ -31,36 +43,38 @@ bool isFreshObjectProducer(const MirProgram &program,
   // itself is still fresh.
   if (producer.kind == MirInstructionKind::Construct)
     return producer.constructorKind == ConstructorKind::Ordinary;
-  // A taken thread result is relocated out of its runtime box, and the
-  // previous object of a restoring exchange out of the place the exchange
-  // vacates, into the destination the operation is given, like a by-value
-  // call result.
   if (producer.kind == MirInstructionKind::Call &&
-      (producer.intrinsic == IntrinsicKind::ThreadResultTake ||
-       producer.intrinsic == IntrinsicKind::RestoringExchange))
+      relocatesIntoResult(producer.intrinsic))
     return !producer.loan && !producer.receiver && !producer.functionTarget &&
            !producer.constructorTarget && !producer.lambdaTarget &&
            !producer.bodyTarget && !producer.threadTaskAdapter;
-  // A consuming member call names its source function like any other call;
-  // only a callable without a function target has another result contract.
   if (producer.kind != MirInstructionKind::Call || producer.loan ||
       producer.intrinsic != IntrinsicKind::None || producer.constructorTarget ||
-      producer.lambdaTarget || producer.bodyTarget ||
-      producer.nativeCalleeType ||
-      (producer.callableInvocation && !producer.functionTarget) ||
-      producer.threadTaskAdapter || producer.nativeCallbackAdapter ||
-      !producer.functionTarget ||
-      (producer.dispatch != CallDispatch::Static &&
-       producer.dispatch != CallDispatch::Virtual))
+      producer.bodyTarget || producer.nativeCalleeType ||
+      producer.threadTaskAdapter || producer.nativeCallbackAdapter)
+    return false;
+  // A synchronous lambda has the same result-destination channel as a GTI
+  // function. Its exact body publishes the result even when an erased
+  // adapter calls it. An async call produces a task, not the body's result.
+  if (producer.lambdaTarget) {
+    const auto *lambda = program.findLambda(*producer.lambdaTarget);
+    return lambda && !lambda->async && !producer.functionTarget &&
+           producer.dispatch == CallDispatch::Static && producer.receiver &&
+           producer.callableInvocation == lambda->capability &&
+           lambda->returnType == producer.info.type;
+  }
+  if (!producer.functionTarget || (producer.dispatch != CallDispatch::Static &&
+                                   producer.dispatch != CallDispatch::Virtual))
     return false;
   const auto *target = program.findFunctionInstance(*producer.functionTarget);
-  // The callee's own body publishes into the result destination; a virtual
-  // call names its sealed root, whose implementations share that contract.
+  // The callee's own body publishes into the result destination, wherever it
+  // was compiled; a virtual call names its sealed root, whose implementations
+  // share that contract.
   return target && target->linkage == LanguageLinkage::Gti &&
          target->returnType == producer.info.type &&
          (producer.dispatch == CallDispatch::Virtual
               ? target->virtualMethod
-              : target->definitionKind == MirDefinitionKind::Source);
+              : program.definedFunction(*target));
 }
 
 bool isFreshHierarchyAggregate(const MirProgram &program,
@@ -94,7 +108,7 @@ bool isFreshHierarchyAggregate(const MirProgram &program,
   } else {
     return false;
   }
-  return classifyHierarchyStorage(program, producer.info.type).contains();
+  return classifyHierarchyStorage(program, producer.info.type).needsTransfer();
 }
 
 std::optional<MirPlaceId>
@@ -496,12 +510,17 @@ bool uniqueOwnerPointee(const MirProgram &program,
 
 namespace {
 
+bool bitwiseGeneratedRecord(const MirProgram &, const MirClassInstance &);
+
 [[nodiscard]] HierarchyStorageOutcome
 computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   // These keys and results live only for this immutable program query. A
   // completed sibling is not a cycle; only the current inline path is active.
   std::set<const void *> visiting;
   std::map<const void *, bool> completed;
+  // The recursive answer records demand for specialized transfer. Keep
+  // structural presence even when all inline bases have ordinary copies.
+  bool sawPassive = false;
   const char *reason = nullptr;
   const auto reject = [&](const char *message) -> std::optional<bool> {
     reason = message;
@@ -775,6 +794,13 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
               "LLVM hierarchy exclusion requires an exact thread handle");
         return false;
       }
+      // A task or waker is one frame address; its result lives in the heap
+      // frame, never inline.
+      if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+          owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AsyncTaskGroup)
+        return false;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None)
         return reject(
             "LLVM hierarchy exclusion has no inline capability representation");
@@ -800,15 +826,23 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
             return std::nullopt;
           result = *answer || result;
         }
+      // Only after checking every inline identity and ruling out storage
+      // cycles, distinguish passive inheritance from dispatch-bearing bases.
+      if (result && !owner->bases.empty() &&
+          bitwiseGeneratedRecord(program, *owner)) {
+        sawPassive = true;
+        return false;
+      }
       return result;
     });
   };
   const auto result = visit(visit, type);
   if (!result)
     return {HierarchyStorageOutcome::Kind::Unknown, reason};
-  return {*result ? HierarchyStorageOutcome::Kind::Contains
-                  : HierarchyStorageOutcome::Kind::Excludes,
-          {}};
+  using Kind = HierarchyStorageOutcome::Kind;
+  if (*result)
+    return {Kind::Contains, {}};
+  return {sawPassive ? Kind::Passive : Kind::Excludes, {}};
 }
 
 } // namespace
@@ -887,12 +921,22 @@ HierarchyStorageOutcome classifyHierarchyStorage(const MirProgram &program,
   return result;
 }
 
-bool containsHierarchyStorage(const MirProgram &program,
-                              const SemanticType &type) {
+static HierarchyStorageOutcome
+checkedHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   const auto outcome = classifyHierarchyStorage(program, type);
   if (!outcome.known())
     throw BackendUnsupportedError(std::string(outcome.reason));
-  return outcome.contains();
+  return outcome;
+}
+
+bool containsHierarchyStorage(const MirProgram &program,
+                              const SemanticType &type) {
+  return checkedHierarchyStorage(program, type).contains();
+}
+
+bool needsHierarchyTransfer(const MirProgram &program,
+                            const SemanticType &type) {
+  return checkedHierarchyStorage(program, type).needsTransfer();
 }
 
 bool isPayloadFieldMove(const MirInstruction &stage) {
@@ -969,10 +1013,43 @@ const MirBody &ownedTransferBody(const MirProgram &program,
   return body;
 }
 
+bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type);
+
+// A base subobject is plain storage only when its own generated members
+// meet the same requirements as the complete object. Layouts adds no
+// dispatch pointer or active byte for any record in this graph.
+bool bitwiseGeneratedRecord(const MirProgram &program,
+                            const MirClassInstance &owner) {
+  return (owner.kind == ClassKind::Class || owner.kind == ClassKind::Struct) &&
+         owner.compilerCapability == CompilerCapabilityTypeKind::None &&
+         owner.structuralBases == owner.bases &&
+         owner.virtualDispatch.empty() && !owner.polymorphic &&
+         !owner.abstract && !owner.cAbiRecord && !owner.cAbiLayout &&
+         !owner.cOpaqueHandle && !owner.unionLayout && !owner.destructor &&
+         !owner.requiresActiveDropState && !owner.requiresActiveCleanup &&
+         !owner.lifecycleBoundBorrowCarrier && !owner.mutexGuardBorrowCarrier &&
+         !owner.traits.containsBorrowedState && owner.traits.copyable &&
+         owner.traits.movable &&
+         owner.copyConstructor == SpecialMemberStatus::Generated &&
+         owner.moveConstructor == SpecialMemberStatus::Generated &&
+         owner.destructorStatus == SpecialMemberStatus::Generated &&
+         std::all_of(owner.bases.begin(), owner.bases.end(),
+                     [&](const auto &base) {
+                       const auto *parent =
+                           program.findClassInstance(base.instance);
+                       return !base.interface && parent &&
+                              parent->type == base.type &&
+                              bitwiseGeneratedRecord(program, *parent);
+                     }) &&
+         std::all_of(owner.declaredFields.begin(), owner.declaredFields.end(),
+                     [&](const auto &field) {
+                       return bitwiseGeneratedCopy(program, field.type);
+                     });
+}
+
 // A value whose generated copy is exactly its bytes: passive scalars, integral
-// enums, raw and C-string addresses, stateless function items, and arrays or
-// closures built from them by value without cleanup. Any other field keeps
-// its own class-level generated-member contract.
+// enums, raw and C-string addresses, stateless function items, records of
+// them, and arrays or closures built from them by value without cleanup.
 bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (isPassiveScalarValueType(type) || type == SemanticType::CString)
     return true;
@@ -985,7 +1062,6 @@ bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (type.kind == SemanticType::Array)
     return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
            bitwiseGeneratedCopy(program, type.arguments.front());
-  // A function-pointer handle is one code address with no state or cleanup.
   if (type.kind == SemanticType::Class) {
     const MirClassInstance *owner = nullptr;
     for (const auto &candidate : program.classInstances())
@@ -994,6 +1070,9 @@ bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
           return false;
         owner = &candidate;
       }
+    if (owner && bitwiseGeneratedRecord(program, *owner))
+      return true;
+    // A function-pointer handle is one code address with no state or cleanup.
     return owner &&
            owner->compilerCapability ==
                CompilerCapabilityTypeKind::FunctionPointer &&
@@ -1115,7 +1194,7 @@ public:
       relocationShape(owner);
     else
       shape(program, owner, result.kind, true, path);
-    if (!containsHierarchyStorage(program, owner.type))
+    if (!needsHierarchyTransfer(program, owner.type))
       unsupported("LLVM hierarchy transfer requires hierarchy storage");
     if (producer.kind == MirInstructionKind::Construct) {
       if (producer.parameterTypes !=
@@ -1152,12 +1231,14 @@ public:
                                result.kind == ConstructorKind::Copy;
     const bool returnedValue = result.kind == ConstructorKind::Move &&
                                ownedCallResult(*place, producer);
+    const bool capture =
+        result.kind == ConstructorKind::Move && consumingCapture(*place);
     if (unreference(place->type) != owner.type || place->foreignStorage ||
-        place->capture ||
+        (place->capture && !capture) ||
         (place->root != MirPlaceRootKind::Binding &&
          place->root != MirPlaceRootKind::This &&
          place->root != MirPlaceRootKind::Loan && !programSource &&
-         !returnedValue) ||
+         !returnedValue && !capture) ||
         (!packElement(*place) &&
          std::any_of(place->projections.begin(), place->projections.end(),
                      [&](const auto &projection) {
@@ -1345,8 +1426,8 @@ public:
     }
     // A constructor publishes into its own field through the exact field
     // initializer that names it.
-    const bool field =
-        local && constructorField(*result.publication, *destination, owner);
+    const bool field = local && constructorField(*result.publication,
+                                                 *destination, owner.type);
     if (local && !field &&
         (!wholeLocal(*destination) || destination->type != owner.type ||
          destination->initiallyAvailable ||
@@ -1382,8 +1463,8 @@ public:
     if (result.kind == ConstructorKind::Move) {
       // A by-value parameter is an owned binding of this body too.
       if (!returnedValue &&
-          (!wholeBinding(*place) || place->type != owner.type || source.loan ||
-           !place->key || !producer.ownership ||
+          ((!wholeBinding(*place) && !capture) || place->type != owner.type ||
+           source.loan || !place->key || !producer.ownership ||
            producer.ownership->kind != OwnershipEventKind::Move ||
            producer.ownership->place != *place->key ||
            producer.ownership->before != OwnershipStateSet::Available ||
@@ -1391,7 +1472,30 @@ public:
            !producer.ownership->reachable))
         unsupported(
             "LLVM move requires its exact whole-binding ownership event");
-      if (!producer.lifecycle.empty()) {
+      if (capture) {
+        // The closure keeps its aggregate obligation. Relocation clears
+        // the source slot's move state and starts the moved value's cleanup.
+        if (!argument || bindingMove || receiverTemporary ||
+            result.publication->callInputRole != MirCallInputRole::Argument)
+          unsupported("LLVM capture move requires a prepared argument");
+        if (!producer.lifecycle.empty()) {
+          const auto &event = producer.lifecycle.front();
+          if (producer.lifecycle.size() != 1 ||
+              event.kind != MirLifecycleEventKind::Initialize || event.source ||
+              !event.target || event.conditional || event.failureCleanup)
+            malformed("LLVM capture move lost its value initialization");
+          result.valueDrop = event.target;
+          const auto &to = drop(result.valueDrop, owner);
+          const auto *temporary = body.findPlace(to.place);
+          if (to.kind != MirDropObligationKind::Value || !temporary ||
+              temporary->root != MirPlaceRootKind::Value ||
+              temporary->value != *producer.result ||
+              !temporary->projections.empty())
+            malformed("LLVM capture move lost its result storage");
+        } else if (owner.requiresActiveCleanup) {
+          malformed("LLVM active capture move has no value obligation");
+        }
+      } else if (!producer.lifecycle.empty()) {
         if (producer.lifecycle.size() != 1)
           malformed("LLVM move has multiple lifecycle transitions");
         const auto &event = producer.lifecycle.front();
@@ -1590,7 +1694,7 @@ private:
         producer.constructorKind != ConstructorKind::Ordinary ||
         (!extraction && producer.kind != MirInstructionKind::Move))
       unsupported("LLVM payload relocation excludes additional effects");
-    if (!containsHierarchyStorage(program, type) ||
+    if (!needsHierarchyTransfer(program, type) ||
         mirTypeMoveRelocationKind(program, type) ==
             RelocationKind::Unavailable ||
         (type.kind == SemanticType::Enum && !program.findPayloadEnum(type)))
@@ -1623,13 +1727,16 @@ private:
         malformed("LLVM payload relocation lost its exact drop obligation");
       return *found;
     };
-    const auto bindingObligation =
-        [&](const MirPlace &place) -> const MirDropObligation * {
+    const auto storageObligation = [&](const MirPlace &place,
+                                       bool field =
+                                           false) -> const MirDropObligation * {
+      const auto kind = field ? MirDropObligationKind::ConstructionRollback
+                              : MirDropObligationKind::Binding;
       const MirDropObligation *found = nullptr;
       for (const auto &drop : body.dropObligations)
         if (drop.place == place.id) {
-          if (found || drop.kind != MirDropObligationKind::Binding ||
-              drop.binding != place.binding)
+          if (found || drop.kind != kind || drop.binding != place.binding ||
+              (field && drop.initiallyActive))
             unsupported("LLVM payload relocation names shared storage");
           found = &drop;
         }
@@ -1646,12 +1753,13 @@ private:
     const auto wholeClosure = [&](const MirPlace &place) {
       return place.root == MirPlaceRootKind::Binding && place.binding &&
              !place.capture && !place.foreignStorage &&
-             place.projections.empty() &&
+             (place.projections.empty() || packElement(place)) &&
              place.type.kind == SemanticType::Lambda;
     };
     const auto *place = body.findPlace(result.source.place);
     if (!place || place->id != result.source.place)
       malformed("LLVM payload relocation lost its source place");
+    bool forwarded = false;
     if (extraction) {
       // One field of a one-field alternative leaves its enum binding, whose
       // obligation, if any, ends here.
@@ -1667,7 +1775,7 @@ private:
                     "one-field alternative in a whole enum binding");
       result.sourceVariant = *producer.enumVariant;
       result.sourceField = 0;
-      const auto *enumDrop = bindingObligation(*place);
+      const auto *enumDrop = storageObligation(*place);
       if (producer.lifecycle.empty()
               ? enumDrop != nullptr
               : producer.lifecycle.size() != 1 || !enumDrop ||
@@ -1724,7 +1832,12 @@ private:
           producer.ownership->after != OwnershipStateSet::Moved ||
           !producer.ownership->reachable)
         unsupported("LLVM payload move requires its exact ownership event");
-      if (!producer.lifecycle.empty()) {
+      if (wholeClosure(*place) && packElement(*place) &&
+          producer.lifecycle.empty()) {
+        // A pack expansion transfers cleanup directly from the binding
+        // into the prepared parameter. Check the sole publication below.
+        forwarded = true;
+      } else if (!producer.lifecycle.empty()) {
         const auto &event = producer.lifecycle.front();
         if (producer.lifecycle.size() != 1 || !event.target ||
             event.conditional || event.failureCleanup ||
@@ -1754,8 +1867,8 @@ private:
           malformed("LLVM payload move value obligation names other storage");
       } else if (canonical && canonical->requiresActiveCleanup) {
         malformed("LLVM active payload move has no lifecycle transition");
-      } else if (!receiverField && bindingObligation(*place) &&
-                 bindingObligation(*place)->dropType.requiresActiveCleanup) {
+      } else if (!receiverField && storageObligation(*place) &&
+                 storageObligation(*place)->dropType.requiresActiveCleanup) {
         malformed("LLVM payload move left its source obligation behind");
       }
     }
@@ -1867,6 +1980,8 @@ private:
       result.publishes = FreshHierarchyPublication::Element;
       result.element = elementIndex;
     }
+    if (forwarded && !argument)
+      unsupported("LLVM pack closure requires a prepared argument");
     if (argument) {
       const auto *slot = body.findPlace(*publication->destination);
       const auto *prepared =
@@ -1878,13 +1993,26 @@ private:
           prepared->kind != MirDropObligationKind::PreparedParameter ||
           prepared->place != slot->id)
         unsupported("LLVM transfer argument is not its exact prepared slot");
+      if (forwarded) {
+        if (events.size() != 1 || !events.front().source)
+          malformed("LLVM forwarded closure lost its entry cleanup");
+        const auto &from = obligation(events.front().source, true);
+        if (!from.initiallyActive ||
+            from.kind != MirDropObligationKind::Binding ||
+            from.place != place->id || from.binding != place->binding ||
+            !recipe(from) || prepared->initiallyActive ||
+            prepared->dropType != from.dropType)
+          malformed("LLVM forwarded closure changed its cleanup identity");
+        result.sourceDrop = from.id;
+      }
+      const auto source = forwarded ? result.sourceDrop : result.valueDrop;
+      const auto kind = forwarded          ? MirLifecycleEventKind::Move
+                        : result.valueDrop ? MirLifecycleEventKind::Reparent
+                                           : MirLifecycleEventKind::Initialize;
       if (events.size() != 1 || events.front().conditional ||
           events.front().failureCleanup ||
           events.front().target != prepared->id ||
-          events.front().source != result.valueDrop ||
-          events.front().kind != (result.valueDrop
-                                      ? MirLifecycleEventKind::Reparent
-                                      : MirLifecycleEventKind::Initialize) ||
+          events.front().source != source || events.front().kind != kind ||
           publication->receiver || publication->loan ||
           publication->constructorTarget || publication->functionTarget ||
           publication->intrinsic != IntrinsicKind::None ||
@@ -1899,7 +2027,11 @@ private:
     const auto *destination = task || argument || element || returned
                                   ? nullptr
                                   : body.findPlace(*publication->destination);
-    if (!task && !argument && !element && !returned &&
+    // A closure moved into a constructor's own field publishes there.
+    // Its rollback obligation owns cleanup until construction completes.
+    const bool field = destination && type.kind == SemanticType::Lambda &&
+                       constructorField(*publication, *destination, type);
+    if (!task && !argument && !element && !returned && !field &&
         (!destination || destination->root != MirPlaceRootKind::Binding ||
          !destination->binding || destination->capture ||
          destination->foreignStorage || !destination->projections.empty() ||
@@ -1911,7 +2043,7 @@ private:
                   "local");
     if (!task && !argument && !element && !returned &&
         (publication->result || publication->receiver || publication->loan ||
-         publication->constructorInitializer ||
+         (publication->constructorInitializer && !field) ||
          publication->constructorTarget || publication->functionTarget ||
          publication->bodyTarget ||
          publication->intrinsic != IntrinsicKind::None ||
@@ -1923,7 +2055,7 @@ private:
          !publication->definedFailure.empty()))
       unsupported("LLVM transfer publication has additional effects");
     if (!task && !argument && !element && !returned) {
-      const auto *published = bindingObligation(*destination);
+      const auto *published = storageObligation(*destination, field);
       const auto &events = publication->lifecycle;
       if (events.empty() ? published || result.valueDrop
                          : events.size() != 1 || !published ||
@@ -2052,14 +2184,14 @@ private:
   // The field a constructor's own field initializer stage completes.
   bool constructorField(const MirInstruction &publication,
                         const MirPlace &destination,
-                        const MirClassInstance &owner) const {
+                        const SemanticType &type) const {
     if (identity.kind != MirBodyKind::Constructor ||
         publication.kind != MirInstructionKind::Initialize ||
         !publication.constructorInitializer ||
         destination.root != MirPlaceRootKind::This || destination.capture ||
         destination.foreignStorage || destination.projections.size() != 1 ||
         destination.projections.front().kind != MirProjectionKind::Field ||
-        destination.type != owner.type)
+        destination.type != type)
       return false;
     const auto *constructor = program.findConstructorInstance(identity.owner);
     if (!constructor ||
@@ -2261,10 +2393,22 @@ private:
     return target && target->owner && !target->staticMember &&
            target->receiverMutability == ReceiverMutability::Consuming;
   }
+  static bool publishesResult(const MirInstruction &call,
+                              MirDropObligationId obligation) {
+    if (call.successResultDrop)
+      return call.successResultDrop == obligation;
+    return std::any_of(
+        call.lifecycle.begin(), call.lifecycle.end(), [&](const auto &event) {
+          return event.kind == MirLifecycleEventKind::Initialize &&
+                 !event.source && event.target == obligation &&
+                 !event.conditional && !event.failureCleanup;
+        });
+  }
   // An owning call result can be inspected and then consumed, for example
   // by the success arm of `?factory()`. Its value place has a drop obligation
   // rather than a binding ownership event. The call must publish that exact
-  // obligation and the move must take it from the complete result.
+  // obligation, on its success edge or itself when it cannot fail, and the
+  // move must take it from the complete result.
   bool ownedCallResult(const MirPlace &place,
                        const MirInstruction &move) const {
     if (place.root != MirPlaceRootKind::Value || place.initiallyAvailable ||
@@ -2285,7 +2429,7 @@ private:
                                 call.id == value->definition &&
                                 call.kind == MirInstructionKind::Call &&
                                 call.result == place.value &&
-                                call.successResultDrop == event.source;
+                                publishesResult(call, event.source);
                        });
   }
 
@@ -2308,6 +2452,22 @@ private:
     return place.root == MirPlaceRootKind::Binding && place.binding &&
            parameter(place) && place.projections.size() == 1 &&
            place.projections.front().kind == MirProjectionKind::PackElement;
+  }
+  bool consumingCapture(const MirPlace &place) const {
+    if (identity.kind != MirBodyKind::Lambda ||
+        place.root != MirPlaceRootKind::Symbol || !place.capture ||
+        !place.projections.empty() || place.foreignStorage)
+      return false;
+    const auto *lambda = program.findLambda(identity.owner);
+    const auto index = place.capture - 1;
+    return lambda && &lambda->body == &body &&
+           lambda->capability == CallableInvocationCapability::Once &&
+           index < lambda->captureSymbols.size() &&
+           index < lambda->captureTypes.size() &&
+           index < lambda->captureModes.size() &&
+           lambda->captureSymbols[index] == place.symbol &&
+           lambda->captureTypes[index] == place.type &&
+           !isBorrowingCapture(lambda->captureModes[index]);
   }
   bool wholeBinding(const MirPlace &place) const {
     return place.root == MirPlaceRootKind::Binding && place.binding &&
@@ -2391,7 +2551,8 @@ public:
       const auto *destructor =
           program.findDestructorInstance(*owner.destructor);
       if (!destructor || destructor->owner != owner.id ||
-          destructor->definitionKind != MirDefinitionKind::Source)
+          (destructor->definitionKind != MirDefinitionKind::Source &&
+           !program.packageDestructor(destructor->id)))
         malformed("LLVM transfer lost its exact source destructor");
     }
     if (!interface)
@@ -2459,6 +2620,11 @@ private:
 
 void preflightGeneratedHierarchyCopy(const MirProgram &program,
                                      const SemanticType &type) {
+  // A replacement can also name a payload enum. Its alternatives have
+  // class identities, but the enum itself has no class instance.
+  if (type.kind != SemanticType::Class)
+    throw BackendUnsupportedError(
+        "LLVM generated hierarchy copy requires a class source");
   std::set<HirClassInstanceId> path;
   const auto &owner = FreshTransferQuery::instanceOf(program, type);
   if (owner.kind == ClassKind::Interface || owner.abstract)
@@ -2481,7 +2647,7 @@ Placement::Placement(const MirProgram &program, const MirBody &body) {
   for (const auto &block : body.blocks)
     for (const auto &stage : block.instructions) {
       if (!isFreshHierarchyTransferProducer(stage) ||
-          !containsHierarchyStorage(program, stage.info.type))
+          !needsHierarchyTransfer(program, stage.info.type))
         continue;
       std::optional<FreshHierarchyTransfer> transfer;
       try {
@@ -2544,7 +2710,7 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
              (stage.kind == MirInstructionKind::Construct &&
               stage.constructorKind != ConstructorKind::Ordinary) ||
              isPayloadFieldMove(stage)) &&
-            containsHierarchyStorage(*program, stage.info.type);
+            needsHierarchyTransfer(*program, stage.info.type);
         if (!hierarchyTransport)
           producers.emplace(*stage.result, &stage);
       }
@@ -2567,6 +2733,12 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
       }
       if (stage.operation == MirOperation::Aggregate && stage.result &&
           storesAddress(stage.info.type))
+        for (std::size_t index = 0; index < stage.operands.size(); ++index)
+          if (stage.operands[index].kind == MirOperandKind::Value)
+            bind(stage.operands[index].value,
+                 {.aggregate = *stage.result, .element = index});
+      // A value that a capture's initializer makes is made in its slot.
+      if (stage.operation == MirOperation::Closure && stage.result)
         for (std::size_t index = 0; index < stage.operands.size(); ++index)
           if (stage.operands[index].kind == MirOperandKind::Value)
             bind(stage.operands[index].value,
@@ -2623,8 +2795,7 @@ bool Placement::fresh(MirValueId value) const {
          (stage.kind == MirInstructionKind::Call &&
           (!stage.loan || stage.info.category == ValueCategory::Value) &&
           (stage.intrinsic == IntrinsicKind::None ||
-           stage.intrinsic == IntrinsicKind::ThreadResultTake ||
-           stage.intrinsic == IntrinsicKind::RestoringExchange)) ||
+           relocatesIntoResult(stage.intrinsic))) ||
          (stage.kind == MirInstructionKind::Compute &&
           (stage.operation == MirOperation::Aggregate ||
            stage.operation == MirOperation::PayloadConstruct ||
@@ -2658,6 +2829,39 @@ const Placement::Target *Placement::target(MirValueId value) const {
 bool generatedCopyIsBitwise(const MirProgram &program,
                             const SemanticType &type) {
   return bitwiseGeneratedCopy(program, type);
+}
+
+// A cursor loan can name the container, and a Stored entry loan can
+// name its by-value carrier. Neither publishes the referent's address.
+// Sealed MIR must tie the child directly to that loan and supply an exact
+// referent place. An explicit operand place takes precedence.
+const MirPlace *carrierBorrowSource(const MirBody &body,
+                                    const MirOperand &operand,
+                                    const MirLoan &produced) {
+  if (operand.kind != MirOperandKind::Loan || operand.place)
+    return nullptr;
+  const auto *provenance = body.findLoan(operand.loan);
+  if (!provenance || provenance->source == 0 || produced.source == 0 ||
+      produced.parent != provenance->id)
+    return nullptr;
+  const auto *carrier = body.findPlace(provenance->source);
+  const auto *referent = body.findPlace(produced.source);
+  if (!carrier || !referent || referent->type != operand.type)
+    return nullptr;
+  if (carrier->type != operand.type)
+    return referent;
+  // A construction or call that produces the provenance loan publishes its
+  // own result under it -- the carrier -- whatever referent the loan names
+  // as its source.
+  for (const auto &block : body.blocks)
+    for (const auto &stage : block.instructions)
+      if (!stage.tombstone && stage.loan == provenance->id &&
+          (stage.kind == MirInstructionKind::Construct ||
+           stage.kind == MirInstructionKind::Call ||
+           stage.kind == MirInstructionKind::CallBody) &&
+          stage.info.type != operand.type)
+        return referent;
+  return nullptr;
 }
 
 bool carrierLoanDependency(

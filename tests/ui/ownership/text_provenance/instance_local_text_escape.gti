@@ -1,0 +1,13 @@
+// Concrete local text provenance cannot extend a local owner's lifetime.
+import std.meta;
+import std.string;
+std::string_view read<T>() {
+  if constexpr (std::meta::is_same<T, bool>()) {
+    return "";
+  } else {
+    std::string owner{"name"};
+    auto text = owner.view();
+    return text;  //~ ERROR GTI-S2045
+  }
+}
+int main() { return read<int>().empty() ? 0 : 1; }

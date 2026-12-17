@@ -1,0 +1,34 @@
+export module report;
+import shelf;
+import std.string;
+import std.vector;
+
+export namespace report {
+  struct Entry {
+    mut std::string name;
+    mut int amount;
+
+    Entry(std::string name, int amount) : name(std::move(name)), amount(amount) {}
+  };
+
+  // The edited body: no other function's meaning depends on how it computes.
+  int limit(int amount) {
+    return shelf::clamp(amount, 0, 4);
+  }
+
+  int count_named(std::vector<Entry>& entries) {
+    mut int named = 0;
+    for (mut uint64_t i = 0; i < entries.size(); i++) {
+      if (!entries[i].name.empty()) named += 1;
+    }
+    return named;
+  }
+
+  int sum(std::vector<Entry>& entries) {
+    mut shelf::Stack<int> amounts{};
+    for (mut uint64_t i = 0; i < entries.size(); i++) {
+      amounts.push(limit(entries[i].amount));
+    }
+    return shelf::total(amounts);
+  }
+}

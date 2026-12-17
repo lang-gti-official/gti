@@ -1,6 +1,8 @@
 #include "gti/driver/build_script.h"
+#include "gti/build_inputs.h"
 
 #include "build_source_identity.h"
+#include "gti/driver/artifact.h"
 #include "gti/driver/build.h"
 #include "gti/driver/process.h"
 #include "gti/target.h"
@@ -57,6 +59,7 @@ bool absoluteOnSupportedHost(std::string_view spelling,
 }
 
 std::optional<std::string> readFile(const std::filesystem::path &path) {
+  BuildInputs::note(path);
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     return std::nullopt;
@@ -87,6 +90,14 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
   }
   for (const std::string &argument : plan.command) {
     identity.add("argv", argument);
+  }
+  // Which packages the program imports, and through which aliases. Their
+  // file contents reach the program's own input record when it is compiled.
+  for (const PackageSourceRoot &root : plan.programSources) {
+    identity.add("program-source", root.identity);
+    for (const PackageSourceDependency &edge : root.dependencies)
+      identity.add("program-import", root.identity + ":" + edge.alias + "=" +
+                                         edge.targetIdentity);
   }
 
   struct InputEntry {
@@ -120,10 +131,12 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
       return std::nullopt;
     }
     entries.push_back({input, declared + "/", true});
+    BuildInputs::note(input);
     std::filesystem::recursive_directory_iterator iterator(input, statusError);
     const std::filesystem::recursive_directory_iterator end;
     while (!statusError && iterator != end) {
       const std::filesystem::path path = iterator->path();
+      BuildInputs::note(path);
       const std::filesystem::file_status nested =
           iterator->symlink_status(statusError);
       if (statusError) {
@@ -172,6 +185,7 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
     if (entry.directory) {
       continue;
     }
+    BuildInputs::note(entry.absolute);
     std::ifstream input(entry.absolute, std::ios::binary);
     if (!input) {
       diagnostics.push_back(scriptDiagnostic(
@@ -201,6 +215,7 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
 }
 
 std::optional<std::string> fileSha256(const std::filesystem::path &path) {
+  BuildInputs::note(path);
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     return std::nullopt;
@@ -555,7 +570,7 @@ void appendOutput(NativeInputs &inputs, const BuildScriptPlan &plan,
 
 std::optional<std::vector<std::string>> buildScriptCommand(
     const ProjectBuildPlan &project, const BuildScriptPlan &script,
-    const BuildScriptExecutionOptions &options,
+    const BuildScriptExecutionOptions &options, const std::string &identity,
     const std::filesystem::path &output, BuildScriptExecutionResult &result) {
   if (!script.source) {
     return script.command;
@@ -574,6 +589,37 @@ std::optional<std::vector<std::string>> buildScriptCommand(
                                     : ".build-script.gti.o");
   const std::filesystem::path executable =
       script.outputDirectory / "build-script-host";
+  std::vector<std::string> command{
+      executable.string(),
+      output.string(),
+      script.packageRoot.string(),
+      script.outputDirectory.string(),
+      targetTriple(TargetInfo::host()),
+      targetTriple(project.target()),
+      project.target().os,
+      project.profileName(),
+      std::to_string(options.jobs),
+      options.cCompiler,
+      options.cppCompiler,
+  };
+  // The program is the one last built here while every file that went into it
+  // is unchanged.
+  const BuildInputs::Apart apart;
+  const std::filesystem::path inputsFile =
+      script.outputDirectory / ".build-script-host.inputs";
+  const std::string inputsHeader =
+      identity + ' ' + options.hostToolchain->standardLibrary.root.string() +
+      ' ' + options.hostToolchain->runtimeLibrary.string() + '\n';
+  const auto last = [&] {
+    const BuildInputs::Unnoted unnoted;
+    return readFile(inputsFile);
+  }();
+  if (last && last->size() > inputsHeader.size() &&
+      last->starts_with(inputsHeader) &&
+      BuildInputs::unchanged(
+          std::string_view(*last).substr(inputsHeader.size()))) {
+    return command;
+  }
   std::optional<BuildCachePolicy> hostCache;
   if (project.backend() == BackendKind::Llvm) {
     hostCache = BuildCachePolicy{
@@ -583,17 +629,29 @@ std::optional<std::vector<std::string>> buildScriptCommand(
         .projectModelIdentity =
             "gti-build-script-host-v1:" + script.packageIdentity,
     };
+    for (const PackageSourceRoot &root : script.programSources)
+      for (const PackageSourceDependency &edge : root.dependencies)
+        hostCache->projectModelIdentity += "\nimport:" + root.identity + ":" +
+                                           edge.alias + "=" +
+                                           edge.targetIdentity;
   }
   const ExecutableBuildResult built = buildExecutable(ExecutableBuildRequest(
       CompilationRequest(*script.source, options.hostToolchain->standardLibrary,
                          TargetInfo::host(), OptimizationLevel::O0,
                          CppStandard::Cpp20)
           .withBackend(project.backend())
-          .withPackageSources({{.identity = script.packageIdentity,
-                                .name = script.packageName,
-                                .packageRoot = script.packageRoot,
-                                .sourceRoot = script.packageRoot,
-                                .packageVersion = script.packageVersion}}),
+          .withPackageSources(
+              script.programSources.empty()
+                  ? std::vector<PackageSourceRoot>{{.identity =
+                                                        script.packageIdentity,
+                                                    .name = script.packageName,
+                                                    .packageRoot =
+                                                        script.packageRoot,
+                                                    .sourceRoot =
+                                                        script.packageRoot,
+                                                    .packageVersion =
+                                                        script.packageVersion}}
+                  : script.programSources),
       *options.hostToolchain, generated, executable, options.hostCppCompiler,
       {}, false, true, options.verbose,
       ManagedOutputPolicy{.trustedRoot = project.workspaceRoot(),
@@ -651,28 +709,37 @@ std::optional<std::vector<std::string>> buildScriptCommand(
     return std::nullopt;
   }
 
-  return std::vector<std::string>{
-      executable.string(),
-      output.string(),
-      script.packageRoot.string(),
-      script.outputDirectory.string(),
-      targetTriple(TargetInfo::host()),
-      targetTriple(project.target()),
-      project.target().os,
-      project.profileName(),
-      std::to_string(options.jobs),
-      options.cCompiler,
-      options.cppCompiler,
-  };
+  BuildInputs::noteWritten(executable);
+  if (const auto inputs = BuildInputs::describe(); !inputs.empty()) {
+    const auto staged = stagedArtifactPath(inputsFile);
+    if (writeArtifact(staged, inputsHeader + inputs) ==
+        ArtifactWriteStatus::Success)
+      static_cast<void>(publishArtifact(staged, inputsFile));
+  }
+  return command;
 }
 
-} // namespace
+struct PreparedScript {
+  std::string identity;
+  // Not yet known for a program whose last output may be reused without it.
+  std::optional<std::vector<std::string>> command;
+};
 
-BuildScriptExecutionResult
-executeBuildScripts(const ProjectBuildPlan &plan,
-                    const BuildScriptExecutionOptions &options) {
-  BuildScriptExecutionResult result;
-  NativeInputs inputs = plan.nativeInputs();
+// The legacy script-output state does not identify transitive GTI inputs
+// and backend/runtime artifacts. A native host program comes from the
+// exact executable cache, which does, so its output state is reused only
+// together with the exact executable that produced it.
+bool reusableState(const ProjectBuildPlan &plan,
+                   const BuildScriptPlan &script) {
+  return !script.source || plan.backend() == BackendKind::Cpp;
+}
+
+// Nothing if a script cannot be prepared, as `result` then explains.
+std::vector<PreparedScript>
+prepareBuildScripts(const ProjectBuildPlan &plan,
+                    const BuildScriptExecutionOptions &options,
+                    BuildScriptExecutionResult &result) {
+  std::vector<PreparedScript> prepared;
   for (const BuildScriptPlan &script : plan.buildScripts()) {
     std::error_code directoryError;
     std::filesystem::create_directories(script.outputDirectory, directoryError);
@@ -682,13 +749,32 @@ executeBuildScripts(const ProjectBuildPlan &plan,
                            "Cannot create build-script output directory '" +
                                script.outputDirectory.string() +
                                "': " + directoryError.message() + "."));
-      return result;
+      return {};
     }
-    const std::optional<std::string> identity =
-        scriptIdentity(plan, script, options, result.diagnostics);
+    auto identity = scriptIdentity(plan, script, options, result.diagnostics);
     if (!identity) {
-      return result;
+      return {};
     }
+    auto &entry = prepared.emplace_back();
+    entry.identity = std::move(*identity);
+    if (!reusableState(plan, script)) {
+      entry.command =
+          buildScriptCommand(plan, script, options, entry.identity,
+                             script.outputDirectory / outputFilename, result);
+      if (!entry.command) {
+        return {};
+      }
+    }
+  }
+  return prepared;
+}
+
+BuildScriptExecutionResult runBuildScripts(
+    const ProjectBuildPlan &plan, const BuildScriptExecutionOptions &options,
+    std::vector<PreparedScript> prepared, BuildScriptExecutionResult result) {
+  NativeInputs inputs = plan.nativeInputs();
+  for (std::size_t index = 0; index < prepared.size(); ++index) {
+    const BuildScriptPlan &script = plan.buildScripts()[index];
     const std::filesystem::path output =
         script.outputDirectory / outputFilename;
     const std::filesystem::path state = script.outputDirectory / stateFilename;
@@ -708,22 +794,12 @@ executeBuildScripts(const ProjectBuildPlan &plan,
           {.packageIdentity = script.packageIdentity, .reused = true});
       return true;
     };
-    // The legacy script-output state does not identify transitive GTI inputs
-    // and backend/runtime artifacts. A native host program comes from the
-    // exact executable cache, which does, so its output state is reused only
-    // together with the exact executable that produced it.
-    const bool reusableState =
-        !script.source || plan.backend() == BackendKind::Cpp;
-    if (reusableState && reuse(*identity)) {
+    std::string stateIdentity = std::move(prepared[index].identity);
+    auto command = std::move(prepared[index].command);
+    if (!command && reuse(stateIdentity)) {
       continue;
     }
-    std::string stateIdentity = *identity;
-    std::optional<std::vector<std::string>> command;
-    if (!reusableState) {
-      command = buildScriptCommand(plan, script, options, output, result);
-      if (!command) {
-        return result;
-      }
+    if (command) {
       const std::optional<std::string> host = fileSha256(command->front());
       if (!host) {
         result.diagnostics.push_back(scriptDiagnostic(
@@ -756,7 +832,8 @@ executeBuildScripts(const ProjectBuildPlan &plan,
     }
 
     if (!command) {
-      command = buildScriptCommand(plan, script, options, output, result);
+      command = buildScriptCommand(plan, script, options, stateIdentity, output,
+                                   result);
       if (!command) {
         return result;
       }
@@ -815,6 +892,40 @@ executeBuildScripts(const ProjectBuildPlan &plan,
   }
   result.nativeInputs = std::move(inputs);
   return result;
+}
+
+} // namespace
+
+BuildScriptExecutionResult
+executeBuildScripts(const ProjectBuildPlan &plan,
+                    const BuildScriptExecutionOptions &options) {
+  return startBuildScripts(plan, options).get();
+}
+
+std::future<BuildScriptExecutionResult>
+startBuildScripts(const ProjectBuildPlan &plan,
+                  BuildScriptExecutionOptions options) {
+  BuildScriptExecutionResult result;
+  auto prepared = [&] {
+    const BuildInputs::Apart apart;
+    return prepareBuildScripts(plan, options, result);
+  }();
+  const bool failed = prepared.size() != plan.buildScripts().size();
+  // A thread's stack is too small for the compiler.
+  const bool compiles =
+      std::ranges::any_of(plan.buildScripts(), [&](const auto &script) {
+        return script.source && reusableState(plan, script);
+      });
+  return std::async(
+      failed || compiles ? std::launch::deferred : std::launch::async,
+      [&plan, failed, options = std::move(options),
+       prepared = std::move(prepared), result = std::move(result)]() mutable {
+        if (failed)
+          return std::move(result);
+        const BuildInputs::Unnoted unnoted;
+        return runBuildScripts(plan, options, std::move(prepared),
+                               std::move(result));
+      });
 }
 
 } // namespace lang::driver

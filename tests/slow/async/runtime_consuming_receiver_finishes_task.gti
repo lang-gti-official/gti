@@ -1,0 +1,69 @@
+// A consuming ('&&') member that owns a task through its receiver finishes
+// it by moving the task out of the field it owns, directly or through a
+// nested field that is its owner's only task: the member then returns with
+// a receiver that owns no task, and the receiver's other fields are
+// destroyed exactly once.
+//@ slow
+//@ run-pass
+//@ stdout: computed 6
+//@ stdout: drop 1
+//@ stdout: first 6
+//@ stdout: computed 8
+//@ stdout: drop 2
+//@ stdout: second 8
+import std.async;
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+};
+
+async int32_t compute(int32_t value) {
+  await std::async::yield_now();
+  std::print("computed ");
+  std::println(value * 2);
+  return value * 2;
+}
+
+class Job {
+public:
+  Tracked tag;
+  mut std::task<int32_t> work;
+  Job(int32_t id, std::task<int32_t> work)
+      : tag(Tracked(id)), work(std::move(work)) {}
+  int32_t finish() && { return std::async::run(std::move(this.work)); }
+};
+
+class Inner {
+public:
+  mut std::task<int32_t> work;
+  Inner(std::task<int32_t> work) : work(std::move(work)) {}
+  Inner(Inner&& other) = default;
+};
+
+class Outer {
+public:
+  Tracked tag;
+  mut Inner inner;
+  Outer(int32_t id, std::task<int32_t> work)
+      : tag(Tracked(id)), inner(Inner(std::move(work))) {}
+  int32_t finish() && { return std::async::run(std::move(this.inner.work)); }
+};
+
+int main() {
+  Job job{1, compute(3)};
+  int32_t first = std::move(job).finish();
+  std::print("first ");
+  std::println(first);
+  Outer outer{2, compute(4)};
+  int32_t second = std::move(outer).finish();
+  std::print("second ");
+  std::println(second);
+  return first == 6 && second == 8 ? 0 : 1;
+}

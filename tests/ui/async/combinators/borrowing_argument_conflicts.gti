@@ -1,0 +1,33 @@
+// The two tasks a combinator takes cannot borrow one owner in conflicting
+// ways (GTI-S2017, as for any call with two borrowing task arguments).
+import std.async;
+import std.chrono;
+
+struct Buffer {
+  mut int32_t size;
+};
+
+async int32_t fill(mut Buffer& buffer) {
+  await std::async::yield_now();
+  buffer.size += 1;
+  return buffer.size;
+}
+
+async int32_t peek(Buffer& buffer) {
+  await std::async::yield_now();
+  return buffer.size;
+}
+
+async int32_t two_writers() {
+  mut Buffer buffer{.size = 0};
+  auto both = await std::async::all(fill(buffer), fill(buffer));  //~ ERROR GTI-S2017
+  return both.first;
+}
+
+async int32_t writer_and_reader() {
+  mut Buffer buffer{.size = 0};
+  auto raced = await std::async::race(fill(buffer), peek(buffer));  //~ ERROR GTI-S2017
+  return 0;
+}
+
+int main() { return 0; }

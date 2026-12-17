@@ -6,8 +6,8 @@ int main() {
   mut std::string right = std::string("right");
   mut std::string_view a = left.view();
   mut std::string_view b = right.view();
-  std::swap(a, b);  //~ ERROR GTI-S2045
-  right.clear();
+  std::swap(a, b);
+  right.clear();  //~ ERROR GTI-S2017
   std::println(a);
   return 0;
 }

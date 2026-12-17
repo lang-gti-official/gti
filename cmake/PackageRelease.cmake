@@ -65,6 +65,18 @@ foreach(required_file
           "share/gti/VERSION"
           "share/gti/llvm-backend-archives.txt"
           "share/gti/parser/gti.so"
+          "share/gti/parser/queries/gti/folds.scm"
+          "share/gti/parser/queries/gti/highlights.scm"
+          "share/gti/parser/queries/gti/indents.scm"
+          "share/gti/parser/queries/gti/injections.scm"
+          "share/gti/parser/queries/gti/locals.scm"
+          "share/gti/parser/queries/gti/rainbow-delimiters.scm"
+          "share/gti/parser/queries/gti_markup/folds.scm"
+          "share/gti/parser/queries/gti_markup/highlights.scm"
+          "share/gti/parser/queries/gti_markup/indents.scm"
+          "share/gti/parser/queries/gti_markup/injections.scm"
+          "share/gti/parser/queries/gti_markup/locals.scm"
+          "share/gti/parser/queries/gti_markup/rainbow-delimiters.scm"
           "share/gti/stdlib/prelude.gti"
           "share/gti/stdlib/module-map.json"
           "share/gti/stdlib/std/array.gti"
@@ -97,6 +109,16 @@ if(DEFINED stdlib_target)
   execute_process(
     COMMAND "${Python3_EXECUTABLE}" "${GTI_SOURCE_DIR}/scripts/build_stdlib_bundles.py" --list-template-targets
     OUTPUT_VARIABLE template_modules OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  function(gti_require_receipt archive)
+    if(NOT EXISTS "${archive}.sha256" OR IS_DIRECTORY "${archive}.sha256" OR IS_SYMLINK "${archive}.sha256")
+      message(FATAL_ERROR "Missing regular compiled library receipt: ${archive}")
+    endif()
+    file(SHA256 "${archive}" expected_receipt)
+    file(READ "${archive}.sha256" actual_receipt)
+    if(NOT actual_receipt STREQUAL "${expected_receipt}\n")
+      message(FATAL_ERROR "Invalid installed compiled library receipt: ${archive}")
+    endif()
+  endfunction()
   foreach(profile IN ITEMS dev release)
     foreach(module IN LISTS stdlib_modules)
       set(bundle "${GTI_STAGE_DIR}/share/gti/precompiled-stdlib/${stdlib_target}/${profile}/${module}.gtilib")
@@ -104,16 +126,14 @@ if(DEFINED stdlib_target)
         message(FATAL_ERROR "Release staging is missing a regular compiled stdlib: ${bundle}")
       endif()
       if(module IN_LIST template_modules)
-        if(NOT EXISTS "${bundle}.sha256" OR IS_DIRECTORY "${bundle}.sha256" OR IS_SYMLINK "${bundle}.sha256")
-          message(FATAL_ERROR "Missing regular generic library receipt: ${bundle}")
-        endif()
-        file(SHA256 "${bundle}" expected_recipe)
-        file(READ "${bundle}.sha256" actual_recipe)
-        if(NOT actual_recipe STREQUAL "${expected_recipe}\n")
-          message(FATAL_ERROR "Invalid installed generic library receipt: ${bundle}")
-        endif()
+        gti_require_receipt("${bundle}")
       endif()
     endforeach()
+    set(toolchain_package "${GTI_STAGE_DIR}/share/gti/precompiled-stdlib/packages/${stdlib_target}/${profile}/std.gtilib")
+    if(NOT EXISTS "${toolchain_package}" OR IS_DIRECTORY "${toolchain_package}" OR IS_SYMLINK "${toolchain_package}")
+      message(FATAL_ERROR "Release staging is missing a regular compiled stdlib: ${toolchain_package}")
+    endif()
+    gti_require_receipt("${toolchain_package}")
   endforeach()
 endif()
 

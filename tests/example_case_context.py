@@ -8,6 +8,7 @@ from llvm_case_context import CaseContext, source_digest
 
 CONCURRENT_EXAMPLES = frozenset({
     "066-managed-threads.gti", "076-scalar-atomics.gti", "175-thread-local-storage.gti",
+    "204-async-http-and-processes.gti",
 })
 CENSUS_TIMEOUT = 180
 # Features with an explicit unsupported C++ backend diagnostic.

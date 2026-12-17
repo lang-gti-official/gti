@@ -1,0 +1,47 @@
+// An owning wrapper stores an index-capturing callback, is replaced, and lends only its argument.
+//@ run-pass
+import std.functional;
+import std.utility;
+import std.vector;
+struct Page { mut std::vector<int> rows{}; Page() = default; };
+class Offset {
+  mut uint64_t calls = 0;
+public:
+  Offset() = default;
+  mut int&<a> operator()<lifetime a>(mut Page&<a> page) mut { return page.rows[this.calls++]; }
+};
+mut int& last(mut Page& page) { return page.rows[2]; }
+int main() {
+  mut Page page{};
+  page.rows.push_back(1);
+  page.rows.push_back(2);
+  page.rows.push_back(3);
+  uint64_t index = 1;
+  mut std::move_only_function<mut int&(mut Page&)> find{[index](mut Page& p) -> mut int& { return p.rows[index]; }};
+  // The result outlives the wrapper: it borrows the argument alone.
+  mut int& kept = find(page);
+  find.reset();
+  kept = 20;
+  if (!find.empty() || page.rows[1] != 20) { return 1; }
+  find.replace(last);
+  find(page) += 5;
+  if (page.rows[2] != 8) { return 2; }
+  mut std::move_only_function<mut int&(mut Page&) mut> step{Offset()};
+  step(page) = 7;
+  step(page) = 9;
+  if (page.rows[0] != 7 || page.rows[1] != 9) { return 3; }
+  std::move_only_function<int&(Page&)> first{[](Page& p) -> int& { return p.rows[0]; }};
+  auto moved = std::move(first);
+  int& left = moved(page);
+  int& right = moved(page);
+  if (left + right != 14) { return 4; }
+  // By-value and read-only arguments do not compete for a mutable result.
+  std::move_only_function<mut int&(mut Page&, Page&, uint64_t)> mixed{
+    [](mut Page& p, Page& other, uint64_t i) -> mut int& { return p.rows[i]; }};
+  Page other{};
+  mut int& chosen = mixed(page, other, 2);
+  if (other.rows.size() != uint64_t(0)) { return 5; }
+  chosen = 0;
+  mut std::move_only_function<int&(Page&) mut> counted{[](Page& p) -> int& { return p.rows[2]; }};
+  return counted(page);
+}

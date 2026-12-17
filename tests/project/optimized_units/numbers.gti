@@ -1,0 +1,12 @@
+export module numbers;
+
+mut int calls = 0;
+
+export int scaled(int value) {
+  calls = calls + 1;
+  return value * 2;
+}
+
+export int scaled_calls() { return calls; }
+
+export int checked(int value) { return 100 / value; }

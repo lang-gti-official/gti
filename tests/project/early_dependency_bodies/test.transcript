@@ -5,8 +5,7 @@ $ gti run --verbose
 $ sh -c "sed 's/return window.read()/int extra = 1; return extra + window.read()/' src/main.gti > next && mv next src/main.gti"
 $ gti run --verbose
 ? 43
-stderr: dependency bodies before lowering
-!stderr: (0 before primary body analysis)
+stderr: compiled only 1 edited function
 $ gti run --no-cache
 ? 43
 $ cp src/main.gti valid.gti

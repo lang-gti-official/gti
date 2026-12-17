@@ -1,0 +1,21 @@
+// A task that borrows a local object, whose text a local owns, cannot leave.
+import std.async;
+import std.string;
+
+class Line {
+  std::string_view text;
+public:
+  Line(std::string_view text) : text(text) {}
+  async int32_t size() {
+    await std::async::yield_now();
+    return int32_t(this.text.size());
+  }
+};
+
+std::task<int32_t> escaping() {
+  std::string name{"name"};
+  Line line{name.view()};
+  return line.size();  //~ ERROR GTI-S2045
+}
+
+int main() { return 0; }

@@ -1,0 +1,24 @@
+// A procedural tree can keep child syntax through vector growth and implicit moves.
+// --- main.gti
+import "library.gti";
+int main() {
+  int local = 42;
+  return combine!({local - 42});
+}
+// --- library.gti
+export module library;
+import std.syntax;
+import std.vector;
+struct Node {
+  std::syntax::tokens body;
+  mut std::vector<Node> children;
+  constexpr Node(std::syntax::tokens input) : body(input) {}
+};
+export #macro(proc) std::syntax::expr combine(std::syntax::tokens input) {
+  mut Node root{input};
+  for (mut uint64_t i = 1; i < std::syntax::size(input) - 1u64; i++) {
+    root.children.push_back(Node(std::syntax::slice(input, i, i + 1u64)));
+  }
+  auto body = std::syntax::join(root.children[0].body, root.children[1].body);
+  return std::syntax::parse(std::syntax::join(body, root.children[2].body));
+}

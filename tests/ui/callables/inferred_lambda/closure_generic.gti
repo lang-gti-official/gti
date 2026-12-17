@@ -1,0 +1,12 @@
+// Specialization preserves the owned capture type of the returned closure.
+//@ run-pass
+T round_trip<T>(T input) {
+  auto make = [](T value) { return [value]() { return value; }; };
+  auto read = make(input);
+  return read();
+}
+int check() {
+  if (!round_trip(true)) return 1;
+  return round_trip(42) - 42;
+}
+int main() { return check(); }

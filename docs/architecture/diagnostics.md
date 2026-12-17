@@ -14,7 +14,11 @@ declaration profile errors use the existing function-contract diagnostic.
 The invocation carries the primary location and the selected definition is a
 related location. Library failures use a validated input span as primary and
 retain invocation/definition traces. Resource exhaustion names the limit and its
-configuration hint. Opaque embedded names are checked only if the macro emits
+configuration hint. Arithmetic and conversion failures (integer overflow,
+division or modulo by zero, invalid shift counts, out-of-range conversions)
+name the failure and the macro, overflow adds the wider-type help, and a panic
+quotes its message as other compile-time contexts do, so the message is never
+empty. Opaque embedded names are checked only if the macro emits
 them into its result; resulting ordinary diagnostics retain expansion traces.
 The source HTML library uses `fail_related` for mismatched tags and invalid
 markup; it owns those messages. Normal unknown-name, private-access, type, move
@@ -26,7 +30,10 @@ source or grants a new lookup context.
 following directive can be interpreted outside a broken capture boundary.
 
 `GTI-S2009` retains the non-discardable-by-default call rule and its explicit
-`[[discard]]` fix-it. A selected `[[discardable]]` declaration suppresses that
+`[[discard]]` fix-it. An `await` statement with a non-`void` result follows
+the same rule at its `await` keyword, with the message subject "The result of
+'await'"; the discardable declarations are the awaitable's `await_resume`
+operation and an awaited async function call's declaration. A selected `[[discardable]]` declaration suppresses that
 requirement, not other diagnostics or call analysis. Duplicate discardable
 attributes and void-result declarations use `GTI-S2099` at the attribute name;
 malformed arguments and non-function placement use parser diagnostics. CLI and
@@ -36,6 +43,74 @@ LSP consume the same policy and source spans.
 about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
+
+`GTI-S2131` through `GTI-S2141` belong to RFC 0015 (async slices 1
+to 6).
+Misplaced `async` and `await` used as a name are parser diagnostics
+(`GTI-P0001`, `GTI-P0002`). See
+[lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
+
+- `GTI-S2131` marks an async form that is not supported yet, at its `async`
+  keyword: a virtual or consuming member, a parameter pack, a macro
+  or test, native linkage or a native callback. It also marks, at the call, an
+  async lambda a generic function calls without awaiting it there. Reference and borrowed-state
+  parameters are accepted, of members too: the task holds their loans (and a
+  member's task its receiver's), and a conflicting use of a borrowed
+  owner is the ordinary `GTI-S2017`. An
+  artifact whose program would carry an async body but does not import
+  `std.async` stops with `GTI-S2131` after optimization has lowered and
+  verified its frame, because every completing frame calls that module's
+  completion hook.
+- `GTI-S2132` marks an `await` that is not directly inside an async function
+  or async lambda.
+- `GTI-S2133` rejects an async function's result that is or holds a task, and
+  an async lambda's result that is a reference or text or holds a borrow. A
+  generic function's result is reported at the call whose type arguments make
+  it one. An awaited result whose borrows the body's carrier flow cannot name
+  is `GTI-S2017` at the `await`.
+- `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, an
+  `await` in a unit that does not import `std.async` (which declares the
+  concept; the hint names the import), an async `main` in such a unit, and an
+  `std::awaitable` block outside the standard library. An async lambda called
+  as a temporary whose task is kept is `GTI-S2045` at the lambda.
+- `GTI-S2135` rejects an `await` operand that is a place other than a whole
+  local or by-value parameter; `await` consumes its operand.
+- `GTI-S2136` rejects an expression statement that discards a task or a
+  task group.
+- `GTI-S2137` and `GTI-S2138` come from MIR's task-consumption audit. A
+  normal path that may destroy a still-owned task or task group anchors at
+  its creation, with the exit as related information; the message names a
+  group when the owner is one. A `?` exit that leaves one
+  owned anchors at the `?`. In an async function the exit cancels and waits
+  for tasks that local bindings and by-value parameters definitely own, so
+  `GTI-S2138` reports only a task the exit cannot wait for, with a hint
+  naming the shape: a synchronous function, a binding that may have been
+  moved, an aggregate owner, or a task the propagating expression still
+  uses. A consuming (`&&`) member owns its receiver like a by-value
+  parameter: a normal return while a receiver field may still own a task is
+  `GTI-S2137` anchored at the return, with the owning field as related
+  information, and a `?` in the (synchronous) member is `GTI-S2138`. A
+  non-consuming member called on a moved receiver destroys the receiver when
+  the call ends, so a task it may still own is `GTI-S2137` at the call, with
+  the moved binding as related information. A combinator's task (`all`,
+  `race`, `timeout`) is an ordinary task for both codes.
+- `GTI-S2140` rejects an argument that may carry a borrow for a parameter
+  that requires one that borrows nothing (`[[unborrowed(parameter)]]`, a
+  standard-library-only attribute; `spawn` of a task group is the one use).
+  It anchors at the argument, with the parameter as related information;
+  for a task the hint says to await it instead. MIR re-checks the rule and a
+  disagreement is an internal error, never a silent acceptance. User code
+  that writes the attribute gets `GTI-S2099`.
+- `GTI-S2141` rejects a value of a `[[not_across_await]]` type, or of a type
+  that owns one, that may still be owned at a suspension. It anchors at the
+  `await`, or at the `?` whose exit waits for tasks, once per value, and names
+  the local or a temporary. Related information gives the value's declaration
+  or creation, the marked class, and the site of a generic instance; the hint
+  says to end the value first. It comes from an audit of valid frontend MIR
+  ([MIR](mir.md#async-frames)), so it is reported only when the program has no
+  other error, and identically by a build at any level and by the editor.
+  A misplaced attribute is `GTI-S2059` like other class attributes
+  (`GTI-S2064` with `[[c_abi]]`).
 
 Status: Current infrastructure and conventions.
 
@@ -344,7 +419,8 @@ uses ordinary discovery's budget diagnostic when available, otherwise its exact
 retained limit error; failed required constants are not runtime effect roots.
 
 `GTI-S2105` reports deterministic concrete-instance discovery exhaustion (64
-new-instance levels or 16,384 distinct generic instances in one HIR request). It anchors
+new-instance levels or the configured `generic-instances` budget, which defaults
+to 32,768 per HIR request). Only count exhaustion suggests a budget override. It anchors
 the requesting source, relates the declaration and explains that runtime
 branches do not bound generic instantiation. There is no safe automatic edit.
 An invalid HIR result with no earlier error always produces a located
@@ -360,8 +436,8 @@ adapters validate names against the typed registry before constructing a
 and frontend diagnostics. Suppression tests both severity and group, so an
 error cannot be hidden merely because it has a group. The currently
 disableable groups are `configuration`, `unreachable-code`, `unused-mut`,
-`unused-unsafe`, `raw-pointer-violation`, `raw-pointer-potential`, and
-`raw-pointer-incomplete`. Raw-pointer findings require explicit audit enablement
+`unused-unsafe`, `macro-build-output`, `raw-pointer-violation`,
+`raw-pointer-potential`, and `raw-pointer-incomplete`. Raw-pointer findings require explicit audit enablement
 and distinguish contradictory evidence, possible violations and incomplete
 analysis. `--raw-pointer-audit=strict` promotes only those findings at the
 frontend boundary after inference; promoted errors cannot be suppressed by
@@ -431,6 +507,14 @@ and wide Unicode scalars, and escape non-printable or malformed bytes as
 `\xNN`. These are generic Unicode terminal widths, not a promise about every
 terminal's font or multi-scalar emoji shaping. Exact source bytes and diagnostic
 spans are unchanged, and LSP ranges still use UTF-16 rather than display cells.
+
+A heading or note in a registry package's cached source names the package
+rather than the cache's content-addressed directories:
+`glazier@0.3.0/src/div.gti:833:35`. The driver recognizes only the
+`<cache>/<version key>/<checksum>/source/` layout and reads the name and version
+from that package's verified `gti.toml`; every other path, including workspace
+and path dependencies, is printed as before. This is terminal display only:
+spans, the LSP, and tools that resolve the file keep its absolute path.
 
 The bounded ownership explanations answer what failed in the primary message,
 why it failed through existing semantic facts, where that cause occurred through
@@ -613,6 +697,13 @@ of `GTI-S2120`, including the declaration note and direct-import hint for
 the proposed import makes the program valid.
 The LSP publishes the same diagnostics, including unsaved implementation files.
 
+When a registry archive uses a manifest field this toolchain does not
+recognize, `GTI-B1714` reports the package, version, manifest line and
+unknown field. The diagnostic points to the matching dependency declaration
+when available and suggests checking toolchain compatibility. It does not
+include the field value or temporary extraction path. Validation still
+rejects the archive before publishing its extracted source.
+
 Registry authentication keeps driver-owned structured codes: `GTI-B1713` for
 server authentication/package-permission rejection, `GTI-B1724` for unavailable,
 denied or unsupported protected credential storage, and `GTI-B1725` for invalid
@@ -657,22 +748,19 @@ has arguments, and its related note reads `Constraint on <subject> is declared
 here.` A by-value argument rejected only because copy construction is deleted
 (`GTI-S2018`) adds the hint `Pass the argument with std::move(...) when this
 call should transfer ownership.` when the type is movable; the constructor path
-reports that hint once. A call that passes dynamic text to a function requiring
-ownerless text (`GTI-S2045`) relates the callee parameter with the note
-`This parameter requires ownerless text because the function stores or
-forwards it.` Text a lambda capture provided reports `GTI-S2045` at the
-return, store, argument or invocation-pointer formation that would let it
-escape, with a hint that the lambda's text has an owner the compiler cannot
-name. An invocation pointer formed from a namespace function whose text
+reports that hint once. Since L-OWN-02 phase 4 no function requires ownerless
+text of its callers: a call passing a local owner's text to a function whose
+store summary keeps it in a global is a MIR borrow rejection (`GTI-S2045`) at
+that call, and a use after the owner ends is `GTI-S2017`. Text a lambda
+capture provided reports `GTI-S2045` at the return or invocation-pointer
+formation that would let it escape, with a hint that the lambda's text has an
+owner the compiler cannot name; a store of it is checked by MIR as a borrow. An invocation pointer formed from a namespace function whose text
 result depends on a parameter reports `GTI-S2045` at the formation (inside
 `std::function_ptr`, at its construction), relates the relayed parameter with
 `The target's result relays this parameter's text.`, and hints at an ownerless
-target or a direct call. Dynamic text passed to a derived constructor that
-forwards it to a base constructor storing it reports `GTI-S2045` at the
-argument, relates the base initializer with `This base initializer passes the
-view to a base constructor that stores it, so it requires an ownerless
-argument.`, and hints that a class with a base keeps its text fields
-ownerless. A local view's escape decided when its body completes is reported at
+target or a direct call. A derived constructor can relay a view to an
+inherited field. Use after the owner ends reports `GTI-S2017`, as does
+observing an expired view during destruction or replacement. A local view's escape decided when its body completes is reported at
 that escape, not at the later assignment that gave the view captured text.
 Changing, moving or replacing a dynamic view's owner while a closure over the
 view, or a local holding its call result, is still used reports the ordinary
@@ -1010,14 +1098,16 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   ownership-transfer diagnostic, while assignment remains the ordinary
   unavailable-assignment diagnostic. Do not suggest changing `mut` as a
   mechanical fix because that changes aliasing and API semantics.
-  Owner-dependent `std::string_view` and `c_string` values use this same family
-  for unsupported storage and escape; mutation or movement of their source
-  owner while live remains `GTI-S2017`. A class or struct value whose text
-  field holds such a view (`L-OWN-02`) is reported at each use outside its
-  creating body: an argument, receiver, return, capture, reference, assignment
-  or storage. A second owner is reported at its argument. A class with a
-  destructor, a base or virtual methods keeps the ownerless field
-  diagnostic, with a hint naming that reason.
+  Storing a view of a local owner in static storage, including a
+  `std::string_view<static>` field, uses `GTI-S2045`. For an implicit
+  constructor, the frontend locates the initializer through the HIR
+  contextual construction record when the synthesized call has no source
+  expression of its own.
+- MIR reports `GTI-S2017` for a view whose owner expires before use, a
+  nonstatic store that outlives the owner, and a callable that loses a
+  required retention contract. A returned field lacking a supplier in the
+  result lifetime also reports `GTI-S2017`. Direct field and inherited
+  field stores are valid when the owner lasts through every observation.
 - `GTI-S2019` owns invalid payloads of declaration-bound private storage.
   Optional storage requires move construction and excludes void,
   references and raw-pointer payloads. This boundary does not require move
@@ -1386,7 +1476,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   explicit move because it has no user-visible stored source value;
   typed result handles additionally require an owned, non-reference,
   non-pointer, transfer-capable result. Relate the first structural transfer
-  denial and the source-defined task parameter when available.
+  denial and the source-defined task parameter when available. A spawn first
+  checked in a generic instance (a library such as `std::async::blocking`)
+  reports at the program's call that requested the instance.
   Suggest a fresh task or `std::move(task)` and owned captures, but do not
   offer a fix-it because choosing ownership, capture shape, execution profile,
   or target is not mechanical. Ordinary missing-move diagnostics remain
@@ -1577,7 +1669,7 @@ these cases to a body-local `GTI-S2022` or `GTI-S2046`: concrete reanalysis
 must confirm the relation, not discover that its public contract was
 insufficient.
 When a generic call's instantiated signature applies
-`std::meta::callable_return_type` to a concrete type with no reflectable
+`std::meta::callable_return_type` or `std::meta::callable_signature` to a concrete type with no reflectable
 signature, such as a class with `operator()`, the call names no result type:
 `GTI-S2023` reports it at the call's closing parenthesis and relates the
 selected declaration. A projection written with such a type is reported where
@@ -1724,11 +1816,11 @@ reports the unsupported boundary at the argument and suggests a visible
 by-value generic or owning-carrier parameter. It must not claim that all owning
 type erasure is unavailable. No automatic fix changes the ownership contract.
 
-`GTI-S2027` owns lambda capture-shape and ownership failures. The parser keeps
-`[target = expression]` recoverable; semantics accepts only
-`[target = std::move(local)]`, rejects non-local or stored-borrowed-state
-sources, and points at the capture target or `=` token. A bare noncopyable
-capture suggests the exact owned spelling. The ordinary `GTI-S2018` move-state
+`GTI-S2027` owns lambda capture-shape and ownership failures. A capture
+initializer is checked as the initializer of an `auto` local: `GTI-S2027`
+reports one with no value type at the capture's name, and `GTI-S2003` one that
+would copy a move-only place or hold a value that cannot move. A bare
+noncopyable capture suggests the exact owned spelling. The ordinary `GTI-S2018` move-state
 diagnostic owns an unavailable move-capture source and later source use, so a
 correctly spelled second move does not receive a misleading init-capture error.
 

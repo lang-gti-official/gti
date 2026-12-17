@@ -1,0 +1,29 @@
+// A constructor called directly with a small input keeps its checks when a
+// derived constructor also runs it in place as a base with a large one.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+class Base {
+public:
+  int64_t v;
+  Base(int64_t x) : v(scale(x)) {}
+};
+
+class Derived : public Base {
+public:
+  Derived(int64_t x) : Base(x) {}
+};
+
+int main() {
+  Base small = Base(12);
+  Derived large = Derived(9000000000000000000i64);
+  return large.v > small.v ? 0 : 1;
+}

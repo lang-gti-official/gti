@@ -1,0 +1,36 @@
+// A defined failure releases every guard it unwinds, before earlier owners are destroyed.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: released
+//@ stdout: released
+//@ stderr-contains: division_by_zero
+import std.io;
+import std.memory;
+import std.ref_cell;
+
+class Probe {
+  std::shared_ptr<std::ref_cell<int>> cell;
+
+public:
+  Probe(std::shared_ptr<std::ref_cell<int>> cell) : cell(std::move(cell)) {}
+  ~Probe() { std::println(this.cell->try_borrow_mut() ? "released" : "held"); }
+};
+
+struct Divider {
+  mut int value = 0;
+
+public:
+  Divider() = default;
+  void divide(int by) mut { this.value = 1 / by; }
+};
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<int>>(0);
+  auto divider = std::make_shared<std::ref_cell<Divider>>(Divider());
+  Probe outer{cell.clone()};
+  mut auto writer = cell->borrow_mut();
+  Probe inner{cell.clone()};
+  mut auto moved = std::move(writer);
+  divider->borrow_mut()->divide(*moved);
+  return 0;
+}

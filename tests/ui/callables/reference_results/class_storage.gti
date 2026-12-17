@@ -1,0 +1,34 @@
+// A generic class stores the callable and uses its reference result later.
+//@ run-pass
+import std.utility;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+
+class Lens<F, T, U> {
+  F find;
+public:
+  Lens(F find) : find(std::move(find)) {}
+  void bump(mut T& state, mut int& calls) requires Finds<F, T, U> {
+    mut U& found = this.find(state);
+    calls++;
+  }
+  mut U&<a> at<lifetime a>(mut T&<a> state) requires Finds<F, T, U> { return this.find(state); }
+};
+int run<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  mut int calls = 0;
+  Lens<F, Page, Counter> lens{std::move(find)};
+  lens.bump(page, calls);
+  mut Counter& found = lens.at(page);
+  found.n = 4;
+  return calls;
+}
+int main() {
+  mut Page page{};
+  bool second = true;
+  if (run([second](mut Page& q) -> mut Counter& {
+        if (second) { return q.other; }
+        return q.counter;
+      }, page) != 1) { return 1; }
+  return page.other.n - 4;
+}

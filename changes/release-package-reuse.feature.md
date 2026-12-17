@@ -1,0 +1,1 @@
+Release builds reuse the compiled code of packages instead of compiling it again in each program, as development builds already did. Small functions and most generics still compile into the program, where they can be inlined.

@@ -352,6 +352,7 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   worker->expressionRequirementDepth = expressionRequirementDepth;
   worker->requirementQueryWork = requirementQueryWork;
   worker->activeRequirementQueries = activeRequirementQueries;
+  worker->activePayloadComparisons = activePayloadComparisons;
   worker->requestSession.trackAssertionDiagnostics = false;
   worker->requestSession.trackedAssertionFailed = false;
   worker->requestSession.assertionDiagnostics.clear();
@@ -382,6 +383,7 @@ auto SemanticVisitor::Impl::prepareRequirementLookup(
     contextualCallableResult.reset();
     contextualResultUse.reset();
     currentFunctionDeclaration = nullptr;
+    currentConstructorDeclaration = nullptr;
     currentReturnType = SemanticType::Unknown;
     currentNamespace = *lookupScope;
     currentClass.reset();
@@ -479,6 +481,51 @@ auto SemanticVisitor::Impl::expressionRequirementFact(
     if (const auto *get = exprAs<Get>(call->callee().get())) {
       receiver = parameter(get->object().get());
       fact.memberName = get->name().lexeme;
+      if (!receiver) {
+        // A move in an unevaluated requirement has no recorded call yet.
+        // Resolve the intrinsic, never a user function with the same name.
+        const auto movedParameter =
+            [&](const ExprPtr &value) -> std::optional<std::size_t> {
+          const auto *move = exprAs<Call>(value.get());
+          if (!move || !move->typeArguments().empty() ||
+              move->arguments().size() != 1)
+            return std::nullopt;
+          // Concepts resolve before ordinary function registration. Use
+          // declaration-site lookup and require an unambiguous intrinsic.
+          if (!exprAs<QualifiedName>(move->callee().get()))
+            return std::nullopt;
+          const auto *target = constraintCallDeclaration(*move);
+          if (!target ||
+              trustedIntrinsicKind(target->sourceUnit, target->namespaceScope,
+                                   target->syntax->name().lexeme) !=
+                  IntrinsicKind::Move)
+            return std::nullopt;
+          return parameter(move->arguments().front().get());
+        };
+        const auto moved = movedParameter(get->object());
+        if (!moved || get->access().kind != TokenKind::DOT ||
+            arguments[*moved].kind == SemanticType::Reference ||
+            query.inferredResult() || query.borrowedFrom() ||
+            arguments[query.parameters().size()].kind ==
+                SemanticType::Reference)
+          return std::nullopt;
+        fact.arguments = {arguments[*moved],
+                          arguments[query.parameters().size()]};
+        fact.consumingOperands.emplace();
+        std::vector<bool> used(query.parameters().size());
+        used[*moved] = true;
+        for (const auto &argument : call->arguments()) {
+          const auto transfer = movedParameter(argument);
+          const auto bound = transfer ? transfer : parameter(argument.get());
+          if (!bound || used[*bound] ||
+              arguments[*bound].kind == SemanticType::Reference)
+            return std::nullopt;
+          used[*bound] = true;
+          fact.arguments.push_back(arguments[*bound]);
+          fact.consumingOperands->push_back(transfer.has_value());
+        }
+        return fact;
+      }
     } else if (const auto bound = parameter(call->callee().get())) {
       receiver = bound;
       operation = OverloadedOperator::Call;
@@ -522,9 +569,7 @@ auto SemanticVisitor::Impl::expressionRequirementFact(
     return std::nullopt;
   }
   if (receiver) {
-    // An owned synthetic receiver can admit operations with a different
-    // access/consuming contract. It is a concrete filter, not evidence that
-    // the same operation is available through a read-only or mutable borrow.
+    // A plain owned binding cannot establish borrowed receiver access.
     if (arguments[*receiver].kind != SemanticType::Reference)
       return std::nullopt;
     fact.arguments = {referent(arguments[*receiver]),
@@ -694,6 +739,7 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
             active.arguments == wanted->arguments &&
             active.memberName == wanted->memberName &&
             active.mutableReceiver == wanted->mutableReceiver &&
+            active.consumingOperands == wanted->consumingOperands &&
             active.borrowSource == wanted->borrowSource &&
             (wanted->requiresUnsafe || !active.requiresUnsafe))
           return true;
@@ -871,6 +917,37 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
                     }))
       return reject("The checked result is not borrowed from the named "
                     "requirement parameter.");
+    // A selected signature may name several suppliers. The result may be any
+    // of them, so each one must belong to the named parameter.
+    const Expr *selected = query.expression().get();
+    while (const auto *group = exprAs<Grouping>(selected))
+      selected = group->expression().get();
+    if (const auto *call = exprAs<Call>(selected)) {
+      const auto suppliedElsewhere =
+          [&](const std::vector<std::size_t> &suppliers) {
+            return std::any_of(
+                suppliers.begin(), suppliers.end(), [&](std::size_t supplier) {
+                  if (supplier >= call->arguments().size())
+                    return true;
+                  const auto sources =
+                      worker->loanPlaces(call->arguments()[supplier]);
+                  return sources.empty() ||
+                         std::any_of(sources.begin(), sources.end(),
+                                     [&](const SemanticLoanPlace &place) {
+                                       return place.receiver ||
+                                              place.root !=
+                                                  parameterIdentities[index];
+                                     });
+                });
+          };
+      const auto *function = worker->semanticModel.findCall(*call);
+      const auto *invoked = worker->semanticModel.findOperator(*call);
+      if ((function != nullptr && function->argumentReceiver == nullptr &&
+           suppliedElsewhere(function->borrowArguments)) ||
+          (invoked != nullptr && suppliedElsewhere(invoked->borrowArguments)))
+        return reject("The checked result may also borrow another argument "
+                      "than the named requirement parameter.");
+    }
     return true;
   }
   if (query.inferredResult())
@@ -878,6 +955,11 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
   // Call expressions expose their referent as the ordinary expression type.
   // That value-facing view must not erase a selected declaration's borrowed
   // result when proving an exact owned-result requirement.
+  if (required.kind == SemanticType::Reference)
+    return reject("A reference result must name the parameter it borrows: bind "
+                  "a region on that parameter and repeat it on the result, as "
+                  "in 'requires(F& call, mut T&<a> value) { { call(value) } -> "
+                  "mut U&<a>; }'.");
   const Expr *resultExpression = query.expression().get();
   while (const auto *group = exprAs<Grouping>(resultExpression))
     resultExpression = group->expression().get();

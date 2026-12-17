@@ -361,8 +361,16 @@ The current implemented foundation includes:
   `std::upcast_shared<Base, Derived>(owner)`.
   An upcast preserves the existing control block and every concrete-typed
   alias; it does not allocate, clone the pointee, or change the strong count.
+  On a polymorphic base handle, `owner.downcast<Derived>()` retains a new
+  shared handle only if the original allocation has exactly type `Derived`.
+  Empty and mismatched handles yield an empty result. See
+  [checked shared downcasts](ownership-and-lifetimes.md#checked-shared-downcasts).
   Last-owner release performs checked cleanup; reference-count synchronization
   does not grant mutable access to the object; and
+- `std.ref_cell` `std::ref_cell<T>` with `std::ref_cell_guard<T>` and
+  `std::ref_cell_mut_guard<T>` for shared mutation on one thread, with borrows
+  checked while the program runs. See
+  [shared mutation on one thread](ownership-and-lifetimes.md#shared-mutation-on-one-thread); and
 - `std.array` `std::array<T, N>` over checked fixed-array storage, including
   front/back access, copyable-element fill, read-only random-access cursors,
   and checked exclusive positional/reverse cursors. Constructors, `size`,
@@ -551,19 +559,31 @@ The current implemented foundation includes:
   consume an inline or boxed target in place, retaining its remaining resources
   through the outer receiver's full expression. Invoking an empty wrapper follows checked
   null-owner failure, not C++ exceptions.
-  Borrowed captures/results, inferred fresh-lambda return types, global closure
-  storage, and native callback conversion are outside this wrapper contract.
+  `move_only_function` also has reference-result forms, `R&(Args...)` and
+  `mut R&(Args...)`, each also with the `mut` receiver. The result borrows the
+  signature's one reference parameter (read-only for `R&`, mutable for
+  `mut R&`), never the wrapper or its captures, and a target whose result comes
+  from anywhere else is rejected. For example,
+  `std::move_only_function<mut Counter&(mut Page&)>` owns a callback that finds
+  a counter in a page.
+  The result of a repeatable form may be a `std::task<T>`, which borrows the
+  wrapper and the borrowing arguments until it is consumed
+  ([async](async.md#async-lambdas)).
+  Borrowed captures (captured text included), other borrowed results
+  (including reference results of `function`, `transfer_function` and the `&&`
+  forms), returning fresh closures by inference, global closure storage, and
+  native callback conversion are outside this wrapper contract.
   Combined validation and local-delivery evidence is recorded under L-CALL-02; and
 - `std.functional` provides non-owning `std::function_ref<R(Args...)>` and
   `std::function_ref<R(Args...) mut>`, directly constructed from a named callable
   of the exact signature. Shared views borrow read-only; mutable views borrow
   exclusively and require mutable access for invocation. They allocate nothing,
   never copy the target, have no empty state, and cannot outlive either the
-  callable or its borrowed captures. A read-only reference result is admitted
-  through the `std::function_ref<R&(Args...)>` and
-  `std::function_ref<R&(Args...) mut>` forms: the signature's one read-only
-  reference parameter owns the result, the callable must publish the same
-  origin, and each call result borrows that argument rather than the view.
+  callable or its borrowed captures. A reference result is admitted
+  through the `R&(Args...)` and `mut R&(Args...)` forms, each also with the
+  `mut` receiver: the signature's one reference parameter of that access owns
+  the result, the callable must publish the same origin, and each call result
+  borrows that argument rather than the view.
   A view does not infer cross-thread capability.
   Both forms have a trailing, normally inferred `lifetime environment`
   parameter. `std::function_ref<int(int), a>` fixes the stored callable borrow
@@ -572,7 +592,8 @@ The current implemented foundation includes:
   `std::function_ptr<R(Args...)>` provides non-null GTI invocation addresses for
   exact namespace-function items and captureless lambdas, preserving GTI failure
   and argument/result ownership rules rather than the native C ABI;
-  `std::function_ptr<R&(Args...)>` carries the same reference-result contract.
+  `std::function_ptr<R&(Args...)>` and `std::function_ptr<mut R&(Args...)>`
+  carry the same reference-result contract.
   An owning class result through an invocation pointer is a later slice.
   The source-defined views use general checked-reference erasure from
   `std.memory`: `erase_ref`/`erase_mut` preserve a borrow as an opaque
@@ -1031,6 +1052,15 @@ destination width, preserves signed zero and representable subnormals, accepts
 infinity/NaN spellings, and reports overflow or underflow-to-zero as out of
 range. NaN payload identity is not promised.
 
+The floating `from_chars` overloads are `constexpr`. Constant evaluation runs
+an exact parser written in GTI (`std/detail/float_text.gti`) that returns the
+same value, position and error as the run-time native conversion, so a
+`constexpr` helper that calls `from_chars` can initialize a `constexpr double`
+or answer a `static_assert`. Inputs
+longer than 800 significant digits are rounded from their 800 leading digits
+and whether any later digit is nonzero, which gives the same result because
+no rounding midpoint has that many digits.
+
 `std.string` supplies `stoi`, `stol`, `stoll`, `stoul`, `stoull`, `stof`, and
 `stod` convenience functions accepting either `string_view` or `string&`,
 without copying the input. These return `expected<T, parse_errc>` instead
@@ -1049,8 +1079,9 @@ parser in constant evaluation, so `constexpr int32_t port =
 std::stoi("8080").value();` and `static_assert(std::stoi("x1").error() ==
 std::parse_errc::invalid_argument);` are accepted. Test success there with
 `has_value()`; the contextual `bool` conversion of `expected` is not yet
-constant-evaluable. The `string&` overloads, `from_chars`, and `stof`/`stod`
-are run-time only.
+constant-evaluable. The `string_view` overloads of `stof` and `stod` are
+`constexpr` too and share the source floating parser above. The `string&`
+overloads are run-time only.
 
 ## 7.4 Allocation And Containers
 

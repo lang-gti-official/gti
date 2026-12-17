@@ -1,0 +1,6 @@
+// 'async' modifies only function declarations.
+//@ parse-fail
+async int32_t counter = 0;  //~ ERROR GTI-P0001 'async' must modify a function declaration
+struct Holder {
+  async int32_t field;  //~ ERROR GTI-P0001 'async' must modify a function declaration
+};

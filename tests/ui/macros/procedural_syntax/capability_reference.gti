@@ -1,0 +1,24 @@
+// A syntax capability can be lent by reference: std::optional's accessors
+// return T&, and a constexpr helper can take a capability by reference.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return pick!({1}) == 7 ? 0 : 1; }
+// --- library.gti
+export module capability_reference_library;
+import std.optional;
+import std.syntax;
+
+constexpr std::syntax::span first_of(std::syntax::tokens& input) {
+  return std::syntax::location(input, uint64_t(0), uint64_t(1));
+}
+
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {
+  std::optional<std::syntax::tokens> held = input;
+  std::syntax::span at = first_of(*held);
+  std::syntax::span again = first_of(held.value());
+  std::syntax::tokens& lent = held.value();
+  if (!held.has_value())
+    return std::syntax::fail(first_of(lent), "unexpected empty optional");
+  return std::syntax::parse(std::syntax::literal("7", at));
+}

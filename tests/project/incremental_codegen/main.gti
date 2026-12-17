@@ -1,3 +1,4 @@
-[[noinline]] int adjust(int value) { return value + 1; }
+constexpr int step = 1;
+[[noinline]] int adjust(int value) { return value + step; }
 [[noinline]] int steady(int value) { return value * 2; }
 int main() { return steady(adjust(5)); }

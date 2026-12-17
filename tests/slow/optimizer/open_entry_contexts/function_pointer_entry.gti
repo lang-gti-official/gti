@@ -1,0 +1,21 @@
+// A function called directly with a small input keeps its checks when it is also
+// erased into a std::function and called through it with a large one.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+import std.functional;
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+int64_t via(int64_t value) { return scale(value); }
+
+int main() {
+  int64_t small = via(12);
+  std::function<int64_t(int64_t)> f{via};
+  return f(9000000000000000000i64) > small ? 0 : 1;
+}

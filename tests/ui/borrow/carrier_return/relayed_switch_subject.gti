@@ -1,0 +1,62 @@
+// A switch subject that consumes a borrow carrier through a call returning
+// it (so the result keeps the carrier's referent) ends that loan inside the
+// subject. The switch's exits, with or without an arm for every value, start
+// without it, and the referent is usable again after the switch.
+//@ run-pass
+//@ stdout: 2
+//@ stdout: 1
+import std.utility;
+
+struct Counter {
+  mut int32_t count;
+};
+
+class Window {
+public:
+  mut Counter& counter;
+  Window(mut Counter& counter) : counter(counter) {}
+};
+
+enum class Size { Small, Large };
+
+Window forward(Window window) { return std::move(window); }
+int32_t next(Window window) { return window.counter.count + 1; }
+Size measure(Window window) {
+  return window.counter.count < 5 ? Size::Small : Size::Large;
+}
+
+int32_t unmatched_exit(int32_t start) {
+  mut Counter counter{.count = start};
+  Window window{counter};
+  switch (next(forward(std::move(window)))) {
+    case 1: break;
+  }
+  counter.count += 1;
+  return counter.count;
+}
+
+int32_t returning_arm() {
+  mut Counter counter{.count = 0};
+  Window window{counter};
+  switch (next(forward(std::move(window)))) {
+    case 1: return 0;
+  }
+  return 1;
+}
+
+int32_t every_enumerator() {
+  mut Counter counter{.count = 0};
+  Window window{counter};
+  switch (measure(forward(std::move(window)))) {
+    case Size::Small: break;
+    case Size::Large: return 1;
+  }
+  counter.count = 1;
+  return counter.count;
+}
+
+int main() {
+  std::println(unmatched_exit(1));
+  std::println(unmatched_exit(0));
+  return returning_arm() + every_enumerator() - 1;
+}

@@ -25,6 +25,9 @@ import std.vector;
 int main(int argc, std::vector<std::string> argv)
 ```
 
+Either may be declared `async` ([the async entry
+point](async.md#the-entry-point)).
+
 Here top-level means the global namespace: `tea::main` is an ordinary
 function, not an entry point. An executable requires a global definition in
 its entry source unit; a global `main` may forward to a namespaced function.
@@ -186,13 +189,16 @@ See [`examples/annotated-tests`](../../examples/annotated-tests/README.md).
 ## 6.2 Target And Configuration Selection
 
 `#if`, `#elif`, and `#else` select declarations, class members, or block items
-using target properties and valueless configuration flags. `#ifdef NAME` is
+using build facts, target properties and valueless configuration flags. `#ifdef NAME` is
 equivalent to `#if defined(NAME)`; `#ifndef NAME` is equivalent to
 `#if !defined(NAME)`. Conditions compose target comparisons and `defined(...)`
 with `!`, `&&`, `||`, and parentheses using ordinary boolean precedence.
 
-Every branch is parsed and must be syntactically valid; only the selected
-branch participates in semantic analysis, HIR/MIR lowering, and execution.
+Every branch is parsed and must be syntactically valid. Only the selected
+branch participates in semantic analysis, HIR/MIR lowering and execution.
+To delimit [procedural input](execution.md#procedural-expression-macros),
+the loader also examines reachable, inactive macro signatures and their
+parameter aliases. This grants no visibility to inactive declarations.
 Conditional compilation is not a textual macro processor and no directive
 lowers to a native preprocessor directive.
 
@@ -208,6 +214,32 @@ Flags carry no value and never replace tokens. A replacement list such as
 flag is the value-bearing alternative. Function-like macros, stringification,
 token pasting, arithmetic flag expressions, and predefined compiler-identity
 flags are not part of GTI.
+
+Build conditions use the effective settings of the consuming build, including
+command-line overrides. They work in macro definitions and imported modules.
+They require no runtime state.
+
+| Condition | Meaning |
+| --- | --- |
+| `build.debug` | The profile is named `dev`. |
+| `build.release` | The profile is named `release`. |
+| `build.profile == "instrumented"` | Exact profile name, case-sensitive. |
+| `build.optimization == 2` | Effective optimization level (one digit from 0 through 3). |
+| `build.debug_info` | Debug information is enabled. |
+| `build.test` | The consuming target is a test, including when built without running. |
+
+Both comparisons also support `!=`. Boolean properties compose with `!`,
+`&&`, `||` and parentheses. Unknown properties and malformed comparisons are
+parse errors. A custom profile selects neither built-in boolean. Direct file
+compilation uses the name `direct`, its actual optimization and debug settings,
+and a false test flag. Defining or undefining `DEBUG` or `NDEBUG` does not change
+these properties.
+
+```gti
+#if (build.debug || defined(TRACE_UI)) && target.os == "macos"
+  install_tools();
+#endif
+```
 
 An invocation may seed the initial flag set with repeatable `-D NAME` options.
 A project may seed it for every target/profile plan in `gti.toml`:
@@ -276,7 +308,8 @@ build/check requests. The former optional `legacy-include` warning is removed.
 
 Command-line groups are additive to the profile list. Current warning groups
 are `configuration` (`GTI-S2075`), `unreachable-code` (`GTI-S2095`),
-`unused-mut` (`GTI-S2096`), `unused-unsafe` (`GTI-S2100`), and the optional
+`unused-mut` (`GTI-S2096`), `unused-unsafe` (`GTI-S2100`),
+`macro-build-output` (`GTI-S2142`), and the optional
 raw-audit groups `raw-pointer-violation`, `raw-pointer-potential` and
 `raw-pointer-incomplete` (`GTI-S2101` through `GTI-S2103`). Unknown names are rejected, and errors cannot be
 suppressed through this mechanism. Successful and failed build/check commands

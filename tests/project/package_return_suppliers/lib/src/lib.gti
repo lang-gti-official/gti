@@ -1,0 +1,12 @@
+export module numbers;
+export namespace numbers {
+    int&<a> pick<lifetime a>(bool left, int&<a> a1, int&<a> a2) {
+        if (left) return a1;
+        return a2;
+    }
+    struct Box {
+        mut int value = 13;
+        Box() = default;
+        int& get() { return this.value; }
+    };
+}

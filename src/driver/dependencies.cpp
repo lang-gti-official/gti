@@ -1,4 +1,5 @@
 #include "gti/driver/dependencies.h"
+#include "gti/build_inputs.h"
 
 #include "gti/driver/artifact.h"
 #include "gti/driver/process.h"
@@ -319,6 +320,7 @@ loadDependencyLock(const std::filesystem::path &workspaceRoot) {
     return result;
   }
 
+  BuildInputs::note(path);
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     result.status = DependencyLockLoadStatus::IoFailure;
@@ -418,7 +420,7 @@ loadDependencyLock(const std::filesystem::path &workspaceRoot) {
         if (key.str() != "name" && key.str() != "version" &&
             key.str() != "registry" && key.str() != "package" &&
             key.str() != "checksum" && key.str() != "metadata-checksum" &&
-            key.str() != "dependencies") {
+            key.str() != "dependencies" && key.str() != "tags") {
           reject("gti.lock registry package contains an unknown field '" +
                  std::string(key.str()) + "'.");
           return result;
@@ -432,6 +434,22 @@ loadDependencyLock(const std::filesystem::path &workspaceRoot) {
         reject("gti.lock registry package has invalid identity, version or "
                "checksum.");
         return result;
+      }
+      if (const auto *node = package->get("tags")) {
+        const auto *array = node->as_array();
+        if (!array || array->empty()) {
+          reject("Registry tags must be a nonempty array.");
+          return result;
+        }
+        for (const auto &item : *array) {
+          auto tag = item.value<std::string>();
+          if (!tag || !validRegistryTag(*tag) ||
+              (!entry.tags.empty() && entry.tags.back() >= *tag)) {
+            reject("Registry tags must be valid, sorted and unique.");
+            return result;
+          }
+          entry.tags.push_back(*tag);
+        }
       }
       if (const auto *node = package->get("dependencies")) {
         const auto *array = node->as_array();
@@ -573,8 +591,17 @@ std::string renderDependencyLock(const DependencyLock &lock) {
               "\nregistry = " + tomlString(entry.registry) +
               "\npackage = " + tomlString(entry.package) +
               "\nchecksum = " + tomlString(entry.checksum) +
-              "\nmetadata-checksum = " + tomlString(entry.metadataChecksum) +
-              "\ndependencies = [";
+              "\nmetadata-checksum = " + tomlString(entry.metadataChecksum);
+      if (!entry.tags.empty()) {
+        text += "\ntags = [";
+        for (const auto &tag : entry.tags) {
+          if (text.back() != '[')
+            text += ", ";
+          text += tomlString(tag);
+        }
+        text += "]";
+      }
+      text += "\ndependencies = [";
       auto edges = entry.dependencies;
       std::sort(edges.begin(), edges.end());
       for (std::size_t i = 0; i < edges.size(); ++i) {
@@ -699,6 +726,7 @@ checkoutChecksum(const std::filesystem::path &checkout,
   for (const Entry &entry : entries) {
     framed(entry.path);
     framed(entry.executable ? "x" : "-");
+    BuildInputs::note(entry.file);
     std::ifstream input(entry.file, std::ios::binary | std::ios::ate);
     const std::streamoff size = input.tellg();
     if (size < 0 || !input.seekg(0)) {

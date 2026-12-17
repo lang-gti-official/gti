@@ -1,0 +1,4 @@
+export module lib.compute;
+export namespace left {
+int compute(int value) { return value + 2; }
+}

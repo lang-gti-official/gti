@@ -1,0 +1,34 @@
+// A closure that captures a task by move cannot move it out again, so the
+// task is destroyed with the closure. Calling the closure through
+// `std::move(f)()` only uses it, so the task is still owned where the
+// closure is destroyed (GTI-S2137), whether it borrows nothing, borrows
+// read-only, or borrows mutably; the capture itself is accepted.
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t immediate() { return 7; }
+async int32_t peek(Buffer& buffer) { return buffer.size; }
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+int32_t owned() {
+  std::task<int32_t> task = immediate();
+  auto call = [held = std::move(task)]() -> int32_t { return 1; };  //~ ERROR GTI-S2137
+  return std::move(call)();
+}
+int32_t reading() {
+  Buffer buffer{.size = 1};
+  std::task<int32_t> task = peek(buffer);
+  auto call = [held = std::move(task)]() -> int32_t { return 2; };  //~ ERROR GTI-S2137
+  return std::move(call)();
+}
+int32_t writing() {
+  mut Buffer buffer{.size = 0};
+  std::task<int32_t> task = fill(buffer);
+  auto call = [held = std::move(task)]() -> int32_t { return 3; };  //~ ERROR GTI-S2137
+  return std::move(call)();
+}
+int main() { return owned() + reading() + writing() - 6; }

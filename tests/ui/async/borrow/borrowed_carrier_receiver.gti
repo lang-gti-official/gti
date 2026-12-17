@@ -1,0 +1,35 @@
+// A method of an object that holds a reference can be started through a
+// reference to that object. These reported an internal error.
+//@ check-pass
+import std.async;
+
+class Box {
+public:
+  int32_t value;
+  Box(int32_t value) : value(value) {}
+};
+class Holder {
+  Box& box;
+
+public:
+  mut int32_t own = 0;
+  Holder(Box& box) : box(box) {}
+  async int32_t read() {
+    await std::async::yield_now();
+    return this.box.value + this.own;
+  }
+};
+
+async int32_t direct(Holder& holder) { return await holder.read(); }
+async int32_t kept(Holder& holder) {
+  auto task = holder.read();
+  return await task;
+}
+async int32_t alias(mut Holder& given) {
+  mut Holder& holder = given;
+  auto task = holder.read();
+  return await task;
+}
+std::task<int32_t> started(Holder& holder) { return holder.read(); }
+
+int main() { return 0; }

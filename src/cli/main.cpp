@@ -1,9 +1,14 @@
+#include "../driver/native_macro.h"
 #include "build_progress.h"
+#include "compiler_heap.h"
+#include "gti/background_release.h"
 #include "gti/bindgen/bindgen.h"
+#include "gti/build_inputs.h"
 #include "gti/diagnostic.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/bindgen_import.h"
 #include "gti/driver/build.h"
+#include "gti/driver/build_memo.h"
 #include "gti/driver/build_report.h"
 #include "gti/driver/build_script.h"
 #include "gti/driver/compilation.h"
@@ -18,8 +23,10 @@
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
 #include "gti/module_name.h"
+#include "gti/source_prefetch.h"
 #include "gti/support.h"
 #include "gti/target.h"
+#include "gti/work_census.h"
 #include "project_presentation.h"
 #include "registry_input.h"
 #include "terminal_style.h"
@@ -33,9 +40,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <optional>
+#include <ranges>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -272,8 +281,13 @@ struct ProjectOptions {
         (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
          plan->targetKind() == lang::driver::ProjectTargetKind::Test);
     const bool enabled = incremental.value_or(eligible && !codegenUnits);
-    return {codegenUnits.value_or(enabled ? 8u : 1u),
-            codegenThreads.value_or(0), enabled};
+    // Optimizing a unit takes long enough to make more of them worthwhile.
+    const bool optimized =
+        plan && (plan->optimization() == lang::OptimizationLevel::O2 ||
+                 plan->optimization() == lang::OptimizationLevel::O3);
+    const unsigned units = !enabled ? 1 : optimized ? 16 : 8;
+    return {codegenUnits.value_or(units), codegenThreads.value_or(0), enabled,
+            !codegenUnits};
   }
 
   std::optional<lang::RawPointerAuditMode> rawPointerAudit;
@@ -323,11 +337,13 @@ struct UninstallOptions {
 };
 
 struct FetchOptions {
+  std::string dependency;
   bool offline = false;
   bool locked = false;
 };
 
 struct RegistryOptions {
+  std::vector<std::string> tags;
   std::string package;
   std::string requirement;
   std::string registry = "official";
@@ -399,8 +415,11 @@ void printUsage(std::ostream &stream) {
          "       gti new <path> [--name <name>]\n"
          "       gti init [path] [--name <name>] [--git]\n"
          "       gti add <package[@requirement]> [--registry <name>]\n"
-         "       gti fetch [--offline] [--locked]\n"
-         "       gti publish [--registry <name>] [--name <name>] [--dry-run]\n"
+         "       gti fetch [dependency] [--offline] [--locked]\n"
+         "       gti publish [--registry <name>] [--name <name>] [--tag "
+         "<tag>]... [--dry-run]\n"
+         "       gti tag add <package>@<version> <tag> [--registry <name>]\n"
+         "       gti tag list <package> [--registry <name>]\n"
          "       gti registry login [name] [--publish | --token | "
          "--token-stdin]\n"
          "       gti registry logout [name]\n"
@@ -532,7 +551,7 @@ void printUsage(std::ostream &stream) {
          "(explicit count overrides the default).\n"
          "      --incremental    Reuse unchanged build work (default for "
          "hosted "
-         "project executables and tests, 8 units).\n"
+         "project executables and tests, 8 units or 16 with -O2 and -O3).\n"
          "      --no-incremental Disable incremental project compilation.\n"
          "      --codegen-threads <N>  Bound code generation workers.\n"
          "      --backend <name> Select llvm or cpp for executable builds "
@@ -1702,10 +1721,9 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
           << "gti: --incremental requires at least two code generation units\n";
       return ArgumentResult::ExitFailure;
     }
-    if (!options.codegenUnits)
-      options.codegenUnits = 8;
   }
-  if ((options.codegenUnits || options.codegenThreads) &&
+  if ((options.codegenUnits || options.codegenThreads ||
+       options.incremental.value_or(false)) &&
       (!buildsExecutable(options.command) || options.emitMir ||
        options.noBuild || options.backend == lang::BackendKind::Cpp)) {
     std::cerr << "gti: code generation units require an LLVM build\n";
@@ -1815,6 +1833,11 @@ ArgumentResult parseFetchArguments(int argc, char *argv[],
       options.locked = true;
       continue;
     }
+    if (!argument.starts_with('-') && !argument.empty() &&
+        options.dependency.empty()) {
+      options.dependency = argument;
+      continue;
+    }
     std::cerr << "gti: unknown fetch option '" << argument << "'\n";
     return ArgumentResult::ExitFailure;
   }
@@ -1835,6 +1858,14 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
     if (argument == "-h" || argument == "--help") {
       printUsage(std::cout);
       return ArgumentResult::ExitSuccess;
+    }
+    if (publish && argument == "--tag") {
+      if (++index >= argc) {
+        std::cerr << "gti: --tag needs a name\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.tags.emplace_back(argv[index]);
+      continue;
     }
     if (publish && argument == "--dry-run") {
       options.dryRun = true;
@@ -2262,12 +2293,22 @@ void reportSourceExcerpt(const lang::SourceSpan &span,
   std::cerr << terminalStyle.code(std::cerr, Style::Reset) << '\n';
 }
 
+// A file in a downloaded package is named by the package, not by the cache's
+// content-addressed directories.
+std::string displaySource(const std::string &source) {
+  if (source.empty())
+    return "<source>";
+  if (auto shown = lang::driver::registrySourceDisplayPath(source))
+    return std::move(*shown);
+  return source;
+}
+
 void reportLocation(const lang::SourceSpan &span, std::string_view level,
                     std::string_view message,
                     const lang::SourceManager &sources) {
   const lang::SourceLocation location = sources.locate(span);
-  std::cerr << (span.source.empty() ? "<source>" : span.source) << ':'
-            << location.line << ':' << location.column << ": "
+  std::cerr << displaySource(span.source) << ':' << location.line << ':'
+            << location.column << ": "
             << terminalStyle.code(std::cerr, Style::Note) << level
             << terminalStyle.code(std::cerr, Style::Reset) << ": " << message
             << '\n';
@@ -2283,9 +2324,8 @@ void reportDiagnostic(const lang::Diagnostic &diagnostic,
                           ? Style::Warning
                           : Style::Note;
   const lang::SourceLocation location = sources.locate(diagnostic.primary);
-  std::cerr << (diagnostic.primary.source.empty() ? "<source>"
-                                                  : diagnostic.primary.source)
-            << ':' << location.line << ':' << location.column << ": "
+  std::cerr << displaySource(diagnostic.primary.source) << ':' << location.line
+            << ':' << location.column << ": "
             << terminalStyle.code(std::cerr, style)
             << severityName(diagnostic.severity);
   if (!diagnostic.code.empty()) {
@@ -2687,6 +2727,8 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.detail) {
       std::cerr << " (" << *result.cache.detail << ')';
     }
+    if (!result.cache.edit.empty())
+      std::cerr << "; " << result.cache.edit;
     if (result.cache.codegenUnits)
       std::cerr << "; reused " << result.cache.reusedCodegenUnits << "/"
                 << result.cache.codegenUnits << " LLVM code generation units";
@@ -2700,6 +2742,23 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
       std::cerr << "; reused " << result.cache.reusedPackageObjectUnits << "/"
                 << result.cache.packageObjectUnits
                 << " package specialization objects";
+    if (result.cache.importedPackageInstances)
+      std::cerr << "; imported " << result.cache.importedPackageInstances
+                << " checked package instances before body lowering";
+    if (result.cache.toolchainFunctions)
+      std::cerr << "; bound " << result.cache.toolchainFunctions
+                << " precompiled standard-library functions";
+    if (const auto &bodies = result.cache.sourceCompiledPackageBodies;
+        !bodies.empty()) {
+      std::cerr << "; compiled " << bodies.size()
+                << " non-generic package bodies from source (";
+      for (std::size_t index = 0; index < bodies.size(); ++index)
+        std::cerr << (index ? ", " : "") << bodies[index];
+      std::cerr << ')';
+    }
+    if (!result.cache.unusedToolchainPackage.empty())
+      std::cerr << "; did not use the precompiled standard library: "
+                << result.cache.unusedToolchainPackage;
     if (result.cache.verifiedPackageUnits)
       std::cerr << "; reused package body verification for "
                 << result.cache.verifiedPackageUnits << " source units";
@@ -2732,6 +2791,10 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.restoredStagedMacroPrograms)
       std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
                 << " compiled procedural macro programs";
+    if (result.cache.rerunDependencyPrograms)
+      std::cerr << "; reran " << result.cache.rerunDependencyPrograms
+                << " dependency macro program"
+                << (result.cache.rerunDependencyPrograms == 1 ? "" : "s");
     if (result.cache.restoredExpansions)
       std::cerr << "; reused " << result.cache.restoredExpansions
                 << " dependency macro expansion"
@@ -3201,6 +3264,79 @@ int buildProjectPlan(
     std::filesystem::path *unsupportedLibrary = nullptr) {
   lang::driver::CompiledLibrarySnapshots localLibraries;
   auto &libraries = selectedLibraries ? *selectedLibraries : localLibraries;
+  if (options.useCache && !capturedLibrary) {
+    lang::driver::BuildMemo::open(plan.workspaceRoot() /
+                                  "build/gti/cache/memo");
+    if (const auto loaded = lang::driver::BuildMemo::find(
+            "sources " + plan.output().string())) {
+      std::vector<std::filesystem::path> files;
+      for (const auto name : std::views::split(*loaded, '\x1e'))
+        if (const std::filesystem::path file(
+                std::string(name.begin(), name.end()));
+            file.extension() == ".gti")
+          files.push_back(file);
+      lang::SourcePrefetch::start(std::move(files));
+    }
+  }
+  // Configuration precedence: an explicit command-line option, then the
+  // manifest's declared toolchain for the selected target, then the existing
+  // environment/default discovery order. A declared toolchain deliberately
+  // outranks GTI_CXX/CXX, because those describe the host.
+  const lang::driver::ResolvedProjectToolchain &declaredToolchain =
+      plan.toolchain();
+  const std::optional<std::string> selectedCxx =
+      options.cxx ? options.cxx
+      : declaredToolchain.declared()
+          ? std::optional<std::string>(declaredToolchain.cxx)
+          : std::nullopt;
+  const std::optional<std::string> selectedCc =
+      options.cc ? options.cc
+      : declaredToolchain.declared() && !declaredToolchain.cc.empty()
+          ? std::optional<std::string>(declaredToolchain.cc)
+          : std::nullopt;
+  std::optional<std::string> cCompiler;
+  const bool dependencyCSources =
+      std::any_of(plan.nativeInputs().dependencyGroups.begin(),
+                  plan.nativeInputs().dependencyGroups.end(),
+                  [](const lang::driver::NativeDependencyGroup &group) {
+                    return !group.cSources.empty();
+                  });
+  if (!plan.buildScripts().empty() || !plan.nativeInputs().cSources.empty() ||
+      dependencyCSources) {
+    cCompiler = lang::driver::discoverCCompiler(selectedCc);
+  }
+  const std::string cppCompiler =
+      lang::driver::discoverNativeCompiler(selectedCxx);
+  std::vector<std::string> compilers{cppCompiler};
+  if (cCompiler)
+    compilers.push_back(*cCompiler);
+  const auto identified = lang::driver::identifyCompilers(std::move(compilers));
+  lang::driver::NativeInputs nativeInputs = plan.nativeInputs();
+  const unsigned nativeJobs = options.jobs.value_or(
+      std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
+  const unsigned bodyJobs = options.jobs.value_or(
+      std::min(8u, std::max(1u, std::thread::hardware_concurrency())));
+  const bool runsScripts =
+      !plan.buildScripts().empty() && !plan.compiledLibrary();
+  const auto startScripts = [&] {
+    const std::string hostCppCompiler =
+        lang::driver::targetTriple(plan.target()) ==
+                lang::driver::targetTriple(lang::TargetInfo::host())
+            ? cppCompiler
+            : lang::driver::discoverNativeCompiler();
+    return lang::driver::startBuildScripts(
+        plan, {.cCompiler = cCompiler.value_or("cc"),
+               .cppCompiler = cppCompiler,
+               .hostCppCompiler = hostCppCompiler,
+               .compilerIdentity = std::string(version),
+               .hostToolchain = toolchain,
+               .jobs = nativeJobs,
+               .verbose = options.verbose});
+  };
+  // Scripts run while the libraries are built.
+  std::future<lang::driver::BuildScriptExecutionResult> buildScripts;
+  if (runsScripts && !plan.compiledBuildDependencies().empty())
+    buildScripts = startScripts();
   for (const auto &dependency : plan.compiledBuildDependencies()) {
     lang::driver::ProjectLibrarySnapshot artifact;
     const bool optional = std::any_of(
@@ -3238,56 +3374,12 @@ int buildProjectPlan(
       terminalStyle, progressMode, plan.targetName(),
       plan.profileName() + ", " + lang::driver::targetTriple(plan.target()),
       lang::cli::optimizationNumber(plan.optimization()), options.verbose);
-  // Configuration precedence: an explicit command-line option, then the
-  // manifest's declared toolchain for the selected target, then the existing
-  // environment/default discovery order. A declared toolchain deliberately
-  // outranks GTI_CXX/CXX, because those describe the host.
-  const lang::driver::ResolvedProjectToolchain &declaredToolchain =
-      plan.toolchain();
-  const std::optional<std::string> selectedCxx =
-      options.cxx ? options.cxx
-      : declaredToolchain.declared()
-          ? std::optional<std::string>(declaredToolchain.cxx)
-          : std::nullopt;
-  const std::optional<std::string> selectedCc =
-      options.cc ? options.cc
-      : declaredToolchain.declared() && !declaredToolchain.cc.empty()
-          ? std::optional<std::string>(declaredToolchain.cc)
-          : std::nullopt;
-  std::optional<std::string> cCompiler;
-  const bool dependencyCSources =
-      std::any_of(plan.nativeInputs().dependencyGroups.begin(),
-                  plan.nativeInputs().dependencyGroups.end(),
-                  [](const lang::driver::NativeDependencyGroup &group) {
-                    return !group.cSources.empty();
-                  });
-  if (!plan.buildScripts().empty() || !plan.nativeInputs().cSources.empty() ||
-      dependencyCSources) {
-    cCompiler = lang::driver::discoverCCompiler(selectedCc);
-  }
-  const std::string cppCompiler =
-      lang::driver::discoverNativeCompiler(selectedCxx);
-  lang::driver::NativeInputs nativeInputs = plan.nativeInputs();
-  const unsigned nativeJobs = options.jobs.value_or(
-      std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
-  if (!plan.buildScripts().empty() &&
-      !(plan.compiledLibrary() && plan.compiledLibrary()->packageCode)) {
-    const std::string hostCppCompiler =
-        lang::driver::targetTriple(plan.target()) ==
-                lang::driver::targetTriple(lang::TargetInfo::host())
-            ? cppCompiler
-            : lang::driver::discoverNativeCompiler();
+  if (runsScripts) {
     const lang::driver::BuildScriptExecutionResult scripts = [&] {
       const lang::ProgressScope scriptProgress(
           progress.observer(), lang::ProgressPhase::NativeDependency);
-      return lang::driver::executeBuildScripts(
-          plan, {.cCompiler = cCompiler.value_or("cc"),
-                 .cppCompiler = cppCompiler,
-                 .hostCppCompiler = hostCppCompiler,
-                 .compilerIdentity = std::string(version),
-                 .hostToolchain = toolchain,
-                 .jobs = nativeJobs,
-                 .verbose = options.verbose});
+      return (buildScripts.valid() ? std::move(buildScripts) : startScripts())
+          .get();
     }();
     if (!scripts.succeeded()) {
       progress.suspend();
@@ -3356,6 +3448,9 @@ int buildProjectPlan(
   // keeps its single-unit producer contract even for an incremental consumer.
   const auto codegen =
       capturedLibrary ? lang::LlvmCodegenUnits{} : options.codegenPolicy(&plan);
+  auto library = plan.compiledLibrary();
+  if (library && capturedLibrary && unsupportedLibrary)
+    library->automatic = true;
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
@@ -3368,7 +3463,7 @@ int buildProjectPlan(
                   plan.declaredConfigurationFlags(),
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
-                  .withMirLoweringJobs(nativeJobs)
+                  .withMirLoweringJobs(bodyJobs)
                   .withLlvmCodegenUnits(codegen)
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
@@ -3377,8 +3472,7 @@ int buildProjectPlan(
                   .trustedRoot = plan.workspaceRoot(),
                   .outputRoot = plan.workspaceRoot() / "build" / "gti"},
               std::move(cCompiler), std::move(cache), std::move(buildReport),
-              plan.compiledLibrary(), std::nullopt, std::move(imports),
-              nativeJobs),
+              std::move(library), std::nullopt, std::move(imports), nativeJobs),
           progress.observer());
   progress.suspend();
   if (unsupportedLibrary && !result.sourceFallbackManifest.empty()) {
@@ -3405,6 +3499,8 @@ int buildProjectPlan(
     *capturedLibrary = {result.compiledLibrarySnapshot,
                         result.compiledSourceFiles,
                         result.compiledPackageProof};
+  if (options.useCache && !capturedLibrary)
+    lang::driver::BuildMemo::save();
   progress.finish(status == exitCode(ExitStatus::Success));
   return status;
 }
@@ -4023,7 +4119,54 @@ int runProjectAttempt(
   return exitCode(ExitStatus::Success);
 }
 
+// One line of per-body work for the whole command; see gti/work_census.h.
+// A cache hit reports zeros, which is the evidence that nothing was rebuilt.
+struct WorkCensusReport {
+  explicit WorkCensusReport(bool verbose) : enabled(verbose) {
+    lang::traceInstanceWork = enabled;
+  }
+  bool enabled;
+  ~WorkCensusReport() {
+    if (!enabled)
+      return;
+    const lang::WorkCensus work = lang::workCensus();
+    using lang::WorkKind;
+    std::cerr << "gti: work: analysed " << work[WorkKind::SemanticFunctionBody]
+              << " function bodies ("
+              << work[WorkKind::SemanticFunctionInstance]
+              << " generic instance analyses); lowered "
+              << work[WorkKind::HirFunction] << " functions to HIR; lowered "
+              << work[WorkKind::MirBody] << " MIR bodies in "
+              << work[WorkKind::MirProgramRound] << " program passes; checked "
+              << work[WorkKind::MirBodyVerification] << " MIR bodies; emitted "
+              << work[WorkKind::LlvmBody] << " LLVM functions\n";
+    std::cerr << "gti: instances:"
+              << " effectRequests=" << work[WorkKind::InstanceEffectRequests]
+              << " providerRequests="
+              << work[WorkKind::InstanceProviderRequests]
+              << " uniqueRequests=" << work[WorkKind::InstanceUniqueRequests]
+              << " repeatedRequests="
+              << work[WorkKind::InstanceRepeatedRequests]
+              << " untrackedRequests="
+              << work[WorkKind::InstanceUntrackedRequests]
+              << " unavailable=" << work[WorkKind::InstanceUnavailable]
+              << " ineligible=" << work[WorkKind::InstanceIneligible]
+              << " cold=" << work[WorkKind::InstanceCold]
+              << " rejected=" << work[WorkKind::InstanceRejected]
+              << " localHits=" << work[WorkKind::InstanceLocalHits]
+              << " sessionHits=" << work[WorkKind::InstanceSessionHits]
+              << " demandFallbacks=" << work[WorkKind::InstanceDemandFallbacks]
+              << "\n";
+  }
+};
+
 int runProject(const ProjectOptions &options, const char *driver) {
+  const WorkCensusReport workReport{options.verbose};
+  lang::BackgroundRelease::start();
+  struct StopBackgroundRelease {
+    ~StopBackgroundRelease() { lang::BackgroundRelease::stop(); }
+  } stopBackgroundRelease;
+  lang::BuildInputs::record();
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   while (true) {
     std::filesystem::path unsupported;
@@ -4189,6 +4332,7 @@ int runProjectVerify(const ProjectOptions &options, const char *driver) {
 }
 
 int runProjectTests(const ProjectOptions &options, const char *driver) {
+  const WorkCensusReport workReport{options.verbose};
   auto failure = [&](int status, std::string message) {
     if (options.testJson) {
       lang::driver::TestRunSummary summary;
@@ -4379,7 +4523,8 @@ int runFetch(const FetchOptions &options) {
           {.requireLock = options.locked,
            .allowAcquisition = !options.offline,
            .acquireRegistry = !options.offline,
-           .materializeRegistry = true});
+           .materializeRegistry = true,
+           .fetchDependency = options.dependency});
   if (!resolution.succeeded()) {
     reportDiagnostics(resolution.diagnostics, resolution.sources);
     return exitCode(ExitStatus::Compilation);
@@ -4411,6 +4556,23 @@ int runFetch(const FetchOptions &options) {
   const std::string dependencyDescription =
       lock.registryPackages.empty() ? " git dependenc" : " dependenc";
 
+  // The lock now names the scripts a build would run. Carry approvals for
+  // unchanged scripts forward and offer changed ones for review, so a bumped
+  // dependency is ready to build after one fetch. --locked edits nothing.
+  const auto reconcileApprovals = [&] {
+    if (options.locked)
+      return exitCode(ExitStatus::Success);
+    const auto approvals = lang::driver::reconcileBuildScriptApprovals(
+        workspace, lang::cli::interactiveBuildScriptReview());
+    if (!approvals.succeeded()) {
+      reportDiagnostics(approvals.diagnostics, approvals.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    if (!approvals.summary.empty())
+      std::cout << approvals.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  };
+
   const std::string rendered = lang::driver::renderDependencyLock(lock);
   if (lockExists) {
     std::ifstream existing(lockPath, std::ios::binary);
@@ -4420,7 +4582,7 @@ int runFetch(const FetchOptions &options) {
       std::cout << "gti.lock is up to date (" << packageCount
                 << dependencyDescription << (packageCount == 1 ? "y" : "ies")
                 << ")\n";
-      return exitCode(ExitStatus::Success);
+      return reconcileApprovals();
     }
   }
   if (options.locked) {
@@ -4436,7 +4598,7 @@ int runFetch(const FetchOptions &options) {
   std::cout << "Wrote " << lockPath.string() << " (" << packageCount
             << dependencyDescription << (packageCount == 1 ? "y" : "ies")
             << ")\n";
-  return exitCode(ExitStatus::Success);
+  return reconcileApprovals();
 }
 
 std::optional<std::filesystem::path>
@@ -4953,6 +5115,8 @@ int runBindgen(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+  lang::cli::startCompilerHeap();
+  lang::configureNativeMacros();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
   // Permit presentation options before a subcommand, without scanning through
   // operands (e.g. an output file literally named --progress=never).
@@ -5037,6 +5201,44 @@ int main(int argc, char *argv[]) {
     return runRegistryAuthentication(options);
   }
 
+  if (command == "tag") {
+    std::vector<std::string> args;
+    std::string registry = "official";
+    for (int i = 2; i < argc; ++i) {
+      const auto color = parseColorArgument(argc, argv, i);
+      if (color == ColorArgument::Invalid)
+        return exitCode(ExitStatus::Usage);
+      if (color == ColorArgument::Accepted)
+        continue;
+      const std::string arg = argv[i];
+      if (arg == "--help" || arg == "-h") {
+        printUsage(std::cout);
+        return exitCode(ExitStatus::Success);
+      }
+      if (arg == "--registry" && i + 1 < argc)
+        registry = argv[++i];
+      else
+        args.push_back(arg);
+    }
+    const bool list = args.size() == 2 && args[0] == "list";
+    const bool add = args.size() == 3 && args[0] == "add" && !args[2].empty() &&
+                     args[1].find('@') != std::string::npos;
+    if (!add && !list) {
+      std::cerr << "gti: use `gti tag add package@version tag` or `gti tag "
+                   "list package`\n";
+      return exitCode(ExitStatus::Usage);
+    }
+    const auto at = args[1].find('@');
+    const auto result = lang::driver::registryTagCommand(
+        registry, add ? args[1].substr(0, at) : args[1],
+        add ? args[1].substr(at + 1) : "", add ? args[2] : "");
+    if (!result.succeeded()) {
+      reportDiagnostics(result.diagnostics, result.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    std::cout << result.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  }
   if (command == "add" || command == "publish") {
     RegistryOptions options;
     const auto parsed =
@@ -5056,9 +5258,9 @@ int main(int argc, char *argv[]) {
             ? lang::driver::addRegistryDependency(
                   *directory, options.package, options.requirement,
                   options.registry, lang::cli::interactiveBuildScriptReview())
-            : lang::driver::publishRegistryPackage(*directory, options.registry,
-                                                   options.package,
-                                                   options.dryRun);
+            : lang::driver::publishRegistryPackage(
+                  *directory, options.registry, options.package, options.dryRun,
+                  options.tags);
     if (!result.succeeded()) {
       reportDiagnostics(result.diagnostics, result.sources);
       return exitCode(ExitStatus::Compilation);

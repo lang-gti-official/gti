@@ -6,6 +6,6 @@ import std.string;
 }
 int main() {
   mut std::string_view output = "safe";
-  escape!(output);  //~ ERROR GTI-S2045
-  return int(output.size());
+  escape!(output);
+  return int(output.size());  //~ ERROR GTI-S2017
 }

@@ -39,8 +39,27 @@ enum class MirBorrowRejectionKind {
   UnrepresentedRetention,
   // Callable conversion loses a target's retaining-input relation.
   ErasedRetention,
+  // An override keeps text that a call through its base cannot account for.
+  DispatchedRetention,
+  // A guard stores a borrow in an object that outlives the guard.
+  GuardedRetention,
   // A stored value has an external owner where a boundary requires none.
   OwnerlessRequirement,
+  // What an awaited result borrows cannot be followed to its owners.
+  AwaitedBorrow,
+  // Storage that outlives a body keeps text borrowed within it.
+  CallerRetention,
+  // Static storage cannot keep a borrow of a body owner.
+  StaticRetention,
+  // A body stores one input in another that its signature's lifetimes do not
+  // say it may be stored in.
+  UndeclaredStore,
+  // A call may keep a borrow of an argument that nothing keeps borrowed.
+  UnprotectedStore,
+  // A call of unknown effect might store an input where lifetimes forbid it.
+  UnresolvedStore,
+  // As CallerRetention, for an object that holds a reference.
+  CallerReference,
 };
 
 struct MirBorrowRejection {
@@ -56,6 +75,9 @@ struct MirBorrowRejection {
   // this witness from verification rather than guessing from all descendants
   // when rendering the diagnostic (some may already have ended).
   MirLoanId conflictingLoan = 0;
+  // UndeclaredStore: the inputs, numbered as in DeclaredStore.
+  std::size_t storeDestination = 0;
+  std::size_t storeSource = 0;
 
   friend bool operator==(const MirBorrowRejection &,
                          const MirBorrowRejection &) = default;

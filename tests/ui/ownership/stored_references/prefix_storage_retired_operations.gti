@@ -8,7 +8,7 @@ export module retired_prefix;
 import std.memory;
 import std.detail.memory_capabilities;
 export int retired_prefix_main() {
-  mut gti_internal::prefix_storage<int> values =  //~ ERROR GTI-S2000
-      gti_internal::allocate_prefix_storage<int>(uint64_t(1));  //~ ERROR GTI-S2000
-  return int(gti_internal::prefix_storage_read(values, uint64_t(0)));  //~ ERROR GTI-S2000
+  auto slots = gti_internal::prefix_storage<int>();  //~ ERROR GTI-S2000 Undefined qualified name
+  auto values = gti_internal::allocate_prefix_storage<int>(uint64_t(1));  //~ ERROR GTI-S2000 Undefined qualified name
+  return int(gti_internal::prefix_storage_read(values, uint64_t(0)));  //~ ERROR GTI-S2000 Undefined qualified name
 }

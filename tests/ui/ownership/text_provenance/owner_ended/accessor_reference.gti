@@ -1,0 +1,4 @@
+// Text read through an accessor's returned reference keeps its owner: reading it after the owner ends is rejected.
+import std.string;
+class Token { public: std::string_view text; int kind; Token(std::string_view text, int kind) : text(text), kind(kind) {} std::string_view& ref() { return this.text; } };
+int main() { mut std::string_view out = ""; { std::string input{"input"}; Token t = Token(input.view(), 1); out = t.ref(); } std::println(out); return 0; }  //~ ERROR GTI-S2017

@@ -1,4 +1,4 @@
-// Lambdas: owned move capture should update source availability and reject general or non-movable init captures.
+// Lambdas: owned move capture should update source availability and reject non-movable init captures.
 import std.memory;
 
 class Owner {
@@ -30,7 +30,7 @@ int main() {
   auto once = [owned = std::move(second)]() -> int { return 3; };
   auto twice = [again = std::move(second)]() -> int { return 4; };  //~ ERROR GTI-S2018
   int value = 1;
-  auto general = [renamed = value]() -> int { return renamed; };  //~ ERROR GTI-S2027
+  auto general = [renamed = value]() -> int { return renamed; };
   Immobile fixed{};
   auto immobile = [owned = std::move(fixed)]() -> int { return 5; };  //~ ERROR GTI-S2018 //~ ERROR GTI-S2003
   mut int number = 1;

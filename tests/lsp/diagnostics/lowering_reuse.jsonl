@@ -1,0 +1,36 @@
+// Reuse lowered leaves after undo and repair while diagnostics and navigation track the current revision.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"capabilities": {}}}}
+{"expect": {"id": 1, "result": {"capabilities": {"hoverProvider": true}}}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "main.gti", "text": "int edited() { return 1; } int stable(int n) { return n * 3 + 2; } int main() { return stable(edited()); }"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "version": 1, "languageId": "gti", "text": "int edited() { return 1; } int stable(int n) { return n * 3 + 2; } int main() { return stable(edited()); }"}}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "id": 11, "params": {"textDocument": {"uri": "$URI"}}}}
+{"expect": {"id": 11, "result": {"data": {"$contains": []}}}}
+{"analysisTrace": {"generation": 1, "mirVerified": true, "hirBodyReuses": 0, "mirRoundBodyReuses": 0}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "int edited() { return missing; } int stable(int n) { return n * 3 + 2; } int main() { return stable(edited()); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": [{"code": "GTI-S2001"}]}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "id": 12, "params": {"textDocument": {"uri": "$URI"}}}}
+{"expect": {"id": 12, "result": {"data": {"$contains": []}}}}
+{"analysisTrace": {"generation": 2, "mirVerified": false, "hirBodyReuses": 0, "mirRoundBodyReuses": 0}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "int edited() { return 1; } int stable(int n) { return n * 3 + 2; } int main() { return stable(edited()); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "id": 13, "params": {"textDocument": {"uri": "$URI"}}}}
+{"expect": {"id": 13, "result": {"data": {"$contains": []}}}}
+{"analysisTrace": {"generation": 3, "mirVerified": true, "hirBodyReuses": 2, "mirRoundBodyReuses": 2}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 4}, "contentChanges": [{"text": "int edited() { return missing; } int stable(int n) { return n * 3 + 2; } int main() { return stable(edited()); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 4, "diagnostics": [{"code": "GTI-S2001"}]}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "id": 14, "params": {"textDocument": {"uri": "$URI"}}}}
+{"expect": {"id": 14, "result": {"data": {"$contains": []}}}}
+{"analysisTrace": {"generation": 4, "mirVerified": false, "hirBodyReuses": 0, "mirRoundBodyReuses": 0}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 5}, "contentChanges": [{"text": "int edited() { return 300; } int stable(int n) { return n * 3 + 2; } int main() { return stable(edited()); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 5, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "id": 15, "params": {"textDocument": {"uri": "$URI"}}}}
+{"expect": {"id": 15, "result": {"data": {"$contains": []}}}}
+{"analysisTrace": {"generation": 5, "mirVerified": true, "hirBodyReuses": 1, "mirRoundBodyReuses": 1}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/definition", "id": 20, "params": {"textDocument": {"uri": "$URI"}, "position": {"line": 0, "character": 56}}}}
+{"expect": {"id": 20, "result": {"uri": "$URI", "range": {"start": {"line": 0, "character": 44}, "end": {"line": 0, "character": 45}}}}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "id": 2, "params": {}}}
+{"expect": {"id": 2, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit"}}
+{"exit": 0}

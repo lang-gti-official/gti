@@ -1,0 +1,9 @@
+// A generic body has no read-only result over a mutable argument.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+
+concept Peeks<F> = requires(F& peek, mut Page&<a> page) { { peek(page) } -> Counter&<a>; };
+void run<Peeks F>(F peek, mut Page& page) {
+  Counter& seen = peek(page);  //~ ERROR GTI-S2046 //~ ERROR GTI-S2017
+}
+int main() { return 0; }

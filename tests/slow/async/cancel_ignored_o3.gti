@@ -1,0 +1,48 @@
+// A task may ignore a request: yields are not cancellable and complete
+// promptly, a sleep's cancelled result may be discarded, and the task runs to
+// its normal return. Awaiting the cancelled task produces that value. Its
+// later sleeps end at once (the request is sticky), so it finishes at the
+// virtual time of the request.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's cancellation order, wake times and destructor counts
+//@ run-pass
+//@ stdout: step 1
+//@ stdout: step 2
+//@ stdout: step 3
+//@ stdout: finished at 4000000 with 42
+import std.async;
+import std.chrono;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+async int32_t stubborn() {
+  for (mut int32_t step = 1; step <= 3; step += 1) {
+    [[discard]] await std::async::sleep(std::chrono::milliseconds(3));
+    await std::async::yield_now();
+    std::print("step ");
+    std::println(step);
+  }
+  return 42;
+}
+
+async int32_t parent() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  auto work = stubborn();
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(4));
+  int32_t value = await std::async::cancel(std::move(work));
+  std::print("finished at ");
+  std::print(elapsed());
+  std::print(" with ");
+  std::println(value);
+  return value == 42 ? 0 : 1;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(parent());
+}

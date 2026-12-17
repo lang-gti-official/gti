@@ -1,0 +1,9 @@
+// A parameter-region result cannot come from the receiver, and an elided one still needs a mutable receiver.
+class Pass {
+  mut int stored = 0;
+public:
+  Pass() = default;
+  mut int&<a> steal<lifetime a>(mut int&<a> value) { return this.stored; }  //~ ERROR GTI-S2017
+  mut int& elided() { return this.stored; }  //~ ERROR GTI-S2017 //~ ERROR GTI-S2017
+};
+int main() { return 0; }

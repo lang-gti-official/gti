@@ -1,0 +1,15 @@
+export module styles;
+import std.span;
+import std.vector;
+export namespace styles {
+  struct Item {
+    std::string_view<static> text;
+    Item(std::string_view<static> text) : text(text) {}
+  };
+  enum class Declaration { Transform(std::string_view<static> value), Width(int value) };
+  struct Utility { Item item; Declaration declaration; };
+  Utility make(std::string_view<static> text) {
+    Utility made{.item = Item(text), .declaration = Declaration::Transform(text)};
+    return made;
+  }
+}

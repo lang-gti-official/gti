@@ -1,0 +1,6 @@
+// Field names cannot choose between competing struct overloads.
+struct A { int x; };
+struct B { int y; };
+int read(A a) { return a.x; }
+int read(B b) { return b.y; }
+int main() { return read({.x = 1}); }  //~ ERROR GTI-S2013 ambiguous

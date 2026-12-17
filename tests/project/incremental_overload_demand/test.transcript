@@ -1,0 +1,9 @@
+// A new overload and specialization must not rename the targets of an unchanged caller.
+$ gti run --verbose
+? 3
+$ sh -c "sed 's/return existing/return revision + int(echo(pick(uint64_t(5)))) + existing/; s/^int main/constexpr int revision = 0; &/' main.gti > changed && mv changed main.gti"
+$ gti run --verbose
+? 9
+stderr: reused 5/8 LLVM code generation units
+$ gti run --no-cache --incremental
+? 9

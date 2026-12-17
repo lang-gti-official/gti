@@ -1,0 +1,18 @@
+// Only the destination is a field of a larger object.
+import std.memory;
+class Pair {
+public:
+  mut int x = 0;
+  mut int y = 0;
+  constexpr Pair() {}
+};
+constexpr int move_in() {
+  mut Pair a{};
+  mut int b = 42;
+  unsafe {
+    std::destroy_at(&a.x);
+    std::relocate_at(&a.x, &b);
+  }
+  return a.x;
+}
+constexpr int value = move_in();  //~ ERROR GTI-S2057 Constant evaluation cannot relocate an element or field on its own

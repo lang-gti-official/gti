@@ -108,8 +108,9 @@ while canonical language documents continue to describe actual support.
   [native C interoperation](language/native-c-interop.md) — ownership, unsafe,
   ABI, and lifetime contracts.
 - [Concepts](language/concepts.md), [ranges](language/ranges.md),
-  [expected values](language/expected.md), and
-  [concurrency](language/concurrency.md) — focused feature contracts.
+  [expected values](language/expected.md),
+  [concurrency](language/concurrency.md), and
+  [async functions and await](language/async.md) — focused feature contracts.
 - [I/O](language/io.md), [text and binary encoding](language/encoding.md),
   [filesystem operations](language/filesystem.md),
   [clocks and durations](language/chrono.md),
@@ -200,6 +201,7 @@ while canonical language documents continue to describe actual support.
   — implemented container/envelope foundation and the separate-compilation design boundary.
 
 - [033: Checked immediate arguments](decisions/033-checked-immediate-arguments.md)
+- [034: Single-thread ref_cell](decisions/034-single-thread-ref-cell.md)
   — final-tier constant construction and explicit runtime formatting.
 
 Decision records explain why a significant rule exists. They are not a second

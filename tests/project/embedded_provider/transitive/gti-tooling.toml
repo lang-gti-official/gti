@@ -1,0 +1,5 @@
+[embedded.transitive]
+macros = ["other"]
+language = "sql"
+formatter = "lines"
+break-before = ["FROM"]

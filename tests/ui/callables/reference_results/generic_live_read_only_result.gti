@@ -1,0 +1,25 @@
+// The argument stays borrowed while a read-only result is live.
+import std.utility;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Reads<F, T, U> = requires(F& find, T&<a> state) { { find(state) } -> U&<a>; };
+void use(Counter& c) {}
+void own(Page p) {}
+void write<F>(F read) requires Reads<F, Page, Counter> {
+  mut Page page{};
+  Counter& a = read(page);
+  page.counter.n = 2;  //~ ERROR GTI-S2017
+  use(a);
+}
+void move<F>(F read) requires Reads<F, Page, Counter> {
+  Page page{};
+  Counter& a = read(page);
+  own(std::move(page));  //~ ERROR GTI-S2017
+  use(a);
+}
+int main() {
+  auto r = [](Page& q) -> Counter& { return q.counter; };
+  write(r);
+  move(r);
+  return 0;
+}

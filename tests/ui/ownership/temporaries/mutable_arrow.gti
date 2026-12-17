@@ -1,0 +1,52 @@
+// A fresh temporary's mutable `operator->` reaches one member; its owner stays borrowed as the temporary stores it.
+//@ run-pass
+struct Counter {
+  mut int value = 0;
+
+public:
+  Counter() = default;
+  void add(int amount) mut { this.value += amount; }
+  int get() { return this.value; }
+};
+
+thread_local mut int ended = 0;
+
+// Stores an exclusive borrow.
+class Writer {
+  mut Counter& counter;
+
+public:
+  Writer(mut Counter& counter) : counter(counter) {}
+  Writer(Writer& other) = delete;
+  Writer(Writer&& other) = default;
+  Counter& operator->() { return this.counter; }
+  mut Counter& operator->() mut { return this.counter; }
+  ~Writer() { ended += 1; }
+};
+
+// Owns what it reaches, and only reads its owner.
+class Scratch {
+  int& seed;
+  mut Counter counter{};
+
+public:
+  Scratch(int& seed) : seed(seed) {}
+  Counter& operator->() { return this.counter; }
+  mut Counter& operator->() mut { return this.counter; }
+};
+
+Writer write(mut Counter& counter) { return Writer(counter); }
+Scratch scratch(int& seed) { return Scratch(seed); }
+
+int main() {
+  mut Counter counter{};
+  write(counter)->add(2);
+  if (ended != 1) { return 1; }
+  for (mut int i = 0; i < 3; i++) { write(counter)->add(i); }
+  if (write(counter)->get() != 5) { return 2; }
+  if (ended != 5 || counter.get() != 5) { return 3; }
+  int seed = 1;
+  // The temporary only reads `seed`, so a later operand may read it too.
+  scratch(seed)->add(seed);
+  return 0;
+}

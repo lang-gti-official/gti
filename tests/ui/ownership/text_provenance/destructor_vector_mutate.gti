@@ -1,0 +1,17 @@
+// An element destructor keeps its view borrowed until container cleanup.
+import std.string;
+import std.vector;
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+int main() {
+  mut std::string owner{"dynamic"};
+  mut std::vector<Label> v{};
+  v.push_back(Label());
+  v[0].text = owner.view();
+  owner.clear();  //~ ERROR GTI-S2017
+  return 0;
+}

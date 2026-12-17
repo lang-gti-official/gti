@@ -1,0 +1,31 @@
+// std::async::cancel returns the task it was given, loans included: the
+// request does not end the task, so its borrows of the caller's storage stay
+// live until the returned task is consumed. Clearing the buffer before the
+// cancelled task is awaited is the ordinary borrow conflict; afterwards it
+// is accepted.
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+  void clear() mut { this.size = 0; }
+};
+async int32_t fill(mut Buffer& buffer) {
+  await std::async::yield_now();
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t early() {
+  mut Buffer buffer{.size = 0};
+  auto pending = std::async::cancel(fill(buffer));
+  buffer.clear();  //~ ERROR GTI-S2017 A mutable call cannot use storage
+  return await pending;
+}
+async int32_t after() {
+  mut Buffer buffer{.size = 0};
+  auto pending = fill(buffer);
+  auto cancelled = std::async::cancel(std::move(pending));
+  int32_t filled = await cancelled;
+  buffer.clear();
+  return filled;
+}
+int main() { return 0; }

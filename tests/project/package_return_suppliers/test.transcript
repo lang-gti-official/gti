@@ -1,0 +1,12 @@
+// Reusing a receiver projection and a two-supplier result still protects both possible owners.
+$ gti run --verbose
+stderr: imported 2 checked package instances before body lowering
+$ cp escape.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017
+stderr: may borrow local 'local'
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+stderr: may borrow local 'local'

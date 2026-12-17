@@ -1,0 +1,21 @@
+// A class with a destructor moved into a stored callback is destroyed exactly once.
+//@ run-pass
+import std.functional;
+
+mut int destroyed = 0;
+
+struct Owner {
+  uint64_t id = 3;
+  Owner() = default;
+  ~Owner() { ++destroyed; }
+};
+
+int main() {
+  {
+    Owner owner{};
+    std::move_only_function<uint64_t()> call{[owner = std::move(owner)]() -> uint64_t { return owner.id; }};
+    auto moved = std::move(call);
+    if (moved() != 3 || destroyed != 0) { return 1; }
+  }
+  return destroyed == 1 ? 0 : 2;
+}

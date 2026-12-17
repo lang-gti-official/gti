@@ -1,0 +1,12 @@
+// Concrete reanalysis checks agreement with a dependent return expression.
+void apply<T>(T value) {
+  auto choose = [](bool first, T n) {
+    if (first) return n;
+    return 42;  //~ ERROR GTI-S2003
+  };
+  [[discard]] choose(true, value);
+}
+int main() {
+  apply(true);
+  return 0;
+}

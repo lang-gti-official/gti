@@ -1,0 +1,9 @@
+// Generic substitutions do not permit a nested stored reference by value.
+struct Reader { int& value; };
+struct Container<T> { T item; };
+int main() {
+  int n = 4;
+  Reader reader{.value = n};
+  Container<Reader> box{.item = reader};  //~ ERROR GTI-S2091
+  return box.item.value;
+}

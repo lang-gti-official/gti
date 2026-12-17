@@ -1,0 +1,21 @@
+// An element or record that contains a moved part cannot be read or moved as
+// a whole until that part is reassigned.
+import std.string;
+
+class Two {
+public:
+  mut std::string s = std::string("ab");
+  mut std::string t = std::string("cde");
+  Two() = default;
+};
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("b")},
+                             {std::string("cd"), std::string("e")}};
+  mut Two[2] b = {Two(), Two()};
+  auto element = std::move(a[1][0]);
+  auto field = std::move(b[1].t);
+  auto row = std::move(a[1]); //~ ERROR GTI-S2018
+  Two whole = std::move(b[1]); //~ ERROR GTI-S2018
+  return 0;
+}

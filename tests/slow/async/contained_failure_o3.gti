@@ -1,0 +1,38 @@
+// A failure inside a task is contained there: the task's live locals are
+// cleaned up and the process terminates with the failure report.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's results, order and cleanup
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: make 1
+//@ stdout: drop 1
+//@ stderr-contains: integer_overflow in addition
+import std.async;
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {
+    std::print("make ");
+    std::println(id);
+  }
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+};
+
+int32_t bump(int32_t value) { return value + 1; }
+
+async int32_t failing(int32_t start) {
+  Tracked local{1};
+  await std::async::yield_now();
+  return bump(start);
+}
+
+int main() {
+  int32_t value = std::async::run(failing(2147483647));
+  std::println(value);
+  return 0;
+}

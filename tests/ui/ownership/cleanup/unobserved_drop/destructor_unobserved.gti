@@ -1,0 +1,20 @@
+// A destructor declared not to read what it holds lets the views end first.
+//@ run-pass
+//@ stdout: dynamic
+import std.string;
+import std.vector;
+
+[[unsafe_drop_unobserved]] struct Slots<std::vector_element T> {
+  mut std::vector<T> items;
+  Slots() : items(std::vector<T>()) {}
+  void put(T value) mut { this.items.push_back(value); }
+  ~Slots() {}
+};
+
+int main() {
+  mut Slots<std::string_view> slots{};
+  std::string owner{"dynamic"};
+  slots.put(owner.view());
+  std::println(slots.items[0u64]);
+  return 0;
+}

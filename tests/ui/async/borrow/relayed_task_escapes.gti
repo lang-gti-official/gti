@@ -1,0 +1,21 @@
+// A returned task cannot borrow what ends with the function.
+import std.async;
+
+async int32_t read(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+
+std::task<int32_t> local() {
+  int32_t n = 1;
+  return read(n);  //~ ERROR GTI-S2017
+}
+std::task<int32_t> by_value(int32_t n) {
+  return read(n);  //~ ERROR GTI-S2017
+}
+std::task<int32_t> closure(int32_t n) {
+  auto f = async [n]() -> int32_t { return n; };
+  return f();  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

@@ -112,6 +112,11 @@ set_tests_properties(gti_test_examples PROPERTIES PROCESSORS ${gti_test_workers}
 # - gti_test_isolate: tests/ui with every case in a fresh `gti` process through
 #   the real CLI. Per-commit runs share one analysed stdlib per worker, a path
 #   users never take; this proves both paths agree.
+# - gti_test_package: every single-file run test of tests/ui as a precompiled
+#   library and a client calling it (`gti-test --package`), so each language
+#   feature works, and stays precompiled, across a package boundary. Its JSON
+#   report counts the library bodies each client compiled from source;
+#   GTI_TEST_PACKAGE_COMPARE names an earlier report to hold them to.
 gti_test_report(gti_test_slow gti_test_slow_report)
 add_test(NAME gti_test_slow
   COMMAND gti-test "${PROJECT_SOURCE_DIR}/tests/slow" --jobs ${gti_test_workers}
@@ -154,6 +159,16 @@ add_test(NAME gti_test_isolate
     ${gti_test_isolate_report})
 set_tests_properties(gti_test_isolate PROPERTIES PROCESSORS ${gti_test_workers} TIMEOUT 3600
   ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale};GTI_TEST_LAST_RUN=${CMAKE_CURRENT_BINARY_DIR}/gti-test-isolate.last-run")
+gti_test_report(gti_test_package gti_test_package_report)
+if(GTI_TEST_REPORT_DIRECTORY)
+  list(APPEND gti_test_package_report
+    --json "${GTI_TEST_REPORT_DIRECTORY}/gti_test_package.json")
+endif()
+add_test(NAME gti_test_package
+  COMMAND gti-test "${PROJECT_SOURCE_DIR}/tests/ui" --package --jobs ${gti_test_workers}
+    ${gti_test_package_report})
+set_tests_properties(gti_test_package PROPERTIES PROCESSORS ${gti_test_workers} TIMEOUT 3600
+  ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale};GTI_TEST_LAST_RUN=${CMAKE_CURRENT_BINARY_DIR}/gti-test-package.last-run")
 
 # gti-corpus: one walk of the example corpus checking the whole-program
 # analysis invariants (body-analysis order, trusted-body parity, instance
@@ -185,5 +200,11 @@ set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/runtime_embedding_tests.cpp"
   PROPERTIES COMPILE_OPTIONS "-UNDEBUG")
 add_test(NAME gti_unit_tests COMMAND gti_unit_tests)
-set_tests_properties(gti_unit_tests PROPERTIES TIMEOUT 300
+# The instrumented library job needs a larger aggregate limit. Individual
+# case limits still cover a stuck or excessively slow test.
+set(GTI_UNIT_TEST_TIMEOUT "300" CACHE STRING "Unscaled time limit for the unit test aggregate")
+if(NOT GTI_UNIT_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "GTI_UNIT_TEST_TIMEOUT must be a positive integer")
+endif()
+set_tests_properties(gti_unit_tests PROPERTIES TIMEOUT "${GTI_UNIT_TEST_TIMEOUT}"
   ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale}")

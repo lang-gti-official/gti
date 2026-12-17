@@ -1,0 +1,18 @@
+// A cell holds no checked borrow, so a short borrow cannot be stored in a longer-lived cell.
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+struct View {
+  mut std::string& text;
+  View(mut std::string& text) : text(text) {}
+};
+
+int main() {
+  mut std::string text{};
+  std::ref_cell<View> view{View(text)};  //~ ERROR GTI-S2029
+  std::ref_cell<std::shared_ptr<std::ref_cell<int>>> owned{std::make_shared<std::ref_cell<int>>(1)};
+  auto guard_owner = std::make_shared<std::ref_cell<int>>(1);
+  auto stored = std::make_shared<std::ref_cell_guard<int>>(guard_owner->borrow());  //~ ERROR GTI-S2029
+  return 0;
+}

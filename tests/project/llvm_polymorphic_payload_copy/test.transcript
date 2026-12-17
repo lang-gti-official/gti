@@ -1,0 +1,6 @@
+// Emitting a copy of an enum carrying a virtual object reports the LLVM exclusion.
+$ gti main.gti --emit-llvm -o result.ll
+? 65
+stderr: GTI-B0003
+stderr: Shape.PolymorphicTransfer
+!stderr: GTI-B0001

@@ -1,0 +1,191 @@
+// Values of a [[not_across_await]] type that are gone, or not yet created,
+// where an async function suspends: a closed block, a move into a consuming
+// call, a branch that leaves, a guard between two awaits of a loop, a body
+// that never suspends, and a call whose task is awaited after the guard
+// ended. A reference, pointer or closure over a reference owns no guard, and
+// synchronous code is unaffected.
+//@ slow
+//@ run-pass
+import std.async;
+
+[[not_across_await]] class Guard {
+  mut int32_t value;
+public:
+  Guard(int32_t value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+  int32_t peek() { return this.value; }
+  int32_t finish() && { return this.value; }
+};
+enum class Choice { none, some(Guard guard) };
+struct Two {
+  mut Guard first;
+  mut Guard second;
+};
+class View {
+  Guard& guard;
+public:
+  View(Guard& guard) : guard(guard) {}
+};
+class Service {
+  Guard guard{1};
+public:
+  Service() = default;
+  async int32_t ask() {
+    await std::async::yield_now();
+    return this.guard.peek();
+  }
+};
+
+async int32_t tick() {
+  await std::async::yield_now();
+  return 1;
+}
+async int32_t never(Guard guard) { return guard.peek(); }
+int32_t consume(Guard guard) { return guard.peek(); }
+
+async int32_t block() {
+  mut int32_t value = 0;
+  {
+    Guard guard{1};
+    value = guard.peek();
+  }
+  return value + await tick();
+}
+async int32_t moved(Guard guard) {
+  int32_t value = consume(std::move(guard));
+  return value + await tick();
+}
+async int32_t consumed() {
+  Guard guard{1};
+  int32_t value = std::move(guard).finish();
+  return value + await tick();
+}
+async int32_t every_branch(bool first) {
+  mut int32_t value = 0;
+  Guard guard{1};
+  if (first) {
+    value = consume(std::move(guard));
+  } else {
+    value = 1 + consume(std::move(guard));
+  }
+  return value + await tick();
+}
+async int32_t moved_in_block(bool first) {
+  mut int32_t value = 0;
+  {
+    Guard guard{1};
+    if (first) {
+      value = consume(std::move(guard));
+    }
+  }
+  return value + await tick();
+}
+async int32_t both_fields() {
+  mut Two two{.first = Guard(1), .second = Guard(2)};
+  int32_t value = consume(std::move(two.first)) + consume(std::move(two.second));
+  return value + await tick();
+}
+async int32_t after() {
+  int32_t value = await tick();
+  Guard guard{value};
+  return guard.peek();
+}
+async int32_t leaves(bool early) {
+  Guard guard{1};
+  if (early) {
+    return guard.peek();
+  }
+  int32_t value = consume(std::move(guard));
+  return value + await tick();
+}
+async int32_t breaks() {
+  mut int32_t value = 0;
+  for (mut int32_t i = 0; i < 3; i++) {
+    {
+      Guard guard{i};
+      if (guard.peek() == 2) {
+        break;
+      }
+    }
+    value += await tick();
+  }
+  return value;
+}
+async int32_t between() {
+  mut int32_t value = 0;
+  for (mut int32_t i = 0; i < 2; i++) {
+    value += await tick();
+    {
+      Guard guard{i};
+      value += guard.peek();
+    }
+    value += await tick();
+  }
+  return value;
+}
+async int32_t starts() {
+  mut int32_t value = 0;
+  Guard guard{1};
+  auto pending = tick();
+  value = consume(std::move(guard));
+  return value + await pending;
+}
+async int32_t finished() { return await never(Guard(1)); }
+async int32_t temporary() {
+  int32_t value = consume(Guard(1)) + Guard(1).peek();
+  if (Guard(1).peek() == 1) {
+    return value + await tick();
+  }
+  return value;
+}
+async int32_t payload() {
+  mut int32_t value = 0;
+  Choice choice = Choice::some(Guard(1));
+  switch (std::move(choice)) {
+  case Choice::none:
+    break;
+  case Choice::some(guard):
+    value = consume(std::move(guard));
+    break;
+  }
+  return value + await tick();
+}
+async int32_t reference(Guard& guard) {
+  auto peek = [&guard]() -> int32_t { return guard.peek(); };
+  return await tick() + peek();
+}
+async int32_t view(View view) { return await tick(); }
+async int32_t member(Service& service) { return await service.ask(); }
+async int32_t parameter_type() {
+  auto peek = [](Guard guard) -> int32_t { return guard.peek(); };
+  int32_t value = await tick();
+  return peek(Guard(value));
+}
+int32_t synchronous() {
+  Guard guard{1};
+  return guard.peek() + std::async::run(tick());
+}
+
+int main() {
+  Guard guard{1};
+  Service service{};
+  if (std::async::run(block()) != 2 || std::async::run(moved(Guard(1))) != 2 ||
+      std::async::run(consumed()) != 2 || std::async::run(every_branch(false)) != 3 ||
+      std::async::run(moved_in_block(true)) != 2 || std::async::run(both_fields()) != 4 ||
+      std::async::run(after()) != 1 || std::async::run(leaves(false)) != 2) {
+    return 1;
+  }
+  if (std::async::run(breaks()) != 2 || std::async::run(between()) != 5 ||
+      std::async::run(starts()) != 2 || std::async::run(finished()) != 1 ||
+      std::async::run(temporary()) != 3 || std::async::run(payload()) != 2) {
+    return 2;
+  }
+  if (std::async::run(reference(guard)) != 2 || std::async::run(view(View(guard))) != 1 ||
+      std::async::run(member(service)) != 1 || std::async::run(parameter_type()) != 1 ||
+      synchronous() != 2) {
+    return 3;
+  }
+  return 0;
+}

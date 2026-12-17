@@ -1,0 +1,49 @@
+// Generic enums, generic callers, equality concepts and equality-based library operations agree on payload enum ==.
+//@ run-pass
+import std.algorithm;
+import std.utility;
+import std.vector;
+
+enum class Maybe<T> { none, some(T value) };
+enum class Color { red, rgb(int r, int g, int b) };
+
+static_assert(std::equality_comparable<Color>);
+static_assert(std::equality_comparable<Maybe<int>>);
+static_assert(std::equality_comparable<Maybe<Maybe<Color>>>);
+
+bool same<std::equality_comparable T>(T& left, T& right) { return left == right; }
+bool differ<std::equality_comparable T>(T& left, T& right) { return left != right; }
+bool same_maybe<std::equality_comparable T>(Maybe<T>& left, Maybe<T>& right) { return left == right; }
+
+// A field's operator can require that the enclosing enum is comparable.
+class Marker<T> {
+public:
+  Marker() {}
+  bool operator==(Marker<T>& other) requires std::equality_comparable<T> { return true; }
+};
+enum class Marked { none, marker(Marker<Marked> marker, int value) };
+
+int main() {
+  Color red = Color::red;
+  Color blue = Color::rgb(0, 0, 255);
+  if (!same(red, red) || !same(blue, Color::rgb(0, 0, 255)) || same(red, blue)) { return 1; }
+  if (differ(red, red) || !differ(red, blue)) { return 2; }
+
+  Maybe<int> three = Maybe<int>::some(3);
+  if (!(three == Maybe<int>::some(3)) || three == Maybe<int>::some(4) || three == Maybe<int>::none) { return 3; }
+  Maybe<Color> held = Maybe<Color>::some(Color::rgb(1, 2, 3));
+  if (!same_maybe<Color>(held, held) || same_maybe<Color>(held, Maybe<Color>::some(Color::red))) { return 4; }
+
+  mut std::vector<Color> colors = {Color::red, Color::rgb(1, 1, 1), Color::red};
+  if (!colors.contains(Color::rgb(1, 1, 1)) || colors.contains(Color::rgb(1, 1, 2))) { return 5; }
+  if (std::count(colors, Color::red) != 2) { return 6; }
+  if (std::erase(colors, Color::red) != 2 || colors.size() != 1) { return 7; }
+
+  std::pair<int, Color> left{1, Color::red};
+  std::pair<int, Color> right{1, Color::red};
+  if (left != right) { return 8; }
+
+  Marked marked = Marked::marker(Marker<Marked>(), 1);
+  if (!(marked == marked) || marked == Marked::none) { return 9; }
+  return 0;
+}

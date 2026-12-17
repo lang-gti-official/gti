@@ -1,0 +1,7 @@
+// A package's compiled functions tell their callers which borrows a result holds. The application accepts and rejects the same borrows as it would with the package's source.
+$ gti run --verbose
+stderr: checked package instances before body lowering
+$ cp expired.gti src/main.gti
+$ gti build
+? 65
+stderr: src/main.gti:10:33: error[GTI-S2017]: Cannot use a borrowed value after its owner or retained dependency has become unavailable.

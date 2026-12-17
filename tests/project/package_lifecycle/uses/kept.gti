@@ -1,0 +1,8 @@
+import gauges;
+import std.string;
+int main() {
+    mut std::string owner{"dynamic"};
+    gauges::Slot slot{owner.view()};
+    owner = std::string("other");
+    return slot.get() == "kept" ? 0 : 1;
+}

@@ -1,0 +1,9 @@
+// A cell with a live guard cannot be replaced.
+import std.ref_cell;
+
+int main() {
+  mut std::ref_cell<int> cell{1};
+  auto guard = cell.borrow_mut();
+  cell = std::ref_cell<int>(2);  //~ ERROR GTI-S2017
+  return *guard;
+}

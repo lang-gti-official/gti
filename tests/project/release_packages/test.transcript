@@ -1,0 +1,15 @@
+// A release build links a package's large functions. It compiles the small ones into the application, to inline them.
+$ gti run --verbose
+stderr: imported 4 checked package instances before body lowering
+$ gti run --release --verbose
+stderr: imported 2 checked package instances before body lowering
+$ sh -c "sed 's/twice(4) != 8/twice(5) != 10/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --release --verbose
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: imported 2 checked package instances before body lowering
+$ sh -c "sed -e 's/value + value/value + value + 1/' -e 's/int total = value/int total = value + 1/' lib/src/lib.gti > edit && mv edit lib/src/lib.gti"
+$ gti run --release
+? 1
+$ sh -c "sed 's/twice(5) != 10/twice(5) != 11/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --release
+? 2

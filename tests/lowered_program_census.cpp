@@ -85,7 +85,8 @@ int main(int argc, char **argv) {
     lang::TargetInfo target = *censusTarget;
     target.runtimeCapabilities.threads = true;
     if (name == "066-managed-threads.gti" || name == "076-scalar-atomics.gti" ||
-        name == "175-thread-local-storage.gti") {
+        name == "175-thread-local-storage.gti" ||
+        name == "204-async-http-and-processes.gti") {
       target.executionProfile = lang::ExecutionProfile::Concurrent;
       target.runtimeCapabilities.threads = true;
     }

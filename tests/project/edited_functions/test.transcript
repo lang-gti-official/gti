@@ -1,0 +1,69 @@
+// A build compiles only the functions that an edit affects, or everything if it cannot tell which those are.
+$ gti run --verbose
+? 16
+stdout: receipt 33
+!stderr: compiled only
+// A function of a module, and then a method and its callers.
+$ python3 edit.py pricing.gti "item * 10" "item * 20"
+$ gti run --verbose
+? 31
+stdout: receipt 63
+stderr: compiled only 1 edited function;
+$ python3 edit.py main.gti "this.total += price;" "this.total += price + 1;"
+$ gti run --verbose
+? 32
+stdout: receipt 64
+stderr: compiled only
+$ python3 edit.py main.gti "this.total = shipping;" "this.total = shipping * 2;"
+$ gti run --verbose
+? 34
+stdout: receipt 68
+stderr: compiled only
+// New, renamed and removed functions.
+$ python3 edit.py pricing.gti "int split(" "int half(int amount) { return amount / 2; }~~int split("
+$ python3 edit.py main.gti "pricing::split(receipt.amount(), 2)" "pricing::half(receipt.amount() + 2)"
+$ gti run --verbose
+? 35
+stderr: compiled only
+$ python3 edit.py pricing.gti "int half(int amount) { return amount / 2; }~" ""
+$ gti build
+? 65
+stderr: error[GTI-S
+$ python3 edit.py pricing.gti "int split(int amount, int people) { return amount / people; }" "int half(int amount) {~  return amount / (amount - amount);~}"
+$ gti run --verbose
+? 70
+stderr: pricing.gti:30: runtime error
+stderr: compiled only
+// Code that only moved reports its new line.
+$ python3 edit.py pricing.gti "int half(" "// Divides.~int half("
+$ gti run --verbose
+? 70
+stderr: pricing.gti:31: runtime error
+stderr: compiled only
+// An edited function whose caller the program does not reach.
+$ python3 edit.py pricing.gti "  return item" "  lookups += 1;~  return item"
+$ gti build
+? 65
+stderr: pricing.gti:14:23: error[GTI-S2045]
+$ python3 edit.py pricing.gti "  lookups += 1;~" ""
+$ python3 edit.py pricing.gti "return amount / (amount - amount);" "return amount;"
+$ gti run --verbose
+? 70
+// Other edits, and records that are not as they were left, compile everything.
+$ python3 edit.py main.gti "mut int total = 0;" "mut int total = 0;~  int spare = 0;"
+$ gti run --verbose
+? 70
+stderr: compiled every function, because code outside functions changed
+$ python3 edit.py damage
+$ python3 edit.py pricing.gti "item * 20" "item * 10"
+$ gti run --verbose
+? 40
+stderr: compiled every function, because the last build is damaged
+$ python3 edit.py pricing.gti "item * 10" "item * 30"
+$ gti run --verbose
+? 100
+stdout: receipt 98
+stderr: compiled only 1 edited function;
+$ gti run --no-cache
+? 100
+stdout: receipt 98

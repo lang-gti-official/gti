@@ -1,0 +1,13 @@
+// GTI, native sources and dependencies agree across profiles, target kinds and cache transitions.
+$ cd app
+$ gti check app
+$ gti run app
+$ gti test unit
+$ gti run app --profile instrumented
+$ gti run app --release
+$ gti run app --release -D EXPLICIT
+$ gti run app --release
+$ sh -c "sed 's/forward-defines = .*/forward-defines = [\"BAD-NAME\"]/g' gti.toml > bad && mv bad gti.toml"
+$ gti check app
+? 65
+stderr: GTI-B1005

@@ -1,0 +1,95 @@
+// A borrow read through a mutable reference and stored outside its block keeps
+// the owner borrowed: no reference to the owner can change it meanwhile.
+import std.string;
+import std.utility;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+  void reset() mut { this.text.clear(); }
+};
+class Writer {
+public:
+  mut Box& box;
+  Writer(mut Box& box) : box(box) {}
+};
+void change(mut Box& box) { box.reset(); }
+
+int32_t owner_changed() {
+  mut Box box = Box();
+  mut std::string_view view = "";
+  {
+    mut Box& reference = box;
+    view = reference.view();
+  }
+  box.reset();  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
+int32_t owner_gone() {
+  mut std::string_view view = "";
+  {
+    mut Box box = Box();
+    mut Box& reference = box;
+    view = reference.view();
+  }
+  return int32_t(view.size());  //~ ERROR GTI-S2017
+}
+int32_t method(bool taken) {
+  mut Box box = Box();
+  mut Box& reference = box;
+  mut std::string_view view = "";
+  if (taken)
+    view = reference.view();
+  reference.reset();  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
+int32_t passed(mut Box& box, bool taken) {
+  mut std::string_view view = "";
+  if (taken)
+    view = box.view();
+  change(box);  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
+int32_t swapped(mut Box& box) {
+  mut std::vector<std::string_view> views{};
+  views.push_back(box.view());
+  mut Box other = Box();
+  std::swap(box, other);  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t stored(mut Box& box) {
+  mut std::vector<std::string_view> views{};
+  views.push_back(box.view());
+  Writer writer{box};  //~ ERROR GTI-S2017
+  return int32_t(writer.box.text.size()) + int32_t(views.size());
+}
+int32_t alias(mut Box& box) {
+  mut std::string_view view = "";
+  { view = box.view(); }
+  mut Box& other = box;  //~ ERROR GTI-S2017
+  other.reset();
+  return int32_t(view.size());
+}
+int32_t copied(mut Box& box) {
+  mut std::string_view view = "";
+  std::string_view copy = box.view();
+  view = copy;
+  box.reset();  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
+int32_t looped() {
+  mut Box box = Box();
+  mut std::vector<std::string_view> views{};
+  mut int32_t index = 0;
+  while (index < 3) {
+    mut Box& reference = box;  //~ ERROR GTI-S2017
+    views.push_back(reference.view());
+    ++index;
+  }
+  return int32_t(views.size());
+}
+
+int main() { return 0; }

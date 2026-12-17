@@ -1,0 +1,40 @@
+// A call that receives nothing writable cannot retain a borrow, so a function
+// that also makes one still states exactly what it stores.
+//@ check-pass
+import std.memory;
+import std.string;
+extern "C" { void opaque_effect(); }
+struct Node {
+  mut std::string_view retained = "";
+  mut Node* next = nullptr;
+  mut int count = 0;
+};
+void update(mut Node& node, std::string_view key) {
+  opaque_effect();
+  node.count = key.empty() ? 0 : 1;
+}
+void apply(mut Node& node, std::string& key) { update(node, key.view()); }
+class Slot {
+  mut std::uninitialized<std::string_view> slot{};
+
+public:
+  Slot() = default;
+  unsafe void write(std::string_view value) mut {
+    unsafe {
+      opaque_effect();
+      std::initialize_owned_at(this.slot.data(), this, value);
+    }
+  }
+  unsafe std::string_view& read() {
+    unsafe { return std::borrow_owned_at(this.slot.data(), this); }
+  }
+};
+int main() {
+  std::string owner{"borrowed"};
+  mut Slot slot{};
+  unsafe {
+    slot.write(owner.view());
+    std::string_view selected = slot.read();
+    return selected == "borrowed" ? 0 : 1;
+  }
+}

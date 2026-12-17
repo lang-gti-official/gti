@@ -19,6 +19,7 @@ namespace detail {
 // Owns one allocation and a remaining live interval, never a vector with holes.
 // A range loop takes this value into an exclusive hidden cursor before calling
 // the ordinary has_next/take_next protocol. No element borrows escape it.
+[[unsafe_drop_unobserved]]
 class vector_consuming_range<std::vector_element T> {
   mut prefix_owner<T> storage;
   mut size_t first = 0;
@@ -141,7 +142,7 @@ public:
 // and by-value algorithm transport keep that same checked loan; copying or
 // overlapping owner access is rejected. Range-for adds its traversal loans.
 // Movement, including reverse movement, never creates independent access.
-class vector_mut_iterator<std::layout_queryable T, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class vector_mut_iterator<std::layout_queryable T, uint64_t Reverse = 0> {
   // Element writes do not change the loan-protected owner length. Capturing
   // it before retaining the exclusive owner avoids reloading it per step.
   size_t final_position;

@@ -2,7 +2,6 @@
 
 #include "gti/compiled_interface_names.h"
 #include "gti/llvm_admission.h"
-#include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program.h"
 #include "gti/native_header.h"
 #include "gti/support.h"
@@ -155,6 +154,12 @@ void verifyCompiledScalarObject(std::string_view bytes,
     }
     if (!(*flags & llvm::object::SymbolRef::SF_Global))
       continue;
+    // Exception tables on ELF find an imported personality through this.
+    if (auto personality = *name;
+        object.isELF() && personality.consume_front("DW.ref.") &&
+        (*flags & llvm::object::SymbolRef::SF_Weak) != 0 &&
+        allowedImports.contains(personality.str()))
+      continue;
     if (!expected.erase(name->str()))
       throw std::invalid_argument(
           "unexpected compiled scalar external definition: " + name->str());
@@ -225,9 +230,10 @@ queryLlvmBackendIdentity(const TargetInfo &target, LlvmBackendOptions options,
         .codegenOptimization =
             static_cast<std::uint64_t>(machine->getOptLevel()),
         .codegenUnits = options.codegen.units,
-        .partitioner = options.codegen.units == 1    ? "single"
-                       : options.codegen.incremental ? "llvm-incremental-v4"
-                                                     : "llvm-name-hash-v1",
+        .partitioner = options.codegen.units == 1     ? "single"
+                       : !options.codegen.incremental ? "llvm-name-hash-v1"
+                       : options.codegen.atMost ? "llvm-incremental-v7"
+                                                : "llvm-incremental-exact-v7",
         .debugInfo = options.debugInfo,
         .instrumentation =
             std::string(llvmInstrumentationModeName(options.instrumentation)),
@@ -299,9 +305,6 @@ BackendArtifact LlvmBackend::generate(LoweredProgram program) {
     native_llvm::lowerScalarProgram(session, admission);
   }
   auto artifact = session.emitObject();
-  if (options.runtimeText && !options.runtimeText->sites.empty())
-    artifact.objects.push_back(emitLlvmRuntimeTextObject(
-        verified->program().target(), options, *options.runtimeText));
   if (const auto &plan = verified->program().embeddingPlan()) {
     EmbeddingCompanion companion;
     companion.header =

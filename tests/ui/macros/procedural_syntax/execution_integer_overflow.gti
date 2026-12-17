@@ -1,0 +1,13 @@
+// Unsigned overflow during procedural execution names the macro, not an empty message.
+//@ snapshot: diagnostics
+// --- main.gti
+import "library.gti";
+int main() { return overflowing!{0}; }  //~ ERROR GTI-S2124 Integer overflow occurred while evaluating procedural macro 'overflowing'.
+// --- library.gti
+export module library;
+import std.syntax;
+constexpr uint64_t grow(uint64_t value) { return value * 1099511628211u64; }
+export #macro(proc) std::syntax::expr overflowing(std::syntax::tokens input) {
+  uint64_t big = grow(grow(14695981039346656037u64));
+  return std::syntax::parse(input);
+}

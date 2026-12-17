@@ -1,0 +1,53 @@
+// Captures that own different kinds of value are each destroyed once, also
+// when a later initializer leaves.
+//@ run-pass
+import std.format;
+import std.functional;
+import std.io;
+import std.memory;
+
+class Noisy {
+  int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  int32_t get() { return this.id; }
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+
+using callback = std::move_only_function<int32_t()>;
+
+callback make_callback(int32_t id) {
+  Noisy held{id};
+  callback f{[held = std::move(held)]() -> int32_t { return held.get(); }};
+  return std::move(f);
+}
+
+expected<std::unique_ptr<Noisy>, int32_t> try_make(int32_t id) {
+  if (id < 0) {
+    return unexpected(id);
+  }
+  return std::make_unique<Noisy>(id);
+}
+
+expected<int32_t, int32_t> leave(int32_t id) {
+  Noisy held{1};
+  auto f = [held = std::move(held), fresh = std::make_unique<Noisy>(2), made = ?try_make(id)]() -> int32_t {
+    return held.get() + fresh->get() + made->get();
+  };
+  return f();
+}
+
+int main() {
+  std::println("{}", leave(3).value());
+  std::println("{}", leave(-1).error());
+  callback moved = make_callback(10);
+  auto f = [moved = std::move(moved), fresh = std::make_unique<Noisy>(20), called = make_callback(30),
+            last = std::make_unique<Noisy>(40)]() -> int32_t {
+    return moved() + fresh->get() + called() + last->get();
+  };
+  std::println("{}", f());
+  return 0;
+}

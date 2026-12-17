@@ -1,0 +1,43 @@
+// That view protects its element, and the range after the loop.
+import std.string;
+import std.vector;
+
+class Shelf {
+public:
+  mut std::vector<std::string> names;
+  Shelf() : names(std::vector<std::string>()) {}
+  mut std::string& first() mut { return this.names[0]; }
+};
+int32_t same_element() {
+  mut std::vector<Shelf> shelves{};
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) {
+    views.push_back(shelf.names[0].view());
+    shelf.names.clear();  //~ ERROR GTI-S2017
+  }
+  return int32_t(views.size());
+}
+int32_t same_element_accessor() {
+  mut std::vector<Shelf> shelves{};
+  mut std::string_view last = "";
+  for (mut Shelf& shelf : shelves) {
+    last = shelf.names[0].view();
+    shelf.first().clear();  //~ ERROR GTI-S2017
+  }
+  return int32_t(last.size());
+}
+int32_t range_after() {
+  mut std::vector<Shelf> shelves{};
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) { views.push_back(shelf.names[0].view()); }
+  shelves.clear();  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t again() {
+  mut std::vector<Shelf> shelves{};
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) { views.push_back(shelf.names[0].view()); }
+  for (mut Shelf& shelf : shelves) { shelf.names.clear(); }  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int main() { return 0; }

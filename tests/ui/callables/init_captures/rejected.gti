@@ -1,0 +1,43 @@
+// What a capture's initializer may not be.
+class Owner {
+public:
+  Owner() {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+
+class Immobile {
+public:
+  Immobile() {}
+  Immobile(Immobile& other) = delete;
+  Immobile(Immobile&& other) = delete;
+};
+
+void nothing() {}
+int32_t take(Owner owner) { return 1; }
+int32_t both(Owner& first, int32_t second) { return second; }
+
+class Holder {
+  mut Owner field;
+
+public:
+  Holder(Owner field) : field(std::move(field)) {}
+  int32_t keep() {
+    auto call = [taken = std::move(this.field)]() -> int32_t { return 1; };  //~ ERROR GTI-S2018
+    return call();
+  }
+};
+
+int main() {
+  Owner owner{};
+  auto copied = [copy = owner]() -> int32_t { return 1; };  //~ ERROR GTI-S2003
+  auto none = [value = nothing()]() -> int32_t { return 1; };  //~ ERROR GTI-S2027
+  auto type = [value = Owner]() -> int32_t { return 1; };  //~ ERROR GTI-S2003
+  auto earlier = [first = 1, second = first + 1]() -> int32_t { return second; };  //~ ERROR GTI-S2001
+  auto fixed = [value = Immobile()]() -> int32_t { return 1; };  //~ ERROR GTI-S2003
+  auto twice = [value = 1, value = 2]() -> int32_t { return value; };  //~ ERROR GTI-S2027
+  auto held = [&owner, gone = take(std::move(owner))]() -> int32_t { return gone; };  //~ ERROR GTI-S2017
+  Owner other{};
+  int32_t sum = both(other, [gone = take(std::move(other))]() -> int32_t { return gone; }());  //~ ERROR GTI-S2017
+  return copied() + none() + type() + earlier() + fixed() + twice() + held() + sum;
+}

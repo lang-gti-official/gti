@@ -25,9 +25,12 @@ struct LoweredProgramBuild {
 // builder skips only that repeated check (see mir_detail::verifyVerified*);
 // every other verification and every result is unchanged. The driver passes
 // the optimization pipeline's own input verification and output coherence
-// results; tests and other callers leave both false and verify everything.
+// results. Outside GTI_COMPILER_VALIDATION it relies on the frontend's
+// verification of the source MIR and does not re-check the optimizer's work.
+// Tests and other callers leave all false and verify everything.
 struct LoweredProgramVerifiedInputs {
   bool sourceMirVerified = false;
+  bool optimizedMirVerified = false;
   bool optimizationCoherenceVerified = false;
 };
 

@@ -1,0 +1,14 @@
+// A closure that copies a view keeps the view's owner: calling it after the owner changes is rejected.
+import std.string;
+import std.string_view;
+
+int use<F>(F f) { return f(); }
+
+int main() {
+  mut std::string owner{"abc"};
+  std::string_view view = owner.view();
+  auto measure = [view]() -> int { return int(view.size()); };
+  auto kept = std::move(measure);
+  owner.clear(); //~ ERROR GTI-S2017
+  return use(std::move(kept));
+}

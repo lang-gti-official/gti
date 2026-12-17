@@ -1,0 +1,54 @@
+// `all(group)` collects every result in completion order and returns once
+// the last member has finished; an empty group gives an empty vector.
+//@ slow
+//@ run-pass
+//@ stdout: 25 ms: 3 results
+//@ stdout: 30
+//@ stdout: 10
+//@ stdout: 20
+//@ stdout: empty 0
+import std.async;
+import std.chrono;
+import std.vector;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed_ms() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+struct Reading {
+  int32_t value;
+};
+
+async Reading measure(int32_t value, int64_t ms) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(ms));
+  Reading reading{.value = value};
+  return reading;
+}
+
+async int32_t drive() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  mut std::async::task_group<Reading> group{};
+  group.spawn(measure(10, 15));
+  group.spawn(measure(20, 25));
+  group.spawn(measure(30, 5));
+  std::vector<Reading> readings = await std::async::all(std::move(group));
+  std::print(elapsed_ms());
+  std::print(" ms: ");
+  std::print(readings.size());
+  std::println(" results");
+  for (auto& reading : readings) {
+    std::println(reading.value);
+  }
+  std::async::task_group<Reading> none{};
+  std::vector<Reading> nothing = await std::async::all(std::move(none));
+  std::print("empty ");
+  std::println(nothing.size());
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

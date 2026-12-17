@@ -288,23 +288,16 @@ llvm::Function *Abi::declareFunction(HirFunctionInstanceId id) {
                    function->mayRaiseDefinedFailure,
                    function->owner.has_value() && !function->staticMember,
                    function->tracksCaller);
-  constexpr const char *privatePrefix =
-#if defined(GTI_LLVM_C04_NATIVE_UNWIND)
-      "__gti_c04_unwind_v";
-#elif defined(GTI_LLVM_C04_MIR_EVALUATION)
-      "__gti_c04_status_v";
-#else
-      "__gti_native_v";
-#endif
   const auto *compiled = session.program().compiledScalarBinding(id);
   const auto *module = session.program().compiledModuleBinding(id);
   const bool importedBody = module && module->imported;
-  const auto name = module                           ? module->symbol
+  const auto &entries = session.program().packageEntries();
+  const auto name = entries.contains(id)             ? entries.at(id)
+                    : module                         ? module->symbol
                     : compiled && compiled->imported ? compiled->symbol
                     : native
                         ? function->externalSymbol
-                        : privatePrefix + std::to_string(executionAbiVersion) +
-                              "_f" + std::to_string(id);
+                        : session.privateSymbol({MirBodyKind::Function, id});
   if (name.empty())
     throw std::logic_error(
         "LLVM native declaration has no exact external symbol");

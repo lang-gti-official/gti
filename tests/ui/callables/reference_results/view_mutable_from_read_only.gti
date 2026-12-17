@@ -1,0 +1,9 @@
+// A mutable result from a read-only argument cannot construct a view or invocation pointer.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  auto target = [](Page& q) -> mut Counter& { return q.counter; };  //~ ERROR GTI-S2017 //~ ERROR GTI-S2017
+  std::function_ref<mut Counter&(mut Page&)> write{target};
+  return 0;
+}

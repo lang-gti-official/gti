@@ -1,0 +1,29 @@
+// The text an async function returns may come from its inputs, but not from
+// what it owns.
+import std.async;
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  Owner() : text("text") {}
+};
+async std::string_view relay(std::string_view text) { return text; }
+
+async std::string_view text(std::string owned) {
+  return owned.view();  //~ ERROR GTI-S2017
+}
+async std::string_view text_tail(Owner owned) {
+  return owned.text.view().substr(std::size_t(1));  //~ ERROR GTI-S2017
+}
+async std::string_view awaited_text() {
+  std::string owned{"text"};
+  return await relay(owned.view());  //~ ERROR GTI-S2017
+}
+async std::string_view reassigned(mut std::string_view given) {
+  std::string owned{"text"};
+  given = owned.view();
+  return await relay(given);  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

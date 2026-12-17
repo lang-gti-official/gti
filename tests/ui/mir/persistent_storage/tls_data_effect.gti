@@ -1,0 +1,3 @@
+// The hosted entry can prove a direct read of constant-initialized thread-local storage failure-free.
+thread_local mut int value = 5;
+int main() { return value; }

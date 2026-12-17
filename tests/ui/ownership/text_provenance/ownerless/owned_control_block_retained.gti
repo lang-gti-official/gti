@@ -1,0 +1,22 @@
+// A borrowed field beside independently owned text still depends on its input.
+import std.memory;
+import std.string;
+import std.vector;
+
+struct Row {
+  std::shared_ptr<std::string> first;
+  std::shared_ptr<std::string> second;
+  std::string_view kept;
+  Row(std::string_view a, std::string_view b)
+      : first(std::make_shared<std::string>(a)),
+        second(std::make_shared<std::string>(b)), kept(b) {}
+};
+
+int main() {
+  mut std::vector<Row> rows{};
+  {
+    std::string owner{"short"};
+    rows.emplace_back("literal", owner.view());
+  }
+  return rows.back().kept.size() == 5 ? 0 : 1; //~ ERROR GTI-S2017
+}

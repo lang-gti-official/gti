@@ -1,0 +1,18 @@
+// Other code runs while an async body is suspended, so a borrow of
+// persistent storage cannot stay live across an await (GTI-S2045).
+import std.async;
+
+struct Counter {
+  mut int32_t value;
+};
+mut Counter shared{.value = 0};
+async int32_t tick() {
+  return 1;
+}
+async int32_t hold() {
+  mut Counter& counter = shared;
+  int32_t step = await tick();  //~ ERROR GTI-S2045
+  counter.value = counter.value + step;
+  return counter.value;
+}
+int main() { return 0; }

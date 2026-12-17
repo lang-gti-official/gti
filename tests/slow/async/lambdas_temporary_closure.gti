@@ -1,0 +1,80 @@
+// A closure called where it is written lives until its awaited task finishes,
+// so captures read after a suspension are intact. The destructor overwrites
+// its value and 'disturb' reuses the stack to expose a dead closure.
+//@ slow
+//@ run-pass
+//@ exit-code: 0
+//@ stdout: a captured string longer than any inline buffer
+//@ stdout: drop
+//@ stdout: after
+import std.async;
+import std.string;
+
+class Cell {
+  mut int32_t id;
+
+public:
+  Cell(int32_t id) : id(id) {}
+  Cell(Cell& other) = delete;
+  Cell(Cell&& other) = default;
+  ~Cell() {
+    if (this.id > 0) { std::println("drop"); }
+    this.id = -777;
+  }
+  int32_t get() { return this.id; }
+};
+
+struct Four {
+  int32_t a;
+  int32_t b;
+  int32_t c;
+  int32_t d;
+};
+
+int32_t disturb(int32_t depth) {
+  mut int32_t[64] values = {};
+  for (mut int32_t i = 0; i < 64; i += 1) { values[i] = -1 - depth; }
+  if (depth == 0) { return values[3]; }
+  return disturb(depth - 1) + values[depth];
+}
+
+async int32_t pause(int32_t value) {
+  await std::async::yield_now();
+  if (disturb(20) == 12345) { return 0; }
+  await std::async::yield_now();
+  return value;
+}
+
+async int32_t copied(Four four, int32_t n) {
+  return await async [four, n]() -> int32_t {
+    int32_t one = await pause(1);
+    return four.a * 1000 + four.b * 100 + four.c * 10 + four.d + n * one;
+  }();
+}
+
+async int32_t owned(int32_t n) {
+  Cell cell{n};
+  std::string text = std::string("a captured string longer than any inline buffer");
+  int32_t result = await async [cell = std::move(cell), text = std::move(text)](int32_t extra) -> int32_t {
+    int32_t one = await pause(1);
+    std::println(text);
+    return cell.get() + extra + one;
+  }(5);
+  std::println("after");
+  return result;
+}
+
+int32_t run_in_place(Four four) {
+  return std::async::run(async [four](int32_t n) -> int32_t {
+    int32_t one = await pause(n);
+    return four.d + one;
+  }(6));
+}
+
+int main() {
+  Four four{.a = 1, .b = 2, .c = 3, .d = 4};
+  if (std::async::run(copied(four, 5)) != 1239) { return 1; }
+  if (std::async::run(owned(40)) != 46) { return 2; }
+  if (run_in_place(four) != 10) { return 3; }
+  return 0;
+}

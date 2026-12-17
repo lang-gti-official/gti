@@ -1,0 +1,40 @@
+// A payload field whose type has no usable == makes its enum incomparable, in expressions, concepts and generic instances.
+import std.vector;
+
+struct Plain { int value; };
+class Hidden {
+  bool operator==(Hidden& other) { return true; }
+public:
+  Hidden() {}
+  bool same() {
+    E_hidden left = E_hidden::hidden(Hidden());
+    return left == left;  //~ ERROR GTI-S2067
+  }
+};
+
+enum class E_hidden { none, hidden(Hidden hidden) };
+enum class Class { none, plain(int id, Plain plain) };
+enum class Array { none, values(int[2] values) };
+enum class Nested { none, nested(Class inner) };
+enum class Reference { none, plain(Plain& plain) };
+enum class Holder<T> { none, some(T value) };
+enum class Other { none, value(int value) };
+
+static_assert(!std::equality_comparable<Class>);
+static_assert(!std::equality_comparable<Nested>);
+static_assert(!std::equality_comparable<Holder<Plain>>);
+static_assert(!std::equality_comparable<std::vector<Other>>);
+static_assert(std::equality_comparable<Holder<int>>);
+
+bool same<std::equality_comparable T>(T& left, T& right) { return left == right; }
+
+bool class_field(Class& value) { return value == value; }  //~ ERROR GTI-S2067 field 'plain' of case 'Class::plain' has type 'Plain'
+bool unequal(Class& value) { return value != Class::none; }  //~ ERROR GTI-S2067
+bool array(Array& value) { return value == value; }  //~ ERROR GTI-S2067
+bool nested(Nested& value) { return value == value; }  //~ ERROR GTI-S2067 of case 'Class::plain'
+bool reference(Reference& value) { return value == value; }  //~ ERROR GTI-S2067
+bool holder(Holder<Plain>& value) { return value == value; }  //~ ERROR GTI-S2067
+bool through_concept(Class& value) { return same(value, value); }  //~ ERROR GTI-S2029
+bool member(std::vector<Class>& values, Class& value) { return values.contains(value); }  //~ ERROR GTI-S2029
+bool types(Other& left, Class& right) { return left == right; }  //~ ERROR GTI-S2000
+bool order(Other& left, Other& right) { return left < right; }  //~ ERROR GTI-S2004

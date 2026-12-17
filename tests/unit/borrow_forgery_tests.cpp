@@ -873,7 +873,7 @@ int main() {
   const std::string indexedMirDump =
       mirMain == nullptr ? std::string{}
                          : lang::MirPrinter().print(mirMain->body);
-  expect(indexedMirDump.starts_with("mir-body-v93\n") &&
+  expect(indexedMirDump.starts_with("mir-body-v96\n") &&
              indexedMirDump.find(" domain=1:") != std::string::npos &&
              indexedMirDump.find(";constant=0;selection=0") !=
                  std::string::npos &&
@@ -1416,24 +1416,77 @@ int main() { return 0; }
   expect(storedMutableParent.canGenerateCode(),
          "single-path shared carriers retain a checked child of mutable "
          "parents and their read-only reborrows");
-  bool checkedSharedAccessor = false;
-  for (const auto &function : storedMutableParent.mir.functionInstances()) {
+  const lang::FrontendResult laterWrite =
+      lang::Frontend().analyze("stored-mutable-parent-later-write.gti", R"(
+class Box {
+public:
+  mut int value = 2;
+  int& read() { return this.value; }
+public:
+  Box() = default;
+};
+class View {
+  int& value;
+public:
+  View(int& source) : value(source) {}
+  int get() { return this.value; }
+};
+int direct_parent(mut Box& parent) {
+  View retained = View(parent.read());
+  int result = retained.get();
+  parent.value = 99;
+  return result;
+}
+int child_parent(mut Box& parent) {
+  int& child = parent.read();
+  View retained = View(child);
+  int result = retained.get();
+  parent.value = 99;
+  return result;
+}
+int main() { return 0; }
+)");
+  expect(laterWrite.canGenerateCode(),
+         "a stored accessor's owner is writable after its last use");
+  // A shared group may borrow the storage its references name directly rather
+  // than through the suspended owner. It then protects that storage itself,
+  // so keeping it past the write below must be refused either way.
+  std::size_t checkedSharedAccessors = 0;
+  for (const auto &function : laterWrite.mir.functionInstances()) {
     for (const auto &loan : function.body.loans) {
       const auto *parent = function.body.findLoan(loan.parent);
       if (loan.kind != lang::MirLoanKind::Stored || parent == nullptr ||
           parent->kind != lang::MirLoanKind::CallResult ||
           parent->access != lang::AccessMode::ReadOnly || parent->parent == 0)
         continue;
-      auto missingParent = storedMutableParent.mir;
-      auto *changed = const_cast<lang::MirFunctionInstance *>(
-          missingParent.findFunctionInstance(function.id));
-      changed->body.loans[loan.id - 1].parent = 0;
-      expect(!lang::verifyMirProgram(missingParent).valid(),
-             "a shared stored accessor cannot lose its suspended-owner chain");
-      checkedSharedAccessor = true;
+      auto rooted = laterWrite.mir;
+      auto &body = const_cast<lang::MirFunctionInstance *>(
+                       rooted.findFunctionInstance(function.id))
+                       ->body;
+      body.loans[loan.id - 1].parent = 0;
+      for (auto &block : body.blocks) {
+        const auto end = std::find_if(
+            block.instructions.begin(), block.instructions.end(),
+            [&](const auto &instruction) {
+              return instruction.kind == lang::MirInstructionKind::EndBorrow &&
+                     instruction.loan == loan.id;
+            });
+        if (end != block.instructions.end())
+          std::rotate(end, end + 1, block.instructions.end());
+      }
+      const auto checked = lang::verifyMirProgram(rooted);
+      expect(std::any_of(checked.errors.begin(), checked.errors.end(),
+                         [&](const auto &error) {
+                           return error.borrow.loan == loan.id &&
+                                  error.borrow.kind ==
+                                      lang::MirBorrowRejectionKind::Conflict;
+                         }),
+             "a shared stored accessor protects its owner without its "
+             "suspended-owner chain");
+      ++checkedSharedAccessors;
     }
   }
-  expect(checkedSharedAccessor,
+  expect(checkedSharedAccessors == 2,
          "shared stored accessor exercises an exact parent chain");
   for (const std::string mutation :
        {"parent.value = 99;", "mut Box& alias = parent; alias.value = 99;"}) {
@@ -2710,7 +2763,7 @@ int main() {
          "full-expression boundary");
 
   const std::string mirDump = lang::MirPrinter().print(valid.mir);
-  expect(mirDump.starts_with("mir-v121 ") &&
+  expect(mirDump.starts_with("mir-v125 ") &&
              mirDump.find("return-borrow-place=origin(root=") !=
                  std::string::npos &&
              mirDump.find("borrow-place=origin(root=") != std::string::npos,
@@ -3657,6 +3710,40 @@ int main() { return Box<int>(4).identity<int>(0).take() - 4; }
          "receivers");
 }
 
+// A closure may take the value its capture's initializer makes, once.
+void testCaptureInitializers() {
+  const lang::FrontendResult frontend =
+      lang::Frontend().analyze("capture_initializers.gti", R"(
+class Owner {
+public:
+  Owner() {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+Owner make() { return Owner(); }
+int main() {
+  auto call = [first = make(), second = make()]() -> int { return 0; };
+  return call();
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "captures of fresh values should verify");
+  lang::MirProgram forged = frontend.mir;
+  bool changed = false;
+  for (auto &function : const_cast<std::vector<lang::MirFunctionInstance> &>(
+           forged.functionInstances()))
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.operation == lang::MirOperation::Closure &&
+            instruction.operands.size() == 2) {
+          instruction.operands[1] = instruction.operands[0];
+          changed = true;
+        }
+  expect(changed && !lang::verifyMirProgram(forged).valid(),
+         "MIR should reject two captures that own one value");
+}
+
 void testLambdas() {
   const std::string source = R"(
 int main() {
@@ -4451,16 +4538,14 @@ int main() {
   Owner second{};
   auto once = [owned = std::move(second)]() -> int { return 3; };
   auto twice = [again = std::move(second)]() -> int { return 4; };
-  int value = 1;
-  auto general = [renamed = value]() -> int { return renamed; };
   Immobile fixed{};
   auto immobile = [owned = std::move(fixed)]() -> int { return 5; };
   mut int number = 1;
   int& alias = number;
   BorrowView view{alias};
   auto borrowed = [owned = std::move(view)]() -> int { return 6; };
-  return moved() + use_after_move() + once() + twice() + general() +
-         immobile() + borrowed();
+  return moved() + use_after_move() + once() + twice() + immobile() +
+         borrowed();
 }
 )",
       {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
@@ -4468,11 +4553,9 @@ int main() {
       !invalidOwnedMoveCapture.canGenerateCode() &&
           hasDiagnostic(invalidOwnedMoveCapture.diagnostics,
                         "already been moved") &&
-          hasDiagnostic(invalidOwnedMoveCapture.diagnostics,
-                        "limited to the explicit owned-move form") &&
           hasDiagnostic(invalidOwnedMoveCapture.diagnostics, "is not movable"),
       "owned move capture should update source availability and reject "
-      "general or non-movable init captures");
+      "non-movable init captures");
 
   lang::Lexer lexer;
   lang::Parser parser(lexer.scan(R"(
@@ -7091,6 +7174,11 @@ void testPayloadSummaryForgeries() {
 
 } // namespace
 } // namespace complete_borrow
+
+GTI_UNIT_TEST(ownership_capture_initializers) {
+  ownership::testCaptureInitializers();
+  return ::failures == 0 ? 0 : 1;
+}
 
 GTI_UNIT_TEST(ownership_lambdas) {
   ownership::testLambdas();

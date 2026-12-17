@@ -1,0 +1,77 @@
+// Optimized code rereads a value that another handle changed through a read-only reference.
+//@ run-pass
+//@ opt: O3
+//@ reason: the assumptions being tested exist only in optimized code
+import std.memory;
+import std.ref_cell;
+import std.vector;
+
+struct Pair {
+  mut int left = 1;
+  mut int right = 2;
+  mut std::vector<int> items{};
+
+public:
+  Pair() = default;
+  void set(int value) mut {
+    this.left = value;
+    this.right = value + 1;
+  }
+  int sum() { return this.left + this.right; }
+  void push(int value) mut { this.items.push_back(value); }
+  void clear() mut { this.items.clear(); }
+};
+
+int read(std::ref_cell<int>& cell) { return *cell.borrow(); }
+void write(std::ref_cell<int>& cell, int value) {
+  mut auto guard = cell.borrow_mut();
+  *guard = value;
+}
+
+// Both parameters name one cell: neither read may be reused after the write.
+int aliased(std::ref_cell<int>& first, std::ref_cell<int>& second) {
+  int before = read(first);
+  write(second, before + 10);
+  return read(first);
+}
+
+int count_up(std::ref_cell<int>& cell) {
+  mut int steps = 0;
+  while (read(cell) < 100) {
+    write(cell, read(cell) + 1);
+    steps++;
+  }
+  return steps;
+}
+
+int through(std::shared_ptr<std::ref_cell<Pair>>& first, std::shared_ptr<std::ref_cell<Pair>>& second) {
+  int before = first->borrow()->sum();
+  second->borrow_mut()->set(before);
+  return before * 100 + first->borrow()->sum();
+}
+
+// A bounds check proved for one borrow says nothing about the next.
+int bounds(std::ref_cell<Pair>& cell) {
+  mut int total = 0;
+  for (mut int round = 0; round < 3; round++) {
+    cell.borrow_mut()->push(round + 1);
+    {
+      auto guard = cell.borrow();
+      for (mut uint64_t i = 0; i < guard->items.size(); i++) { total += guard->items[i]; }
+    }
+    if (round == 1) { cell.borrow_mut()->clear(); }
+  }
+  return total;
+}
+
+int main() {
+  std::ref_cell<int> cell{1};
+  if (aliased(cell, cell) != 11) { return 1; }
+  if (count_up(cell) != 89) { return 2; }
+  auto pair = std::make_shared<std::ref_cell<Pair>>(Pair());
+  auto same = pair.clone();
+  if (through(pair, same) != 307) { return 3; }
+  std::ref_cell<Pair> list{Pair()};
+  if (bounds(list) != 1 + 3 + 3) { return 4; }
+  return 0;
+}

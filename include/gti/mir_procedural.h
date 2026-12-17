@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/macro_inputs.h"
 #include "gti/mir_constant_evaluator.h"
 #include "gti/procedural_syntax.h"
 
@@ -17,6 +18,12 @@ struct MirProceduralRequest {
   std::array<SemanticType, static_cast<std::size_t>(SyntaxCategory::Count)>
       types;
   std::function<bool()> cancelled;
+  // std.macro file input (RFC 0018). The executor records each observation
+  // here; null when this invocation has no file input.
+  MacroInputAccess *inputs = nullptr;
+  // A successful top-level dependency invocation may leave a reference to
+  // its checked program. No invocation tokens or arena handles go into it.
+  std::string programReference;
 };
 
 struct MirProceduralEvaluation {

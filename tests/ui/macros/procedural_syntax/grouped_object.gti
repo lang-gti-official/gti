@@ -1,0 +1,28 @@
+// A grouped procedural result and its expansion share one temporary and cleanup.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+
+mut int drops = 0;
+struct Box {
+    int value;
+    Box(int n) : value(n) {}
+    ~Box() { drops++; }
+    int get() { return this.value; }
+};
+
+int main() {
+    int first = (identity!({Box(42)})).get();
+    if (first != 42 || drops != 1) return 1;
+    int second = ((identity!({(Box(7))}))).get();
+    if (second != 7 || drops != 2) return 2;
+    return 0;
+}
+// --- library.gti
+export module procedural_macro_library;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+    return std::syntax::parse(std::syntax::slice(input, uint64_t(1),
+                                                std::syntax::size(input) - uint64_t(1)));
+}

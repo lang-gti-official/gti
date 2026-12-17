@@ -4,16 +4,15 @@ $ gti run --verbose
 $ sh -c "sed 's/return via/return extra() + via/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 13
-stderr: restored 2 dependency bodies before lowering
-!stderr: (0 before primary body analysis)
+stderr: compiled only 1 edited function
 $ sh -c "sed 's/return extra/return label<bool>() + extra/;s/via<int>(3)/via<int>(5)/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 24
-stderr: dependency bodies before lowering
+stderr: compiled only 1 edited function
 $ gti run --no-cache
 ? 24
-$ python3 -c "from pathlib import Path; p = next(Path('build').rglob('*.units')); p.write_bytes(p.read_bytes()[:-1])"
+$ python3 -c "from pathlib import Path; p = next(p for p in Path('build').rglob('records-v1/*') if p.is_file()); p.write_bytes(p.read_bytes()[:-1])"
 $ sh -c "sed 's/via<int>(5)/via<int>(7)/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 26
-!stderr: dependency bodies before lowering
+!stderr: compiled only

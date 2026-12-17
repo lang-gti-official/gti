@@ -1,0 +1,46 @@
+// The entry sees the same implementations. Reuse its verified checks.
+$ gti run
+? 2
+$ sh -c "sed 's/kind() + 1/kind() + 2/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+? 3
+stderr: compiled only 1 edited function;
+stderr: in 1 program pass
+// Changing which calls can fail affects only the resolved caller chain.
+$ cp calls.gti src/main.gti
+$ gti run
+? 16
+$ sh -c "sed 's/value + 2/value/' src/compute.gti > edit && mv edit src/compute.gti"
+$ gti run --verbose
+? 14
+stderr: compiled only 3 edited functions;
+
+// Adding a borrowing implementation invalidates the prior empty inventory.
+$ cp empty.gti src/main.gti
+$ gti run
+? 3
+$ sh -c "sed 's/return 3;/Names<int> names{}; return 5;/' src/main.gti > edit && mv edit src/main.gti"
+$ gti build
+? 65
+stderr: GTI-S2017
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+
+// A destructor or callback hidden by the entry still mutates global data.
+$ cp targets.gti src/main.gti
+$ gti build
+$ sh -c "sed 's/show(local,/show(g,/' targets.gti > src/main.gti"
+$ gti build
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+$ sh -c "sed 's/local.name/g.name/' targets.gti > src/main.gti"
+$ gti build
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045

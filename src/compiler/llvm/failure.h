@@ -5,6 +5,11 @@
 
 namespace lang::native_llvm {
 
+// A build that edits may extend exports its failure locations under this name.
+// An edit that moves lines overrides them.
+inline constexpr llvm::StringLiteral baseFailureArtifact =
+    "__gti_failure_artifact";
+
 class Failures final {
 public:
   explicit Failures(Session &session);
@@ -43,6 +48,9 @@ public:
                                                 llvm::Value *artifact);
   void leaveCleanup(llvm::IRBuilder<> &ir, llvm::Value *token);
   void checkIncomingCleanup(llvm::IRBuilder<> &ir, llvm::Value *secondary);
+  // i1: this thread is inside a failure-cleanup scope, entered at the start
+  // of every failure chain that runs code and left only before propagation.
+  [[nodiscard]] llvm::Value *cleanupActive(llvm::IRBuilder<> &ir);
 
   // Managed-worker containment exists only in programs with verified managed
   // task adapters. The inherited cleanup context is then generated

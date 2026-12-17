@@ -1,0 +1,31 @@
+// A scoped worker may take a cell exclusively, but not share one.
+//@ execution-profile: concurrent
+import std.ref_cell;
+import std.thread;
+
+class Writer {
+  mut std::ref_cell<int>& cell;
+
+public:
+  Writer(mut std::ref_cell<int>& cell) : cell(cell) {}
+  void operator()() mut { this.cell.get_mut() = 2; }
+};
+
+class Borrower {
+  std::ref_cell<int>& cell;
+
+public:
+  Borrower(std::ref_cell<int>& cell) : cell(cell) {}
+  void operator()() { [[discard]] this.cell.borrow_mut(); }
+};
+
+thread_local std::ref_cell<int> local{1};
+
+int main() {
+  mut std::ref_cell<int> cell{1};
+  if (!std::parallel_invoke(Writer(cell))) { return 1; }
+  if (!std::parallel_invoke(Borrower(cell), Borrower(cell))) { return 2; }  //~ ERROR GTI-S2084
+  std::ref_cell<int>& other = local;
+  if (!std::parallel_invoke(Borrower(other))) { return 3; }  //~ ERROR GTI-S2084
+  return 0;
+}

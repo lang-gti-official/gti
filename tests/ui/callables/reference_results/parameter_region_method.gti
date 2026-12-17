@@ -1,0 +1,13 @@
+// A method whose result region names a parameter returns a mutable reference through a read-only receiver.
+//@ run-pass
+class Pass {
+public:
+  Pass() = default;
+  mut int&<a> through<lifetime a>(mut int&<a> value) { return value; }
+};
+int main() {
+  mut int value = 1;
+  Pass pass{};
+  pass.through(value) += 2;
+  return value - 3;
+}

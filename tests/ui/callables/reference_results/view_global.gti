@@ -1,0 +1,14 @@
+// A result from static storage cannot construct a view or invocation pointer.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+mut Counter shared{};
+int main() {
+  auto target = [](mut Page& q) -> mut Counter& { return shared; };  //~ ERROR GTI-S2017
+  std::function_ref<mut Counter&(mut Page&)> write{target};
+  {
+    auto source = [](Page& q) -> Counter& { return shared; };  //~ ERROR GTI-S2017
+    std::function_ref<Counter&(Page&)> read{source};
+  }
+  return 0;
+}

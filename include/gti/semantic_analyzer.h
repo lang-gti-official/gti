@@ -11,7 +11,6 @@
 namespace lang {
 
 class InstanceAnalysisCache;
-class DependencyCallContracts;
 class MirVerificationCache;
 class SemanticPreamble;
 class SourceManager;
@@ -35,6 +34,11 @@ struct EditedFunctionBody {
 class SemanticInstanceProvider {
 public:
   virtual ~SemanticInstanceProvider() = default;
+
+  // HIR uses the request's budget even for staged and edited-body providers.
+  [[nodiscard]] virtual std::size_t genericInstanceLimit() const {
+    return CompileLimits{}.genericInstances;
+  }
 
   [[nodiscard]] virtual SemanticTypeTraits
   traitsFor(const SemanticType &type) const = 0;
@@ -124,11 +128,11 @@ public:
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
   void
-  setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache);
+  setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache,
+                                 unsigned bodyJobs = 1);
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
-  void setDependencyCallContracts(const DependencyCallContracts *contracts);
   [[nodiscard]] bool cancelled() const;
   // Trusted prefix preamble (see SemanticPreambleCache). buildPreamble
   // analyses `prefix`, a program made of a larger program's leading
@@ -147,8 +151,15 @@ public:
   // compiler-trusted declarations from earlier snapshots that shared `cache`
   // (see InstanceAnalysisCache). `context` identifies the frontend
   // configuration the caller analyses under. Set before check().
+  // With `withLocal`, an independent editor sweep cache can serve application
+  // instances without publishing them to the supplied cache.
+  // With `buildLocal`, the cache belongs to this one analysis: every
+  // declaration and type is fixed for its lifetime, so instances of any
+  // declaration qualify, and the program-effect sweep's analyses are offered
+  // to the HIR requests that follow it.
   void useInstanceAnalysisCache(std::shared_ptr<InstanceAnalysisCache> cache,
-                                std::string context);
+                                std::string context, bool buildLocal = false,
+                                bool withLocal = false);
   // Offers this analysis's reusable instance analyses to the cache. Call
   // once HIR is final, never for an analysis that will be repeated.
   void publishInstanceAnalyses();
@@ -167,6 +178,7 @@ public:
   [[nodiscard]] SemanticType expressionType() const;
   [[nodiscard]] const SemanticModel &model() const;
   [[nodiscard]] SemanticModel takeModel();
+  [[nodiscard]] std::size_t genericInstanceLimit() const override;
   [[nodiscard]] SemanticTypeTraits
   traitsFor(const SemanticType &type) const override;
   [[nodiscard]] bool
@@ -213,6 +225,7 @@ public:
 
 private:
   friend class Frontend;
+  void setApplicationBodies(class ApplicationBodyRequest *request);
   friend class EditorBodyDiagnostics;
   void detachBodyQueryContext();
   // A foreground semantic query for an edit confined to a single body.
@@ -220,13 +233,16 @@ private:
   [[nodiscard]] std::optional<std::vector<Diagnostic>>
   diagnoseEditedBody(const EditedFunctionBody &input,
                      const std::atomic<bool> *cancellation) const;
+  // The limits this analysis ran with, which also bounded source loading.
+  [[nodiscard]] const CompileLimits &compileLimits() const;
 
   // A scoped lookup yields one missing name or an observed binding (empty).
   // Missing evidence returns nullopt. Neither result certifies a body.
   std::optional<std::vector<Diagnostic>>
   diagnoseRegisteredLookup(const Program &, const SourceManager &,
                            const Token &, const FunctionDecl *,
-                           const std::atomic<bool> *cancellation) const;
+                           const std::atomic<bool> *cancellation,
+                           const SourceSpan *requiredLocal) const;
 
   class Impl;
   friend class SemanticPreamble;

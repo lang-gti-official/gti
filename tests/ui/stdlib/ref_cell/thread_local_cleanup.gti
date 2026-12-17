@@ -1,0 +1,22 @@
+// A thread-local cell whose value reaches it during cleanup is a defined failure.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: main.gti:17:
+//@ stderr-contains: GTI-R0013
+import std.ref_cell;
+
+struct Value {
+  Value() = default;
+  Value(Value& other) = delete;
+  Value(Value&& other) = default;
+  ~Value() { touch(); }
+};
+
+thread_local std::ref_cell<Value> cell{Value()};
+
+void touch() { [[discard]] cell.try_borrow(); }  // here
+
+int main() {
+  [[discard]] cell.try_borrow();
+  return 0;
+}

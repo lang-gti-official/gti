@@ -1,0 +1,26 @@
+export module labels;
+import std.memory;
+import std.string;
+import std.utility;
+export namespace labels {
+    int measured(int width) { return width < 0 ? 0 : width; }
+    class Label {
+        std::string text{"label"};
+        mut int width;
+    public:
+        Label(int width) : width(measured(width)) {}
+        std::string_view view() { return this.text.view(); }
+    };
+    // Keeps the view it is given.
+    class Slot {
+    public:
+        mut std::uninitialized<std::string_view> storage{};
+        Slot() = default;
+        unsafe void fill(std::string_view value) mut {
+            unsafe { std::initialize_owned_at(this.storage.data(), this, value); }
+        }
+        unsafe std::string_view& get() {
+            unsafe { return std::borrow_owned_at(this.storage.data(), this); }
+        }
+    };
+}

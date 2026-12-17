@@ -1,0 +1,22 @@
+// A shorthand fresh capture cannot reach a caller local by spelling alone.
+// --- main.gti
+import "library.gti";
+int main() {
+  int saved = 42;
+  auto get = fresh!({ [A]() { return 1; } });  //~ ERROR GTI-S2027
+  return 0;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr fresh(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto a = std::syntax::reference(std::syntax::fresh("saved", at));
+  mut auto out = std::syntax::slice(input, 0u64, 0u64);
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(input); i++) {
+    auto token = std::syntax::slice(input, i, i + 1u64);
+    if (std::syntax::text(token) == "A") out = std::syntax::join(out, a);
+    else out = std::syntax::join(out, token);
+  }
+  return std::syntax::parse(out);
+}

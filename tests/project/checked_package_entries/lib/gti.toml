@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "numbers"
+version = "1.0.0"

@@ -1,0 +1,39 @@
+export module gauges;
+import std.memory;
+import std.string;
+import std.utility;
+export namespace gauges {
+    mut int total = 0;
+    int checked(int value) { return 100 / value; }
+    int measured(std::string_view text) { return checked(text.empty() ? 1 : 2); }
+
+    class Gauge {
+    public:
+        mut int value;
+        Gauge(int value) : value(checked(value)) {}
+        ~Gauge() { this.value = checked(this.value); }
+    };
+    class Named {
+    public:
+        std::string_view text = "none";
+        int size;
+        Named(std::string_view text) : size(measured(text)) {}
+    };
+    class Slot {
+    public:
+        mut std::uninitialized<std::string_view> storage{};
+        mut int size = 0;
+        Slot(std::string_view value) {
+            this.size = measured(value);
+            unsafe { std::initialize_owned_at(this.storage.data(), this, "kept"); }
+        }
+        std::string_view& get() {
+            unsafe { return std::borrow_owned_at(this.storage.data(), this); }
+        }
+    };
+    class Counted {
+    public:
+        int size;
+        Counted(int& source) : size(checked(source)) {}
+    };
+}

@@ -1,0 +1,45 @@
+// Viewing one container does not stop a call from storing unrelated literal text.
+//@ run-pass
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Rule {
+public:
+  std::string_view name;
+  Rule(std::string_view name) : name(name) {}
+};
+
+class Node {
+public:
+  mut std::vector<std::string_view> names{};
+  Node() = default;
+  Node style(Rule rule) && {
+    this.names.push_back(rule.name);
+    return std::move(this);
+  }
+};
+
+class Group {
+  mut std::vector<Node> nodes{};
+
+public:
+  Group() = default;
+  void add(Node node) mut { this.nodes.push_back(std::move(node)); }
+  Node last() && {
+    mut Node root{};
+    for (mut auto& slot : this.nodes) {
+      mut Node node{};
+      std::swap(node, slot);
+      root = std::move(node).style(Rule("bold"));
+    }
+    return root;
+  }
+};
+
+int main() {
+  mut Group group{};
+  group.add(Node());
+  Node node = std::move(group).last();
+  return int(node.names[0].size()) - 4;
+}

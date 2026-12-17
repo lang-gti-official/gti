@@ -225,10 +225,36 @@ void SourceGraph::markVerifiedProjectBodies(SourceUnitId id) {
     throw std::invalid_argument("invalid verified project body provenance");
   unit->verifiedProjectBodies = true;
 }
-void SourceGraph::clearVerifiedPackageBodies() {
+void SourceGraph::attachPackageEntries(
+    SourceUnitId id, std::shared_ptr<const CheckedPackageEntries> entries) {
+  auto *unit = findUnit(id);
+  if (!unit || unit->entry ||
+      (!unit->packageIdentity && !isCompilerTrusted(id)) || !entries ||
+      entries->scope.empty())
+    throw std::invalid_argument("invalid checked package entry provenance");
+  unit->packageEntries.push_back(std::move(entries));
+}
+void SourceGraph::attachApplicationEntries(
+    std::shared_ptr<const CheckedPackageEntries> entries) {
+  if (!entries || !entries->application || entries->scope.empty())
+    throw std::invalid_argument("invalid application entries");
+  for (auto &unit : units) {
+    unit.packageEntries.push_back(entries);
+    if (const auto functions = entries->checked.find(unit.path.string());
+        functions != entries->checked.end()) {
+      unit.recordedBodies = true;
+      unit.checkedFunctions = functions->second;
+    }
+  }
+}
+void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.recordedBodies = false;
     unit.verifiedProjectBodies = false;
+    std::erase_if(unit.packageEntries, [&](const auto &entries) {
+      return !keepToolchainEntries || !entries->toolchain;
+    });
     unit.checkedFunctions.reset();
     unit.checkedTypes.reset();
   }
@@ -240,6 +266,12 @@ bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
 
 bool SourceGraph::isVisible(SourceUnitId requester,
                             SourceUnitId declaration) const {
+  return isVisibleBefore(requester, declaration, std::string::npos);
+}
+
+bool SourceGraph::isVisibleBefore(SourceUnitId requester,
+                                  SourceUnitId declaration,
+                                  std::size_t offset) const {
   if (requester == 0 || declaration == 0 || requester == declaration ||
       sameModule(requester, declaration)) {
     return true;
@@ -252,6 +284,8 @@ bool SourceGraph::isVisible(SourceUnitId requester,
   std::vector<SourceUnitId> reexports;
   for (const auto edge : outgoingEdges(requester)) {
     const auto &dependency = dependencies[edge];
+    if (dependency.directive && dependency.directive->start >= offset)
+      continue;
     if (dependency.target == declaration) {
       return true;
     }
@@ -301,8 +335,14 @@ bool SourceGraph::isDeclarationVisible(SourceUnitId requester,
                                        SourceUnitId declaration,
                                        std::size_t nameOffset) const {
   return isVisible(requester, declaration) &&
-         (requester == declaration || sameModule(requester, declaration) ||
-          isExported(declaration, nameOffset));
+         isDeclarationOffered(requester, declaration, nameOffset);
+}
+
+bool SourceGraph::isDeclarationOffered(SourceUnitId requester,
+                                       SourceUnitId declaration,
+                                       std::size_t nameOffset) const {
+  return requester == declaration || sameModule(requester, declaration) ||
+         isExported(declaration, nameOffset);
 }
 
 std::vector<SourceUnitId> SourceGraph::compilationOrder() const {
@@ -344,6 +384,7 @@ void SourceGraph::clear() {
   modules.clear();
   sourceImports.clear();
   owners.reset();
+  macroInputSnapshot.reset();
   dependencies.clear();
   edgesBySource.clear();
   configuredPreludeRoots.clear();

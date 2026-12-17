@@ -35,3 +35,4 @@ class Unused<closable T> { int value = 0;  public: Unused() = default; };
 class Defaulted<closable T = Counter> { int value = 0;  public: Defaulted() = default; };
 class Packed<closable T...> { int value = 0;  public: Packed() = default; };
 struct Missing { public: Missing() = default; }; class InvalidDefault<closable T=Missing> { public: InvalidDefault() = default; }; int main() { InvalidDefault<> value{}; return 0; }  //~ ERROR GTI-S2029
+//~^ ERROR GTI-S2029

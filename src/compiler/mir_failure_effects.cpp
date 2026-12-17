@@ -6,6 +6,7 @@
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
 #include "mir_carrier_flow.h"
+#include "mir_lowering_schedule.h"
 #include "mir_verification_queries.h"
 
 #include <algorithm>
@@ -50,9 +51,10 @@ namespace {
 
 } // namespace
 
-static std::vector<bool>
-deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
-                                       std::vector<bool> *destructorEffects) {
+static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
+    const MirProgram &program, std::vector<bool> *destructorEffects,
+    const MirDefinedFailureEffects *prior = nullptr,
+    std::span<const MirBodyAddress> pending = {}) {
   const auto scalarType = [](const SemanticType &type) {
     switch (type.kind) {
     case SemanticType::Int8:
@@ -173,17 +175,18 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
            !instruction.receiver && owner != nullptr &&
            instruction.dispatchOwner == owner->type;
   };
-  const auto scalarOwnership = [](const std::optional<OwnershipEvent> &event) {
-    return !event ||
-           ((event->kind == OwnershipEventKind::Read ||
-             event->kind == OwnershipEventKind::Reinitialize) &&
-            event->before == OwnershipStateSet::Available &&
-            event->after == OwnershipStateSet::Available && event->reachable);
-  };
+  const auto scalarOwnership =
+      [](const OptionalPayload<OwnershipEvent> &event) {
+        return !event || ((event->kind == OwnershipEventKind::Read ||
+                           event->kind == OwnershipEventKind::Reinitialize) &&
+                          event->before == OwnershipStateSet::Available &&
+                          event->after == OwnershipStateSet::Available &&
+                          event->reachable);
+      };
   // Moving a trivially dropped, borrow-free value only leaves its source
   // unavailable. Verification owns that dataflow; the event does no cleanup.
   const auto passiveMoveOwnership =
-      [](const std::optional<OwnershipEvent> &event) {
+      [](const OptionalPayload<OwnershipEvent> &event) {
         return !event ||
                (event->kind == OwnershipEventKind::Move &&
                 event->before == OwnershipStateSet::Available &&
@@ -280,6 +283,7 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
             !instruction.rawMemoryAccess && instruction.callSite == 0 &&
             instruction.constructorInitializer == 0 &&
             !instruction.callInputRole && instruction.callInputIndex == 0 &&
+            !instruction.designatedOrdinal &&
             instruction.callInputKind == HirCallInputKind::Value &&
             !instruction.preparedParameterDrop &&
             !instruction.successResultDrop &&
@@ -374,13 +378,19 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
     return true;
   };
   if (destructorEffects != nullptr) {
-    destructorEffects->assign(program.destructorInstances().size(), true);
-    for (const MirDestructorInstance &destructor :
-         program.destructorInstances()) {
-      if (destructor.id != 0 && destructor.id <= destructorEffects->size() &&
-          noDefinedFailureDestructor(destructor.id)) {
-        (*destructorEffects)[destructor.id - 1] = false;
-      }
+    if (!prior)
+      destructorEffects->assign(program.destructorInstances().size(), true);
+    const auto derive = [&](auto id) {
+      if (id && id <= destructorEffects->size())
+        (*destructorEffects)[id - 1] = !noDefinedFailureDestructor(id);
+    };
+    if (prior) {
+      for (auto address : pending)
+        if (address.kind == MirBodyKind::Destructor)
+          derive(address.owner);
+    } else {
+      for (const auto &destructor : program.destructorInstances())
+        derive(destructor.id);
     }
   }
   const auto cleanupClass =
@@ -596,14 +606,23 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
                             State::Unvisited);
   std::vector<bool> mayRaise(program.functionInstances().size(), true);
 
+  if (prior) {
+    mayRaise = prior->functions;
+    std::fill(states.begin(), states.end(), State::Complete);
+    for (auto address : pending)
+      if (address.kind == MirBodyKind::Function) {
+        states[address.owner - 1] = State::Unvisited;
+        mayRaise[address.owner - 1] = true;
+      }
+  }
   // Verified MIR records every defined-failure source on the instruction that
   // can raise it and routes it through an explicit failure edge. A body none
   // of whose instructions carries such a source cannot raise, whatever its
   // receiver, parameter or result types. The one admitted source is an exact
   // static call to a callee this same derivation proves failure-free: its
-  // failure route cannot execute, and the next lowering round lowers the call
-  // without it. Recursion, virtual dispatch, entry points and every other
-  // failure source stay conservative.
+  // failure route cannot execute. Callers use that result when lowering.
+  // Recursion, virtual dispatch, entry points and every other failure source
+  // stay conservative.
   const auto structurallyFailureFree =
       [&](const auto &prove, const MirFunctionInstance &function) -> bool {
     const MirBody &body = function.body;
@@ -615,7 +634,10 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
         !function.virtualRoots.empty() ||
         function.entryKind != ProgramEntryKind::None ||
         body.kind != MirBodyKind::Function || body.blocks.empty() ||
-        body.entry == 0)
+        body.entry == 0 ||
+        // An async body's failures end in its frame. Nothing is proved for
+        // it, so its fact is the same before and after frame lowering.
+        body.async)
       return false;
     const auto provedCall = [&](const MirInstruction &instruction) {
       if (instruction.kind != MirInstructionKind::Call ||
@@ -685,6 +707,10 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      // An async body proves nothing (see above).
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         return false;
       }
     }
@@ -1317,6 +1343,10 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
                   instruction.definedFailure.empty();
           break;
         }
+        case MirInstructionKind::AsyncCurrentWaker:
+        case MirInstructionKind::AsyncLoadState:
+        case MirInstructionKind::AsyncStoreState:
+        case MirInstructionKind::AsyncComplete:
         case MirInstructionKind::DrainThreadLocals:
         case MirInstructionKind::BeginThreadLocals:
         case MirInstructionKind::CleanupProgramStorage:
@@ -1396,6 +1426,9 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         valid = false;
         break;
       }
@@ -1406,8 +1439,13 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
     return valid;
   };
 
-  for (const MirFunctionInstance &function : program.functionInstances()) {
-    (void)canProveNoFailure(canProveNoFailure, function.id);
+  if (prior) {
+    for (auto address : pending)
+      if (address.kind == MirBodyKind::Function)
+        (void)canProveNoFailure(canProveNoFailure, address.owner);
+  } else {
+    for (const auto &function : program.functionInstances())
+      (void)canProveNoFailure(canProveNoFailure, function.id);
   }
   return mayRaise;
 }
@@ -1422,6 +1460,35 @@ public:
         functionStates(program.functionInstances().size()),
         constructorStates(program.constructorInstances().size()),
         destructorStates(program.destructorInstances().size()) {}
+
+  void derive(std::span<const MirBodyAddress> pending) {
+    // A completed predecessor supplies only its proved contract. Never walk
+    // into an unfinished caller or let an earlier recursive guess certify it.
+    std::fill(functionStates.begin(), functionStates.end(), State::Complete);
+    std::fill(constructorStates.begin(), constructorStates.end(),
+              State::Complete);
+    std::fill(destructorStates.begin(), destructorStates.end(),
+              State::Complete);
+    for (auto [kind, id] : pending) {
+      if (kind == MirBodyKind::Function)
+        functionStates[id - 1] = State::Unvisited;
+      if (kind == MirBodyKind::Constructor) {
+        constructorStates[id - 1] = State::Unvisited;
+        effects.constructors[id - 1] = true;
+      }
+      if (kind == MirBodyKind::Destructor)
+        destructorStates[id - 1] = State::Unvisited;
+    }
+    for (auto [kind, id] : pending)
+      if (kind == MirBodyKind::Destructor)
+        (void)proveDestructor(id);
+    for (auto [kind, id] : pending)
+      if (kind == MirBodyKind::Constructor)
+        (void)proveConstructor(id);
+    for (auto [kind, id] : pending)
+      if (kind == MirBodyKind::Function)
+        (void)proveFunction(id);
+  }
 
   void derive() {
     for (const MirDestructorInstance &destructor :
@@ -2159,6 +2226,10 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
           return false;
         break;
       }
+      case MirInstructionKind::AsyncCurrentWaker:
+      case MirInstructionKind::AsyncLoadState:
+      case MirInstructionKind::AsyncStoreState:
+      case MirInstructionKind::AsyncComplete:
       case MirInstructionKind::DrainThreadLocals:
       case MirInstructionKind::BeginThreadLocals:
       case MirInstructionKind::CleanupProgramStorage:
@@ -2216,6 +2287,9 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
     case MirTerminatorKind::Exit:
     case MirTerminatorKind::ContainFailure:
     case MirTerminatorKind::TerminateCleanupFailure:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       return false;
     }
   }
@@ -2356,11 +2430,12 @@ bool MirOwnedFailureClosure::proveSingleFieldTransferConstructor(
   for (const MirInstruction &instruction : block.instructions) {
     if (!commonInstruction(instruction) || instruction.callSite != 0 ||
         instruction.callInputRole || instruction.callInputIndex != 0 ||
-        instruction.preparedParameterDrop || instruction.successResultDrop ||
-        instruction.successResultDestination || instruction.receiver ||
-        !instruction.parameterTypes.empty() || instruction.functionTarget ||
-        instruction.constructorTarget || instruction.bodyTarget ||
-        instruction.operation != MirOperation::None || instruction.literal ||
+        instruction.designatedOrdinal || instruction.preparedParameterDrop ||
+        instruction.successResultDrop || instruction.successResultDestination ||
+        instruction.receiver || !instruction.parameterTypes.empty() ||
+        instruction.functionTarget || instruction.constructorTarget ||
+        instruction.bodyTarget || instruction.operation != MirOperation::None ||
+        instruction.literal ||
         instruction.definedFailure.propagation !=
             FailurePropagationKind::None) {
       return false;
@@ -2632,6 +2707,14 @@ bool MirOwnedFailureClosure::proveFunction(HirFunctionInstanceId id) {
   return valid;
 }
 } // namespace
+void mir_detail::deriveComponentFailures(
+    const MirProgram &program, std::span<const MirBodyAddress> pending,
+    MirDefinedFailureEffects &effects) {
+  effects.functions = deriveMirFunctionDefinedFailureEffects(
+      program, &effects.destructors, &effects, pending);
+  MirOwnedFailureClosure(program, effects).derive(pending);
+}
+
 MirDefinedFailureEffects
 deriveMirDefinedFailureEffects(const MirProgram &program) {
   // Whole-program verification asks for the same immutable program's

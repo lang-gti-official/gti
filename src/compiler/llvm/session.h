@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/llvm_admission.h"
+#include "optimized_units.h"
 
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringMap.h>
@@ -17,6 +18,8 @@
 #include <vector>
 
 namespace lang::native_llvm {
+
+void initializeHostTarget();
 
 class Layouts;
 class Abi;
@@ -35,6 +38,14 @@ makeMachine(const TargetInfo &target, LlvmBackendOptions options);
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
     llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
+
+[[nodiscard]] BackendArtifact
+emitOptimizedUnits(llvm::Module &module, const TargetInfo &target,
+                   const LlvmBackendOptions &options, UnitHomes home);
+
+// Drop unused declarations from a source-partition clone before writing it.
+// Keep definitions and references from either IR or metadata.
+void prunePartitionDeclarations(llvm::Module &unit);
 
 // Partition validation consumes each expected definition once. The final
 // empty inventory proves that the units contain every expected symbol.
@@ -60,7 +71,10 @@ void reuseCheckedArithmeticResults(llvm::Module &module);
 // Promote only private, direct-call scalar result slots whose publication is
 // immediately followed by a successful return. Open/address-taken signatures
 // and failure publication retain the ordinary private ABI.
-void promotePrivateScalarResults(llvm::Module &module);
+// `replaced` is told of each function that another one takes the place of.
+void promotePrivateScalarResults(
+    llvm::Module &module,
+    llvm::function_ref<void(llvm::Function &, llvm::Function &)> replaced = {});
 
 // A private recursive body may have broader entry inputs than its recursive
 // edges. Clone only when every self edge proves the same bounded scalar domain.
@@ -75,6 +89,8 @@ public:
   ~Session();
 
   [[nodiscard]] const LoweredProgram &program() const;
+  [[nodiscard]] std::string privateSymbol(MirBodyAddress) const;
+  [[nodiscard]] std::string instanceSuffix(MirBodyAddress) const;
   [[nodiscard]] llvm::LLVMContext &context() { return context_; }
   [[nodiscard]] llvm::Module &module() { return module_; }
   [[nodiscard]] Layouts &layouts() { return *layouts_; }
@@ -97,6 +113,10 @@ public:
   // Unregistered/generated functions retain their existing linkage.
   void requireSourceDefinition(HirFunctionInstanceId id,
                                llvm::Function &function);
+  // Every body a build declares, by its exact identity.
+  void recordBody(MirBodyAddress address, llvm::Function &function) {
+    bodies_.emplace_back(address, &function);
+  }
   [[nodiscard]] bool hasSourceDefinition(HirFunctionInstanceId id,
                                          const llvm::Function &function) const;
   // One shared private constant per distinct text literal in this module.
@@ -106,13 +126,6 @@ public:
   // globals. The storage is always NUL terminated so a counted view and a C
   // string share it.
   [[nodiscard]] llvm::GlobalVariable *textLiteral(std::string_view text);
-  // A checked source site is represented by an ordinary load of a descriptor
-  // from a separate native object. Other literal expressions stay constants.
-  [[nodiscard]] llvm::GlobalVariable *
-  runtimeTextDescriptor(MirBodyAddress body, const MirInstruction &instruction);
-  [[nodiscard]] std::optional<std::size_t>
-  bodyQueryInput(MirBodyAddress body, const MirInstruction &instruction) const;
-  static void markBodyInput(llvm::Instruction &instruction, std::size_t index);
   // Rejects unresolved GTI definitions, then verifies before and after the
   // selected LLVM pipeline. Never returns partial object bytes on failure.
   [[nodiscard]] BackendArtifact emitObject();
@@ -132,21 +145,12 @@ private:
   std::unique_ptr<DebugInfo> debugInfo_;
   std::vector<std::pair<HirFunctionInstanceId, llvm::Function *>>
       sourceDefinitions_;
+  std::vector<std::pair<MirBodyAddress, llvm::Function *>> bodies_;
+  void reportSourceCompiledPackageBodies();
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
-  void prepareRuntimeText();
-  [[nodiscard]] llvm::GlobalVariable *declareFixedText(std::string_view text,
-                                                       llvm::Type *type);
-  struct RuntimeTextUseState {
-    std::size_t site;
-    bool emitted = false;
-  };
-  std::map<std::tuple<MirBodyKind, std::size_t, HirValueId>,
-           RuntimeTextUseState>
-      runtimeTextUses_;
-  // A disengaged count rejects a mismatch in any lowered use of this site.
-  std::vector<std::optional<std::size_t>> pendingTextUses_;
-  std::map<std::tuple<MirBodyKind, std::size_t, HirValueId>, std::size_t>
-      bodyQueryUses_;
+  void publishBaseDefinitions();
+  void linkReplacement();
+  BackendArtifact emitOptimizedProgram();
 };
 
 [[nodiscard]] std::string emitMachineObject(llvm::Module &module,

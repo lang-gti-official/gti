@@ -1,0 +1,9 @@
+// Without a requirement a generic body cannot bind a callable's reference result.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+
+void run<F>(F find, mut Page& page) {
+  mut Counter& found = find(page);  //~ ERROR GTI-S2046 //~ ERROR GTI-S2017
+  found.n = 1;
+}
+int main() { return 0; }

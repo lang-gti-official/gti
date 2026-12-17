@@ -1,0 +1,36 @@
+// A slice of a rebound view cannot outlive an owner the view may hold.
+import std.string;
+import std.string_view;
+
+uint64_t shared_owner(bool trim) {
+  mut std::string_view slice = "";
+  {
+    std::string owner{"abcd"};
+    mut auto section = owner.view();
+    if (trim) section = owner.view().substr(1u64);
+    slice = section.substr(0u64, 1u64);
+  }
+  return slice.size();  //~ ERROR GTI-S2017
+}
+
+uint64_t second_owner(std::string_view part, bool other) {
+  mut std::string_view slice = "";
+  {
+    std::string owner{"abcd"};
+    mut auto section = part;
+    if (other) section = owner.view();
+    slice = section.substr(0u64, 1u64);
+  }
+  return slice.size();  //~ ERROR GTI-S2017
+}
+
+uint64_t view_itself(std::string_view part, bool other) {
+  mut auto section = part;
+  if (other) {
+    std::string owner{"abcd"};
+    section = owner.view();
+  }
+  return section.substr(0u64, 1u64).size();  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

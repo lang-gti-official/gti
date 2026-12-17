@@ -1,0 +1,25 @@
+// An unrelated unsafe call cannot erase a lambda's retaining store (#979).
+import std.functional;
+import std.string;
+
+extern "C" { void opaque_effect(void* context); }
+
+struct Holder {
+  mut std::string_view value;
+  Holder() : value("") {}
+};
+
+int main() {
+  std::function_ptr<void(mut Holder&, std::string_view)> store{
+    [](mut Holder& target, std::string_view input) -> void {
+      target.value = input;  //~ ERROR GTI-S2017
+      unsafe { opaque_effect(nullptr); }
+    }
+  };
+  mut Holder holder{};
+  {
+    std::string owner{"short"};
+    store(holder, owner.view());
+  }
+  return holder.value == "short" ? 0 : 1;
+}
