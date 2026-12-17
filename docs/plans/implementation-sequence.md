@@ -10558,6 +10558,12 @@ invalidations must be distinguishable from unsupported reuse.
    or execution. An observed file edit reruns only affected expansions.
    Neither an interpreter fallback nor an interpreter result counts as a
    native hit.
+   The [native replay implementation](../architecture/backend.md#native-expansion-replay)
+   reissues typed handles and revalidates service derivations before publication.
+   `macro_native_replay` checks nested file changes, diagnostics, step limits,
+   corrupt records and bypasses. `macro_replay_bindings` moves and reorders
+   raw and hygienic calls. `procedural_worker` checks cancellation and changed
+   observations before commit. Integrated admission coverage remains in 6.5.
 5. **6.5 — Prove coverage on the integrated head.** Freeze the final
    Phase 4 admission inventory from a forced native run with replay disabled,
    independently of cache eligibility. Join every request and outcome to its

@@ -2062,13 +2062,21 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       request.traceRequest = requestId;
       const auto executeStart = std::chrono::steady_clock::now();
+      bool replayed = false;
       auto execution =
           executor
               ? executor(closure->macro, request, limits.steps,
-                         limits.callDepth, requestId)
+                         limits.callDepth, requestId,
+                         reuseConstantEvaluations ? &replayed : nullptr)
               : closure->macro->evaluate(request, limits.steps,
                                          limits.callDepth, nativeObjectLayout);
       const auto executeEnd = std::chrono::steady_clock::now();
+      if (workMetrics && executor) {
+        if (replayed)
+          ++workMetrics->proceduralExpansionReuses;
+        else
+          ++workMetrics->proceduralExecutions;
+      }
       const auto micros = [](auto from, auto to) {
         return static_cast<unsigned long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(to - from)

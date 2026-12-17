@@ -195,7 +195,7 @@ the caller has no configuration or directive ambiguity. Other arguments
 remain covered by the source fingerprint. Earlier tracked file observations
 are inputs because they can affect declarations. Preparation that adds a new
 observation cannot publish under the earlier key. The current invocation
-still executes and makes its own observations.
+validates its own observations even when its expansion is replayed.
 
 The authenticated record contains the whole verified MIR graph, concrete
 helper and service mappings, origins, restrictions, object layouts, failure
@@ -230,8 +230,10 @@ native admission. An empty restriction set is insufficient for emission.
 The interpreter remains the default engine. An embedding host can install
 a compiler-owned executor once before analysis threads start. The CLI
 selects the [native worker](backend.md#native-procedural-macro-worker)
-with `GTI_MACRO_ENGINE=aot`. This disables local, relocated and persistent
-expansion reuse and publication. Engine selection applies when analysis
+with `GTI_MACRO_ENGINE=aot`. This bypasses interpreter expansion caches.
+[Native replay](backend.md#native-expansion-replay) follows producer
+verification and native admission. The frontend counts hits separately
+from executions and checks the resulting syntax in the current caller. Engine selection applies when analysis
 runs. Use a direct source build or disable the project build cache for
 an execution proof. An unsupported macro is a forced-mode error.
 The executor receives the same immutable producer, remaining limits,

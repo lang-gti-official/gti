@@ -193,7 +193,7 @@ public:
   }
 };
 
-enum class Record { Library, Producer };
+enum class Record { Library, Producer, Expansion };
 class Store final {
   File root;
   std::string secret;
@@ -236,9 +236,10 @@ class Store final {
         return false;
       secret = std::move(*bytes);
     }
-    auto base = directory(home.fd, record == Record::Library
-                                       ? ".gti-macro-libraries-v1"
-                                       : ".gti-macro-producers-v1");
+    auto base = directory(
+        home.fd, record == Record::Expansion ? ".gti-macro-expansions-v1"
+                 : record == Record::Library ? ".gti-macro-libraries-v1"
+                                             : ".gti-macro-producers-v1");
     if (base.fd < 0)
       return false;
     // A test can isolate its records but cannot redirect this to a project.
@@ -249,9 +250,11 @@ class Store final {
     if (root.fd < 0)
       return false;
     key = identity;
-    label = std::string(record == Record::Library ? authority
-                                                  : "gti-native-producer-v1:") +
-            (space ? space : "default") + ":" + key;
+    label =
+        std::string(record == Record::Expansion ? "gti-native-expansion-v1:"
+                    : record == Record::Library ? authority
+                                                : "gti-native-producer-v1:") +
+        (space ? space : "default") + ":" + key;
     return true;
   }
 

@@ -2144,6 +2144,40 @@ struct InputBroker::State {
     if (caller.cancelled && caller.cancelled())
       throw SyntaxError("Syntax request cancelled.");
   }
+  // Fingerprint exactly the snapshot services used, in order. Node indices
+  // alone cannot distinguish two files (or two packages) at the same index.
+  std::map<const std::string *, std::string> hashes;
+  std::string observation(const Edge &e) {
+    const auto kind = graph.site(e.site).kind;
+    Writer w;
+    w.put(static_cast<Word>(kind));
+    if (!e.answer && kind != IntrinsicKind::MacroHasDependency) {
+      // No capability was granted. A failed lookup is checked again on
+      // replay, including its failure code, detail and charges.
+      w.text(graph.failure.detail);
+    } else if (kind == IntrinsicKind::MacroRead) {
+      auto &file = *graph.get<File>(e.answer);
+      const auto &read = file.read;
+      w.text(
+          graph.get<procedural::MacroPackageValue>(e.first).package->identity);
+      w.text(file.path);
+      w.put(static_cast<Word>(read.status));
+      w.text(read.hostPath.string());
+      if (read.contents) {
+        auto [it, first] = hashes.try_emplace(read.contents.get());
+        if (first)
+          it->second = digest(*read.contents);
+        w.text(it->second);
+      }
+    } else if (kind == IntrinsicKind::MacroHasDependency) {
+      w.put(e.answer);
+    } else {
+      auto package = graph.get<procedural::MacroPackageValue>(e.answer).package;
+      w.text(package->identity);
+      w.text(package->name);
+    }
+    return digest(w.bytes);
+  }
   void replay(const Edge &e) {
     require(!external(graph, e.site) &&
             graph.derive(e.site, e.first, e.second, e.third, e.before,
@@ -2213,7 +2247,40 @@ std::string InputBroker::answer(std::string_view bytes) {
   state = std::move(s);
   return reply;
 }
-MirProceduralEvaluation InputBroker::finish(const Response &out) {
+bool InputBroker::prepareReplay(const Response &out,
+                                std::string_view observations) {
+  require(bool(state) && state->prefix.empty());
+  auto pending = std::move(state);
+  auto &s = *pending;
+  s.receipt = observations.empty() ? std::string{} : digest(observations);
+  if (s.receipt != out.receipt)
+    return false;
+  // Rebuild only with this invocation's origins, contexts and snapshot.
+  // Stop at the first changed observation, before deriving a later path.
+  for (const auto &e : out.edges) {
+    s.check();
+    if (s.graph.derive(e.site, e.first, e.second, e.third, e.before, e.bytes) !=
+        e)
+      return false;
+    if (external(s.graph, e.site)) {
+      if (observations.size() < 64 ||
+          observations.substr(0, 64) != s.observation(e))
+        return false;
+      observations.remove_prefix(64);
+    }
+    s.prefix.push_back(e);
+  }
+  if (!observations.empty() || !sameBudget(*s.graph.used, out.storage) ||
+      s.graph.failure.detail != out.error)
+    return false;
+  // The authenticated replay record binds the entire observation list.
+  // A nonempty receipt also tells finish to commit this transaction's reads.
+  state = std::move(pending);
+  return true;
+}
+
+MirProceduralEvaluation InputBroker::finish(const Response &out,
+                                            std::string *observations) {
   require(bool(state));
   auto s = std::move(state);
   auto &plan = s->plan;
@@ -2295,6 +2362,11 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
             facts[index - 1].object && facts[index - 1].object->valid &&
             p[Steps]);
     result.nativeObjectLayout = true;
+  }
+  if (observations) {
+    for (const auto &edge : s->prefix)
+      if (external(graph, edge.site))
+        observations->append(s->observation(edge));
   }
   result.execution.steps = p[Steps];
   if (r.cancelled && r.cancelled())

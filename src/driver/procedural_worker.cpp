@@ -8,7 +8,7 @@
 #include <thread>
 #include <utility>
 #if defined(__APPLE__) || defined(__linux__)
-#include "procedural_store.h"
+#include "procedural_replay.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -286,7 +286,7 @@ long long duration(const std::string &s) {
 MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                             MirProceduralRequest &r, size_t steps, size_t depth,
                             Inspection *inspection = nullptr,
-                            uint64_t requestId = 0) {
+                            uint64_t requestId = 0, bool *replayed = nullptr) {
   const bool trace = std::getenv("GTI_TRACE_MACRO_UNITS");
   // Separate process epochs as well as successive invocations. A handle
   // embeds the generation, and the full request identity binds each packet.
@@ -305,6 +305,40 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
       cacheEnabled && !inspection && !std::getenv("GTI_MACRO_DISABLE_CACHE");
   const bool traceKeys = std::getenv("GTI_TRACE_MACRO_LIBRARY_KEYS");
   const auto key = enabled || traceKeys ? libraryIdentity(plan) : std::nullopt;
+  long long emission = 0, link = 0;
+  Request q{};
+  q.generation = next.fetch_add(1);
+  q.id = requestId ? requestId : epoch ^ q.generation;
+  require(q.id && q.generation < (Word(1) << 40));
+  q.depth = depth;
+  q.limits = ProceduralTransport::limits(r.arena);
+  q.input = ProceduralTransport::snapshot(r);
+  q.input.steps = steps;
+  q.symbol = plan.symbol();
+  q.grammar = unit->grammar();
+  q.literals = plan.literals();
+  q.sites.assign(plan.services().begin(), plan.services().end());
+  MirProceduralEvaluation result;
+  if (traceKeys)
+    std::fprintf(stderr, "macro-library-key request=%llu producer=%s key=%s\n",
+                 static_cast<unsigned long long>(q.id),
+                 unit->producerIdentity().c_str(),
+                 key ? key->c_str() : "unavailable");
+  std::optional<replay::Entry> expansion;
+  if (replayed && enabled && key && !std::getenv("GTI_MACRO_DISABLE_REPLAY")) {
+    expansion.emplace(*key, q);
+    if (auto reused = expansion->lookup(plan, r, q)) {
+      *replayed = true;
+      if (trace)
+        std::fprintf(
+            stderr,
+            "macro-replay request=%llu engine=aot steps=%zu observations=%zu "
+            "compilations=0 links=0 loads=0 executions=0\n",
+            static_cast<unsigned long long>(q.id), reused->execution.steps,
+            r.inputs ? r.inputs->observations.size() : 0);
+      return std::move(*reused);
+    }
+  }
   std::optional<saved::Store> store;
   if (enabled && key)
     store.emplace(*key);
@@ -333,25 +367,6 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   }
   if (r.cancelled && r.cancelled())
     throw SyntaxError("Syntax request cancelled.");
-  long long emission = 0, link = 0;
-  Request q{};
-  q.generation = next.fetch_add(1);
-  q.id = requestId ? requestId : epoch ^ q.generation;
-  require(q.id && q.generation < (Word(1) << 40));
-  q.depth = depth;
-  q.limits = ProceduralTransport::limits(r.arena);
-  q.input = ProceduralTransport::snapshot(r);
-  q.input.steps = steps;
-  q.symbol = plan.symbol();
-  q.grammar = unit->grammar();
-  q.literals = plan.literals();
-  q.sites.assign(plan.services().begin(), plan.services().end());
-  MirProceduralEvaluation result;
-  if (traceKeys)
-    std::fprintf(stderr, "macro-library-key request=%llu producer=%s key=%s\n",
-                 static_cast<unsigned long long>(q.id),
-                 unit->producerIdentity().c_str(),
-                 key ? key->c_str() : "unavailable");
   auto executeImage = [&](int image, std::string_view bytes) {
     q.image = digest(bytes);
     auto raw = q.encode();
@@ -405,7 +420,9 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
       inspection->request = q;
       inspection->response = response;
     }
-    result = broker.finish(response);
+    std::string observations;
+    const bool recording = expansion && expansion->available();
+    result = broker.finish(response, recording ? &observations : nullptr);
     if (trace && queries)
       std::fprintf(stderr,
                    "macro-input request=%llu queries=%zu observations=%llu "
@@ -426,6 +443,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           response.edges.size(), result.execution.steps, emission, link, ready,
           loading, execution, sent, received, transfer, raw.size(),
           reply.size());
+    if (recording)
+      expansion->save(response, q, observations, r.cancelled);
   };
   bool published = false;
   if (hit) {
@@ -479,16 +498,18 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
 #endif
 MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
                                MirProceduralRequest &r, size_t steps,
-                               size_t depth, uint64_t requestId) {
+                               size_t depth, uint64_t requestId,
+                               bool *replayed) {
   try {
 #if defined(__APPLE__) || defined(__linux__)
-    return run(std::move(unit), r, steps, depth, nullptr, requestId);
+    return run(std::move(unit), r, steps, depth, nullptr, requestId, replayed);
 #else
     (void)unit;
     (void)r;
     (void)steps;
     (void)depth;
     (void)requestId;
+    (void)replayed;
     throw std::runtime_error("unsupported procedural worker host");
 #endif
   } catch (const std::exception &e) {

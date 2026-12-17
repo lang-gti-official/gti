@@ -99,9 +99,11 @@ private:
 // A host can install a forced executor once at startup, before starting
 // analysis threads. The driver owns process management. The frontend owns
 // verification, cancellation and caller publication.
+// The final argument is null when replay is disabled. Otherwise the host
+// sets it only after committing a validated replay.
 using ProceduralExecutor = MirProceduralEvaluation (*)(
     std::shared_ptr<const VerifiedMacroUnit>, MirProceduralRequest &, size_t,
-    size_t, std::uint64_t);
+    size_t, std::uint64_t, bool *replayed);
 // Installed by the native driver. Only this host can authenticate a record.
 // The codec never accepts producer proofs from the project MIR cache.
 struct MacroProofAccess {

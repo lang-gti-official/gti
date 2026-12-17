@@ -4915,7 +4915,8 @@ as the interpreter, including when the panic message is empty. A budget
 failure on that instruction keeps its own location and takes priority.
 
 For each forced invocation the compiler restores or stages a verified
-producer. The driver then looks up a saved native library. A miss requires fresh host emission and linking.
+producer. The driver checks for a replayable expansion before looking up
+a saved native library. A library miss requires fresh host emission and linking.
 The only permitted external definition is the versioned producer entry.
 The driver and worker inspect the linked image, including dynamic
 dependencies and initializers. Darwin permits the system umbrella.
@@ -4947,20 +4948,45 @@ bounds worker lifetime to 30 seconds. Each new request starts fresh.
 This is a restricted compiler profile, not an OS sandbox for arbitrary
 native libraries. The system compiler, linker, compiler installation and
 private temporary storage are trusted. The POSIX path targets Darwin and
-Linux with descriptor-closing spawn support. Each request starts a new worker. The interpreter remains the default.
+Linux with descriptor-closing spawn support. Each replay miss starts a new worker. The interpreter remains the default.
 
 `GTI_MACRO_ENGINE=aot GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
 exercises the forced path. Run the output and check for exit status 20.
 The CLI and in-process source test runner share engine selection.
-Set `GTI_MACRO_DISABLE_REPLAY=1` for an independent interpreter run
-without expansion reuse. Forced AOT already disables that reuse.
+Set `GTI_MACRO_DISABLE_REPLAY=1` to force execution in the selected engine.
+AOT can still reuse a verified producer and native library in this mode.
 Match `macro-request` and `macro-outcome` against `macro-worker` and
-`macro-native` by request ID and producer. `GTI_TRACE_MACRO_INVENTORY=1`
+`macro-native` or a single `macro-replay` by request ID and producer. `GTI_TRACE_MACRO_INVENTORY=1`
 reports instruction, operation and intrinsic counts in each verified unit.
 The inventory includes dormant branches and is independent of execution. Timings in microseconds cover emission, linking,
 launch and send, time to readiness (including loading), loading,
 execution, receipt and total process/transport overhead excluding load
 and execution. The intervals overlap.
+
+#### Native expansion replay
+
+After native admission the driver looks in `.gti-macro-expansions-v1`.
+Records use the private store described below with a separate authentication
+domain and a 32 MiB cap. The key binds the native library identity, input
+spelling and ranges, binding relationships, remaining steps, syntax charges
+and limits, and call depth. Ordinary single-source inputs use relative
+coordinates so a moved invocation can hit. Mixed and generated origins keep
+exact coordinates.
+
+The record contains a validated derivation, outcome and charges. Typed
+handles use relative indices. Replay assigns the current request identity
+and generation and reconstructs syntax in a scratch arena with current
+origins, bindings and fresh names. It checks each package, dependency and
+file observation in order against the current snapshot, including missing
+files and content digests. A mismatch discards the attempt before following
+any later paths. Invalid or unavailable records also lead to native execution.
+
+The normal broker checks cancellation and validates the result or failure
+before publishing observations and charges. Caller analysis still resolves
+names and checks the expansion. Nested calls independently validate their
+own records against the same snapshot. A hit saves worker startup, loading
+and native execution while retaining syntax validation and parsing.
+`GTI_MACRO_DISABLE_CACHE=1` bypasses all three native stores.
 
 #### Native procedural library identity
 
