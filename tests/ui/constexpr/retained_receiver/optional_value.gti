@@ -1,0 +1,35 @@
+// A consuming method that moves an optional field's value out leaves the owner
+// with that field taken; the other fields and the drop run as at run time.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class Q { public: mut std::optional<std::string> s{}; mut int b = 5;
+  constexpr Q() { s = std::optional<std::string>(std::string("abc")); }
+  constexpr int take() && { std::string t = std::move(s).value(); return int(t.size()); } };
+class R { public: mut std::optional<std::string> s = std::optional<std::string>(std::string("abc")); mut int b = 5;
+  constexpr R() {}
+  constexpr int take() && { std::string t = std::move(s).value(); return int(t.size()); } };
+constexpr int c_q_only() { Q a = Q(); return a.b; }
+constexpr int c_q_take() { Q a = Q(); return std::move(a).take(); }
+constexpr int c_r_only() { R a = R(); return a.b; }
+constexpr int c_r_take() { R a = R(); return std::move(a).take(); }
+constexpr int c_opt_assign() { mut std::optional<std::string> s{}; s = std::optional<std::string>(std::string("abc")); return int(s.value().size()); }
+constexpr int c_opt_init() { std::optional<std::string> s = std::optional<std::string>(std::string("abc")); return int(s.value().size()); }
+constexpr int c_q_only_value = c_q_only();
+constexpr int c_q_take_value = c_q_take();
+constexpr int c_r_only_value = c_r_only();
+constexpr int c_r_take_value = c_r_take();
+constexpr int c_opt_assign_value = c_opt_assign();
+constexpr int c_opt_init_value = c_opt_init();
+int main() {
+  if (c_q_only_value != c_q_only() || c_q_only_value != 5) return 1;
+  if (c_q_take_value != c_q_take() || c_q_take_value != 3) return 2;
+  if (c_r_only_value != c_r_only() || c_r_only_value != 5) return 3;
+  if (c_r_take_value != c_r_take() || c_r_take_value != 3) return 4;
+  if (c_opt_assign_value != c_opt_assign() || c_opt_assign_value != 3) return 5;
+  if (c_opt_init_value != c_opt_init() || c_opt_init_value != 3) return 6;
+  return 0;
+}

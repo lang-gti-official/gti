@@ -1,0 +1,38 @@
+// A local with a destructor that was moved out or consumed can be assigned
+// again; the destructors run as often as at run time.
+//@ run-pass
+//@ opt: O3
+//@ reason: The constant values must not depend on the optimization level.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class D { public: mut int* c = nullptr; mut int w = 0; constexpr D(mut int* q, int k) : c(q), w(k) {} ~D() { unsafe { *this.c = *this.c + this.w; } } };
+class H { public: mut std::unique_ptr<D> p; constexpr H(mut int* q, int k) : p(std::make_unique<D>(q, k)) {} constexpr std::unique_ptr<D> take() && { return std::move(this.p); } constexpr void drop() mut { this.p.reset(); } constexpr void put(mut int* q, int k) mut { this.p = std::make_unique<D>(q, k); } };
+constexpr void once(mut int* q, int k) { H h = H(q, k); std::unique_ptr<D> t = std::move(h).take(); }
+constexpr void full(mut int* q, int k) { H h = H(q, k); }
+constexpr int c_reassign_consumed() { mut int n = 0; { { int* q = &n; mut H h = H(q, 1); { std::unique_ptr<D> t = std::move(h).take(); } h = H(q, 10); h = H(q, 100); } } return n; }
+constexpr int c_consumed_then_loop() { mut int n = 0; { { int* q = &n; for (mut int i = 0; i < 3; i++) { mut H h = H(q, 1); { std::unique_ptr<D> t = std::move(h).take(); } h = H(q, 10); } } } return n; }
+constexpr int c_frames() { mut int n = 0; { { int* q = &n; once(q, 1); full(q, 10); once(q, 100); full(q, 1000); } } return n; }
+constexpr int c_drop_put() { mut int n = 0; { { int* q = &n; mut H h = H(q, 1); h.drop(); h.put(q, 10); h.put(q, 100); h.drop(); h.drop(); } } return n; }
+constexpr int c_vec() { mut int n = 0; { { int* q = &n; mut std::vector<H> v{}; v.push_back(H(q, 1)); v[0u64].drop(); v.push_back(H(q, 10)); v.push_back(H(q, 100)); v.pop_back(); v.push_back(H(q, 1000)); } } return n; }
+constexpr int c_opt() { mut int n = 0; { { int* q = &n; mut std::optional<H> x = std::optional<H>(H(q, 1)); { H y = std::move(x).value(); } x = std::optional<H>(H(q, 10)); } } return n; }
+constexpr int c_moved_whole_after_drop() { mut int n = 0; { { int* q = &n; mut H h = H(q, 1); h.drop(); h.put(q, 10); mut H g = std::move(h); g.drop(); h = H(q, 100); } } return n; }
+constexpr int c_reassign_consumed_value = c_reassign_consumed();
+constexpr int c_consumed_then_loop_value = c_consumed_then_loop();
+constexpr int c_frames_value = c_frames();
+constexpr int c_drop_put_value = c_drop_put();
+constexpr int c_vec_value = c_vec();
+constexpr int c_opt_value = c_opt();
+constexpr int c_moved_whole_after_drop_value = c_moved_whole_after_drop();
+int main() {
+  if (c_reassign_consumed_value != c_reassign_consumed() || c_reassign_consumed_value != 111) return 1;
+  if (c_consumed_then_loop_value != c_consumed_then_loop() || c_consumed_then_loop_value != 33) return 2;
+  if (c_frames_value != c_frames() || c_frames_value != 1111) return 3;
+  if (c_drop_put_value != c_drop_put() || c_drop_put_value != 111) return 4;
+  if (c_vec_value != c_vec() || c_vec_value != 1111) return 5;
+  if (c_opt_value != c_opt() || c_opt_value != 11) return 6;
+  if (c_moved_whole_after_drop_value != c_moved_whole_after_drop() || c_moved_whole_after_drop_value != 111) return 7;
+  return 0;
+}
