@@ -95,10 +95,6 @@ public:
   void finish(const MirBlock &);
   // Whether this instruction's next raw member access was already resolved
   // and charged, in the evaluator's order (read()). Consumes the mark.
-  // While read() computes a member's address itself: the parts selected
-  // below the pointer's referent, which the host charges only once the
-  // pointer's allocation resolves.
-  size_t memberProbe = 0;
   // An index guard reads the element as a value would.
   bool guardRead = false;
   // While before() reads a compound write's destination through a pointer:
@@ -113,6 +109,9 @@ public:
 
 private:
   size_t preResolved = 0;
+  // The instruction being charged is a borrow, whose designation charges
+  // its referent's own path (after()).
+  bool designating = false;
   Session &session;
   llvm::IRBuilder<> &ir;
   const ProceduralLowering &plan;
@@ -151,6 +150,15 @@ private:
   void recordShape(const MirPlace &, size_t prefix, const SemanticType &array,
                    llvm::Value *path);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
+  // Whether a place's first projection reads a raw pointer (*p or p[i]).
+  static bool rawFront(const MirPlace &);
+  // The pointer a raw place's first projection reads (Storage::Advance for
+  // p[i]). members: the projections below the referent, already charged,
+  // which a failing index refunds; with charges, not yet charged, and a
+  // dead local's pointer charges them before it fails, after the whole
+  // locate.
+  llvm::Value *referentPointer(const MirPlace &, uint64_t members = 0,
+                               bool charges = false);
   // The fixed arrays a place indexes in the local itself (or a reference
   // parameter's referent), each with whether its index is past the end.
   std::vector<std::pair<llvm::Value *, const MirPlace *>>
