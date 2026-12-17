@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "base": "0626838b00a3814bdfe391ce100e2377dca80ce4",
+  "members": [
+    {
+      "pr": 1123,
+      "head": "65851793fb362cb6bb0d1093b89ebf2a46775aee",
+      "plan": {
+        "tier": "T1",
+        "rationale": "Rollup member #1123: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "gti_unit_tests",
+          "mir_verifier_hardening",
+          "mir_cutover_corpus_oracle"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1123; a rollup reproduces no member failure"
+        }
+      }
+    },
+    {
+      "pr": 1122,
+      "head": "322caff12eb913dc648a3e34ae3cc0b20af43a93",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1122: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "llvm_coverage_exhaustiveness",
+          "llvm_dispatch_layout",
+          "llvm_callable_null_owner_rollback",
+          "llvm_cleanup_composition_execution",
+          "repository_hosting",
+          "llvm_dispatch_plans",
+          "llvm_target_layout_abi",
+          "release_version_policy",
+          "llvm_memory_contracts",
+          "llvm_payload_unique_owner",
+          "llvm_mutex_hierarchy_contracts",
+          "llvm_polymorphic_storage_layout",
+          "llvm_polymorphic_storage_mechanisms",
+          "llvm_memory_mechanisms",
+          "llvm_backend_library_boundary",
+          "llvm_backend_foundation",
+          "cut_release_policy"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1122; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "llvm_coverage_exhaustiveness",
+          "llvm_dispatch_layout",
+          "llvm_callable_null_owner_rollback",
+          "llvm_cleanup_composition_execution",
+          "repository_hosting",
+          "llvm_dispatch_plans",
+          "llvm_target_layout_abi",
+          "release_version_policy",
+          "llvm_memory_contracts",
+          "llvm_payload_unique_owner",
+          "llvm_mutex_hierarchy_contracts",
+          "llvm_polymorphic_storage_layout",
+          "llvm_polymorphic_storage_mechanisms",
+          "llvm_memory_mechanisms",
+          "llvm_backend_library_boundary",
+          "llvm_backend_foundation",
+          "cut_release_policy"
+        ]
+      }
+    }
+  ]
+}
