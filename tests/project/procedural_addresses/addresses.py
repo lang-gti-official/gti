@@ -142,3 +142,13 @@ compare("negative-below", "mut Pt t{}; int j = t.m.s.a - 2; unsafe { Pm* p = &t.
 # A reference bound to a part below the referent through a negative index:
 # the evaluator fails while locating, before charging the referent's path.
 compare("negative-borrow", "mut Pt t{}; int j = t.m.s.a - 2; unsafe { Pm* p = &t.m; Ps& r = p->e[j]; return r.b == 42; }", 369, 5)
+
+# An operator called on a pointer's referent, or on a member of it: the
+# receiver is borrowed through the pointer as a method's is.
+original = original.replace("constexpr int* stale", "class Op { public: mut int v = 40; mut int[3] a = {1,2,3}; constexpr Op() {} constexpr mut int& operator[](int i) mut { return this.a[i]; } constexpr void operator+=(int k) mut { this.v = this.v + k; } constexpr int operator+(int k) { return this.v + k; } };\nclass Oh { public: mut int z = 1; mut Op o{}; constexpr Oh() {} };\nconstexpr int* stale")
+compare("operator-index", "mut Op o{}; unsafe { mut Op* p=&o; (*p)[1] += 40; return (*p)[1]==42; }", 170)
+compare("operator-add", "mut Op o{}; unsafe { Op* p=&o; return *p + 2==42; }", 105)
+compare("operator-assign", "mut Op o{}; unsafe { mut Op* p=&o; *p += 2; } return o.v==42;", 114)
+compare("operator-member", "mut Oh h{}; unsafe { mut Oh* p=&h; p->o[1] += 40; return p->o[1]==42; }", 222)
+compare("operator-member-add", "mut Oh h{}; unsafe { mut Oh* p=&h; return p->o + 2==42; }", 136)
+compare("operator-null", "unsafe { mut Op* p=nullptr; *p += 2; } return true;", 19, 3)

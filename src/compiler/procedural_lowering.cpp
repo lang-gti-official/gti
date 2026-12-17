@@ -282,6 +282,18 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
+  // A receiver reached through an index waits for the receiver's own index
+  // check: an operator call on an array element does not yet check it.
+  if (localAccess && op.kind == MirInstructionKind::Call &&
+      op.functionTarget && op.receiver)
+    if (const auto *place = op.receiver->place
+                                ? body.findPlace(op.receiver->place)
+                                : nullptr;
+        place && std::ranges::any_of(place->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Index ||
+                 part.kind == MirProjectionKind::RawIndex;
+        }))
+      reject("procedural receiver through an index");
   // A raw access only through a loan formed earlier (a reference bound to
   // a pointer's referent, a call on it): no place here is reached through
   // the pointer itself.
@@ -1081,6 +1093,13 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
           // A reference to a pointer's referent, or to a part of it.
           op.kind == MirInstructionKind::Borrow ||
           op.kind == MirInstructionKind::CallInput ||
+          // A method or operator called on the referent, or on a member of
+          // it: the receiver is a borrow of the place, formed as a call
+          // input's is (admission refuses one reached through an index).
+          (op.kind == MirInstructionKind::Call && op.functionTarget &&
+           op.receiver &&
+           (op.receiver->kind == MirOperandKind::BorrowRead ||
+            op.receiver->kind == MirOperandKind::BorrowWrite)) ||
           // A reference bound from such a loan locates its place again.
           (op.kind == MirInstructionKind::Initialize &&
            op.operands.size() == 1 &&
