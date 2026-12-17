@@ -16281,13 +16281,41 @@ private:
                        });
   }
 
+  // Whether every index in the place's path selects an element of a fixed
+  // array (the prefix up to that index is an array place), at any depth.
+  [[nodiscard]] bool fixedArrayPath(const MirPlace &place) const {
+    bool indexed = false;
+    for (std::size_t at = 0; at < place.projections.size(); ++at) {
+      if (place.projections[at].kind != MirProjectionKind::Index)
+        continue;
+      indexed = true;
+      const bool array =
+          std::any_of(output.places.begin(), output.places.end(),
+                      [&](const MirPlace &candidate) {
+                        return candidate.id != place.id &&
+                               samePlaceRoot(candidate, place) &&
+                               candidate.projections.size() == at &&
+                               std::equal(candidate.projections.begin(),
+                                          candidate.projections.end(),
+                                          place.projections.begin()) &&
+                               candidate.type.kind == SemanticType::Array;
+                      });
+      if (!array)
+        return false;
+    }
+    return indexed;
+  }
+
   [[nodiscard]] std::optional<OrderedCompoundSchedule>
   orderedCompoundSchedule(const HirValue &value, MirPlaceId destination,
                           const SemanticType &operandType,
                           MirOperation operation) const {
     const MirPlace *place = output.findPlace(destination);
+    // An element of a fixed array, or a part of one (a[k].f, o.arr[k].f):
+    // a physical address, read and written as an ordinary place.
     const bool arrayElement =
-        place != nullptr && fixedArrayElementPlace(*place);
+        place != nullptr &&
+        (fixedArrayElementPlace(*place) || fixedArrayPath(*place));
     // A class subscript projection still denotes a selected user call, not a
     // physical element address. Splitting it into a Load and Assign would
     // invoke the accessor twice (and may require an unselected overload).
@@ -16349,6 +16377,44 @@ private:
       return std::nullopt;
     }
     return schedule;
+  }
+
+  // An ordered update commits to the place it has just read, so for
+  // ownership the commit is an assignment to an available place. Where some
+  // part of the destination's root moves in this body, the root's lifetime is
+  // tracked, and the commit carries the Reinitialize event a plain assignment
+  // to that place records. It names only the destination, so it revives
+  // nothing else.
+  [[nodiscard]] std::optional<OwnershipEvent>
+  orderedCommitOwnership(MirPlaceId destination) {
+    const MirPlace *place = output.findPlace(destination);
+    if (place == nullptr || !place->key || !place->key->valid())
+      return std::nullopt;
+    const auto rootOf = [](PlaceKey key) {
+      key.projections.clear();
+      return key;
+    };
+    if (!movedOwnershipRoots) {
+      movedOwnershipRoots.emplace();
+      for (const HirValue &candidate : source.values) {
+        if (!candidate.ownership ||
+            (candidate.ownership->kind != OwnershipEventKind::Move &&
+             candidate.ownership->kind != OwnershipEventKind::ConsumeReceiver))
+          continue;
+        PlaceKey root = rootOf(candidate.ownership->place);
+        if (root.valid() &&
+            std::find(movedOwnershipRoots->begin(), movedOwnershipRoots->end(),
+                      root) == movedOwnershipRoots->end())
+          movedOwnershipRoots->push_back(std::move(root));
+      }
+    }
+    if (std::find(movedOwnershipRoots->begin(), movedOwnershipRoots->end(),
+                  rootOf(*place->key)) == movedOwnershipRoots->end())
+      return std::nullopt;
+    return OwnershipEvent{.kind = OwnershipEventKind::Reinitialize,
+                          .place = *place->key,
+                          .before = OwnershipStateSet::Available,
+                          .after = OwnershipStateSet::Available};
   }
 
   // A read-only reference parameter borrows an update's or a built-in store's
@@ -16448,7 +16514,8 @@ private:
                        .value = committedValue,
                        .type = value.info.type}},
          .operation = MirOperation::Assign,
-         .info = value.info});
+         .info = value.info,
+         .ownership = orderedCommitOwnership(destination)});
     if (materialized && !terminated())
       emitUpdateResultTemporary(value, canonical);
     emittedValues.insert(value.id);
@@ -23786,6 +23853,7 @@ private:
   std::optional<std::pair<HirValueId, std::string>> firstRejection;
   const FailureMetadata &failureMetadata;
   const HirBody &source;
+  std::optional<std::vector<PlaceKey>> movedOwnershipRoots;
   // Every root of the source body's full expressions, gathered on first use.
   mutable std::optional<std::unordered_set<HirValueId>> fullExpressionRoots;
   std::optional<FullExpressionBoundaries> fullExpressionBoundaries;

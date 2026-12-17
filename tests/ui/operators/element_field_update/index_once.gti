@@ -1,0 +1,31 @@
+// The index of a compound element-field update is evaluated once, before the right operand.
+//@ run-pass
+//@ stdout: 12 7 9
+import std.format;
+import std.io;
+
+class Cell {
+public:
+  mut int32_t value = 1;
+  Cell() {}
+};
+
+mut int32_t trace = 0;
+
+int32_t pick(int32_t index) {
+  trace = trace * 10 + 1;
+  return index;
+}
+
+int32_t amount() {
+  trace = trace * 10 + 2;
+  return 6;
+}
+
+int main() {
+  mut Cell[2] cells = {Cell(), Cell()};
+  cells[pick(1)].value += amount();
+  cells[pick(0)].value *= 9;
+  std::println("{} {} {}", trace / 10, cells[1].value, cells[0].value);
+  return 0;
+}

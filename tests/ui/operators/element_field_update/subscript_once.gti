@@ -1,0 +1,32 @@
+// A compound update of a field through a user subscript calls the subscript once.
+//@ run-pass
+//@ stdout: 1 13
+//@ stdout: 2 14
+import std.format;
+import std.io;
+
+class Cell {
+public:
+  mut int32_t value = 6;
+  Cell() {}
+};
+
+class Slots {
+public:
+  mut Cell[2] cells = {Cell(), Cell()};
+  mut int32_t calls = 0;
+  Slots() {}
+  mut Cell& operator[](std::size_t index) mut {
+    this.calls++;
+    return this.cells[index];
+  }
+};
+
+int main() {
+  mut Slots slots = Slots();
+  slots[std::size_t(1)].value += 7;
+  std::println("{} {}", slots.calls, slots.cells[1].value);
+  slots[std::size_t(1)].value++;
+  std::println("{} {}", slots.calls, slots.cells[1].value);
+  return 0;
+}
