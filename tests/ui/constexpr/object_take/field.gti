@@ -1,0 +1,20 @@
+// Constant evaluation refuses taking one field out of a local record.
+import std.memory;
+class Pair {
+public:
+  mut int x = 0;
+  mut int y = 0;
+  constexpr Pair() {}
+};
+constexpr int pull(mut Pair& p) {
+  unsafe {
+    auto n = std::take_at(&p.x);
+    return n;
+  }
+}
+constexpr int take() {
+  mut Pair p{};
+  p.x = 42;
+  return pull(p);
+}
+constexpr int value = take();  //~ ERROR GTI-S2057 Constant evaluation cannot take an element or field out of its enclosing object
