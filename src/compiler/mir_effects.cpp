@@ -1,5 +1,6 @@
 #include "gti/mir_effects.h"
 #include "gti/checked_integer.h"
+#include "gti/lowered_program.h"
 #include "gti/mir_verifier.h"
 #include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -2257,6 +2259,35 @@ void mergeSummary(MirEffectSummary &left, const MirEffectSummary &right) {
 }
 
 } // namespace
+
+std::size_t
+MirCleanupRecipes::TypeHash::operator()(const SemanticType &type) const {
+  std::size_t hash = static_cast<std::size_t>(type.kind);
+  const auto mix = [&](std::size_t value) {
+    hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+  };
+  mix(type.classId);
+  mix(type.enumId);
+  mix(type.lambdaId);
+  mix(type.arrayLength);
+  mix(type.arguments.size());
+  for (const auto &argument : type.arguments)
+    mix((*this)(argument));
+  return hash;
+}
+
+const std::optional<MirDropType> &
+MirCleanupRecipes::operator()(const SemanticType &type) {
+  auto found = recipes_.find(type);
+  if (found == recipes_.end())
+    return recipes_.emplace(type, mirUniqueCleanupType(*program_, type))
+        .first->second;
+  if (loweredProgramSealValidation() &&
+      mirUniqueCleanupType(*program_, type) != found->second)
+    throw std::logic_error(
+        "MIR cleanup recipe table answer changed for one program");
+  return found->second;
+}
 
 std::optional<MirDropType> mirUniqueCleanupType(const MirProgram &program,
                                                 const SemanticType &type) {
