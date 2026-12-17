@@ -3226,7 +3226,8 @@ auto SemanticVisitor::Impl::applyFunctionTypeArguments(
     const std::vector<SemanticType> &explicitTypeArguments,
     const std::vector<CompileTimeValue> &explicitValueArguments,
     const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
-    const Token &paren, bool checkedArguments) -> bool {
+    const std::vector<bool> &deferredArguments, const Token &paren,
+    bool checkedArguments) -> bool {
   if (function.parameterPack || packGenericParameter(function) != nullptr) {
     return applyVariadicFunctionTypeArguments(
         function, explicitTypeArguments, explicitValueArguments, argumentTypes,
@@ -3321,12 +3322,20 @@ auto SemanticVisitor::Impl::applyFunctionTypeArguments(
                                substitution, paren, true) &&
           valid;
 
-  // An argument of unknown type has already reported its own error, and
-  // inference skips it. A parameter it would have determined is not a
-  // second error.
-  const bool unknownArgument = std::any_of(
-      argumentTypes.begin(), argumentTypes.begin() + count,
-      [](const SemanticType &type) { return type == SemanticType::Unknown; });
+  // An analyzed unknown argument has already failed. A deferred argument
+  // has not: its type is waiting for the selected parameter's context, so
+  // missing inference must still be diagnosed. A brace passed to a non-array
+  // parameter gets its own context diagnostic during argument validation.
+  bool unknownArgument = false;
+  for (std::size_t index = 0; index < count; ++index) {
+    if (argumentTypes[index] != SemanticType::Unknown)
+      continue;
+    const bool missingBraceContext =
+        isContextualArrayArgument(arguments[index]) &&
+        substituteType(function.parameterTypes[index], substitution).kind !=
+            SemanticType::Array;
+    unknownArgument |= !deferredArguments[index] || missingBraceContext;
+  }
   for (const GenericParameterInfo &parameter :
        function.record().genericParameters) {
     const bool resolved = parameter.value

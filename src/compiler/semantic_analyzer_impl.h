@@ -4282,7 +4282,8 @@ private:
       const std::vector<SemanticType> &explicitTypeArguments,
       const std::vector<CompileTimeValue> &explicitValueArguments,
       const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
-      const Token &paren, bool checkedArguments = false);
+      const std::vector<bool> &deferredArguments, const Token &paren,
+      bool checkedArguments = false);
 
   // `prescribed` holds the arguments the call writes explicitly. They are not
   // deduced: an argument of another type is a conversion for the later

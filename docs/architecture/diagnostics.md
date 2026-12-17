@@ -660,6 +660,11 @@ the completed Q-FAIL-01 consumer is not proof of every proposed boundary.
 
 ## Production Rules
 
+Generic call recovery distinguishes failed arguments from deferred contextual
+arguments. A failed argument does not add an inference cascade, but an array
+argument still waiting for its element type retains `GTI-S2023` when no type
+can be inferred. Unknown alone is not evidence of a diagnosed error.
+
 `GTI-S2018` rejects unique allocation of an object containing checked borrowed
 state. The private owner cannot retain external lifetime dependencies, so the
 check applies structurally to ordinary classes and nested borrowing closure

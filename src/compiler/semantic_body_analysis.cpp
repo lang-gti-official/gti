@@ -10009,9 +10009,10 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
       currentType = SemanticType::Unknown;
       return;
     }
-    valid = applyFunctionTypeArguments(resolved, explicitTypeArguments,
-                                       explicitValueArguments, argumentTypes,
-                                       expr.arguments(), expr.paren(), true) &&
+    valid = applyFunctionTypeArguments(
+                resolved, explicitTypeArguments, explicitValueArguments,
+                argumentTypes, expr.arguments(), argumentAnalysis.deferred,
+                expr.paren(), true) &&
             valid;
     if (valid && reportUnsupportedCallableProjection(candidate, resolved,
                                                      expr.paren())) {
