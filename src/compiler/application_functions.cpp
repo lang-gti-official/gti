@@ -196,8 +196,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
                 f.id <= summaries.functions.size() &&
                 summaries.functions[f.id - 1].requiresClassInventory;
        }))) {
-    result.inventory =
-        applicationInventory(model, graph, hir, mir, *ids, only != nullptr);
+    result.inventory = applicationInventory(model, graph, hir, mir, *ids);
     // A generic adapter can keep its identity while a nested call changes.
     // Omitted indirect calls must never gain new persistent storage effects.
     if (only && result.inventory && !result.inventory->pointerTargets.empty()) {
@@ -300,6 +299,14 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
         c.id, key + "\n" + *retention + "\n" +
                   (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
                   joined(storageFacts(storage, names)));
+  }
+  for (std::size_t index = 0; index < summaries.lambdas.size(); ++index) {
+    const auto &row = summaries.lambdas[index];
+    auto &facts = result.lambdas[index + 1];
+    if (std::ranges::all_of(row.accesses, [&](const auto &access) {
+          return names.contains(access.symbol);
+        }))
+      facts = "lambda\n" + joined(storageFacts(&row, names));
   }
   for (const auto &d : hir.destructorInstances()) {
     const auto *destructor = mir.findDestructorInstance(d.id);

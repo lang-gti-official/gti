@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -1028,6 +1029,37 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // Implementations of a dynamic view that an edited application's omitted
+  // code may create although this program has no instance of them: per view,
+  // persistent class shape and whether it cannot carry a checked borrow.
+  using HiddenImplementations =
+      std::map<HirClassInstanceId, std::map<std::string, bool>>;
+  [[nodiscard]] const HiddenImplementations &hiddenImplementations() const {
+    return hiddenImplementations_;
+  }
+  void setHiddenImplementations(HiddenImplementations hidden) {
+    hiddenImplementations_ = std::move(hidden);
+  }
+  // Functions whose address an edited application's omitted code takes:
+  // an indirect call may reach each. Incomplete when some of them have no
+  // instance in this program.
+  struct AssumedPointerTargets {
+    std::set<HirFunctionInstanceId> functions;
+    // All of them by persistent identity, with or without an instance.
+    std::set<std::string> recorded;
+    bool incomplete = false;
+    friend bool operator==(const AssumedPointerTargets &,
+                           const AssumedPointerTargets &) = default;
+    [[nodiscard]] bool empty() const {
+      return functions.empty() && !incomplete;
+    }
+  };
+  [[nodiscard]] const AssumedPointerTargets &assumedPointerTargets() const {
+    return assumedPointerTargets_;
+  }
+  void setAssumedPointerTargets(AssumedPointerTargets targets) {
+    assumedPointerTargets_ = std::move(targets);
+  }
 
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
     return sourceDebugProfile_;
@@ -1174,6 +1206,8 @@ private:
       packageConstructors_;
   std::unordered_map<HirDestructorInstanceId, HirPackageEntry>
       packageDestructors_;
+  HiddenImplementations hiddenImplementations_;
+  AssumedPointerTargets assumedPointerTargets_;
   std::vector<HirFunctionInstance> functions;
   std::vector<HirNativeCallbackAdapter> nativeCallbacks;
   std::vector<HirThreadTaskAdapter> threadTasks;

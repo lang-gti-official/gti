@@ -1,0 +1,37 @@
+import std.vector;
+
+std::vector<int> made() {
+  mut std::vector<int> v{};
+  v.push_back(2);
+  return v;
+}
+
+int first(std::vector<int>& v) {
+  mut int t = 0;
+  for (auto e : v) t = t + e;
+  return t;
+}
+
+int sum(std::vector<int>& v) {
+  mut int t = 3;
+  for (auto e : v) t = t + e;
+  return t;
+}
+
+int fresh() {
+  mut int t = 1;
+  for (auto e : made()) t = t + e;
+  return t;
+}
+
+int held(std::vector<int>& v) {
+  mut int t = 1;
+  for (auto& e : v) t = t + e;
+  return t;
+}
+
+int main() {
+  mut std::vector<int> v{};
+  v.push_back(4);
+  return first(v) + sum(v) + fresh() + held(v);
+}
