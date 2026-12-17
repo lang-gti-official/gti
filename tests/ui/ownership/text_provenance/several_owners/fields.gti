@@ -1,0 +1,104 @@
+// A text call on an element of a class's array or vector field of views of several owners runs and returns that owner's text, directly or on a copied element, through two levels of fields, a base class, a copied or moved object, an object in an array and a reference to an object, and in a method. A text call on a string field read through a reference to an owned object is unchanged.
+//@ run-pass
+//@ stdout: field ab ab 2
+//@ stdout: two levels cd ab
+//@ stdout: vector field cd ab
+//@ stdout: base ab cd
+//@ stdout: copied cd moved ab
+//@ stdout: element cd ab
+//@ stdout: method 2
+//@ stdout: reference ab cd
+//@ stdout: owned abc
+import std.format;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Box {
+public:
+  mut std::string_view[2] a;
+  Box(std::string_view p, std::string_view q) : a({p, q}) {}
+  int secondSize() { return int(this.a[1].substr(0, 2).size()); }
+};
+
+class Outer {
+public:
+  Box inner;
+  Outer(std::string_view p, std::string_view q) : inner(Box(p, q)) {}
+};
+
+class Views {
+public:
+  mut std::vector<std::string_view> a{};
+  Views(std::string_view p, std::string_view q) {
+    this.a.push_back(p);
+    this.a.push_back(q);
+  }
+};
+
+class Base {
+public:
+  std::string_view[2] a;
+  Base(std::string_view p, std::string_view q) : a({p, q}) {}
+};
+
+class Derived : public Base {
+public:
+  Derived(std::string_view p, std::string_view q) : Base(p, q) {}
+};
+
+class Named {
+public:
+  std::string name{"abc"};
+  Named() {}
+};
+
+int main() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box box = Box(x.view(), y.view());
+  std::string_view fe = box.a[0];
+  std::string_view f0 = box.a[0].substr(0, 2);
+  std::string_view f1 = fe.substr(0, 2);
+  std::println("field {} {} {}", f0, f1, box.secondSize());
+  Outer outer = Outer(x.view(), y.view());
+  std::string_view oe = outer.inner.a[0];
+  std::string_view o0 = outer.inner.a[1].substr(0, 2);
+  std::string_view o1 = oe.substr(0, 2);
+  std::println("two levels {} {}", o0, o1);
+  Views views = Views(x.view(), y.view());
+  std::string_view ve = views.a[0u64];
+  std::string_view v0 = views.a[1u64].substr(0, 2);
+  std::string_view v1 = ve.substr(0, 2);
+  std::println("vector field {} {}", v0, v1);
+  Derived derived = Derived(x.view(), y.view());
+  std::string_view de = derived.a[1];
+  std::string_view b0 = derived.a[0].substr(0, 2);
+  std::string_view b1 = de.substr(0, 2);
+  std::println("base {} {}", b0, b1);
+  Box original = Box(x.view(), y.view());
+  Box copied = original;
+  Box moved = std::move(copied);
+  std::string_view ce = original.a[1];
+  std::string_view me = moved.a[0];
+  std::string_view c0 = ce.substr(0, 2);
+  std::string_view c1 = me.substr(0, 2);
+  std::println("copied {} moved {}", c0, c1);
+  Box[2] boxes = {Box(x.view(), y.view()), Box(y.view(), x.view())};
+  std::string_view be = boxes[1].a[1];
+  std::string_view x0 = boxes[1].a[0].substr(0, 2);
+  std::string_view x1 = be.substr(0, 2);
+  std::println("element {} {}", x0, x1);
+  std::println("method {}", Box(x.view(), y.view()).secondSize());
+  Box& alias = original;
+  std::string_view ae = alias.a[1];
+  std::string_view a0 = alias.a[0].substr(0, 2);
+  std::string_view a1 = ae.substr(0, 2);
+  std::println("reference {} {}", a0, a1);
+  std::unique_ptr<Named> named = std::make_unique<Named>();
+  Named& n = *named;
+  std::string_view nv = n.name.view();
+  std::println("owned {}", nv);
+  return 0;
+}

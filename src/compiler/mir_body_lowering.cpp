@@ -8650,6 +8650,47 @@ private:
         !value->operands.empty()) {
       return loansForValue(value->operands.front());
     }
+    // A field that may hold dependencies (an array or vector of views) holds
+    // the text its object stores, as an element read does. Through a
+    // reference that is the referent binding's stored text; never a loan of
+    // the object's own place, nor a group stored through another field.
+    if (value->kind == HirValueKind::MemberAccess &&
+        value->info.type.kind != SemanticType::Reference &&
+        mirTypeMayHoldDependencies(value->info.type, value->info.traits) &&
+        !value->operands.empty()) {
+      const auto object = loansForValue(value->operands.front());
+      BindingLoanSet stored;
+      std::vector<MirLoanId> pending(object.groups.begin(),
+                                     object.groups.end());
+      std::set<MirLoanId> seen;
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        if (!seen.insert(id).second)
+          continue;
+        const auto *loan = output.findLoan(id);
+        if (loan == nullptr)
+          return {};
+        if (loan->kind == MirLoanKind::Stored) {
+          // A group stored through another field is not this field's.
+          if (loan->designatedFields.empty() ||
+              loan->designatedFields.front() == value->symbol)
+            stored.groups.insert(id);
+          continue;
+        }
+        const auto *source = output.findPlace(loan->source);
+        const auto referent =
+            source != nullptr && source->root == MirPlaceRootKind::Binding &&
+                    source->projections.empty()
+                ? bindingLoans.find(source->binding)
+                : bindingLoans.end();
+        if (referent == bindingLoans.end() || referent->second.groups.empty())
+          return {};
+        pending.insert(pending.end(), referent->second.groups.begin(),
+                       referent->second.groups.end());
+      }
+      return stored;
+    }
     return {};
   }
 
@@ -12324,6 +12365,54 @@ private:
       return leaf->kind == SemanticType::StringView ||
              leaf->kind == SemanticType::CString;
     };
+    // The stored groups a text supplier holds. A reference or call result
+    // reborrows a binding, whose own stored groups are the text's owners.
+    const auto heldTextGroups = [&](HirValueId supplier) {
+      std::set<MirLoanId> held;
+      const BindingLoanSet direct = loansForValue(supplier);
+      std::vector<MirLoanId> pending(direct.groups.begin(),
+                                     direct.groups.end());
+      std::set<MirLoanId> seen;
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        const MirLoan *loan = output.findLoan(id);
+        if (loan == nullptr || !seen.insert(id).second)
+          continue;
+        const MirPlace *source = output.findPlace(loan->source);
+        const auto carried = loan->kind != MirLoanKind::Stored &&
+                                     source != nullptr &&
+                                     source->root == MirPlaceRootKind::Binding
+                                 ? bindingLoans.find(source->binding)
+                                 : bindingLoans.end();
+        if (carried == bindingLoans.end() || carried->second.groups.empty()) {
+          held.insert(id);
+          continue;
+        }
+        pending.insert(pending.end(), carried->second.groups.begin(),
+                       carried->second.groups.end());
+      }
+      return held;
+    };
+    // A text value whose supplier holds text of several owners (an element
+    // of an array of views, or a copy of one) borrows each of those owners,
+    // not the place it was read from.
+    const auto severalTextOwners = [&] {
+      const auto suppliers =
+          value.borrowArguments.empty()
+              ? std::vector<std::size_t>{value.borrowArgument}
+              : value.borrowArguments;
+      return std::any_of(suppliers.begin(), suppliers.end(),
+                         [&](std::size_t index) {
+                           return index < arguments.size() &&
+                                  index < value.parameterTypes.size() &&
+                                  (value.parameterTypes[index].kind ==
+                                       SemanticType::StringView ||
+                                   value.parameterTypes[index].kind ==
+                                       SemanticType::CString) &&
+                                  heldTextGroups(arguments[index]).size() > 1;
+                         });
+    };
     std::optional<std::vector<MirLoanDependency>> inlineSources;
     if (!call.noNormalBorrowResult &&
         value.borrowOrigin == BorrowOriginKind::Argument &&
@@ -12338,7 +12427,8 @@ private:
                                type.arguments.size() == 1 &&
                                type.arguments.front().kind ==
                                    SemanticType::Array);
-                     }))) {
+                     }) ||
+         severalTextOwners())) {
       const auto suppliers =
           value.borrowArguments.empty()
               ? std::vector<std::size_t>{value.borrowArgument}
@@ -12355,7 +12445,7 @@ private:
           supported = false;
           break;
         }
-        for (const auto id : loansForValue(arguments[index]).groups) {
+        for (const auto id : heldTextGroups(arguments[index])) {
           const auto *held = output.findLoan(id);
           if (!held || held->kind != MirLoanKind::Stored || held->parent ||
               held->storedDependency || held->lifecycleBound ||
@@ -16947,11 +17037,18 @@ private:
       if (loan && loan->kind == MirLoanKind::CallResult &&
           !loan->storedDependency) {
         const auto *shell = output.findPlace(loan->source);
-        const auto held = shell && shell->root == MirPlaceRootKind::Binding &&
-                                  shell->projections.empty() &&
-                                  shell->type.kind != SemanticType::Reference
-                              ? bindingLoans.find(shell->binding)
-                              : bindingLoans.end();
+        // A container field of a local holds what the local holds.
+        const auto held =
+            shell && shell->root == MirPlaceRootKind::Binding &&
+                    std::all_of(
+                        shell->projections.begin(), shell->projections.end(),
+                        [](const auto &projection) {
+                          return projection.kind == MirProjectionKind::Field ||
+                                 projection.kind == MirProjectionKind::Base;
+                        }) &&
+                    shell->type.kind != SemanticType::Reference
+                ? bindingLoans.find(shell->binding)
+                : bindingLoans.end();
         if (held != bindingLoans.end() && held->second.groups.size() > 1 &&
             std::all_of(
                 held->second.groups.begin(), held->second.groups.end(),

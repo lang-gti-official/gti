@@ -1,0 +1,21 @@
+// A constexpr text call on an element of an array of views of several owners, directly and on a copied element, gives the run-time value.
+//@ run-pass
+//@ stdout: 32 132 32 132
+import std.format;
+import std.string;
+import std.string_view;
+constexpr int prefixSize(int index) {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  std::string_view[2] a = {x.view(), y.view()};
+  std::string_view e = a[index];
+  std::string_view r = a[index].substr(1, 3);
+  std::string_view c = e.substr(0, 2);
+  return int(r.size()) * 10 + int(c.size()) + (r[0u64] == 'd' ? 100 : 0);
+}
+constexpr int first = prefixSize(0);
+constexpr int second = prefixSize(1);
+int main() {
+  std::println("{} {} {} {}", first, second, prefixSize(0), prefixSize(1));
+  return 0;
+}

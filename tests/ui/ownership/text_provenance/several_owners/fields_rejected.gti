@@ -1,0 +1,784 @@
+// While a text call's result taken from a class's array or vector field of views of several owners is in use, moving, assigning or appending to EITHER owner is rejected, for both elements, directly and on a copied element, through two levels of fields, a base class, a moved object and a reference to an object.
+//@ error-limit: 0
+import std.format;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+void sink(std::string text) {}
+
+class Box {
+public:
+  std::string_view[2] a;
+  Box(std::string_view p, std::string_view q) : a({p, q}) {}
+};
+
+class Outer {
+public:
+  Box inner;
+  Outer(std::string_view p, std::string_view q) : inner(Box(p, q)) {}
+};
+
+class Views {
+public:
+  mut std::vector<std::string_view> a{};
+  Views(std::string_view p, std::string_view q) {
+    this.a.push_back(p);
+    this.a.push_back(q);
+  }
+};
+
+class Base {
+public:
+  std::string_view[2] a;
+  Base(std::string_view p, std::string_view q) : a({p, q}) {}
+};
+
+class Derived : public Base {
+public:
+  Derived(std::string_view p, std::string_view q) : Base(p, q) {}
+};
+
+int field_0_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[0].substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_0_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[0].substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_0_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[0].substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_0_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[0].substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_0_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[0].substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_0_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[0].substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_1_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[1].substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_1_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[1].substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_1_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[1].substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_1_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[1].substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_1_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[1].substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_1_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view r = b.a[1].substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_0_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_0_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_0_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_0_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_0_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_0_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_1_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_1_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[1];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_1_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[1];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_1_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_1_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[1];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int field_copy_1_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  std::string_view e = b.a[1];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_0_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_0_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[0];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_0_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[0];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_0_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_0_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[0];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_0_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[0];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_1_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_1_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[1];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_1_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[1];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_1_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_1_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[1];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int two_levels_1_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Outer o = Outer(x.view(), y.view());
+  std::string_view e = o.inner.a[1];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_0_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[0u64];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_0_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[0u64];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_0_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[0u64];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_0_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[0u64];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_0_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[0u64];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_0_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[0u64];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_1_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[1u64];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_1_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[1u64];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_1_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[1u64];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_1_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[1u64];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_1_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[1u64];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int vector_field_1_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Views v = Views(x.view(), y.view());
+  std::string_view e = v.a[1u64];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_0_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_0_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[0];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_0_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[0];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_0_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_0_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[0];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_0_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[0];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_1_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_1_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[1];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_1_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[1];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_1_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_1_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[1];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int base_field_1_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Derived d = Derived(x.view(), y.view());
+  std::string_view e = d.a[1];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_0_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_0_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[0];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_0_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[0];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_0_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[0];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_0_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[0];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_0_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[0];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_1_x_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(x));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_1_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[1];
+  std::string_view r = e.substr(0, 3);
+  x = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_1_x_append() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[1];
+  std::string_view r = e.substr(0, 3);
+  x.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_1_y_move() {
+  std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[1];
+  std::string_view r = e.substr(0, 3);
+  sink(std::move(y));  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_1_y_assign() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[1];
+  std::string_view r = e.substr(0, 3);
+  y = std::string("q");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int moved_box_1_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box b = Box(x.view(), y.view());
+  Box c = std::move(b);
+  std::string_view e = c.a[1];
+  std::string_view r = e.substr(0, 3);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int reference_copy_x_assign() {
+  mut std::string x{"abcdef"};
+  std::string y{"cdefgh"};
+  Box box = Box(x.view(), y.view());
+  Box& b = box;
+  std::string_view e = b.a[0];
+  std::string_view r = e.substr(0, 2);
+  x = std::string("zzzzzz");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int reference_direct_y_append() {
+  std::string x{"abcdef"};
+  mut std::string y{"cdefgh"};
+  Box box = Box(x.view(), y.view());
+  Box& b = box;
+  std::string_view r = b.a[1].substr(0, 2);
+  y.append("qq");  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int main() { return 0; }
