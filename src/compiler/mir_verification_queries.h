@@ -353,5 +353,10 @@ borrowSourceForValue(const MirBody &body, MirValueId value, std::size_t depth);
 // the formal as a supplier, and carrier flow must prove the value carries it.
 [[nodiscard]] bool callerOwnedSharedContents(const MirBody &body,
                                              const MirLoan &loan);
+// A by-value text formal's view storage ends at the return, while its checked
+// text owner remains with the caller. This proves that exact distinction for
+// a retained read-only group; the caller's result relation is checked apart.
+[[nodiscard]] bool callerOwnedTextContents(const MirBody &body,
+                                           const MirLoan &loan);
 
 } // namespace lang::mir_detail

@@ -1,0 +1,20 @@
+// A live enum payload retains its text across vector growth and indexed readback.
+//@ run-pass
+import std.string;
+import std.vector;
+
+enum Tok { Word(std::string_view text), End };
+
+int main() {
+  std::string source = std::string("abcdefghijklmnopqrstuvwxyz0123456789-long-enough-to-heap");
+  mut std::vector<Tok> tokens{};
+  for (mut uint64_t index = 0u64; index < 40u64; index++) {
+    tokens.push_back(Tok::Word(source.view()));
+  }
+  mut int length = 0;
+  switch (tokens[39u64]) {
+  case Tok::Word(text): length = int(text.size()); break;
+  case Tok::End: break;
+  }
+  return tokens.size() == 40u64 && length == int(source.size()) ? 0 : 1;
+}

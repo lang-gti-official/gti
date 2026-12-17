@@ -1,0 +1,18 @@
+// A payload enum result relays a named caller text owner through its exact variant.
+//@ run-pass
+import std.string;
+
+enum Tok { Word(std::string_view text), End };
+
+Tok one(std::string_view source) { return Tok::Word(source); }
+
+int main() {
+  std::string source = std::string("abc");
+  Tok token = one(source.view());
+  mut int length = 0;
+  switch (token) {
+  case Tok::Word(text): length = int(text.size()); break;
+  case Tok::End: break;
+  }
+  return length == 3 ? 0 : 1;
+}

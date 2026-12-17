@@ -595,6 +595,10 @@ wrapper names.
 representation is available to the general object-lifetime operations.
 `std::meta::is_borrow_free<T>()` answers whether a value retains no checked
 external-owner borrow according to the type's structural ownership contract.
+`std::meta::may_hold_borrow<T>()` answers whether a value can contain a
+checked borrow in storage, including text views and nested payload alternatives.
+Source-defined storage uses this conservative type fact to select tracked
+relocation and insertion. It does not prove an individual value's owner alive.
 They are separate facts: a class containing a checked reference can have a
 layout while retaining a borrow. The query is not a per-value lifetime check;
 all ordinary provenance and escape checks still apply to view values. A raw

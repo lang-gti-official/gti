@@ -88,6 +88,32 @@ copiedReferenceParameter(const MirFunctionInstance &function) {
   return parameter;
 }
 
+bool callerOwnedTextContents(const MirBody &body, const MirLoan &loan) {
+  if (loan.kind != MirLoanKind::Stored || loan.access != AccessMode::ReadOnly ||
+      loan.entry || loan.escapes || loan.parent || loan.storedDependency ||
+      loan.lifecycleBound || loan.twoPhase || loan.storedField ||
+      !loan.conditions.empty() || !loan.additionalDependencies.empty())
+    return false;
+  const auto *source = body.findPlace(loan.source);
+  if (!source || source->root != MirPlaceRootKind::Binding ||
+      !source->initiallyAvailable || !source->projections.empty() ||
+      (source->type.kind != SemanticType::StringView &&
+       source->type.kind != SemanticType::CString))
+    return false;
+  return std::any_of(
+      body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
+        return entry.kind == MirLoanKind::Stored && entry.entry &&
+               entry.source == source->id &&
+               entry.access == AccessMode::ReadOnly && !entry.parent &&
+               !entry.storedDependency && !entry.escapes &&
+               !entry.lifecycleBound && !entry.twoPhase &&
+               entry.conditions.empty() &&
+               entry.additionalDependencies.empty() &&
+               std::find(entry.carriers.begin(), entry.carriers.end(),
+                         source->binding) != entry.carriers.end();
+      });
+}
+
 bool callerOwnedSharedContents(const MirBody &body, const MirLoan &loan) {
   if (loan.kind != MirLoanKind::Stored || loan.access != AccessMode::ReadOnly ||
       loan.entry || loan.escapes || loan.parent || loan.storedDependency ||

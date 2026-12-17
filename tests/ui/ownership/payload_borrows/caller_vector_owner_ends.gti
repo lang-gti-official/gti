@@ -1,0 +1,22 @@
+// A caller-owned vector cannot keep text passed to a helper after its owner ends.
+import std.string;
+import std.vector;
+
+enum Tok { Word(std::string_view text), End };
+
+void lex_into(std::string_view source, mut std::vector<Tok>& tokens) {
+  tokens.push_back(Tok::Word(source));
+}
+
+int main() {
+  mut std::vector<Tok> tokens{};
+  {
+    std::string source = std::string("borrowed text");
+    lex_into(source.view(), tokens);
+  }
+  switch (tokens[0u64]) {  //~ ERROR GTI-S2017
+  case Tok::Word(text): return int(text.size());
+  case Tok::End: return 0;
+  }
+  return 0;  //~ WARN GTI-S2095
+}

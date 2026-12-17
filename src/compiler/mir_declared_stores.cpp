@@ -448,6 +448,13 @@ private:
       }
   }
 
+  // By-value classes and payload enums both carry dependencies through their
+  // fields. The recursive type query below decides whether a concrete value
+  // can actually contain a checked borrow.
+  static bool byValueAggregate(const SemanticType &type) {
+    return type.kind == SemanticType::Class || type.kind == SemanticType::Enum;
+  }
+
   // Borrows that an object carries move with it. A callee whose stores are
   // not resolved may keep the object, and this body would no longer know it.
   void verifyMovedBorrows(const MirBody &body, std::size_t owner) {
@@ -472,7 +479,7 @@ private:
         for (std::size_t index = 0; index < target->parameterTypes.size() &&
                                     index < instruction.operands.size();
              ++index) {
-          if (target->parameterTypes[index].kind != SemanticType::Class)
+          if (!byValueAggregate(target->parameterTypes[index]))
             continue;
           const auto &operand = instruction.operands[index];
           const auto *producer = operand.kind == MirOperandKind::Value
@@ -551,7 +558,7 @@ private:
             const auto *producer = operand.kind == MirOperandKind::Value
                                        ? definition(body, operand.value)
                                        : nullptr;
-            if (!producer || operand.type.kind != SemanticType::Class)
+            if (!producer || !byValueAggregate(operand.type))
               continue;
             const auto read = flow.reads.find(producer->id);
             lost =

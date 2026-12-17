@@ -8283,7 +8283,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             !block.terminator.returnLoan &&
             body.returnType.kind == SemanticType::Class &&
             body.findLoan(loan) &&
-            mir_detail::callerOwnedSharedContents(body, *body.findLoan(loan)))
+            (mir_detail::callerOwnedSharedContents(body,
+                                                   *body.findLoan(loan)) ||
+             mir_detail::callerOwnedTextContents(body, *body.findLoan(loan))))
           continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
             !block.terminator.returnLoan &&

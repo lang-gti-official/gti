@@ -3556,8 +3556,13 @@ requiring assignment over live elements.
 Construction-only owners such as an owning
 record containing an optional string may therefore be vector elements and may
 be cloned when their explicit clone contract permits it. Shared borrowed
-payloads, including dynamic `std::string_view` values and records containing
-shared references, retain their external owners through checked storage.
+payloads, including dynamic `std::string_view` values, payload enums holding
+text views, and records containing shared references, retain their external
+owners through checked storage. `std::meta::may_hold_borrow<T>()` reports
+the structural possibility of such a dependency. The vector's storage uses
+that fact to select tracked operations for payload enums; text retains its
+existing tracked path, and other aggregate storage retains its existing
+policy with MIR checks for unresolved stores.
 Deleted-move elements remain rejected. The storage field makes the vector
 itself move-only, so transfer uses `std::move` and an ordinary copy is rejected.
 No frontend or backend phase
@@ -3565,6 +3570,12 @@ recognizes the public `std::vector` name to supply container behavior. The
 separate hosted-entry rule validates the canonical
 `std::vector<std::string>` nominal identity only as an accepted `main`
 parameter and retains the exact source-defined startup append callable.
+
+The checked output-parameter store accepts a payload enum made from the
+caller's text view. The corresponding store of a struct built from that view
+is currently rejected with GTI-S2045; the constructor's reference carrier
+still lacks a proven caller-storage relay. This restriction does not permit an
+unsafe store or an interpreter fallback.
 
 Borrowed elements may depend on several distinct owners. Keeping the container
 alive does not extend those owners' lifetimes: a later element use prevents
