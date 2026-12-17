@@ -1,0 +1,27 @@
+// Swapping two erased callbacks reserves vacant storage and drops each captured owner once.
+//@ run-pass
+import std.functional;
+import std.utility;
+import std.vector;
+
+mut int dropped = 0;
+struct Token {
+  int id;
+  Token(int id) : id(id) {}
+  ~Token() { dropped = dropped * 10 + this.id; }
+};
+using Job = std::move_only_function<int()>;
+
+int main() {
+  {
+    mut std::vector<Job> jobs{};
+    jobs.push_back(Job([token = Token(1)]() -> int { return token.id; }));
+    jobs.push_back(Job([token = Token(2)]() -> int { return token.id; }));
+    jobs.swap_elements(0u64, 1u64);
+    for (auto job : std::move(jobs).into_range()) {
+      if (job() != 2 || dropped != 0) return 1;
+      break;
+    }
+  }
+  return dropped == 21 ? 0 : 2;
+}

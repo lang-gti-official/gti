@@ -61,14 +61,14 @@ struct HierarchyStorageOutcome {
 [[nodiscard]] HierarchyStorageOutcome
 classifyHierarchyStorage(const MirProgram &program, const SemanticType &type);
 
-// Structural presence includes passive inherited objects. Indirections
+// Structural presence includes passive bases and vacant slots. Indirections
 // transport addresses, not referents. Both queries throw on unknown storage.
 // Neither establishes layout, borrowing, fresh placement or admission.
 [[nodiscard]] bool containsHierarchyStorage(const MirProgram &program,
                                             const SemanticType &type);
 
 // Does any inline hierarchy need specialized transfer? Passive bases remain
-// visible to structural queries but have ordinary generated value transport.
+// visible to structural queries. A vacant slot has no live payload to move.
 [[nodiscard]] bool needsHierarchyTransfer(const MirProgram &program,
                                           const SemanticType &type);
 

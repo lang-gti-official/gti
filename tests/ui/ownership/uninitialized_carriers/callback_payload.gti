@@ -1,0 +1,12 @@
+// Reserving a slot for an enum containing an owning callback starts no payload lifetime.
+//@ run-pass
+import std.functional;
+import std.memory;
+
+using Action = std::move_only_function<void() &&>;
+enum Item { Run(Action fn), Empty };
+
+int main() {
+  std::uninitialized<Item> slot{};
+  return 0;
+}
