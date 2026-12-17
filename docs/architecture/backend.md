@@ -5485,8 +5485,11 @@ fresh value.
 
 A payload enum also moves as a whole value. The move may come from a whole
 binding or from a field of the receiver of a consuming method, whose body owns
-that receiver. A one-field alternative's field moves out by value from a whole
-enum binding. Each such relocation publishes into one fresh whole local. This
+that receiver. A by-value enum parameter owns its binding from entry. Its
+initially active cleanup may be the source of a verified move into a fresh
+local, including the scrutinee of a consuming switch. The destination's
+cleanup still starts inside the body. A one-field alternative's field moves
+out by value from a whole enum binding into a fresh whole local. This
 covers `std::move(made).value()` on an `expected` or `optional` and by-move
 switch bindings. The type's generated relocation rebuilds each hierarchy
 field's state in the destination. MIR's ownership event and its lifecycle
@@ -5497,9 +5500,18 @@ no loan. Extracting a field without hierarchy storage transports only that
 field. A by-value result taken from a thread result box and a consuming member
 call are fresh producers that publish into their destination. This lets
 `std::thread_result` of a hierarchy type join its result back through
-`expected`. Enum copies, enums moved into arguments or returns, multi-field
-alternatives moved out, and payload values returned by value stay
-`PolymorphicTransfer`.
+`expected`.
+
+A fresh hierarchy payload or a whole enum move can also publish into its
+exact by-value argument slot. The prepared parameter takes the value cleanup
+before the call. A callee can publish a fresh enum through a result slot,
+including a consuming iterator's `take_at`. When targetless object construction
+takes an already completed enum, the producer must be a verified move with
+one consumer and an exact transfer of its cleanup obligation. The generated
+relocation installs the active alternative at the final address. Pointer
+arithmetic uses the sealed payload layout for the stride and gives no raw
+dereference or transfer authority. Enum copies, whole moves directly into
+returns and multi-field alternatives moved out stay `PolymorphicTransfer`.
 
 A view that a body returns by value has a `Return` loan naming the view's
 owner, not an address in it; text a virtual or static call returned is an

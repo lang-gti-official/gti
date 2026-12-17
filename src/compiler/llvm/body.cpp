@@ -742,10 +742,12 @@ private:
     if (transfer.publishes == FreshHierarchyPublication::Receiver ||
         transfer.publishes == FreshHierarchyPublication::Replacement ||
         transfer.publishes == FreshHierarchyPublication::Task ||
+        transfer.publishes == FreshHierarchyPublication::ObjectConstruction ||
         transfer.publishes == FreshHierarchyPublication::Exchange) {
       // The moved object lives in this value's own storage, which the
       // consuming call receives, the replacing assignment relocates, the
-      // spawn relocates into its task box or the restoring exchange
+      // spawn relocates into its task box, object construction relocates
+      // into its designated address, or the restoring exchange
       // relocates into the place it vacates, and the value obligation
       // otherwise drops.
       if (target || transfer.source != instruction.operands.front())
@@ -1459,7 +1461,8 @@ private:
           // A moved owned argument relocates with its exact cleanup state; a
           // copy writes logical fields and installs its own dispatch state.
           auto *value = operand(instruction.operands[argumentOffset]);
-          if (instruction.constructorKind == ConstructorKind::Move)
+          if (instruction.constructorKind == ConstructorKind::Move ||
+              takesMovedPayload(session.program().mir(), input, instruction))
             ir.CreateCall(lifetimes.generatedRelocation(type),
                           {constructed, value});
           else
