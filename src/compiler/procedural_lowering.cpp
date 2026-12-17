@@ -348,7 +348,9 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        (!plan.isMacro() ||
         (op.kind != MirInstructionKind::Construct &&
          !(unique && op.intrinsic == IntrinsicKind::AllocateUniqueOwner) &&
-         !(storage && op.intrinsic == IntrinsicKind::ObjectConstruct)))) ||
+         !(storage &&
+           (op.intrinsic == IntrinsicKind::ObjectConstruct ||
+            op.intrinsic == IntrinsicKind::ObjectConstructOwned))))) ||
       op.lambdaTarget || op.functionPointerFunctionTarget ||
       op.functionPointerLambdaTarget || op.nativeCalleeType ||
       (op.callableInvocation &&
@@ -973,8 +975,8 @@ uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
 }
 bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   if (op.kind != MirInstructionKind::Call || op.receiver || op.functionTarget ||
-      (op.constructorTarget &&
-       op.intrinsic != IntrinsicKind::ObjectConstruct) ||
+      (op.constructorTarget && op.intrinsic != IntrinsicKind::ObjectConstruct &&
+       op.intrinsic != IntrinsicKind::ObjectConstructOwned) ||
       op.rawMemoryAccess || op.operands.size() != op.parameterTypes.size())
     return false;
   using enum IntrinsicKind;
@@ -1015,8 +1017,7 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
     // parameter would need the evaluator's origin checks; refuse it.
     if (op.constructorTarget) {
       auto *ctor = mir().findConstructorInstance(*op.constructorTarget);
-      return op.intrinsic == ObjectConstruct &&
-             mir_detail::objectConstruct(mir(), op) && ctor &&
+      return mir_detail::objectConstruct(mir(), op) && ctor &&
              type.kind == SemanticType::Class &&
              ctor->parameterTypes.size() + start == op.operands.size() &&
              std::ranges::none_of(ctor->parameterTypes, [](const auto &p) {
