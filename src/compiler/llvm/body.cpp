@@ -2941,11 +2941,10 @@ private:
         const auto *source = input.findPlace(instruction.operands.at(0).place);
         if (auto *plan = session.procedural();
             plan && procedural::registersStorage(input, instruction) &&
-            source && source->projections.size() == 1 &&
-            source->projections.front().kind == MirProjectionKind::Index) {
+            source && procedural::addressedArray(input, *source)) {
           // Do not form an unchecked native GEP. An address can name a
           // logical endpoint, while only a live element may be accessed.
-          const auto &index = source->projections.front();
+          const auto &index = source->projections.back();
           const auto *basePlace = procedural::addressedArray(input, *source);
           if (!basePlace)
             throw std::logic_error("unverified array address");
@@ -2958,7 +2957,7 @@ private:
                   ->signedValue;
           auto frame =
               ProceduralFrame(ir, failureDestination, plan->frame(address));
-          auto *base = frame.root(rootWords(session, ir, memory, array))
+          auto *base = frame.root(addressRootWords(session, ir, memory, array))
                            .storage(source->root == MirPlaceRootKind::Symbol
                                         ? macro_abi::Storage::Static
                                         : macro_abi::Storage::Local,

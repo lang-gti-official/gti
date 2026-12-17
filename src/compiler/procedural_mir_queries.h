@@ -125,18 +125,25 @@ inline bool directInvocation(const MirInstruction &op) {
          op.dispatch == CallDispatch::Static;
 }
 // Admission and lowering must agree on the exact array that an element
-// address designates. A symbol root must refer to read-only storage.
+// address designates: the place without its final index, wherever that
+// array is (a local, a field, an element, an owner's object or a loan's
+// referent). A symbol root must refer to read-only storage.
 inline const MirPlace *addressedArray(const MirBody &body,
                                       const MirPlace &place) {
-  if (place.projections.size() != 1 ||
-      place.projections.front().kind != MirProjectionKind::Index ||
-      (place.root != MirPlaceRootKind::Binding &&
-       !(place.root == MirPlaceRootKind::Symbol &&
-         place.access == AccessMode::ReadOnly)))
+  if (place.projections.empty() ||
+      place.projections.back().kind != MirProjectionKind::Index ||
+      (place.root == MirPlaceRootKind::Symbol &&
+       place.access != AccessMode::ReadOnly) ||
+      place.root == MirPlaceRootKind::Temporary)
     return nullptr;
+  const auto length = place.projections.size() - 1;
   auto base = std::ranges::find_if(body.places, [&](const auto &p) {
     return p.root == place.root && p.binding == place.binding &&
-           p.symbol == place.symbol && p.projections.empty() &&
+           p.symbol == place.symbol && p.loan == place.loan &&
+           p.value == place.value && p.temporary == place.temporary &&
+           p.projections.size() == length &&
+           std::equal(p.projections.begin(), p.projections.end(),
+                      place.projections.begin()) &&
            p.type.kind == SemanticType::Array && p.type.arguments.size() == 1 &&
            p.type.arguments.front() == place.type;
   });

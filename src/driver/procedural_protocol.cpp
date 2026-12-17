@@ -1155,6 +1155,15 @@ struct RequestStorage {
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
+      // As in the evaluator, an element's address projects its array from
+      // the root: one step per selection above the element, which the
+      // array cell's path (the element's own) counts. A projection that
+      // runs out leaves the address's own step to fail.
+      if (const auto above = offset(cells.at(value).length);
+          above > 1 && !charge(above - 1)) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, AddressBudget);
+      }
       shape(value, count, width);
       p[Answer] = designate(value, type, p[StepLimit]);
       return Success;

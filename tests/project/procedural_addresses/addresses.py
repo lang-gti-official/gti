@@ -68,3 +68,11 @@ compare("index-unsigned-end", "mut int xs[3]={20,21,42}; uint64 i=3u64; unsafe {
 # that frame and be retired by the request root.
 original = original.replace("constexpr int* stale", "constexpr int values[3]={20,21,42};\nconstexpr int* stale")
 compare("static", "unsafe { auto p=&values[0]; return *(p+2)==42; }", 67)
+# An address of an element or field nested inside an aggregate is formed
+# directly, as through a reference: an element of an array that is itself
+# an element or a field keeps its array, and its index is bounds-checked.
+original = original.replace("constexpr int* stale", "class Box { public: mut int z = 7; mut int v[3] = {20,21,42}; constexpr Box() {} };\nconstexpr int* stale")
+compare("nested-element", "mut int m[2][3]={{1,2,3},{4,5,42}}; unsafe { auto p=&m[1][0]; return *(p+2)==42 && &m[1][2]-p==2; }", 109)
+compare("field-element", "mut Box b{}; int i=2; unsafe { return &b.v[i]==&b.v[0]+2 && *&b.v[i]==42; }", 115)
+compare("element-field", "mut Box bs[2]={Box(), Box()}; int i=1; unsafe { int* p=&bs[i].z; *p=42; } return bs[1].z==42;", 143)
+compare("field-element-end", "mut Box b{}; int i=3; unsafe { auto p=&b.v[i]; return p!=nullptr; }", 49, 5)

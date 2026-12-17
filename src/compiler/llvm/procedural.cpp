@@ -850,8 +850,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (row.operation == MirOperation::AddressOf) {
     auto *formed = designate(row.operands.front());
     ir.CreateStore(formed, slot(1));
-    const auto &parts = body.findPlace(row.operands.front().place)->projections;
-    if (parts.size() != 1 || parts.front().kind != MirProjectionKind::Index)
+    // An element's address is charged where the host forms it.
+    if (!procedural::addressedArray(
+            body, *body.findPlace(row.operands.front().place)))
       budget.debit(block, op, 1, AddressBudget);
     return;
   }

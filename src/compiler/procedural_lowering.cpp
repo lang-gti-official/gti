@@ -470,34 +470,21 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
     if (!plan.isMacro() || !place || op.kind != MirInstructionKind::Compute ||
         !op.result || op.operands.front().kind != MirOperandKind::Address ||
         !plan.elementKey(place->type) ||
-        !((place->root == MirPlaceRootKind::Symbol &&
-           place->projections.empty() &&
-           place->access == AccessMode::ReadOnly) ||
-          (place->root == MirPlaceRootKind::Binding &&
-           place->projections.empty()) ||
-          (place->root == MirPlaceRootKind::Loan && place->loan &&
-           place->projections.empty()) ||
-          // Through a reference binding. A unique owner's object has a heap
-          // lifetime the native host does not track yet.
-          (place->root == MirPlaceRootKind::Binding &&
-           place->projections.size() == 1 &&
-           place->projections.front().kind == MirProjectionKind::Dereference &&
-           std::ranges::none_of(body.places,
-                                [&](const auto &root) {
-                                  return root.root ==
-                                             MirPlaceRootKind::Binding &&
-                                         root.binding == place->binding &&
-                                         root.projections.empty() &&
-                                         root.type.kind ==
-                                             SemanticType::UniqueOwner;
-                                })) ||
-          procedural::addressedArray(body, *place) ||
-          ((place->root == MirPlaceRootKind::This ||
-            place->root == MirPlaceRootKind::Binding) &&
-           !place->projections.empty() &&
-           std::ranges::all_of(
-               place->projections,
-               [](auto &p) { return p.kind == MirProjectionKind::Field; }))) ||
+        // Any place a borrow designates: the root and every selection up
+        // to the object, through references, owners and items alike. The
+        // host roots it where the reference's referent is rooted.
+        !(place->root == MirPlaceRootKind::Binding ||
+          place->root == MirPlaceRootKind::This ||
+          (place->root == MirPlaceRootKind::Loan && place->loan) ||
+          place->root == MirPlaceRootKind::Value ||
+          (place->root == MirPlaceRootKind::Symbol &&
+           place->access == AccessMode::ReadOnly)) ||
+        !std::ranges::all_of(place->projections,
+                             [](auto &p) {
+                               return p.kind == MirProjectionKind::Field ||
+                                      p.kind == MirProjectionKind::Index ||
+                                      p.kind == MirProjectionKind::Dereference;
+                             }) ||
         op.info.type.kind != SemanticType::RawPointer ||
         op.info.type.arguments.size() != 1 ||
         op.info.type.arguments.front() != place->type)
