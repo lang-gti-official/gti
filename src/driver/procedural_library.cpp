@@ -121,6 +121,13 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                  origin->intrinsic == IntrinsicKind::ObjectRelocateRange);
   if (req[Failure] ==
       static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
+    // Which message the evaluator gives: "Constant MIR execution-step limit
+    // exceeded." when the step that does not fit is an instruction's
+    // dispatch (steps = limit + 1), forming an address (its pointer step,
+    // after an element-pointer projection that ran out is ignored), or a
+    // bulk count (bytes, text, a range or relocation); any other charge
+    // inside an instruction stops at the limit with no detail, which reports
+    // the bounded evaluation limit. Each budget kind below keeps that rule.
     result.failure = ConstantEvaluationFailure::ResourceLimit;
     if (req[Site])
       invalid();

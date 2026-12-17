@@ -732,10 +732,6 @@ void ProceduralWork::read(const MirOperand &arg) {
       budget.root(rootWords(session, ir, memory, *place))
           .service(0, args, ir.getInt64(size), nullptr, block, op);
     };
-    // An index past its fixed array: the evaluator checks the local and
-    // the moved parts enclosing the array, charges the read, and only then
-    // finds the element missing. Check the array, not the missing element,
-    // whose address the load forms (and rejects) after the charge.
     const uint64_t size =
         value && !reachesOwned ? session.layouts().get(place->type).size : 0;
     // An index past its fixed array: the evaluator checks the local and

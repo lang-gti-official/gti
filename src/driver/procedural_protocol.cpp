@@ -1628,11 +1628,14 @@ struct RequestStorage {
                 (value - array->second.address) % size == 0) {
               // As in the evaluator, forming an element's address projects
               // the array from its root: one step per selection above the
-              // element. A directly indexed local array has none.
+              // element. A directly indexed local array has none. The
+              // evaluator ignores a projection that runs out (the address
+              // is then not an element's), so the step the address itself
+              // charges is the one that fails, naming the step limit.
               if (const auto above = offset(array->second.length);
                   above > 1 && !charge(above - 1)) {
                 p[Steps] = p[StepLimit];
-                return fail(F::ResourceLimit, ValueBudget);
+                return fail(F::ResourceLimit, AddressBudget);
               }
               p[Answer] = designate(id, (value - array->second.address) / size,
                                     p[StepLimit]);
