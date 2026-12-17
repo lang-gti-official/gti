@@ -2488,6 +2488,16 @@ private:
               .service(0, args,
                        ir.getInt64(session.layouts().get(item.type).size),
                        nullptr, current->id, instruction.id);
+        } else if (replacedThroughPointer && local) {
+          // As in the evaluator, the cleanup reads the owner's value, which
+          // fails if the object the pointer names had ended.
+          llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                                     macro_abi::Storage::CheckValue)),
+                                 ir.CreatePtrToInt(storage, ir.getInt64Ty()),
+                                 ir.getInt64(0)};
+          ProceduralFrame(ir, failureDestination, plan->frame(this->address))
+              .service(0, args, ir.getInt64(macro_abi::replacedObject), nullptr,
+                       current->id, instruction.id);
         }
         frame.debit(current->id, instruction.id,
                     ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
@@ -2527,6 +2537,15 @@ private:
             .service(0, check,
                      ir.getInt64(session.layouts().get(item.type).size),
                      nullptr, current->id, instruction.id);
+      } else if (item.destructor && replacedThroughPointer && local) {
+        // Or the receiver of an object a pointer names that had ended.
+        llvm::Value *check[] = {ir.getInt64(static_cast<uint64_t>(
+                                    macro_abi::Storage::CheckReceiver)),
+                                ir.CreatePtrToInt(storage, ir.getInt64Ty()),
+                                ir.getInt64(0)};
+        ProceduralFrame(ir, failureDestination, plan->frame(this->address))
+            .service(0, check, ir.getInt64(0), nullptr, current->id,
+                     instruction.id);
       }
       if (item.destructor)
         lifetimes.sourceDestructor(
@@ -4762,11 +4781,9 @@ private:
         // A member read's probe, or an access before() already resolved
         // and charged, writes nothing: only the store's own unresolved
         // access is the write (ProceduralWork::writeThrough).
-        const bool probe = work && work->memberProbe;
-        const bool charged =
-            !probe && !offset && work && work->resolvedPointer();
-        const bool write = writesThrough && !probe && !charged &&
-                           !(work && work->readsDestination);
+        const bool charged = work && work->resolvedPointer();
+        const bool write =
+            writesThrough && !charged && !(work && work->readsDestination);
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(
                 cleanup ? macro_abi::Storage::ResolveCleanup
@@ -4778,9 +4795,7 @@ private:
             ir.getInt64(session.procedural()->elementKey(type))};
         auto *resolved = frame.service(
             0, args,
-            ir.getInt64(probe     ? uint64_t(work->memberProbe) << 32
-                        : charged ? 1
-                                  : session.layouts().get(type).size << 1),
+            ir.getInt64(charged ? 1 : session.layouts().get(type).size << 1),
             nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is

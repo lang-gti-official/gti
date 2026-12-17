@@ -126,6 +126,18 @@ inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.
 inline constexpr std::uint64_t resolveDesignator = std::uint64_t{1} << 31;
+// Resolve's access word for a part of a pointer's referent: the members
+// (aux >> 32) are not yet charged. The host charges them once the pointer
+// resolves (a released allocation, a destroyed owned object or an index past
+// the array fails first), before the checks the evaluator makes only after
+// the whole locate.
+inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
+// Advance's mode bit with the same meaning for an indexed referent's parts.
+inline constexpr std::uint64_t advanceCharges = 8;
+// Storage::CheckValue's aux without a root token: an owner's value inside
+// the object a replacement through a pointer cleans up, which fails if that
+// object had ended (Storage::ResolveCleanup).
+inline constexpr std::uint64_t replacedObject = std::uint64_t{1} << 61;
 inline constexpr std::uint64_t rootSymbol = std::uint64_t{1} << 62;
 // On an address's root token: the root binding is a reference, whose own
 // storage is not the object the address names. The object's root is the
