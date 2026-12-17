@@ -1849,9 +1849,11 @@ private:
     return {.value = std::move(value)};
   }
 
+  // `selecting` designates the pointee without reading its contents, part of
+  // which may have been moved out (see readLocation).
   ConstantEvaluation pointee(const ConstantValue &owner,
                              const SemanticType &type, Location &location,
-                             AccessMode access) {
+                             AccessMode access, bool selecting = false) {
     const auto checked = convertValue(owner, type);
     if (!checked)
       return checked;
@@ -1863,7 +1865,7 @@ private:
                 .type = &heap[id - 1]->type,
                 .access = access,
                 .allocation = id};
-    return readLocation(location);
+    return readLocation(location, selecting);
   }
 
   ConstantEvaluation exactValue(const ConstantValue &value,
@@ -2241,13 +2243,15 @@ private:
     return evaluateConstantLiteral(literal, constantIntegerDomain(type));
   }
 
-  ConstantEvaluation operand(Frame &frame, const MirOperand &input) {
+  // `selecting` reads a loan operand as a selection (see readLocation).
+  ConstantEvaluation operand(Frame &frame, const MirOperand &input,
+                             bool selecting = false) {
     if (input.kind == MirOperandKind::Loan && input.loan < frame.loans.size() &&
         frame.loans[input.loan]) {
       Location location;
       const auto located = locateOperand(frame, input, location);
       return located.failure == ConstantEvaluationFailure::None
-                 ? readLocation(location)
+                 ? readLocation(location, selecting)
                  : located;
     }
     if (input.kind == MirOperandKind::Constant && input.literal) {
@@ -2482,8 +2486,8 @@ private:
       if (!id)
         return {};
       Location object;
-      const auto resolved =
-          pointee(*checked.value, recipe.type, object, AccessMode::Mutable);
+      const auto resolved = pointee(*checked.value, recipe.type, object,
+                                    AccessMode::Mutable, true);
       if (!resolved)
         return fail(caller, resolved.failure);
       if (!recipe.aggregate.empty()) {
@@ -2687,6 +2691,11 @@ private:
       const auto located = locate(frame, *instruction.destination, location);
       if (located.failure != ConstantEvaluationFailure::None)
         return fail(frame, located.failure);
+      // A place moved out as a whole holds nothing to clean up; the
+      // assignment initializes it again.
+      if (location.path.empty() && location.epoch == epoch(location) &&
+          !storage(location))
+        return {};
       if (!instruction.replacementCleanup->requiresActiveCleanup) {
         const auto checked = readLocation(location);
         return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
@@ -3199,7 +3208,8 @@ private:
             arguments[0], observedType(instruction.operands[0].type), location,
             instruction.intrinsic == IntrinsicKind::UniqueOwnerBorrowMut
                 ? AccessMode::Mutable
-                : AccessMode::ReadOnly);
+                : AccessMode::ReadOnly,
+            true);
         if (evaluated)
           reference = std::move(location);
       } else if (instruction.intrinsic == IntrinsicKind::UniqueOwnerIsNull) {
@@ -4492,8 +4502,14 @@ private:
       }
       if (returnType == SemanticType::Void)
         return {.voidResult = true};
-      const auto result = terminator.value ? operand(frame, *terminator.value)
-                                           : ConstantEvaluation{};
+      // A reference result designates its referent, which the caller reads
+      // through its own places, so a part moved out of it does not matter.
+      const auto result =
+          terminator.value
+              ? operand(frame, *terminator.value,
+                        returnType.kind == SemanticType::Reference &&
+                            referenceResult)
+              : ConstantEvaluation{};
       if (!result)
         return fail(frame, result.failure == ConstantEvaluationFailure::None
                                ? ConstantEvaluationFailure::NonConstantReference
