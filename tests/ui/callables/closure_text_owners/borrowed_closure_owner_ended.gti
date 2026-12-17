@@ -1,0 +1,25 @@
+// A closure that captures another closure by reference relays that closure's text owners: using its result after they end is rejected.
+import std.string;
+import std.string_view;
+import std.vector;
+class Shelf {
+public:
+  mut std::vector<std::string_view> names{};
+  Shelf() = default;
+};
+
+int main() {
+  mut std::string_view kept = "";
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    auto first = [shelf = std::move(shelf)]() -> std::string_view {
+      return shelf.names[std::size_t(0)];
+    };
+    auto outer = [&first]() -> std::string_view { return first(); };
+    kept = outer();
+  }
+  std::println(kept); //~ ERROR GTI-S2017
+  return 0;
+}

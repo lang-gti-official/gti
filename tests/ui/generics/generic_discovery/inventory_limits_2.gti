@@ -1,4 +1,5 @@
 // Inventory limits: the first excess generic instance is diagnosed at its requesting call.
+//@ generic-instances: 16384
 void item<uint64_t N>() {}
 int main() {
 item<0>();

@@ -1,0 +1,2 @@
+export module bridge;
+export import "library.gti";

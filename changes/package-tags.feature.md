@@ -1,0 +1,1 @@
+Publish and move custom registry package tags with `gti publish --tag` and `gti tag add`. Use tags in `gti.toml` and refresh them with `gti fetch` or `gti fetch <dependency>`. Locked and offline builds retain exact versions.

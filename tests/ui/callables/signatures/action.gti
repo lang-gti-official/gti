@@ -1,0 +1,22 @@
+// A generic adapter can extract a record from the signature and call the original item or closure.
+//@ run-pass
+import std.meta;
+struct Payload { int value; };
+class Adapter<R(T)> {
+public:
+  Adapter() = default;
+  int dispatch<F>(F& fn, int n) {
+    static_assert(std::meta::is_same<T, Payload>());
+    static_assert(std::meta::is_same<R, int>());
+    Payload value{.value = n};
+    return fn(value);
+  }
+};
+int bind<F>(F fn, int n) {
+  return Adapter<std::meta::callable_signature<F>>().dispatch(fn, n);
+}
+int read(Payload p) { return p.value; }
+int main() {
+  int offset = 3;
+  return bind(read, 2) + bind([offset](Payload p) { return p.value + offset; }, 4) - 9;
+}

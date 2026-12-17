@@ -1,0 +1,50 @@
+// Static text fields and payloads nested in a struct and an enum make the
+// outer values hold no borrowed text: they may be copied out of a borrowed
+// span into a member or a list.
+import std.span;
+import std.vector;
+
+struct Item {
+  std::string_view<static> text;
+  Item(std::string_view<static> text) : text(text) {}
+};
+
+enum class Decl {
+  Text(std::string_view<static> value),
+  Count(int value)
+};
+
+struct Outer {
+  Item item;
+  Decl decl;
+  int line;
+};
+
+class Keep {
+  mut std::vector<Outer> items{};
+
+public:
+  Keep() = default;
+  void add_all(std::span<Outer> items) mut {
+    for (auto& item : items) this.items.push_back(item);
+  }
+};
+
+void keep_decls(mut std::vector<Decl>& list, std::span<Decl> decls) {
+  for (auto& decl : decls) list.push_back(decl);
+}
+
+int main() {
+  mut Keep keep{};
+  mut std::vector<Outer> source{};
+  Item item = Item("literal");
+  Decl decl = Decl::Text("payload");
+  Outer outer{.item = item, .decl = decl, .line = 1};
+  source.push_back(outer);
+  keep.add_all(source.as_span());
+  mut std::vector<Decl> decls{};
+  mut std::vector<Decl> from{};
+  from.push_back(Decl::Text("other"));
+  keep_decls(decls, from.as_span());
+  return 0;
+}

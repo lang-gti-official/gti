@@ -54,6 +54,46 @@ GTI_UNIT_TEST(editor_body_diagnostics) {
     std::cerr << "An additional diagnostic requires the complete check.\n";
     return 1;
   }
+  // The field is before the method, so its spelling repair and related
+  // declaration must agree with the full frontend, including exact ranges.
+  const auto typo =
+      prefix + "return this.valu + n; } }; }\nint main() { return 0; }\n";
+  const auto field = query->check(typo);
+  if (!field || field->empty() || field->front().related.empty() ||
+      field->front().fixes.empty() || *field != check(typo).diagnostics) {
+    std::cerr << "Field repair lost its checked declaration.\n";
+    return 1;
+  }
+  const auto late = [](std::string name) {
+    return "struct Cell { int read() { return this." + name +
+           "; } int value = 3; }; int main() { return 0; }";
+  };
+  auto later = lang::EditorBodyDiagnostics::takeFrom(
+      std::make_shared<lang::FrontendResult>(check(late("value"), true)));
+  if (!later || later->check(late("valu"))) {
+    std::cerr << "A later field's retained location could have shifted.\n";
+    return 1;
+  }
+  // The other body's primary error shifts, as does the overload set
+  // between the two bodies. Its retained candidate locations are stale.
+  const auto unresolved = [](std::string expression) {
+    return "int first() { return " + expression +
+           "; } int apply(int i) { return i; } int apply(bool b) { return 1; } "
+           "int main() { return apply(); }";
+  };
+  auto failed =
+      std::make_shared<lang::FrontendResult>(check(unresolved("0"), true));
+  auto recheck = lang::EditorBodyDiagnostics::takeFrom(failed);
+  if (!recheck || failed->diagnostics.size() != 1 ||
+      failed->diagnostics.front().related.empty() ||
+      recheck->check(unresolved("0")) != failed->diagnostics) {
+    std::cerr << "Expected a retained overload error with candidates.\n";
+    return 1;
+  }
+  if (recheck->check(unresolved("10 + 2"))) {
+    std::cerr << "Candidate declarations can move between two functions.\n";
+    return 1;
+  }
   std::atomic<bool> cancelled{true};
   if (query->check(prefix + "int sample = 1; " + suffix, &cancelled) ||
       query->check(prefix + "int sample = ; " + suffix) ||

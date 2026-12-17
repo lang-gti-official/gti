@@ -1,0 +1,8 @@
+// Text a function places in a local array and returns keeps its argument's owner: reading it after the owner ends is rejected (L-OWN-02 phase 4).
+import std.string;
+std::string_view place(std::string_view text, uint64_t at) {
+  mut std::string_view slots[2] = {"first", "second"};
+  slots[at] = text;
+  return slots[at];
+}
+int main() { mut std::string_view out = ""; { std::string owner{"dynamic"}; out = place(owner.view(), uint64_t(0)); } std::println(out); return 0; }  //~ ERROR GTI-S2017

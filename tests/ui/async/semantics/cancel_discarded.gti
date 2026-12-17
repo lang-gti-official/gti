@@ -1,0 +1,15 @@
+// std::async::cancel returns the task it was asked to cancel; discarding
+// that task is GTI-S2136, as for any call that returns a task. The request
+// alone never ends a task.
+import std.async;
+
+async int32_t work() {
+  await std::async::yield_now();
+  return 1;
+}
+async int32_t discards() {
+  auto running = work();
+  std::async::cancel(std::move(running));  //~ ERROR GTI-S2136
+  return 0;
+}
+int main() { return 0; }

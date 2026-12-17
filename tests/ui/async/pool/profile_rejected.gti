@@ -1,0 +1,9 @@
+// A pool needs the concurrent execution profile.
+//@ check-fail
+import std.async;
+import std.async.pool;
+
+int main() {
+  auto started = std::async::pool::start(uint32_t(2));  //~ ERROR GTI-S2084
+  return started ? 0 : 1;
+}

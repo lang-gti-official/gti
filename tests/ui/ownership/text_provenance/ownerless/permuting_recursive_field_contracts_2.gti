@@ -1,4 +1,4 @@
-// Permuting recursive field contracts: dynamic text cannot reach the formal a recursion permutes.
+// Permuting recursive field contracts: a recursion that permutes its formals relays every argument's owner, so a local owner's text may pass while it lives (L-OWN-02 phase 4).
 import std.string;
 struct Token {
   std::string_view text;
@@ -16,5 +16,5 @@ int main() {
   std::string owner{"dynamic"};
   Token a{.text = "ab", .line = 1};
   Token b{.text = owner.view(), .line = 2};
-  return pick(a, b, 1).size() == 7 ? 0 : 1;  //~ ERROR GTI-S2045
+  return pick(a, b, 1).size() == 7 ? 0 : 1;
 }

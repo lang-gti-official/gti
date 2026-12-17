@@ -1,0 +1,22 @@
+// A polymorphic payload cannot hide an array of borrowed views.
+import std.polymorphic;
+import std.string;
+
+interface View { int size(); };
+
+class Item : public View {
+  std::string_view[1] data;
+public:
+  Item(std::string_view value) : data({value}) {}
+  int size() override { return int(this.data[0].size()); }
+};
+
+using Slot = std::inline_polymorphic<View, 64, 8>;
+Slot escape() {
+  std::string owner{"temporary"};
+  mut Slot slot{};
+  slot.replace(Item(owner.view()));
+  return std::move(slot);
+}
+
+int main() { auto value = escape(); return value.get().size(); }  //~ ERROR GTI-S2019

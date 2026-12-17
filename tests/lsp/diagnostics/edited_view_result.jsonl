@@ -1,0 +1,22 @@
+// A text operation in a function returning a view can report an operand error without asserting a borrow proof.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
+{"expect": {"id": 1, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "main.gti", "text": "import std.string_view;\nstd::string_view head(std::string_view s) { return s.substr(0u64, 1u64); } int main() { return 0; }"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "import std.string_view;\nstd::string_view head(std::string_view s) { return s.substr(0u64, 1u64); } int main() { return 0; }"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 2}}
+{"expect": {"id": 2, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "import std.string_view;\nstd::string_view head(std::string_view s) { return s.substr(0u64, 1u64, 1u64); } int main() { return 0; }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": [{"code": "GTI-S2035"}], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 6}}
+{"expect": {"id": 6, "result": {}}}
+{"analysisTrace": {"generation": 2, "mirVerified": false}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "import std.string_view;\nstd::string_view head(std::string_view s) { return s.substr(0u64, (1u64)); } int main() { return 0; }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": [], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 4}}
+{"expect": {"id": 4, "result": {}}}
+{"analysisTrace": {"generation": 3, "mirVerified": true}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": {}, "id": 5}}
+{"expect": {"id": 5, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": {}}}
+{"exit": 0}

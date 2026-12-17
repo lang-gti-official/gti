@@ -1,0 +1,5 @@
+/* The example application's theme, read by theme_color! at compile time. */
+@theme {
+  --color-background: oklch(1 0 0);
+  --color-muted-foreground: oklch(0.55 0 0);
+}

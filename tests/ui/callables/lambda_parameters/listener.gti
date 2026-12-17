@@ -1,0 +1,19 @@
+// A structural callback requirement supplies argument types before storage.
+//@ run-pass
+import std.functional;
+import std.utility;
+struct Event { int n; Event(int v) : n(v) {} };
+struct Window { mut int clicks; Window(int v) : clicks(v) {} };
+concept Click<F> = requires(F& callback, Event event, mut Window& window) {
+  { callback(event, window) } -> void;
+};
+void run<F>(F callback, mut Window& window) requires Click<F> {
+  Event event{42};
+  std::move_only_function<void(Event, mut Window&)> stored{std::move(callback)};
+  stored(event, window);
+}
+int main() {
+  mut Window window{0};
+  run([](event, mut &target) { target.clicks += event.n; }, window);
+  return window.clicks - 42;
+}

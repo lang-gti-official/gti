@@ -1,0 +1,1 @@
+Packages can declare Tree-sitter languages and formatting rules for source macros in `gti-tooling.toml`. GTI formatting and Neovim discover them from the project and its direct dependencies. External formatters require an explicit local trust mapping.

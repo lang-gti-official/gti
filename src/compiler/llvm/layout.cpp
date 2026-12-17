@@ -49,6 +49,46 @@ llvm::PointerType *Layouts::pointer() const {
   return llvm::PointerType::get(session.context(), 0);
 }
 
+AsyncFrameLayout Layouts::asyncFrame(const SemanticType &result,
+                                     std::span<const AsyncFrameSlot> slots) {
+  auto &context = session.context();
+  AsyncFrameLayout frame;
+  auto *i8 = llvm::Type::getInt8Ty(context);
+  auto *i64 = llvm::Type::getInt64Ty(context);
+  frame.header =
+      llvm::StructType::get(context, {pointer(), pointer(), pointer(),
+                                      llvm::Type::getInt32Ty(context), i8, i8,
+                                      i8, i8, pointer(), i64, pointer(), i64});
+  const auto &data = session.dataLayout();
+  const auto alignTo = [](std::uint64_t offset, std::uint64_t alignment) {
+    return (offset + alignment - 1) / alignment * alignment;
+  };
+  std::uint64_t offset =
+      data.getStructLayout(frame.header)->getSizeInBytes().getFixedValue();
+  frame.alignment = data.getABITypeAlign(frame.header).value();
+  if (result != SemanticType::Void) {
+    const auto storage = get(result);
+    if (!storage.size)
+      throw BackendUnsupportedError(
+          "LLVM async frame requires a sized result representation");
+    frame.alignment = std::max(frame.alignment, storage.alignment);
+    frame.resultOffset = alignTo(offset, storage.alignment);
+    offset = frame.resultOffset + storage.size;
+  } else {
+    frame.resultOffset = offset;
+  }
+  for (const auto &slot : slots) {
+    if (!slot.alignment || (slot.alignment & (slot.alignment - 1)))
+      throw std::logic_error("LLVM async frame slot has an invalid alignment");
+    frame.alignment = std::max(frame.alignment, slot.alignment);
+    offset = alignTo(offset, slot.alignment);
+    frame.slotOffsets.push_back(offset);
+    offset += slot.size;
+  }
+  frame.size = alignTo(offset, frame.alignment);
+  return frame;
+}
+
 AtomicStorageLayout Layouts::atomicStorage(const SemanticType &type) {
   const auto element = nativeAtomicElement(session.program().mir(), type);
   if (!element)
@@ -358,6 +398,17 @@ TypeLayout Layouts::record(const SemanticType &type) {
     if (!element)
       throw BackendUnsupportedError("LLVM atomic storage lost its scalar plan");
     entry.layout = describe(get(*element).storage, true, pointer());
+    return *entry.layout;
+  }
+  if (instance.compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+      instance.compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+      instance.compilerCapability ==
+          CompilerCapabilityTypeKind::AsyncTaskGroup) {
+    // Draft RFC 0015: a task owns one async frame and a waker names one; both
+    // are the frame's header address (null for an empty waker). A group
+    // token is its registry slot, held in the same pointer-sized word.
+    entry.storage->setBody({pointer()});
+    entry.layout = describe(entry.storage, true, pointer());
     return *entry.layout;
   }
   if (instance.compilerCapability ==

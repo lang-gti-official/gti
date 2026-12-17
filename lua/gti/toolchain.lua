@@ -148,6 +148,16 @@ function M.executable(name, opts)
   return name
 end
 
+-- Resolve resources from the actual parser selection, including explicit
+-- overrides. A standalone development .so has no installed query bundle.
+function M.query_dir(parser)
+  if not parser then return end
+  local parent = vim.fs.dirname(parser)
+  if vim.fs.basename(parent) ~= "parser" then return end
+  local dir = vim.fs.joinpath(parent, "queries")
+  if vim.uv.fs_stat(dir) then return dir end
+end
+
 function M.parser(opts)
   opts = opts or {}
   if is_file(vim.env.GTI_TREE_SITTER_PATH) then
@@ -272,6 +282,7 @@ function M.version_info(opts)
     if server_ok then language_server_version, language_server_problem = executable_version(language_server) end
   end
 
+  local parser = M.parser(resolve_options)
   local info = {
     managed = managed,
     expected = expected,
@@ -288,7 +299,8 @@ function M.version_info(opts)
     language_server_info = language_server_info,
     language_server_version = language_server_version,
     language_server_problem = language_server_problem,
-    parser = M.parser(resolve_options),
+    parser = parser,
+    queries = M.query_dir(parser),
     problems = problems,
   }
   vim.list_extend(info.problems, M.version_problems(info))

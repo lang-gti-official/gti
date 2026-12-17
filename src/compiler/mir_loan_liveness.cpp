@@ -189,6 +189,10 @@ private:
     }
     if (value->retainedReceiverOwner)
       attachValue(*value->retainedReceiverOwner, statement, next);
+    // A `?` exit's generated waits use their bindings at this statement.
+    if (value->propagation)
+      for (const HirValueId wait : value->propagation->exitWaits)
+        attachValue(wait, statement, next);
     if (value->regionBody) {
       // A result region's statements execute at this expression's position.
       std::size_t list = 1000;

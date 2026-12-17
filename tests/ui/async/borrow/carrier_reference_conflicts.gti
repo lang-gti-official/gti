@@ -1,0 +1,79 @@
+// A task keeps a reference argument itself, so a reference to a borrow
+// carrier lends the carrier's own storage to the task until it is consumed,
+// beside what the carrier references. Moving, replacing or mutating the
+// referenced carrier while the task lives is a borrow conflict (accepted, and
+// unsound, before).
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+
+class View {
+public:
+  mut Buffer& buffer;
+  View(mut Buffer& buffer) : buffer(buffer) {}
+};
+
+async int32_t look(Peek& peek) {
+  await std::async::yield_now();
+  return peek.buffer.size;
+}
+
+async int32_t write(mut View& view) {
+  await std::async::yield_now();
+  view.buffer.size += 1;
+  return view.buffer.size;
+}
+
+async int32_t both(Peek& peek, mut View& view) {
+  await std::async::yield_now();
+  view.buffer.size += peek.buffer.size;
+  return view.buffer.size;
+}
+
+void consume(Peek peek) {}
+void retarget(mut View& view) {}
+
+async int32_t moved() {
+  Buffer buffer{.size = 1};
+  Peek peek = Peek(buffer);
+  auto pending = look(peek);
+  consume(std::move(peek));  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t replaced() {
+  Buffer first{.size = 1};
+  Buffer second{.size = 2};
+  mut Peek peek = Peek(first);
+  auto pending = look(peek);
+  peek = Peek(second);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t mutated() {
+  mut Buffer buffer{.size = 1};
+  mut View view = View(buffer);
+  auto pending = write(view);
+  retarget(view);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t composed() {
+  Buffer source{.size = 1};
+  mut Buffer target{.size = 2};
+  Peek peek = Peek(source);
+  mut View view = View(target);
+  auto pending = both(peek, view);
+  consume(std::move(peek));  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+int main() { return 0; }

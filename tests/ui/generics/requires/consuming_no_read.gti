@@ -1,0 +1,8 @@
+// A moved requirement cannot supply a read-only member signature.
+import std.utility;
+int inspect<P>(P& p) requires requires(P parent) {
+  { std::move(parent).finish() } -> int;
+} {
+  return p.finish();  //~ ERROR GTI-S2029
+}
+int main() { return 0; }

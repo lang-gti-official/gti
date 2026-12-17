@@ -1,0 +1,22 @@
+// A temporary supplies owned metadata while the result borrows only the subject.
+import std.memory;
+import std.string;
+import std.utility;
+struct Result {
+  std::string_view subject;
+  std::shared_ptr<int> metadata;
+  Result(std::string_view text, std::shared_ptr<int> data)
+      : subject(text), metadata(std::move(data)) {}
+};
+struct Pattern {
+  std::shared_ptr<int> data;
+  Pattern(int value) : data(std::make_shared<int>(value)) {}
+  Result match(std::string_view text) { return Result(text, this.data.clone()); }
+};
+Result search(std::string_view text, Pattern& pattern) {
+  return pattern.match(text);
+}
+int main() {
+  auto result = search("abc", Pattern(3));
+  return result.subject == "abc" && *result.metadata == 3 ? 0 : 1;
+}

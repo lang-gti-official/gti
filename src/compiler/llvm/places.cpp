@@ -181,7 +181,7 @@ llvm::Value *Places::load(llvm::Value *address, const SemanticType &type) {
 void Places::store(llvm::Value *value, llvm::Value *address,
                    const SemanticType &type) {
   if (addressValue(session.program().mir(), type)) {
-    if (containsHierarchyStorage(session.program().mir(), type))
+    if (needsHierarchyTransfer(session.program().mir(), type))
       throw BackendUnsupportedError(
           "LLVM hierarchy storage requires its exact fresh destination, not "
           "object-byte transport");
@@ -195,6 +195,13 @@ void Places::store(llvm::Value *value, llvm::Value *address,
   if (type == SemanticType::Bool)
     value = ir.CreateZExt(value, ir.getInt8Ty());
   ir.CreateStore(value, address);
+}
+llvm::Value *Places::rootStorage(const MirPlace &place) const {
+  const auto found = roots.find(key(place));
+  return found == roots.end() ? nullptr : found->second.address;
+}
+llvm::Value *Places::loanStorage(MirLoanId id) const {
+  return id < loans.size() ? loans[id] : nullptr;
 }
 llvm::Value *Places::temporary(const SemanticType &type) {
   return slot(session.layouts().get(type).storage);

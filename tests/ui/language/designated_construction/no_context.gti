@@ -1,0 +1,6 @@
+// A list without a destination still has no independent type.
+struct Point { int x; };
+int main() {
+  auto point = {.x = 1};  //~ ERROR GTI-S2091
+  return 0;
+}

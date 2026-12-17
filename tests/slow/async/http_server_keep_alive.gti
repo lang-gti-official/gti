@@ -1,0 +1,95 @@
+// The async server connection keeps unread input across requests: a raw
+// client sends two pipelined requests in one write, the second asking to
+// close, and reads both responses through end of stream.
+//@ slow
+//@ reason: compiles std.http and its server codec
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.async.http;
+import std.async.tcp;
+import std.http;
+import std.span;
+import std.string;
+import std.string_view;
+import std.tcp;
+import std.vector;
+
+async expected<int32_t, std::http::server_error> serve(mut std::async::tcp::listener& server) {
+  auto accepted = await server.accept();
+  if (!accepted) {
+    return int32_t(-1);
+  }
+  mut auto connection = ?std::async::http::server_connection::open(
+      std::move(accepted).value(), std::http::server_limits());
+  mut int32_t served = 0;
+  while (true) {
+    auto head = ?await connection.read_head();
+    if (!head.has_value()) {
+      return served;
+    }
+    mut std::vector<uint8_t> body{};
+    for (auto c : head.value().raw_target()) {
+      body.push_back(uint8_t(c));
+    }
+    mut auto reply = ?std::http::response_head::create(uint16_t(200));
+    auto done = ?await connection.send(std::move(reply), std::move(body),
+                                       std::http::connection_policy::automatic);
+    served += 1;
+    if (done == std::http::disposition::close) {
+      return served;
+    }
+  }
+}
+
+async expected<std::string, std::tcp::errc> client(std::tcp::socket_address address) {
+  mut auto stream = ?await std::async::tcp::connect(address);
+  stream.write_text("GET /one HTTP/1.1\r\nHost: test\r\n\r\nGET /two HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+  ?await stream.flush_output();
+  mut std::string received{};
+  while (true) {
+    std::size_t count = ?await stream.fill();
+    if (count == std::size_t(0)) {
+      return std::move(received);
+    }
+    for (auto byte : stream.buffered()) {
+      received.push_back(char(byte));
+    }
+    stream.consume(count);
+  }
+}
+
+bool contains(std::string_view text, std::string_view part) {
+  if (part.size() > text.size()) {
+    return false;
+  }
+  for (mut std::size_t at = 0; at + part.size() <= text.size(); at++) {
+    if (text.substr(at, part.size()) == part) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async int32_t main_task() {
+  mut auto server = std::async::tcp::listen("127.0.0.1", uint16_t(0), 8).value();
+  auto address = server.local_address().value();
+  auto serving = serve(server);
+  auto answers = await client(address);
+  auto served = await serving;
+  if (!served || served.value() != 2) {
+    return 1;
+  }
+  if (!answers) {
+    return 2;
+  }
+  std::string_view text = answers.value().view();
+  if (!contains(text, "\r\n\r\n/one") || !contains(text, "\r\n\r\n/two")) {
+    return 3;
+  }
+  return 0;
+}
+
+int main() {
+  return std::async::run(main_task());
+}

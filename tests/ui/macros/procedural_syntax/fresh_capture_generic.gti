@@ -1,0 +1,26 @@
+// Distinct same-spelled captures survive generic lambda specialization and caller shadowing.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  int saved = 4;
+  auto get = fresh!({ [A = saved, B = 2](n) { return A * 10 + B + int(n); } });
+  if (get(0) != 42) return 1;
+  return get(1u64) - 43;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr fresh(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto a = std::syntax::reference(std::syntax::fresh("saved", at));
+  auto b = std::syntax::reference(std::syntax::fresh("saved", at));
+  mut auto out = std::syntax::slice(input, 0u64, 0u64);
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(input); i++) {
+    auto token = std::syntax::slice(input, i, i + 1u64);
+    if (std::syntax::text(token) == "A") out = std::syntax::join(out, a);
+    else if (std::syntax::text(token) == "B") out = std::syntax::join(out, b);
+    else out = std::syntax::join(out, token);
+  }
+  return std::syntax::parse(out);
+}

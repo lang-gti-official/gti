@@ -4,6 +4,7 @@
 #include "gti/driver/compilation.h"
 
 #include "gti/driver/process.h"
+#include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
 #include "gti/formatter.h"
 
@@ -444,6 +445,58 @@ std::optional<std::vector<NativeDependencyGroup>> composeDependencyNativeGroups(
   return groups;
 }
 
+// What a package's build program may import. The packages are compiled from
+// source for the build host and linked into that program alone, so for now
+// none may need native code, generated bindings or a build program of its
+// own: nothing would build those for the host.
+std::optional<std::vector<PackageSourceRoot>> buildProgramSources(
+    const ProjectWorkspace &workspace, const ResolvedProjectPackage &package,
+    const ProjectBuildScript &script, std::vector<Diagnostic> &diagnostics) {
+  if (package.buildDependencies.empty())
+    return script.source ? workspace.buildProgramSourceRoots(package)
+                         : std::vector<PackageSourceRoot>{};
+  const SourceSpan declared = package.buildDependencies.front().declaration;
+  if (!script.source) {
+    diagnostics.push_back(projectDiagnostic(
+        "GTI-B2006", declared,
+        "Package '" + package.identity() +
+            "' declares [build-dependencies], but its build script is a "
+            "command; only a GTI build program (`source`) can import them."));
+    return std::nullopt;
+  }
+  bool valid = true;
+  for (const ResolvedProjectPackage *dependency :
+       workspace.buildDependencyClosure(package)) {
+    const auto &manifest = dependency->manifest;
+    const auto &native = manifest.package().native;
+    const auto &inputs = native.inputs;
+    std::string_view reason;
+    if (manifest.package().buildScript)
+      reason = "has a build script of its own";
+    else if (!manifest.bindgen().empty())
+      reason = "generates C bindings";
+    else if (!inputs.cSources.empty() || !inputs.cppSources.empty() ||
+             !inputs.libraryFiles.empty() || !inputs.libraries.empty() ||
+             !inputs.frameworks.empty() ||
+             !inputs.orderedLinkOperands.empty() || !native.platforms.empty())
+      reason = "contributes native code";
+    if (reason.empty())
+      continue;
+    Diagnostic diagnostic = projectDiagnostic(
+        "GTI-B2006", declared,
+        "Build dependency package '" + dependency->identity() + "' " +
+            std::string(reason) + ", which a build program cannot use yet.");
+    diagnostic.hints.push_back(
+        "A build dependency and the packages it depends on must be plain GTI "
+        "source; move the code the build program needs into such a package.");
+    diagnostics.push_back(std::move(diagnostic));
+    valid = false;
+  }
+  if (!valid)
+    return std::nullopt;
+  return workspace.buildProgramSourceRoots(package);
+}
+
 std::optional<std::vector<BuildScriptPlan>>
 composeBuildScriptPlans(const ProjectWorkspace &workspace,
                         const ResolvedProjectPackage &selected,
@@ -480,8 +533,10 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
       const auto request = lockedBuildScriptRequest(workspace, dependency);
       if (!request)
         continue;
-      if (std::find(approvals.begin(), approvals.end(), request->approval) !=
-          approvals.end()) {
+      if (std::any_of(
+              approvals.begin(), approvals.end(), [&](const auto &approval) {
+                return buildScriptApprovalCovers(approval, request->approval);
+              })) {
         delegated.insert(request->scriptPackages.begin(),
                          request->scriptPackages.end());
       } else {
@@ -522,8 +577,9 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
         if (declared != selected.manifest.dependencies().end() &&
             declared->registry)
           diagnostic.hints.push_back(
-              "In a terminal, rerun `gti add " + declared->registry->package +
-              " --registry " + declared->registry->registry +
+              "In a terminal, run `gti fetch` or `gti add " +
+              declared->registry->package + " --registry " +
+              declared->registry->registry +
               "` to review the currently resolved scripts requested through '" +
               review->second + "'.");
       }
@@ -532,6 +588,12 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
       continue;
     }
 
+    auto programSources =
+        buildProgramSources(workspace, *package, *script, diagnostics);
+    if (!programSources) {
+      valid = false;
+      continue;
+    }
     std::filesystem::path output =
         workspace.root() / "build" / "gti" / "build-scripts" /
         portableProjectNameKey(package->manifest.package().name) /
@@ -547,7 +609,8 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
                      .declaration = script->declaration,
                      .selectedPackage = isSelected,
                      .packageName = package->manifest.package().name,
-                     .packageVersion = package->manifest.package().version});
+                     .packageVersion = package->manifest.package().version,
+                     .programSources = std::move(*programSources)});
   }
   if (!valid) {
     return std::nullopt;
@@ -704,7 +767,8 @@ ProjectBuildPlan makeBuildPlan(
     NativeInputs nativeInputs, std::vector<BuildScriptPlan> buildScripts,
     const ProjectBuildOverrides &overrides, RuntimeProfile runtimeProfile,
     ResolvedProjectToolchain toolchain,
-    const std::vector<CompiledLibraryImport> &sourceSelections) {
+    const std::vector<CompiledLibraryImport> &sourceSelections,
+    bool testBuild) {
   for (BuildScriptPlan &script : buildScripts) {
     script.outputDirectory /= portableProjectNameKey(selectedTarget.name);
   }
@@ -752,8 +816,39 @@ ProjectBuildPlan makeBuildPlan(
   PackageWarningPolicy packageWarningPolicy(
       selectedProfile.dependencyWarnings, selectedPackageIdentity,
       std::move(dependencyWarningIdentities));
+  auto configuredTarget = target;
+  configuredTarget.build = {selectedProfile.name,
+                            static_cast<unsigned>(optimization), debugInfo,
+                            testBuild};
+  // Resolve the allowlist in the owning package only. This also covers
+  // sources contributed by that package's build program after planning.
+  const auto forward =
+      [&](auto &c, auto &cpp,
+          std::initializer_list<const ProjectNativeSettings *> scopes) {
+        ConfigurationFlags names;
+        for (const auto *scope : scopes) {
+          append(names, scope->forwardDefines);
+          for (const auto &platform : scope->platforms)
+            if (matches(platform, target))
+              append(names, platform.forwardDefines);
+        }
+        normalizeConfigurationFlags(names);
+        for (const auto &name : names)
+          if (std::binary_search(configurationFlags.begin(),
+                                 configurationFlags.end(), name)) {
+            c.push_back("-D" + name + "=1");
+            cpp.push_back("-D" + name + "=1");
+          }
+      };
+  forward(nativeInputs.cCompilerArguments, nativeInputs.compilerArguments,
+          {&manifest.package().native, &selectedProfile.native,
+           &selectedTarget.native});
+  for (auto &group : nativeInputs.dependencyGroups)
+    if (const auto *owner = workspace.findPackage(group.packageIdentity))
+      forward(group.cMacroDefinitions, group.cppMacroDefinitions,
+              {&owner->manifest.package().native});
   const AnalysisConfiguration configuration(
-      target,
+      configuredTarget,
       overrides.executionProfile.value_or(selectedProfile.executionProfile),
       runtimeProfile, std::move(configurationFlags),
       workspace.declaredConfigurationFlags());
@@ -1177,7 +1272,8 @@ std::optional<ProjectBuildPlan> makeCompiledBuildPlan(
     auto plan =
         makeBuildPlan(workspace, *sources, owner.manifest, expanded, profile,
                       target, std::move(*native), std::move(producerScripts),
-                      overrides, runtimeProfile, toolchain, sourceSelections);
+                      overrides, runtimeProfile, toolchain, sourceSelections,
+                      selected.kind == ProjectTargetKind::Test);
     active.pop_back();
     completed.emplace(key, plan);
     if (!root)
@@ -2811,7 +2907,7 @@ private:
     }
     // With no editor, indentation starts from the GTI defaults that a
     // `.gti-format` IndentWidth or UseTab entry overrides.
-    FormatConfigResult config = loadFormatConfig(file, FormatOptions{});
+    FormatConfigResult config = loadProjectFormatConfig(file, FormatOptions{});
     if (config.configPath &&
         reportedConfigs.insert(config.configPath->lexically_normal()).second) {
       for (const FormatConfigIssue &issue : config.issues) {

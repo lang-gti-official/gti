@@ -1,4 +1,4 @@
-// Constructor text storage contracts: constructor field storage cannot erase a dynamic text owner.
+// A constructor needs a declared lifetime to retain a view of a reference parameter.
 import std.string;
 import std.utility;
 import std.memory;
@@ -19,4 +19,5 @@ struct Borrowed {
   Borrowed(std::string_view& input) : text(input) {}
   std::size_t size() { return this.text.size(); }
 };
-struct Computed { std::string_view text; Computed(std::string& owner) : text(owner.view()) {} };  //~ ERROR GTI-S2045
+struct Computed { std::string_view text; Computed(std::string& owner) : text(owner.view()) {} };  //~ ERROR GTI-S2017
+int main() { std::string owner{"text"}; Computed computed{owner}; return int(computed.text.size()) - 4; }

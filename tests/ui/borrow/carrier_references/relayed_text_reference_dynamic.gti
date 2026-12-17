@@ -1,4 +1,4 @@
-// Dynamic text cannot enter a relayed text-view owner, directly or through the relayed reference (#565).
+// Dynamic text entering a relayed text-view owner, directly or through the relayed reference, keeps its owner: a use after the owner ends is rejected (#565, L-OWN-02 phase 4).
 import std.string;
 struct Box { mut std::string_view text = ""; public: Box() = default; };
 class Cur<lifetime o> {
@@ -11,9 +11,9 @@ public:
 int main() {
   std::string owner{"dynamic"};
   mut Box b{};
-  b.text = owner.view(); //~ ERROR GTI-S2045
+  b.text = owner.view();
   mut Cur c = Cur(b);
-  c.slot() = owner.view(); //~ ERROR GTI-S2045
+  c.slot() = owner.view();
   std::string_view& t = c.get();
-  return int(t.size());
+  return int(t.size());  //~ ERROR GTI-S2017
 }

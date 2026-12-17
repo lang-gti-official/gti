@@ -52,7 +52,12 @@ def verify(stage):
         roots = {p.relative_to(stdlib) for p in (stdlib / "std").rglob("*.gti")}
         # Assertions depend on consumer flags; package metadata is materialized
         # by the source loader for the consumer, never frozen into a stdlib bundle.
-        contextual = {Path("std/assert.gti"), Path("std/package.gti")}
+        # The async pool and blocking jobs start threads, which only a consumer
+        # built with the concurrent execution profile may do; HTTP and process
+        # I/O run on blocking jobs.
+        contextual = {Path("std/assert.gti"), Path("std/package.gti"),
+                      Path("std/async/blocking.gti"), Path("std/async/pool.gti"),
+                      Path("std/async/http.gti"), Path("std/async/process.gti")}
         if set(entries) != roots - contextual or not contextual <= roots:
             raise RuntimeError("the installed catalog must cover every non-contextual std module")
         bundles = root / "precompiled-stdlib"
@@ -95,6 +100,15 @@ def verify(stage):
                 raise RuntimeError(f"expected {rejection!r} from {arguments}\n{output}")
 
             return output
+
+        # Module bundles and the release package coexist in an installation.
+        # A dependency importing std.vector must still match its consumer's
+        # checked source closure and supply both of its large functions.
+        client = root / "release-packages"
+        shutil.copytree(fixture.parent / "release_packages", client)
+        output = run("run", "--release", "--verbose", cwd=client)
+        if "imported 2 checked package instances before body lowering" not in output:
+            raise RuntimeError(f"installed release package lost dependency reuse\n{output}")
 
         verify_diagnostic_excerpts(run, fixture, source, stdlib)
 

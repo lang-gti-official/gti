@@ -19,4 +19,4 @@ struct Borrowed {
   Borrowed(std::string_view& input) : text(input) {}
   std::size_t size() { return this.text.size(); }
 };
-Label escape() { std::string owner = std::string("abc"); return Label(owner.view()); }  //~ ERROR GTI-S2045
+Label escape() { std::string owner = std::string("abc"); return Label(owner.view()); }  //~ ERROR GTI-S2017

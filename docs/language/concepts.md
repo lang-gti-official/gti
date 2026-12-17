@@ -501,8 +501,28 @@ typed calls, omitted default arguments and borrowing results do not supply
 this fact. A disjunction exposes a call fact only if both branches guarantee
 the same source requirement.
 
-Owned receiver queries are concrete filters until an exact consuming-access
-proof is available; they never manufacture a borrowed receiver capability.
+A direct named member call on an explicitly moved, owned binding can
+supply a consuming requirement with an exact owned result. For example,
+
+```gti
+concept AcceptsChild<P, T> = requires(P parent, T child) {
+  { std::move(parent).child(std::move(child)) } -> P;
+};
+
+P append<P, T>(P parent, T child) requires AcceptsChild<P, T> {
+  return std::move(parent).child(std::move(child));
+}
+```
+
+The receiver must be moved in the body too. Each argument in the requirement
+is a distinct by-value binding, either passed directly or explicitly moved.
+The body must match its type and transfer form. A consuming requirement
+cannot prove a call through a borrow. Normal movement, access and unsafe
+checks apply, including use after a move. Checking the requirement itself
+does not consume any runtime values. Plain owned receivers, compound
+operands and inferred or borrowed results on a moved receiver remain
+validity queries only.
+
 Compound expressions may filter concrete types, but do not manufacture proofs
 for arbitrary subexpressions in an open generic body. Conjunction unions
 guaranteed operation facts; disjunction retains only common operation facts.

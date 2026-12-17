@@ -423,7 +423,9 @@ auto SemanticVisitor::Impl::analyzeTryablePropagation(
                   "when returning a reference, and keep the residual owned.");
   }
   const SemanticType returnType = currentReturnType;
-  if (returnType == SemanticType::Unknown || returnType == SemanticType::Void) {
+  if ((currentLambdaReturn &&
+       currentLambdaReturn->declaration->infersReturnType()) ||
+      returnType == SemanticType::Unknown || returnType == SemanticType::Void) {
     return reject("Error propagation through '" + operand +
                       "' returns the residual '" + typeSpelling(residualType) +
                       "', so it needs an enclosing function or lambda whose "
@@ -473,7 +475,9 @@ auto SemanticVisitor::Impl::analyzeTryablePropagation(
              .output = std::move(*output),
              .residual = std::move(*residual),
              .returnConstruction = std::move(construction),
-             .returnConversion = std::move(conversion)});
+             .returnConversion = std::move(conversion),
+             .exitWaits = propagationExitWaits(site),
+             .location = suspensionLocation(site)});
   return resultType;
 }
 

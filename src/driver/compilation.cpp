@@ -5,6 +5,7 @@
 #include "application_records.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
+#include "edit_comparison.h"
 #include "gti/driver/borrow_dependencies.h"
 
 #ifndef GTI_HAS_CPP_BACKEND
@@ -72,10 +73,23 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerExecutableRootsOnly = reachedCodeOnly;
   const bool sourceBodies = !artifact || request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
+  // Imported package tables have source IDs scoped to this graph. Detach
+  // them before include-fix trials and on exceptional exit. Producers use
+  // a fresh, write-only table on their private verification cache.
+  struct ExpansionScope {
+    MirVerificationCache *cache = nullptr;
+    void clear() {
+      if (cache)
+        cache->packageExpansions.clear();
+      cache = nullptr;
+    }
+    ~ExpansionScope() { clear(); }
+  } expansions;
   if (sourceBodies || request.applicationBodies())
     inputs.sourceGraph.clearVerifiedPackageBodies(!sourceBodies);
   else if (!inputs.packageFunctionReceipts.empty() ||
            !inputs.packageStagedPrograms.empty() ||
+           !inputs.packageExpansions.empty() ||
            !inputs.packageHirExpressions.empty()) {
     if (!options.hirExpressions)
       options.hirExpressions = std::make_shared<HirExpressionCache>();
@@ -84,6 +98,8 @@ FrontendResult analyze(const CompilationRequest &request,
     if (!options.mirVerificationCache)
       options.mirVerificationCache = std::make_shared<MirVerificationCache>();
     auto &cache = *options.mirVerificationCache;
+    expansions.cache = &cache;
+    cache.packageExpansions = std::move(inputs.packageExpansions);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
@@ -95,6 +111,7 @@ FrontendResult analyze(const CompilationRequest &request,
     cache.setStagedMacroStore(std::move(programs));
   }
   const auto finish = [&](FrontendResult result) {
+    expansions.clear();
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
     // report the same advice without one.
@@ -237,6 +254,61 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.optimizationReport = optimizedProgram.report;
   }
 
+  // Draft RFC 0015: a completing frame calls the scheduler's completion
+  // hook, which `std.async` declares.
+  // Synchronous code consumes a task only through `std::async::run`, so an
+  // executable whose async bodies are reachable imports that module. A frame
+  // without the target (an async body kept for a program that lacks the run
+  // queue) stops here with a source diagnostic instead of reaching a backend.
+  std::vector<Diagnostic> asyncStops;
+  const auto asyncStop = [&](std::optional<SourceSpan> span) {
+    if (!span) {
+      const SourceUnit *entryUnit =
+          std::as_const(frontend.sourceGraph)
+              .findUnit(frontend.sourceGraph.entryUnit());
+      span = SourceSpan{entryUnit ? entryUnit->path.string()
+                                  : request.entry().string(),
+                        0, 0, 1};
+    }
+    asyncStops.push_back(makeDiagnostic(
+        "GTI-S2131", DiagnosticPhase::Semantics, *span,
+        "An async function in a program needs the task run queue: import "
+        "std.async and start the outermost task with std::async::run."));
+  };
+  for (const MirLambdaInstance &instance :
+       optimizedProgram.mir.lambdaInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    const HirLambda *source = frontend.hir.findLambda(instance.id);
+    asyncStop(source != nullptr && source->source != nullptr &&
+                      source->source->asyncKeyword()
+                  ? std::optional{tokenSpan(*source->source->asyncKeyword())}
+                  : std::nullopt);
+  }
+  for (const MirFunctionInstance &instance :
+       optimizedProgram.mir.functionInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    std::optional<SourceSpan> span;
+    if (const HirFunctionInstance *source =
+            instance.id <= frontend.hir.functionInstances().size()
+                ? &frontend.hir.functionInstances()[instance.id - 1]
+                : nullptr;
+        source != nullptr && source->id == instance.id &&
+        source->source != nullptr)
+      span = tokenSpan(source->source->name());
+    asyncStop(std::move(span));
+  }
+  if (!asyncStops.empty()) {
+    result.status = CompilationStatus::FrontendFailure;
+    result.sources = std::move(frontend.sources);
+    result.diagnostics = std::move(frontend.diagnostics);
+    result.diagnostics.insert(result.diagnostics.end(),
+                              std::make_move_iterator(asyncStops.begin()),
+                              std::make_move_iterator(asyncStops.end()));
+    return result;
+  }
+
   std::string backendName = "unknown";
   try {
     backendName = backend.name();
@@ -338,6 +410,10 @@ CompilationRequest::CompilationRequest(
       packageWarningPolicy(std::move(packageWarnings)),
       sourceDebugInfo(debugInfo), rawPointerAuditMode(rawPointerAudit),
       reportLibraryAuditFindings(rawPointerAuditLibraryFindings) {
+  if (targetInfo.build.profile == "direct") {
+    targetInfo.build.optimization = static_cast<unsigned>(optimization);
+    targetInfo.build.debugInfo = debugInfo;
+  }
   normalizeConfigurationFlags(configuredFlags);
   normalizeConfigurationFlags(declaredFlags);
 }
@@ -465,7 +541,7 @@ CompilationInputs loadCompilationInputs(
     const CompilationRequest &request, SourceLoader &sourceLoader,
     ProgressObserver *progress,
     const std::unordered_map<std::string, std::string> &overrides) {
-  sourceLoader.setErrorLimit(request.compileLimits().errorLimit);
+  sourceLoader.setCompileLimits(request.compileLimits());
   CompilationInputs inputs;
   std::vector<std::filesystem::path> preludes{
       request.standardLibrary().prelude};
@@ -663,14 +739,20 @@ detail::compileEdited(const CompilationRequest &request,
   const auto packageCode = inputs.packageCode;
   FrontendResult frontend;
   std::optional<LlvmReplacement> replacement;
+  CompilationInputs current;
   // Each change to what the callers of a function rely on adds them.
   for (int round = 0; !replacement; ++round) {
     if (round == 4)
       return records.miss("too many functions depend on the edited ones"),
              std::nullopt;
-    auto current = inputs;
+    current = inputs;
     current.sourceGraph.attachApplicationEntries(records.entries());
-    frontend = analyzeForArtifact(request, std::move(current), progress);
+    // Kept only for the comparison of an accepted edit.
+    frontend =
+        analyzeForArtifact(request,
+                           detail::compareEdits() ? CompilationInputs(current)
+                                                  : std::move(current),
+                           progress);
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
       return records.miss("an edited function has errors or other warnings"),
@@ -691,6 +773,9 @@ detail::compileEdited(const CompilationRequest &request,
     return records.miss("an edited function needs more than its own code"),
            std::nullopt;
   result.diagnostics = records.warnings(std::move(result.diagnostics));
+  if (detail::compareEdits())
+    detail::compareAcceptedEdit(request, inputs, current, *replacement,
+                                result.diagnostics, progress);
   result.artifact->objects =
       records.link(std::move(result.artifact->objects.front()));
   return result;

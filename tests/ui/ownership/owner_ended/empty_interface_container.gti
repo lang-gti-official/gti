@@ -1,0 +1,11 @@
+// The element reference still borrows its vector even when the handle is empty.
+import std.memory;
+import std.vector;
+interface Slot { int kind(); };
+int main() {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  items.emplace_back();
+  auto& original = items.back();
+  items.clear();  //~ ERROR GTI-S2017
+  return original == nullptr ? 0 : 1;
+}

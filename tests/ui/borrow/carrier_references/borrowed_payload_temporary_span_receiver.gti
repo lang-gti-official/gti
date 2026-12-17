@@ -1,0 +1,26 @@
+// A span of a borrowed enum payload may serve as a temporary receiver and is consumed before enum replacement.
+//@ run-pass
+import std.span;
+import std.vector;
+
+enum class E { values(std::vector<int32_t> xs), none };
+
+std::vector<int32_t> make_values() {
+  mut std::vector<int32_t> values{};
+  values.push_back(7);
+  return values;
+}
+
+int main() {
+  mut E e = E::values(make_values());
+  mut int result = 0;
+  switch (e) {
+    case E::values(auto& xs): {
+      if (xs.size() > 0 && xs.as_span()[0] == 7) { result = 1; }
+      break;
+    }
+    case E::none: break;
+  }
+  e = E::none;
+  return result == 1 ? 0 : 1;
+}

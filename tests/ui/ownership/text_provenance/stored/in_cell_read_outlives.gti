@@ -1,0 +1,22 @@
+// What a temporary guard lends cannot outlive the guard.
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+
+using Names = std::ref_cell<std::vector<std::string>>;
+
+uint64_t view(Names& names) {
+  std::string_view first = (*names.borrow())[0].view(); //~ ERROR GTI-S2045
+  names.borrow_mut()->clear();
+  return first.size();
+}
+
+uint64_t stored(Names& names) {
+  mut std::vector<std::string_view> list{};
+  list.push_back((*names.borrow())[0].view()); //~ ERROR GTI-S2045
+  names.borrow_mut()->clear();
+  return list[0].size();
+}
+
+int main() { return 0; }

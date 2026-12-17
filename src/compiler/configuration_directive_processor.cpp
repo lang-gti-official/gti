@@ -81,6 +81,37 @@ private:
                                              : std::nullopt;
     }
 
+    if (current + 2 < end && tokens[current].kind == TokenKind::IDENTIFIER &&
+        tokens[current].lexeme == "build" &&
+        tokens[current + 1].kind == TokenKind::DOT &&
+        tokens[current + 2].kind == TokenKind::IDENTIFIER) {
+      auto &property = tokens[current + 2];
+      current += 3;
+      auto result = target.build.boolean(property.lexeme);
+      if (!result) {
+        if (current + 1 >= end ||
+            (tokens[current].kind != TokenKind::EQUAL_EQUAL &&
+             tokens[current].kind != TokenKind::BANG_EQUAL))
+          return std::nullopt;
+        const auto &literal = tokens[current + 1];
+        if (property.lexeme == "profile" &&
+            literal.kind == TokenKind::STRING_LITERAL)
+          result =
+              target.build.profile == std::get<std::string>(literal.literal);
+        else if (property.lexeme == "optimization" &&
+                 literal.kind == TokenKind::INT_LITERAL)
+          result = std::to_string(target.build.optimization) == literal.lexeme;
+        else
+          return std::nullopt;
+        if (tokens[current].kind == TokenKind::BANG_EQUAL)
+          result = !*result;
+        current += 2;
+      }
+      // Include the selection in the source unit's syntax digest.
+      property.configurationFlagDefined = *result;
+      return result;
+    }
+
     if (current + 4 >= end || tokens[current].kind != TokenKind::IDENTIFIER ||
         tokens[current].lexeme != "target" ||
         tokens[current + 1].kind != TokenKind::DOT ||

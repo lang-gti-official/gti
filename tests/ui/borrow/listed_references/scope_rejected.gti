@@ -1,0 +1,65 @@
+// A list cannot outlive what its objects refer to.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+class Pair {
+public:
+  Label& first;
+  Label& second;
+
+  Pair(Label& first, Label& second) : first(first), second(second) {}
+  std::string_view text() { return this.first.text(); }
+};
+
+class Editor {
+public:
+  mut Label& label;
+
+  Editor(mut Label& label) : label(label) {}
+  void grow() mut { this.label.grow(); }
+  std::string_view text() { return this.label.text(); }
+};
+
+std::size_t pairs() {
+  Label outer = Label("outer");
+  mut std::vector<Pair> list{};
+  {
+    Label inner = Label("inner");
+    list.push_back(Pair(outer, inner));
+  }
+  return list[0].second.text().size();  //~ ERROR GTI-S2017
+}
+
+std::size_t editors(bool add) {
+  mut std::vector<Editor> list{};
+  {
+    mut Label inner = Label("inner");
+    if (add)
+      list.push_back(Editor(inner));
+  }
+  return list[0].text().size();  //~ ERROR GTI-S2017
+}
+
+std::size_t looped() {
+  mut std::vector<Editor> list{};
+  {
+    mut std::vector<Label> labels{};
+    for (mut Label& label : labels)
+      list.push_back(Editor(label));
+  }
+  return list.size();  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

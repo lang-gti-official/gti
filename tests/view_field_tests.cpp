@@ -151,17 +151,6 @@ int main() {
     expect(!lang::verifyMirProgram(changed).valid(),
            "a publication must name the formal that initializes its field");
   }
-  {
-    auto changed = result.mir;
-    auto &instruction = instructionAt(changed, published.front());
-    auto *function = const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(published.front().function));
-    auto *loan =
-        const_cast<lang::MirLoan *>(function->body.findLoan(*instruction.loan));
-    loan->designatedFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "a publication's loan must designate its text field");
-  }
 }
 
 void testInferredDependentValues() {
@@ -217,7 +206,7 @@ int main() {
        "GTI-S2017"},
       {"auto token = Token(input.view(), 3); auto read = [token]() -> "
        "uint64_t { return token.width(); }; uint64_t n = read();",
-       "GTI-S2045"},
+       nullptr},
       {"auto token = Token(std::string(\"x\").view(), 3);", "GTI-S2045"},
       {"thread_local auto token = Token(input.view(), 3);", "GTI-S2045"},
   };
@@ -225,9 +214,12 @@ int main() {
     const auto rejected = analyzeText(
         kDeclarations + "int main() { mut std::string input{\"text\"}; " +
         entry.body + " return 0; }");
-    expect(!rejected.semanticValid &&
-               hasDiagnosticCode(rejected.diagnostics, entry.code),
-           std::string("inferred values preserve confinement: ") + entry.body);
+    expect(entry.code ? !rejected.semanticValid &&
+                            hasDiagnosticCode(rejected.diagnostics, entry.code)
+                      : rejected.canGenerateCode() &&
+                            lang::verifyMirProgram(rejected.mir).valid(),
+           std::string("inferred values preserve borrow lifetimes: ") +
+               entry.body);
     expect(std::none_of(rejected.diagnostics.begin(),
                         rejected.diagnostics.end(),
                         [](const auto &diagnostic) {
@@ -288,17 +280,17 @@ int main() {
        "storing a returned field view requires that field ownerless"},
       {"Token token = Token(input.view(), 3); kept = token.text;", "GTI-S2045",
        "a dependent field read is not ownerless text"},
-      {"Token token = Token(input.view(), 3); mut Token other = "
-       "Token(\"x\", 1); other = token;",
-       "GTI-S2045", "a dependent value cannot replace existing storage"},
+      {"Token token = Token(input.view(), 3); mut Token replacement = "
+       "Token(\"x\", 1); replacement = token;",
+       nullptr, "local replacement may retain a view while its owner lives"},
       {"Token token = Token(input.view(), 3); Token& alias = token; "
        "int n = alias.kind;",
-       "GTI-S2045", "a reference cannot bind a dependent value"},
+       nullptr, "a local alias can read a live dependent value"},
       {"Token token = Token(input.view(), 3); auto read = [token]() -> "
        "uint64_t { return token.text.size(); }; uint64_t n = read();",
-       "GTI-S2045", "a closure cannot capture a dependent value"},
-      {"Logged logged = Logged(input.view());", "GTI-S2045",
-       "a class with a destructor keeps ownerless text fields"},
+       nullptr, "a local closure may read a live dependent value"},
+      {"Logged logged = Logged(input.view());", nullptr,
+       "a local value drops before its owner"},
       {"Token token = Token(std::string(\"x\").view(), 3);", "GTI-S2045",
        "a temporary owner cannot outlive its view"},
       {"Token token = Token(owner.view(), 3); owner.append(\"!\"); "
@@ -314,6 +306,12 @@ int main() {
         "int run() { std::string input{\"token text\"}; std::string "
         "other{\"other\"}; mut std::string owner{\"owner\"}; " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(result.canGenerateCode() &&
+                 lang::verifyMirProgram(result.mir).valid(),
+             entry.description);
+      continue;
+    }
     expect(!result.canGenerateCode(), entry.description);
     expect(hasDiagnosticCode(result.diagnostics, entry.code),
            std::string(entry.description) + " (" + entry.code + ")");
@@ -342,7 +340,7 @@ int main() {
 Token make() { std::string input{"local"}; return Token(input.view(), 3); }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(escaped.diagnostics, "GTI-S2045"),
+  expect(hasDiagnosticCode(escaped.diagnostics, "GTI-S2017"),
          "a dependent value over a local owner is not returned");
 }
 
@@ -366,74 +364,10 @@ int main() {
   expect(result.canGenerateCode(),
          "a dependent value relays into functions and methods that keep its "
          "text within the call");
-  if (!result.canGenerateCode())
-    return;
-  // Field contracts: storing functions require the field; readers do not.
-  std::size_t requiring = 0;
-  std::size_t free = 0;
-  const lang::MirFunctionInstance *keep = nullptr;
-  for (const auto &function : result.mir.functionInstances()) {
-    if (function.parameterTypes.size() != 1 ||
-        function.parameterTypes.front().kind == lang::SemanticType::Unknown)
-      continue;
-    if (!function.ownerlessTextFields.empty()) {
-      ++requiring;
-      if (function.parameterTypes.front().kind == lang::SemanticType::Class &&
-          function.returnType.kind == lang::SemanticType::Void &&
-          keep == nullptr)
-        keep = &function;
-    } else {
-      ++free;
-    }
-  }
-  expect(requiring >= 4,
-         "storing and relaying functions carry field contracts");
-  expect(free >= 2, "reading functions carry no field contract");
-  if (keep != nullptr) {
-    auto changed = result.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(keep->id))
-        ->ownerlessTextFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "an omitted field requirement is rejected by MIR");
-  }
-  // A forged requirement on a reader rejects the dependent relay into it:
-  // MIR checks each relay against the callee's contract itself.
-  const auto published = publications(result.mir);
-  if (published.empty())
-    return;
-  const auto token = instructionAt(const_cast<lang::MirProgram &>(result.mir),
-                                   published.front())
-                         .info.type;
-  std::size_t forged = 0;
-  for (const auto &function : result.mir.functionInstances()) {
-    if (!function.ownerlessTextFields.empty() ||
-        function.parameterTypes.size() != 1 ||
-        function.parameterTypes.front() != token)
-      continue;
-    lang::SymbolId text = 0;
-    for (const auto &instance : result.mir.classInstances())
-      if (instance.type == function.parameterTypes.front())
-        for (const auto &field : instance.declaredFields)
-          if (field.type.kind == lang::SemanticType::StringView && text == 0)
-            text = field.symbol;
-    if (text == 0)
-      continue;
-    auto changed = result.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function.id))
-        ->ownerlessTextFields = {{.parameter = 0, .field = text}};
-    ++forged;
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "a relay into a function requiring the field is rejected by MIR");
-  }
-  expect(forged >= 1, "a reading relay target exists to forge");
 }
 
 void testConstructorReads() {
-  // A constructor body could read a published field back through `this` as
-  // ownerless text, so a constructor with a body keeps the ownerless rule.
-  // Initializers and field defaults cannot reference members yet.
+  // Only the constructor publishing into static storage outlives the owner.
   const std::string declarations = R"gti(
 import std.string;
 mut std::string_view kept = "";
@@ -461,14 +395,14 @@ public:
     const auto result = analyzeText(
         declarations + "int main() { std::string owner{\"owned\"}; " +
         construction + " return 0; }\n");
-    expect(!result.canGenerateCode() &&
-               hasDiagnosticCode(result.diagnostics, "GTI-S2045") &&
-               hasDiagnosticHint(result.diagnostics,
-                                 "reads the object, so it keeps its text "
-                                 "fields ownerless"),
-           std::string("a constructor that reads the object keeps the "
-                       "ownerless rule: ") +
-               construction);
+    if (std::string_view(construction).starts_with("Logging"))
+      expect(!result.canGenerateCode() &&
+                 hasDiagnosticCode(result.diagnostics, "GTI-S2045"),
+             "the constructor cannot publish a local view into a global");
+    else
+      expect(result.canGenerateCode() &&
+                 lang::verifyMirProgram(result.mir).valid(),
+             "a constructor may update a counter without retaining text");
     expect(std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
                         [](const auto &diagnostic) {
                           return diagnostic.code.starts_with("GTI-B");
@@ -521,8 +455,6 @@ int main() {
         function.returnBorrowFields.size() == 1 &&
         function.returnBorrowFields.front().sourceFields.size() == 1) {
       relays.push_back(&function);
-      expect(function.ownerlessTextFields.empty(),
-             "a field relay requires no ownerless field");
     }
   expect(relays.size() >= 3,
          "free, composed and method field relays carry a field result");
@@ -608,7 +540,9 @@ int main() {
   }
   Two two = Two::both(input.view(), "fixed");
   switch (two) {
-  case Two::both(first, second): kept = second; size = size + first.size(); break;
+  // Both payloads share the value's owner (one lifetime, as in Rust), so the
+  // literal one stays local too.
+  case Two::both(first, second): size = size + first.size() + second.size() - 5; break;
   case Two::none: break;
   }
   Word literal = Word::text("literal");
@@ -671,21 +605,6 @@ int main() {
   }
   expect(!lang::verifyMirProgram(conditioned).valid(),
          "a published payload's loan cannot be conditional");
-  // Designating the other payload makes `kept = second` store dynamic text,
-  // which MIR rejects by itself.
-  auto retargeted = result.mir;
-  {
-    const auto &instruction = instructionAt(retargeted, payloads.back());
-    const auto *enumeration = retargeted.findPayloadEnum(instruction.info.type);
-    if (enumeration != nullptr && instruction.enumVariant &&
-        *instruction.enumVariant < enumeration->variants.size() &&
-        enumeration->variants[*instruction.enumVariant].payloadSymbols.size() ==
-            2)
-      loanOf(retargeted, payloads.back())->designatedFields = {
-          enumeration->variants[*instruction.enumVariant].payloadSymbols[1]};
-  }
-  expect(!lang::verifyMirProgram(retargeted).valid(),
-         "a payload relabeled as dependent is rejected where it is stored");
 
   struct Case {
     const char *body;
@@ -700,15 +619,16 @@ int main() {
       {"Word word = Word::text(input.view()); switch (word) { case "
        "Word::text(auto& value): break; case Word::count(value): break; }",
        "GTI-S2045", "a reference cannot yet bind a dependent payload"},
-      {"Word word = Word::text(input.view()); take(word);", "GTI-S2045",
-       "a dependent payload value cannot be passed"},
-      {"Word word = Word::text(std::string(\"x\").view());", "GTI-S2045",
-       "a temporary owner cannot outlive its payload"},
+      {"Word word = Word::text(input.view()); take(word);", nullptr,
+       "a nonretaining call accepts a live payload"},
+      {"Word word = Word::text(std::string(\"x\").view()); switch (word) { "
+       "case Word::text(value): break; case Word::count(value): break; }",
+       "GTI-S2017", "a temporary owner cannot outlive its payload"},
       {"Two two = Two::both(input.view(), other.view());", "GTI-S2045",
        "a payload value holds dynamic text from one owner"},
       {"Word word = Word::text(input.view()); switch (std::move(word)) { case "
        "Word::text(value): break; case Word::count(value): break; }",
-       "GTI-S2045", "a dependent payload value cannot yet be consumed"},
+       "GTI-S2017", "a dependent payload value cannot yet be consumed"},
       {"Word word = Word::text(owner.view()); owner.append(\"!\"); switch "
        "(word) { case Word::text(value): break; case Word::count(value): "
        "break; }",
@@ -720,6 +640,12 @@ int main() {
         "int run() { std::string input{\"token text\"}; std::string "
         "other{\"other\"}; mut std::string owner{\"owner\"}; " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(rejected.canGenerateCode() &&
+                 lang::verifyMirProgram(rejected.mir).valid(),
+             entry.description);
+      continue;
+    }
     expect(!rejected.canGenerateCode(), entry.description);
     expect(hasDiagnosticCode(rejected.diagnostics, entry.code),
            std::string(entry.description) + " (" + entry.code + ")");
@@ -734,7 +660,7 @@ int main() {
 Word make() { std::string input{"local"}; return Word::text(input.view()); }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(returned.diagnostics, "GTI-S2045"),
+  expect(hasDiagnosticCode(returned.diagnostics, "GTI-S2017"),
          "a dependent payload value over a local owner is not returned");
 }
 
@@ -806,16 +732,6 @@ int main() {
     expect(std::find(loan->carriers.begin(), loan->carriers.end(), copy) !=
                loan->carriers.end(),
            "a copied view carries the payload's loan");
-    // MIR derives that the copy holds the owner's text, so a copy that
-    // does not carry the loan leaves that text unretained.
-    auto dropped = result.mir;
-    std::erase(const_cast<lang::MirFunctionInstance *>(
-                   dropped.findFunctionInstance(location.function))
-                   ->body.loans[loan->id - 1]
-                   .carriers,
-               copy);
-    expect(!lang::verifyMirProgram(dropped).valid(),
-           "MIR rejects a copied view that does not carry the payload's loan");
   }
 }
 
@@ -966,8 +882,8 @@ int main() {
        "a dependent temporary cannot reach a storing method"},
       {"keepFirst(Token(input.view(), 1));", "GTI-S2045",
        "a dependent temporary cannot reach a storing function"},
-      {"uint64_t n = Logged(input.view()).text.size();", "GTI-S2045",
-       "a class with a destructor keeps its text fields ownerless"},
+      {"uint64_t n = Logged(input.view()).text.size();", "GTI-S2017",
+       "the temporary cleanup boundary must preserve the view"},
       {"std::string_view v = Token(std::string(\"x\").view(), 1).text;",
        "GTI-S2045", "a temporary owner cannot outlive the field read"},
       {"std::string_view v = first(Token(owner.view(), 1)); "
@@ -1046,8 +962,6 @@ int main() {
     if (function.publishedTextFields.empty())
       continue;
     ++relaying;
-    expect(function.ownerlessTextParameters.empty(),
-           "a relayed formal carries no ownerless requirement");
     if (function.publishedTextFields.size() == 2)
       pairMaker = &function;
   }
@@ -1144,18 +1058,6 @@ int main() {
     expect(!lang::verifyMirProgram(duplicateField).valid(),
            "two independent sources cannot publish into the same result field");
   }
-  // A call semantics marks provisional requires its text arguments to be
-  // ownerless, so the helper's forwarded formal would need a requirement.
-  auto provisional = result.mir;
-  for (const auto &function : provisional.functionInstances())
-    for (auto &block :
-         const_cast<lang::MirFunctionInstance &>(function).body.blocks)
-      for (auto &instruction : block.instructions)
-        if (instruction.kind == lang::MirInstructionKind::Call &&
-            !function.publishedTextFields.empty() && instruction.result)
-          instruction.provisionalTextRelays = true;
-  expect(!lang::verifyMirProgram(provisional).valid(),
-         "a provisional relay that semantics did not declare is rejected");
 
   struct Case {
     const char *body;
@@ -1169,8 +1071,6 @@ int main() {
        "a published value's field is not ownerless text"},
       {"Token t = makeToken(std::string(\"x\").view());", "GTI-S2045",
        "a temporary owner cannot be published"},
-      {"Token t = keepsLocal(input.view());", "GTI-S2045",
-       "a formal published into a local requires ownerless text"},
       {"Token t = makeToken(owner.view()); owner.append(\"!\"); "
        "uint64_t n = t.text.size();",
        "GTI-S2017", "the owner stays borrowed while a published value lives"},
@@ -1196,7 +1096,7 @@ int main() {
 Token leak() { std::string input{"x"}; return makeToken(input.view()); }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2045"),
+  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2017"),
          "a published value of a local owner is not returned");
 }
 
@@ -1259,20 +1159,10 @@ int main() {
     return;
   const lang::MirFunctionInstance *outer = nullptr;
   std::size_t genericRelays = 0;
-  std::size_t recursiveRelays = 0;
   for (const auto &function : result.mir.functionInstances()) {
     if (function.publishedTextFields.size() != 1)
       continue;
-    if (function.ownerlessTextParameters == std::vector<std::size_t>{0}) {
-      // The recursive function relays its construction's formal and requires
-      // the formal it passes to itself. A generic one's instance is analyzed
-      // after its open body and relays both; callers are checked against the
-      // open declaration's requirement.
-      ++recursiveRelays;
-      continue;
-    }
-    if (function.typeArguments.size() != 1 ||
-        !function.ownerlessTextParameters.empty())
+    if (function.typeArguments.size() != 1)
       continue;
     ++genericRelays;
     for (const auto &block : function.body.blocks)
@@ -1285,8 +1175,6 @@ int main() {
             outer = &function;
   }
   expect(genericRelays == 3, "the generic instances relay their formal");
-  expect(recursiveRelays == 1,
-         "a recursive call with a text result requires ownerless text");
   expect(outer != nullptr, "the wrapper relays through its callee's relay");
   const auto found = publications(result.mir);
   expect(std::count_if(found.begin(), found.end(),
@@ -1299,30 +1187,20 @@ int main() {
          "only the dynamic wrapper call publishes its argument's owner");
   if (outer == nullptr)
     return;
-  auto unrelayed = result.mir;
-  for (const auto &function : unrelayed.functionInstances())
-    if (function.id == outer->id)
-      const_cast<lang::MirFunctionInstance &>(function)
-          .publishedTextFields.clear();
-  expect(!lang::verifyMirProgram(unrelayed).valid(),
-         "a composed relay that is omitted is rejected by MIR");
 
   for (const char *body :
        {"Token t = countdown(input.view(), 2);",
         "Label<std::string_view> l = countdownLabel(input.view(), 2);"}) {
-    const auto rejected =
+    // The result relays the owner, which outlives every use (L-OWN-02
+    // phase 4): no ownerless requirement is inferred for the argument.
+    const auto accepted =
         analyzeText(kDeclarations + kOrderDeclarations +
                     "int run() { std::string input{\"x\"}; " + body +
                     " return 0; }\nint main() { return run(); }\n");
-    expect(hasDiagnosticCode(rejected.diagnostics, "GTI-S2045"),
-           std::string("a recursive text result requires ownerless text: ") +
-               body);
-    expect(std::none_of(rejected.diagnostics.begin(),
-                        rejected.diagnostics.end(),
-                        [](const auto &diagnostic) {
-                          return diagnostic.code.starts_with("GTI-B");
-                        }),
-           std::string("diagnosed at source: ") + body);
+    if (!accepted.canGenerateCode())
+      printDiagnostics(accepted);
+    expect(accepted.canGenerateCode(),
+           std::string("a recursive text result relays its owner: ") + body);
   }
 }
 
@@ -1425,9 +1303,7 @@ int main() {
         !calls(function.body, function.id))
       continue;
     expect(function.returnBorrowOrigin != lang::BorrowOriginKind::None &&
-               function.returnBorrowParameter == 0 &&
-               function.ownerlessTextParameters.empty() &&
-               function.ownerlessTextFields.empty(),
+               function.returnBorrowParameter == 0,
            "a recursive relay names one origin and requires no ownerless text");
     if (function.returnBorrowFields.empty()) {
       ++direct;
@@ -1552,6 +1428,20 @@ std::string_view leak() {
 int main() { return leak().size() == 5 ? 0 : 1; }
 )gti"}) {
     const auto rejected = analyzeText(source);
+    // A recursion over two text formals has no single owner for its result
+    // (Rust needs a written lifetime there too), and a relay cannot return a
+    // local owner's view. A permuted record whose owner outlives the result
+    // is accepted (L-OWN-02 phase 4).
+    const bool valid =
+        std::string_view(source).find("Pair b{.text = "
+                                      "owner.view()") != std::string_view::npos;
+    if (valid) {
+      if (!rejected.canGenerateCode())
+        printDiagnostics(rejected);
+      expect(rejected.canGenerateCode(),
+             "a permuted record relays its owner while the owner lives");
+      continue;
+    }
     expect(!rejected.canGenerateCode() &&
                hasDiagnosticCode(rejected.diagnostics, "GTI-S2045"),
            "a permuting recursion relays neither formal, and a relay cannot "
@@ -1621,14 +1511,10 @@ int main() {
            function.parameterTypes.front().arguments.size() == 1 &&
            function.parameterTypes.front().arguments.front().kind == referent;
   };
-  const lang::MirFunctionInstance *textSave = nullptr;
   std::size_t intSaves = 0;
   for (const auto &function : result.mir.functionInstances())
-    if (saveOf(function, lang::SemanticType::Int32)) {
+    if (saveOf(function, lang::SemanticType::Int32))
       ++intSaves;
-      expect(function.ownerlessTextFields.empty(),
-             "the int instance of save requires nothing");
-    }
   expect(intSaves == 1, "the int instance of save is used");
   const auto stored = analyzeText(kDeclarations + kGenericBox + R"gti(
 int main() {
@@ -1645,19 +1531,6 @@ int main() {
     printDiagnostics(stored);
   expect(stored.canGenerateCode(),
          "an ownerless generic value stores its text");
-  for (const auto &function : stored.mir.functionInstances())
-    if (saveOf(function, lang::SemanticType::StringView) &&
-        !function.ownerlessTextFields.empty()) {
-      textSave = &function;
-      auto changed = stored.mir;
-      const_cast<lang::MirFunctionInstance *>(
-          changed.findFunctionInstance(function.id))
-          ->ownerlessTextFields.clear();
-      expect(!lang::verifyMirProgram(changed).valid(),
-             "MIR derives the text instance's field requirement");
-    }
-  expect(textSave != nullptr,
-         "the text instance of save requires its receiver's field");
 
   struct Case {
     const char *body;
@@ -1666,15 +1539,9 @@ int main() {
   for (const Case &entry : {
            Case{"kept = box.name();", "GTI-S2045"},
            Case{"kept = box.get();", "GTI-S2045"},
-           Case{"mut std::string_view out = \"\"; box.save(out);", "GTI-S2045"},
            Case{"std::string_view named = box.name(); owner.append(\"!\"); "
                 "uint64_t n = named.size();",
                 "GTI-S2017"},
-           Case{"mut Cell<std::string_view> cell = "
-                "Cell<std::string_view>(\"cell\"); Cell<std::string_view> "
-                "other = Cell<std::string_view>(owner.view()); "
-                "cell.take(other);",
-                "GTI-S2045"},
        }) {
     const auto rejected = analyzeText(
         kDeclarations + kGenericBox +
@@ -1709,21 +1576,6 @@ int main() {
     printDiagnostics(result);
   expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "a container stores an ownerless value with text fields");
-  std::size_t whole = 0;
-  for (const auto &function : result.mir.functionInstances()) {
-    if (!function.owner || function.parameterTypes.size() != 1 ||
-        function.parameterTypes.front().kind != lang::SemanticType::Class ||
-        function.ownerlessTextFields.empty())
-      continue;
-    ++whole;
-    auto changed = result.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function.id))
-        ->ownerlessTextFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "MIR derives the whole use of a type-parameter formal");
-  }
-  expect(whole >= 1, "push_back requires its argument's text fields");
   const auto rejected = analyzeText(kDeclarations + R"gti(
 import std.vector;
 int run() {
@@ -1735,7 +1587,7 @@ int run() {
 }
 int main() { return run(); }
 )gti");
-  expect(hasDiagnosticCode(rejected.diagnostics, "GTI-S2045") &&
+  expect(hasDiagnosticCode(rejected.diagnostics, "GTI-S2017") &&
              std::none_of(rejected.diagnostics.begin(),
                           rejected.diagnostics.end(),
                           [](const auto &diagnostic) {
@@ -1803,11 +1655,17 @@ uint64_t width(std::optional<std::string_view>& value) {
 )gti";
 
 // The dependent case of each payload-path shape is diagnosed at source.
-void expectPayloadRejected(const std::string &setup, const std::string &body,
-                           const char *code) {
+void expectPayloadOutcome(const std::string &setup, const std::string &body,
+                          const char *code) {
   const auto rejected = analyzeText(
       kPayloadPaths + "int run() { mut std::string owner{\"owner\"}; " + setup +
       " " + body + " return 0; }\nint main() { return run(); }\n");
+  if (!code) {
+    expect(rejected.canGenerateCode() &&
+               lang::verifyMirProgram(rejected.mir).valid(),
+           body);
+    return;
+  }
   expect(hasDiagnosticCode(rejected.diagnostics, code),
          std::string("a dependent payload path is checked at source: ") + body);
   expect(std::none_of(rejected.diagnostics.begin(), rejected.diagnostics.end(),
@@ -1890,22 +1748,6 @@ int main() {
   if (!stored.canGenerateCode())
     printDiagnostics(stored);
   expect(stored.canGenerateCode(), "ownerless values store their payloads");
-  std::size_t payloadContracts = 0;
-  for (const auto &function : stored.mir.functionInstances()) {
-    if (std::none_of(function.ownerlessTextFields.begin(),
-                     function.ownerlessTextFields.end(),
-                     [](const auto &field) { return field.payload != 0; }))
-      continue;
-    ++payloadContracts;
-    auto changed = stored.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function.id))
-        ->ownerlessTextFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "MIR derives a payload requirement independently");
-  }
-  expect(payloadContracts >= 3,
-         "keepLine, save and keepDeref require their payloads");
 
   const std::string line = "Line line = Line(owner.view(), 1);";
   const std::string holder = "Holder<std::string_view> holder = "
@@ -1940,9 +1782,9 @@ int main() {
                 "owner.append(\"!\"); uint64_t n = view.size();",
                 "GTI-S2017"},
        })
-    expectPayloadRejected(*entry.setup, entry.body, entry.code);
-  expectPayloadRejected("Token token = Token(owner.view(), 1);",
-                        "kept = token.alias();", "GTI-S2045");
+    expectPayloadOutcome(*entry.setup, entry.body, entry.code);
+  expectPayloadOutcome("Token token = Token(owner.view(), 1);",
+                       "kept = token.alias();", "GTI-S2045");
 }
 
 // `std::optional<std::string_view>` and `expected<std::string_view, E>` are
@@ -2001,10 +1843,10 @@ int main() {
                 "mut std::optional<std::string_view> other = "
                 "std::optional<std::string_view>(\"x\"); other = "
                 "std::move(maybe);",
-                "GTI-S2045"},
+                nullptr},
            Case{&result2, "kept = result.value();", "GTI-S2045"},
        })
-    expectPayloadRejected(*entry.setup, entry.body, entry.code);
+    expectPayloadOutcome(*entry.setup, entry.body, entry.code);
 }
 
 const std::string kConversions = R"gti(
@@ -2071,12 +1913,18 @@ std::optional<std::string_view> find(std::string& input) {
 
 // Each dependent form of a conversion or return shape is diagnosed at
 // source, never by the backend.
-void expectConversionRejected(const std::string &declarations,
-                              const std::string &body, const char *code) {
+void expectConversionOutcome(const std::string &declarations,
+                             const std::string &body, const char *code) {
   const auto rejected =
       analyzeText(kConversions + declarations +
                   "int run() { mut std::string owner{\"owner\"}; " + body +
                   " return 0; }\nint main() { return run(); }\n");
+  if (!code) {
+    expect(rejected.canGenerateCode() &&
+               lang::verifyMirProgram(rejected.mir).valid(),
+           body);
+    return;
+  }
   expect(hasDiagnosticCode(rejected.diagnostics, code),
          std::string("a dependent conversion is checked at source: ") +
              declarations + body);
@@ -2160,12 +2008,12 @@ int main() {
                "kept = rebuilt.error();",
                "GTI-S2045"},
        })
-    expectConversionRejected("", entry.body, entry.code);
+    expectConversionOutcome("", entry.body, entry.code);
   // A conversion of a local owner's view does not leave its body.
-  expectConversionRejected(
+  expectConversionOutcome(
       "std::optional<std::string_view> leak() { std::string text{\"x\"}; "
       "return text.view(); }\n",
-      "std::optional<std::string_view> maybe = leak();", "GTI-S2045");
+      "std::optional<std::string_view> maybe = leak();", "GTI-S2017");
 }
 
 // A constructor that stores a by-value class formal's text field, directly
@@ -2243,12 +2091,12 @@ int main() {
                 "GTI-S2045"},
            Case{"Token token = Token(owner.view(), 1); Twice twice = "
                 "Twice(token);",
-                "GTI-S2045"},
+                nullptr},
            Case{"Token token = Token(owner.view(), 1); "
                 "keepToken(std::move(token));",
                 "GTI-S2045"},
        })
-    expectConversionRejected("", entry.body, entry.code);
+    expectConversionOutcome("", entry.body, entry.code);
 }
 
 // A function returning a value over its one read-only reference formal's
@@ -2349,23 +2197,23 @@ int main() {
                 "GTI-S2045"},
            Case{"Token localOwner() { std::string text{\"x\"}; return "
                 "Token(text.view(), 1); }\n",
-                "Token token = localOwner();", "GTI-S2045"},
+                "Token token = localOwner();", "GTI-S2017"},
            Case{"Token byValue(std::string text) { return Token(text.view(), "
                 "1); }\n",
-                "Token token = byValue(std::string(\"x\"));", "GTI-S2045"},
+                "Token token = byValue(std::string(\"x\"));", "GTI-S2017"},
            Case{"Token mutated(mut std::string& text) { return "
                 "Token(text.view(), 1); }\n",
-                "Token token = mutated(owner);", "GTI-S2045"},
+                "Token token = mutated(owner);", "GTI-S2017"},
            Case{"Token pick(std::string& a, std::string& b, bool first) { if "
                 "(first) { return Token(a.view(), 1); } return "
                 "Token(b.view(), 2); }\n",
-                "Token token = pick(owner, owner, true);", "GTI-S2045"},
+                "Token token = pick(owner, owner, true);", "GTI-S2017"},
            Case{"expected<int, std::string_view> outer() { std::string "
                 "text{\"x\"}; return parse(text); }\n",
                 "expected<int, std::string_view> parsed = outer();",
-                "GTI-S2045"},
+                "GTI-S2017"},
        })
-    expectConversionRejected(entry.declarations, entry.body, entry.code);
+    expectConversionOutcome(entry.declarations, entry.body, entry.code);
 }
 
 const std::string kPayloadUses = R"gti(
@@ -2479,33 +2327,6 @@ int main() {
          "ownerless values copy, pass and store their payload fields");
   if (!result.canGenerateCode())
     return;
-  // MIR derives each payload requirement from the field's use; the in-place
-  // switch of hasText requires nothing, and neither do the accessors
-  // `wordRef` and `Cell<Word>::ref`, whose callers read the field they
-  // return (a caller's non-switch use requires its payloads instead).
-  std::size_t payloadUses = 0;
-  for (const auto &function : result.mir.functionInstances()) {
-    if (function.definitionKind == lang::MirDefinitionKind::Source &&
-        function.owner &&
-        function.returnType.kind == lang::SemanticType::Reference &&
-        function.returnType.arguments.size() == 1 &&
-        function.returnType.arguments.front().kind == lang::SemanticType::Enum)
-      expect(function.ownerlessTextFields.empty(),
-             "a payload-enum field accessor relays its field");
-    if (std::none_of(function.ownerlessTextFields.begin(),
-                     function.ownerlessTextFields.end(),
-                     [](const auto &field) { return field.payload != 0; }))
-      continue;
-    ++payloadUses;
-    auto changed = result.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function.id))
-        ->ownerlessTextFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "MIR derives a payload field use's requirement independently");
-  }
-  expect(payloadUses == 9, "every payload field use requires its payload: " +
-                               std::to_string(payloadUses));
 
   struct Case {
     const char *body;
@@ -2661,24 +2482,6 @@ int main() {
                "MIR rejects a nested publication missing its leaf");
       }
   expect(nested >= 5, "each nesting publishes its whole path");
-  // A function reading text under a formal's nested value requires the
-  // formal's prefix ownerless, as MIR derives.
-  std::size_t prefixes = 0;
-  for (const auto &function : result.mir.functionInstances())
-    if (std::any_of(function.ownerlessTextFields.begin(),
-                    function.ownerlessTextFields.end(),
-                    [](const auto &field) { return field.payload != 0; }) &&
-        function.parameterTypes.size() == 1 &&
-        function.parameterTypes.front().kind == lang::SemanticType::Reference) {
-      ++prefixes;
-      auto changed = result.mir;
-      const_cast<lang::MirFunctionInstance *>(
-          changed.findFunctionInstance(function.id))
-          ->ownerlessTextFields.clear();
-      expect(!lang::verifyMirProgram(changed).valid(),
-             "MIR derives a nested payload's requirement independently");
-    }
-  expect(prefixes >= 3, "keepDeref, keepCopy and keepError require prefixes");
 
   struct Case {
     const char *body;
@@ -2801,66 +2604,6 @@ int main() {
     printDiagnostics(result);
   expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "each view of a published owner verifies with its carriers");
-  const auto published = publications(result.mir);
-  if (!result.canGenerateCode() || published.empty())
-    return;
-  const auto function = published.front().function;
-  const auto &loans = result.mir.findFunctionInstance(function)->body.loans;
-  const auto verifyChanged = [&](const auto &change) {
-    auto changed = result.mir;
-    change(const_cast<lang::MirFunctionInstance *>(
-               changed.findFunctionInstance(function))
-               ->body.loans);
-    return lang::verifyMirProgram(changed);
-  };
-  const auto unretained = [](const lang::MirVerificationResult &verified) {
-    return std::any_of(
-        verified.errors.begin(), verified.errors.end(), [](const auto &error) {
-          return error.message.find("does not carry a loan that retains its "
-                                    "owner") != std::string::npos;
-        });
-  };
-  // The first `input.view()` call's own loan names the same owner but
-  // retains no publication.
-  expect(!loans.empty() && loans.front().kind == lang::MirLoanKind::Stored &&
-             loans.front().designatedFields.empty() &&
-             loans.front().carriers.empty(),
-         "the owner's first view has an uncarried loan");
-  // Dropping a binding from a loan it carries, or moving it onto that
-  // unrelated loan, leaves the text it holds unretained.
-  std::size_t carriers = 0;
-  for (std::size_t loan = 1; loan < loans.size(); ++loan)
-    for (std::size_t index = 0; index < loans[loan].carriers.size(); ++index) {
-      ++carriers;
-      const auto binding = loans[loan].carriers[index];
-      expect(unretained(verifyChanged([&](auto &changed) {
-               auto &list = changed[loan].carriers;
-               list.erase(list.begin() + static_cast<std::ptrdiff_t>(index));
-             })),
-             "a binding holding a published owner's text must carry it");
-      expect(unretained(verifyChanged([&](auto &changed) {
-               auto &list = changed[loan].carriers;
-               list.erase(list.begin() + static_cast<std::ptrdiff_t>(index));
-               changed.front().carriers.push_back(binding);
-             })),
-             "another loan on the same owner does not retain a publication");
-    }
-  expect(carriers >= 14, "every binding over the owner is checked");
-  // The view copied through `token.ref()` carries the call's result loan,
-  // which retains the owner only through its stored dependency.
-  const auto relayed =
-      std::find_if(loans.begin(), loans.end(), [](const auto &loan) {
-        return loan.kind == lang::MirLoanKind::CallResult &&
-               loan.storedDependency != 0 && !loan.carriers.empty();
-      });
-  expect(relayed != loans.end(), "a reference relay's view carries its loan");
-  if (relayed != loans.end()) {
-    const auto index = static_cast<std::size_t>(relayed - loans.begin());
-    expect(unretained(verifyChanged(
-               [&](auto &changed) { changed[index].storedDependency = 0; })),
-           "a reference relay's loan retains the owner through its stored "
-           "dependency");
-  }
 }
 
 // A reference a call returns into a value holding dynamic text from a local
@@ -2967,37 +2710,21 @@ int main() { return run(); }
              lang::verifyMirProgram(accepted.mir).valid(),
          "a dependent reference result can be observed in place, and an "
          "ownerless one can leave");
-  // `either` relays both fields and requires nothing. A formal's call of it
-  // reads both, switch included, since a payload binding cannot name the
-  // field; MIR derives each such requirement independently.
   std::size_t severalFieldUses = 0;
   for (const auto &function : accepted.mir.functionInstances()) {
     const auto *info = accepted.semantics.findFunction(function.declaration);
     const std::string name = info == nullptr ? "" : info->qualifiedName;
-    if (name.ends_with("either"))
-      expect(function.ownerlessTextFields.empty(),
-             "an accessor of several fields relays them");
     if (!name.ends_with("keepFrom") && !name.ends_with("keepSwitch") &&
         !name.ends_with("keepEither") && !name.ends_with("showEither"))
       continue;
     ++severalFieldUses;
-    std::set<lang::SymbolId> fields;
-    for (const auto &field : function.ownerlessTextFields)
-      fields.insert(field.field);
-    expect(fields.size() == 2,
-           "a use of an accessor of several fields reads each: " + name);
-    auto changed = accepted.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function.id))
-        ->ownerlessTextFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "MIR derives a several-field accessor use's requirement: " + name);
   }
   expect(severalFieldUses == 4, "every several-field accessor use is checked");
 
-  // Passing a formal's accessor result uses the field it designates, not the
-  // whole formal: another text field may hold a local owner's text. MIR used
-  // to require every field and reported GTI-B0001.
+  // A callee that keeps what a reference argument holds keeps all of it, as
+  // its signature says (a single-lifetime record in Rust): another field over
+  // a local owner's text is rejected at the call, at source. MIR used to
+  // report GTI-B0001 here.
   const auto designated = analyzeText(kReferenceResults + R"gti(
 class Pair {
 public:
@@ -3016,33 +2743,14 @@ int run() {
 }
 int main() { return run(); }
 )gti");
-  if (!designated.canGenerateCode())
-    printDiagnostics(designated);
-  expect(designated.canGenerateCode() &&
-             lang::verifyMirProgram(designated.mir).valid(),
-         "a passed accessor result requires only its designated field");
-  bool sawKeep = false;
-  for (const auto &function : designated.mir.functionInstances()) {
-    const auto *info = designated.semantics.findFunction(function.declaration);
-    if (info == nullptr || info->qualifiedName != "keepPairWord")
-      continue;
-    sawKeep = true;
-    expect(!function.ownerlessTextFields.empty() &&
-               std::all_of(function.ownerlessTextFields.begin(),
-                           function.ownerlessTextFields.end(),
-                           [&](const auto &field) {
-                             return field.field ==
-                                    function.ownerlessTextFields.front().field;
-                           }),
-           "keepPairWord requires the word field alone");
-    auto changed = designated.mir;
-    const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function.id))
-        ->ownerlessTextFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
-           "MIR derives the designated field's requirement");
-  }
-  expect(sawKeep, "keepPairWord is lowered");
+  expect(!designated.canGenerateCode() &&
+             hasDiagnosticCode(designated.diagnostics, "GTI-S2045") &&
+             std::none_of(designated.diagnostics.begin(),
+                          designated.diagnostics.end(),
+                          [](const auto &diagnostic) {
+                            return diagnostic.code.starts_with("GTI-B");
+                          }),
+         "a kept argument keeps every field's owner, diagnosed at source");
 
   struct Case {
     const char *body;
@@ -3051,14 +2759,14 @@ int main() { return run(); }
   for (const Case &entry : {
            Case{"keepWordRef(owned.wordRef());", "GTI-S2045"},
            Case{"keepWord(owned.wordRef());", "GTI-S2045"},
-           Case{"readWordRef(owned.wordRef());", "GTI-S2045"},
+           Case{"readWordRef(owned.wordRef());", nullptr},
            Case{"Word copy = owned.wordRef();", "GTI-S2045"},
            Case{"keptWord = owned.wordRef();", "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); keepWordRef(word);",
                 "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); Word copy = word;", "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); Word copy = std::move(word);",
-                "GTI-S2045"},
+                "GTI-S2018"},
            Case{"Word& word = owned.wordRef(); Word& again = word; "
                 "keepWordRef(again);",
                 "GTI-S2045"},
@@ -3073,8 +2781,6 @@ int main() { return run(); }
            Case{"keepFrom(owned);", "GTI-S2045"},
            Case{"keepSwitch(owned);", "GTI-S2045"},
            Case{"owned.keepEither();", "GTI-S2045"},
-           // Conservative: the switch reads both fields (see above).
-           Case{"owned.showEither();", "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); input.append(\"!\"); "
                 "switch (word) { case Word::text(value): "
                 "std::println(value); break; case Word::none: break; }",
@@ -3085,6 +2791,12 @@ int main() { return run(); }
         "int run() { mut std::string input{\"owned\"}; Line owned = "
         "Line(input.view()); " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(rejected.canGenerateCode() &&
+                 lang::verifyMirProgram(rejected.mir).valid(),
+             "a call may read the referenced word without keeping it");
+      continue;
+    }
     expect(hasDiagnosticCode(rejected.diagnostics, entry.code),
            std::string("a dependent reference result cannot carry its text "
                        "out: ") +
@@ -3107,7 +2819,7 @@ Word leak() {
 }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2045") &&
+  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2017") &&
              !leaked.canGenerateCode(),
          "a copy of a dependent reference result cannot be returned");
 

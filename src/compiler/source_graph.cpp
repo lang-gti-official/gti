@@ -266,6 +266,12 @@ bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
 
 bool SourceGraph::isVisible(SourceUnitId requester,
                             SourceUnitId declaration) const {
+  return isVisibleBefore(requester, declaration, std::string::npos);
+}
+
+bool SourceGraph::isVisibleBefore(SourceUnitId requester,
+                                  SourceUnitId declaration,
+                                  std::size_t offset) const {
   if (requester == 0 || declaration == 0 || requester == declaration ||
       sameModule(requester, declaration)) {
     return true;
@@ -278,6 +284,8 @@ bool SourceGraph::isVisible(SourceUnitId requester,
   std::vector<SourceUnitId> reexports;
   for (const auto edge : outgoingEdges(requester)) {
     const auto &dependency = dependencies[edge];
+    if (dependency.directive && dependency.directive->start >= offset)
+      continue;
     if (dependency.target == declaration) {
       return true;
     }
@@ -376,6 +384,7 @@ void SourceGraph::clear() {
   modules.clear();
   sourceImports.clear();
   owners.reset();
+  macroInputSnapshot.reset();
   dependencies.clear();
   edgesBySource.clear();
   configuredPreludeRoots.clear();

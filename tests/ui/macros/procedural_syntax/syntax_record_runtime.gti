@@ -1,0 +1,6 @@
+// A nested syntax capability cannot cross a runtime parameter boundary.
+import std.syntax;
+struct Leaf { std::syntax::tokens body; };
+struct Tree { Leaf root; };
+int count(Tree tree) { return 1; }  //~ ERROR GTI-S2124
+int main() { return 0; }

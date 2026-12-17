@@ -2,6 +2,7 @@
 // in its own child process so that exits, aborts, crashes, signal handlers
 // and environment changes stay inside one case. See unit_test.h.
 
+#include "../../src/driver/native_macro.h"
 #include "unit_test.h"
 
 #include <poll.h>
@@ -181,6 +182,7 @@ gti_unit::Registration::Registration(const char *name, const char *file,
 }
 
 int main(int argc, char **argv) {
+  lang::configureNativeMacros();
   // A case that re-executes argv[0] reaches its own code again.
   if (const char *name = std::getenv(caseEnvironment)) {
     const Case *entry = findCase(name);

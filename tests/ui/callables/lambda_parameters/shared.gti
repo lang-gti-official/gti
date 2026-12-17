@@ -1,0 +1,9 @@
+// Two specializations update one borrowed capture.
+//@ run-pass
+int main() {
+  mut int count = 0;
+  mut auto id = [mut &count](x) { count += 1; return x; };
+  if (!id(true)) return 1;
+  int n = id(42);
+  return n + count - 44;
+}

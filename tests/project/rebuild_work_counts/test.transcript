@@ -1,10 +1,12 @@
 // A rebuild after a one-body edit reports its per-body work and stays within the recorded bounds.
 $ gti build --verbose
 stderr: gti: work: analysed
+stderr: gti: instances: effectRequests=
 $ gti run
 ? 7
 $ gti build --verbose
 stderr: gti: work: analysed 0 function bodies (0 generic instance analyses); lowered 0 functions to HIR; lowered 0 MIR bodies in 0 program passes; checked 0 MIR bodies; emitted 0 LLVM functions
+stderr: gti: instances: effectRequests=0 providerRequests=0 uniqueRequests=0 repeatedRequests=0 untrackedRequests=0
 $ python3 edit.py
 $ python3 gate.py $GTI
 stdout: work within bounds

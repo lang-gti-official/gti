@@ -2,13 +2,16 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
+#include "gti/source_graph.h"
 #include "gti/work_census.h"
+#include "hir_mir_reuse.h"
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
 #include "mir_lowering_schedule.h"
 #include "mir_source_debug.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include <unordered_map>
 
 #include <utility>
 
@@ -302,9 +305,12 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
                                     ProofRetention retention) const {
   mir_detail::discardRecentMirVerifications();
   MirLoweringResult result = lowerVerified(source, failureMetadata, retention);
-  if (result.valid()) {
+  if (result.valid() || (!shareExitCleanup_ && !shareFailureCleanup_)) {
     return result;
   }
+  // A retry replaces both the program and its diagnostics. Release the
+  // rejected graph before allocating its successor.
+  result = {};
   // Program verification also reads each body's lowered cleanup. Should a
   // shared schedule ever fail it, lower the program again in its established
   // forms: first with every normal exit destroying its own owners, then with
@@ -324,11 +330,9 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
     if (result.valid() || !shareFailureCleanup_) {
       return result;
     }
+    result = {};
     const Unshared unsharedFailureCleanup(shareFailureCleanup_);
     return lowerVerified(source, failureMetadata, retention);
-  }
-  if (!shareFailureCleanup_) {
-    return result;
   }
   const Unshared unsharedFailureCleanup(shareFailureCleanup_);
   return lowerVerified(source, failureMetadata, retention);
@@ -385,6 +389,25 @@ MirLowerer::lowerProgram(const HirProgram &source,
   result.program.executionProfile_ = source.executionProfile();
   result.program.programKind_ = source.programKind();
   result.program.foreignStorage_ = source.foreignStorageDeclarations();
+  {
+    std::unordered_map<HirBindingId, const HirBinding *> globals;
+    for (const auto &binding : source.module().bindings)
+      globals.emplace(binding.id, &binding);
+    for (const auto &step : source.programInitializationPlan().steps)
+      if (const auto found = globals.find(step.binding);
+          found != globals.end()) {
+        const auto &info = found->second->info;
+        if (info.type.kind == SemanticType::StringView ||
+            info.type.kind == SemanticType::CString)
+          result.program.textStaticSymbols_.push_back(step.symbol);
+        if (info.access == AccessMode::ReadOnly && !info.foreignStorage &&
+            !info.threadLocal && !info.traits.containsBorrowedState &&
+            step.role == ProgramInitializationStepRole::DataOnly)
+          result.program.pendingImmutableData_.push_back(step.symbol);
+      }
+    std::sort(result.program.pendingImmutableData_.begin(),
+              result.program.pendingImmutableData_.end());
+  }
   result.program.target_ = source.analysisSeal().target;
   result.program.semanticSnapshot_ = source.analysisSeal().programSnapshot;
   result.program.nativeObjectLayout_ = source.requiresNativeObjectLayout();
@@ -406,11 +429,12 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                enumeration.requiresActiveCleanup};
     lowered.variants.reserve(enumeration.enumerators.size());
     for (const HirEnumerator &variant : enumeration.enumerators) {
-      lowered.variants.push_back({.variantIndex = variant.variantIndex,
-                                  .payloadTypes = variant.payloadTypes,
-                                  .payloadSymbols = variant.payloadSymbols,
-                                  .payloadRequiresActiveCleanup =
-                                      variant.payloadRequiresActiveCleanup});
+      lowered.variants.push_back(
+          {.variantIndex = variant.variantIndex,
+           .payloadTypes = variant.payloadTypes,
+           .payloadSymbols = variant.payloadSymbols,
+           .payloadRequiresActiveCleanup = variant.payloadRequiresActiveCleanup,
+           .payloadStaticText = variant.payloadStaticText});
     }
     result.program.payloadEnums_.push_back(std::move(lowered));
   }
@@ -430,6 +454,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
         .syntaxKind = instance.syntaxKind,
         .lifecycleBoundBorrowCarrier = instance.lifecycleBoundBorrowCarrier,
         .mutexGuardBorrowCarrier = instance.mutexGuardBorrowCarrier,
+        .unobservedDrop = instance.unobservedDrop,
         .kind = instance.kind,
         .bases = instance.bases,
         .structuralBases = instance.bases,
@@ -463,7 +488,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
            .type = field.info.type,
            .access = field.info.access,
            .dropKind = field.info.traits.drop,
-           .requiresActiveCleanup = field.requiresActiveCleanup});
+           .requiresActiveCleanup = field.requiresActiveCleanup,
+           .staticText = field.staticText});
       if (field.info.traits.drop != DropKind::Lexical) {
         continue;
       }
@@ -487,6 +513,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
     result.program.classes.push_back(std::move(lowered));
   }
 
+  result.program.hiddenImplementations_ = source.hiddenImplementations();
+  result.program.assumedPointerTargets_ = source.assumedPointerTargets();
   const auto &functions = source.functionInstances();
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
@@ -497,6 +525,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
       const auto &entry = source.packageEntries().at(instance.id);
       const auto &effects = entry.storage;
       result.program.checkedPackageDefinitions_.emplace(instance.id, effects);
+      if (entry.record && entry.record->application)
+        result.program.omitsApplicationDefinitions_ = true;
       if (!entry.retention.empty())
         result.program.packageRetentions_.emplace(instance.id, entry.retention);
       if (effects.empty())
@@ -548,9 +578,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
              .owner = instance.owner,
              .returnType = instance.returnType,
              .parameterTypes = instance.parameterTypes,
-             .ownerlessTextParameters = instance.ownerlessTextParameters,
-             .ownerlessTextFields = instance.ownerlessTextFields,
              .publishedTextFields = instance.publishedTextFields,
+             .declaredStores = instance.declaredStores,
              .dependentTextReturn = instance.dependentTextReturn,
              .parameterBindings = instance.parameterBindings,
              .entryKind = instance.entryKind,
@@ -571,6 +600,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
              .codegenAttributes = instance.codegenAttributes,
              .cThreadOperation = instance.cThreadOperation,
              .threadConfinedCallback = instance.threadConfinedCallback,
+             .unborrowedParameters = instance.unborrowedParameters,
              .processMemoryOperation = instance.processMemoryOperation,
              .returnBorrowOrigin = instance.returnBorrowOrigin,
              .explicitReturnBorrowOrigin = instance.explicitReturnBorrowOrigin,
@@ -598,7 +628,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
                      ? MirFunctionInstance::DefinitionKind::RuntimeBinding
                  : instance.source->body() != nullptr
                      ? MirFunctionInstance::DefinitionKind::Source
-                     : MirFunctionInstance::DefinitionKind::Declaration},
+                     : MirFunctionInstance::DefinitionKind::Declaration,
+             .asyncCompletionTarget = instance.asyncCompletionTarget},
          {}});
   }
   if (const std::optional<HirEmbeddingPlan> &sourcePlan =
@@ -716,7 +747,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
         .lifecycleBoundBorrowCarrier = instance.lifecycleBoundBorrowCarrier,
         .returnBorrowOrigin = instance.returnBorrowOrigin,
         .returnBorrowParameter = instance.returnBorrowParameter,
-        .returnBorrowAccess = instance.returnBorrowAccess};
+        .returnBorrowAccess = instance.returnBorrowAccess,
+        .returnBorrowParameters = instance.returnBorrowParameters,
+        .asyncCompletionTarget = instance.asyncCompletionTarget};
     lowered.captureTypes.reserve(instance.captures.size());
     lowered.captureModes.reserve(instance.captures.size());
     lowered.captureSymbols.reserve(instance.captures.size());
@@ -823,8 +856,12 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                       instance.source != nullptr &&
                                       instance.source->name().lexeme == "main";
       return lowerBody(&inputs, source, failureMetadata, instance.body,
-                       MirBodyKind::Function, instance.returnType, {},
-                       definedFailureEffects, retainingProgram, analysis,
+                       MirBodyKind::Function,
+                       // An async body returns its result into the frame; the
+                       // call returns the task (draft RFC 0015).
+                       instance.async ? instance.asyncResultType
+                                      : instance.returnType,
+                       {}, definedFailureEffects, retainingProgram, analysis,
                        bodyValid, errors, instance.id, implicitZeroReturn,
                        nullptr, signatureOnly ? &*signatureOnly : &instance,
                        nullptr, nullptr, nullptr, nullptr,
@@ -864,9 +901,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
       const auto &instance = source.lambdaInstances()[address.owner - 1];
       return lowerBody(
           &inputs, source, failureMetadata, instance.body, MirBodyKind::Lambda,
-          instance.returnType, {}, definedFailureEffects, retainingProgram,
-          analysis, bodyValid, errors, instance.id, false, nullptr, nullptr,
-          nullptr, &instance, nullptr, nullptr,
+          instance.async ? instance.asyncResultType : instance.returnType, {},
+          definedFailureEffects, retainingProgram, analysis, bodyValid, errors,
+          instance.id, false, nullptr, nullptr, nullptr, &instance, nullptr,
+          nullptr,
           instance.source != nullptr &&
               compilerTrustedSourcePath(
                   source, instance.source->bracket().source.text()));
@@ -938,8 +976,16 @@ MirLowerer::lowerProgram(const HirProgram &source,
             shareFailureCleanup_ = shareFailures;
           }
           slot.inputs.functions = summaries;
-          slot.body = lowerOne(group[i], slot.inputs, analysis, slot.valid,
-                               slot.errors);
+          if (!recursive && group[i].kind == MirBodyKind::Function &&
+              verification && verification->lowerings &&
+              verification->lowerings->restoreMir(
+                  source.functionInstances()[group[i].owner - 1],
+                  failureMetadata, slot.body)) {
+            verification->recordRoundBody(true);
+          } else {
+            slot.body = lowerOne(group[i], slot.inputs, analysis, slot.valid,
+                                 slot.errors);
+          }
           if (workers != 1)
             slot.sharing = std::exchange(cleanupSharingStatistics_, {});
         };
@@ -1076,6 +1122,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
       retainingAnalysis, valid, result.errors, 0, false, nullptr, nullptr,
       nullptr, nullptr, &source.programInitializationPlan(),
       &result.program.programInitialization);
+  result.program.pendingImmutableData_.clear();
 
   for (std::size_t i = 0; i < source.threadLocalStorage().size(); ++i) {
     const auto &storage = source.threadLocalStorage()[i];

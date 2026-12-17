@@ -1,0 +1,30 @@
+// An erased adapter in a selected branch keeps each concrete capture and destroys it once.
+//@ run-pass
+import std.utility;
+import std.functional;
+mut int count = 0;
+mut int destroyed = 0;
+struct Owner {
+  int n;
+  Owner(int n) : n(n) {}
+  ~Owner() { ++destroyed; }
+};
+using Wrapper = std::move_only_function<void(int)>;
+concept Empty<F> = requires(F& callback) { { callback() } -> void; };
+Wrapper wrap<F>(F f) {
+  if constexpr (Empty<F>) {
+    return Wrapper([f = std::move(f)](int x) { f(); count += x; });
+  } else { panic("bad"); }
+}
+int main() {
+  {
+    Owner o{39};
+    auto first = wrap([o = std::move(o)]() { count += o.n; });
+    auto other = wrap([]() { ++count; });
+    auto moved = std::move(first);
+    other(1);
+    moved(1);
+    if (destroyed != 0 || count != 42) { return 1; }
+  }
+  return destroyed == 1 ? 0 : 2;
+}

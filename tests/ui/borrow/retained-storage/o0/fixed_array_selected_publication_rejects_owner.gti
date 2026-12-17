@@ -6,7 +6,7 @@ std::string_view pick(std::string_view values[2]) { return values[0]; }
 mut std::string_view selected_global = "";
 int main() {
   std::string owner{"dynamic"};
-  std::string_view values[2] = {owner.view(), "literal"};  //~ ERROR GTI-S2017 This storage or call requires an ownerless value, but the supplied value retains an external owner.
-  selected_global = pick(values);  //~ ERROR GTI-S2017 This storage or call requires an ownerless value, but the supplied value retains an external owner.
+  std::string_view values[2] = {owner.view(), "literal"};
+  selected_global = pick(values);  //~ ERROR GTI-S2045 This stores text in something that outlives this function
   return selected_global == "dynamic" ? 0 : 1;
 }

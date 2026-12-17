@@ -1,0 +1,31 @@
+// Same-spelled capture loans release after their final use.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+struct Ref { int& value; };
+int main() {
+  mut int owner = 2;
+  int first = 4;
+  Ref left{.value = first};
+  Ref right{.value = owner};
+  auto read = fresh!({ [A = left, B = right]() -> int { return A.value * 10 + B.value; } });
+  int result = read();
+  owner = 0;
+  return result - 42;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr fresh(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto a = std::syntax::reference(std::syntax::fresh("saved", at));
+  auto b = std::syntax::reference(std::syntax::fresh("saved", at));
+  mut auto out = std::syntax::slice(input, 0u64, 0u64);
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(input); i++) {
+    auto token = std::syntax::slice(input, i, i + 1u64);
+    if (std::syntax::text(token) == "A") out = std::syntax::join(out, a);
+    else if (std::syntax::text(token) == "B") out = std::syntax::join(out, b);
+    else out = std::syntax::join(out, token);
+  }
+  return std::syntax::parse(out);
+}

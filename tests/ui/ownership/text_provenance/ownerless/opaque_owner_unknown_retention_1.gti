@@ -1,4 +1,6 @@
-// Opaque owner unknown retention: unknown effects cannot conceal borrowed text retained in typed raw slots.
+// Opaque owner unknown retention: unsafe code storing borrowed text in a raw
+// slot answers for what it keeps, as Rust's unsafe code does.
+//@ check-pass
 import std.string;
 import std.utility;
 import std.memory;
@@ -16,7 +18,7 @@ int main() {
   std::string owner{"borrowed"};
   mut RawBox<std::string_view> box{};
   unsafe {
-    box.write(owner.view());  //~ ERROR GTI-S2045
+    box.write(owner.view());
     std::string_view selected = box.read();
     return selected == "borrowed" ? 0 : 1;
   }

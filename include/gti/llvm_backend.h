@@ -101,6 +101,10 @@ struct LlvmPackageCode {
   std::size_t toolchainFunctions = 0;
   std::size_t verifiedUnits = 0;
   std::size_t checkedFunctions = 0;
+  // A consumer: the non-generic functions, constructors and destructors of
+  // its dependency packages that it compiled from source, as `file:line`.
+  // Each is one that its package did not precompile.
+  std::vector<std::string> sourceCompiled;
 };
 
 // The native definitions of a finished build, which a later edit of a few

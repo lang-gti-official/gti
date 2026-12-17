@@ -1,0 +1,12 @@
+// Either selected arm can supply a view through the enclosing call.
+//@ run-pass
+import std.string;
+import std.string_view;
+int length(std::string_view text) { return int(text.size()); }
+int read(bool mounted, std::string& path) {
+  return length(mounted ? "" : path.view());
+}
+int main() {
+  std::string path{"/3"};
+  return read(true, path) + read(false, path) - 2;
+}

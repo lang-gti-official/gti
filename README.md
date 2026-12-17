@@ -323,7 +323,7 @@ Pinned git dependencies are declared as
 `math = { git = "https://example.com/math.git", rev = "<full commit>" }`;
 `gti fetch` acquires them and writes `gti.lock`, builds verify the recorded
 checksums before loading source, and `--offline`/`--locked` keep compilation
-network-free. Branch and tag selectors are deliberately rejected, and a
+network-free. Git branch and tag selectors are deliberately rejected, and a
 registry is available through `gti add libc` and version requirements such as
 `libc = "^0.1.0"`. `gti fetch` prefers compatible exact lock entries and verifies
 downloaded archives; registry-backed builds and editor analysis never fetch
@@ -331,6 +331,14 @@ implicitly. `gti publish --dry-run` validates a source package without uploading
 and `gti publish --name libc` publishes a Git-tracked package inventory. The
 [registry documentation](docs/architecture/build-and-driver.md#source-package-registries)
 describes configuration, publication, cache integrity and the bootstrap limits.
+
+Registry packages also support author-defined tags. For example, publish with
+`gti publish --tag helloworld`, or move the tag with
+`gti tag add demo@1.2.3 helloworld`. Use `gti tag list demo` to see current
+targets. In a consumer, `gti add demo@helloworld` declares
+`demo = "helloworld"`. Run `gti fetch` to refresh tags or `gti fetch demo` to
+target one direct dependency. Commit the exact `gti.lock` for reproducible
+builds. `latest` and `latest-beta` are conventions chosen by publishers.
 
 On macOS, `gti registry login` prompts for your Gitea username/password and an
 optional 2FA code, creates a package-read token and saves only that token in
@@ -591,10 +599,18 @@ Keep `gtiup` on Neovim's `PATH`, or set `GTIUP_PATH` to its executable. Managed
 mode resolves `gtiup which gti_lsp` from each LSP project's root, so the manager's
 `GTIUP_TOOLCHAIN`, ancestor `gti-toolchain` file and user default selection apply.
 It never installs a missing channel automatically or falls back to an old
-plugin-local compiler. `:GTIInfo` reports the selected compiler, LSP and parser.
-Restart the LSP after changing a project's selection. Existing `GTI_PATH`,
+plugin-local compiler. `:GTIInfo` reports the selected compiler, LSP, parser
+and query directory.
+Restart the LSP after an LSP-only update. Existing `GTI_PATH`,
 `GTI_LSP_PATH` and `GTI_TREE_SITTER_PATH` overrides remain authoritative; remove
 old overrides when migrating if they should no longer pin a developer build.
+
+Update the GTI Neovim plugin once to enable bundled queries. When changing
+toolchains, restart Neovim to load the selected parser and its matching GTI
+and markup queries. This works with published, source-built and linked
+installs that include `share/gti/parser/queries/`. Older installations use
+the plugin's queries, so the plugin must understand their syntax. Adding a
+new query predicate or a new plugin feature still requires a plugin update.
 
 Old `toolchain/` installations are preserved but ignored in managed mode; the
 plugin no longer prepends their binaries to `PATH`. The editor can launch

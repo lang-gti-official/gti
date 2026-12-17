@@ -1,0 +1,8 @@
+// A by-value relay preserves a joined view's possible local origin.
+import std.string;
+mut std::string_view kept = "";
+std::string_view echo(std::string_view text) { return text; }
+void test(bool hidden) {
+  std::string owner{"value"};
+  kept = echo(hidden ? "" : owner.view());  //~ ERROR GTI-S2045
+}

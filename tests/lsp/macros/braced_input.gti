@@ -1,0 +1,20 @@
+// A balanced braced invocation restores caller navigation after a delimiter error.
+//@ disk-only: library.gti
+// --- main.gti
+import "library.gti";
+int main() {
+  return identity! { (42] };  //~ ERROR GTI-I0016
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}
+// --- step 2
+//@ definition @use: @decl
+import "library.gti";
+int main() {
+  int /*@decl*/local = 42;
+  return identity! { /*😀*/ /*@use*/local } - 42;
+}

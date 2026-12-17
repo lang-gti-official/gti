@@ -3,6 +3,9 @@
 Status: phases 1–3 are implemented (`constexpr for`, `<std/meta>` types,
 fields and access, declared attributes, enum/base/generic metadata and the
 fixture clients, structural construction and callable/source metadata).
+The callable metadata extension also exposes `std::meta::callable_signature<F>`
+for existing signatures, function items, native callbacks and typed closures.
+Generic adapters can use existing signature patterns to infer parameters.
 Status reconciled 2026-10-28: the reflected JSON client is also delivered and
 has been promoted to `<std/json>` since 0.409.0. The experimental gate below
 records completed acceptance, not a future library campaign.

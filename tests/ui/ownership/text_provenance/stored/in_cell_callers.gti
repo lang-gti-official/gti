@@ -1,0 +1,46 @@
+// Storing through a ref_cell's guard stores into the cell: a caller whose cell
+// outlives the text's owner, or whose text reaches a global cell, is rejected.
+import std.string;
+import std.vector;
+import std.ref_cell;
+using Names = std::vector<std::string_view>;
+using Cell = std::ref_cell<Names>;
+void assign(Cell& cell, Names names) {
+  mut auto guard = cell.borrow_mut();
+  *guard = std::move(names);
+}
+void put(Cell& cell, std::string_view text) {
+  mut auto names = cell.borrow_mut();
+  names->push_back(text);
+}
+Cell shared{Names()};
+void put_shared(std::string_view text) {
+  mut auto names = shared.borrow_mut();
+  names->push_back(text);
+}
+int first() {
+  Cell cell{Names()};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut Names names{};
+    names.push_back(owner.view());
+    assign(cell, std::move(names));
+  }
+  auto view = cell.borrow(); //~ ERROR GTI-S2017
+  return int(view->at(std::size_t(0)).size());
+}
+int second() {
+  Cell cell{Names()};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    put(cell, owner.view());
+  }
+  auto view = cell.borrow(); //~ ERROR GTI-S2017
+  return int(view->at(std::size_t(0)).size());
+}
+int third() {
+  std::string owner{"a text long enough to live on the heap"};
+  put_shared(owner.view()); //~ ERROR GTI-S2045
+  return 0;
+}
+int main() { return first() + second() + third(); }

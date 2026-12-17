@@ -6,6 +6,7 @@
 
 #include <map>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 namespace lang::native_llvm {
@@ -72,6 +73,42 @@ struct PolymorphicStorageLayout {
   unsigned payloadIndex = 2;
   std::uint64_t capacity = 0;
   std::uint64_t payloadAlignment = 1;
+};
+
+// Draft RFC 0015: one async frame is one block of storage, a heap allocation
+// or a child-frame slot of its caller's frame (MIR placement). The header
+// comes first; the result follows at its own alignment, then the frame's
+// slots in the order the resume body's emission supplies them. Private
+// representation only: frames never cross a compiled-library boundary.
+struct AsyncFrameLayout {
+  // {resume entry, next, waiter, state, done, flags, park, storage, wait,
+  // wait token, sibling, group}. The compiler writes resume, state, done and
+  // storage (1 when the frame lives in its caller's frame, 0 when it is a
+  // heap allocation the take releases); every other field is std.async's,
+  // read and written through the header accessors and zero at creation (64
+  // bytes on 64-bit targets; storage fills what was padding).
+  llvm::StructType *header = nullptr;
+  static constexpr unsigned resumeIndex = 0;
+  static constexpr unsigned nextIndex = 1;
+  static constexpr unsigned waiterIndex = 2;
+  static constexpr unsigned stateIndex = 3;
+  static constexpr unsigned doneIndex = 4;
+  static constexpr unsigned flagsIndex = 5;
+  static constexpr unsigned parkIndex = 6;
+  static constexpr unsigned storageIndex = 7;
+  static constexpr unsigned waitIndex = 8;
+  static constexpr unsigned waitTokenIndex = 9;
+  static constexpr unsigned siblingIndex = 10;
+  static constexpr unsigned groupIndex = 11;
+  std::uint64_t resultOffset = 0;
+  std::uint64_t size = 0;
+  std::uint64_t alignment = 1;
+  std::vector<std::uint64_t> slotOffsets;
+};
+
+struct AsyncFrameSlot {
+  std::uint64_t size = 0;
+  std::uint64_t alignment = 1;
 };
 
 struct BaseSubobjectLayout {
@@ -144,6 +181,12 @@ public:
   findBaseSubobject(const SemanticType &source, const SemanticType &target);
   [[nodiscard]] FieldSubobjectLayout fieldSubobject(const SemanticType &source,
                                                     SymbolId field);
+  // The frame of an async function whose body returns `result`. The header
+  // and result offset depend on `result` alone, so task operations compute
+  // them without knowing which function produced the frame.
+  [[nodiscard]] AsyncFrameLayout
+  asyncFrame(const SemanticType &result,
+             std::span<const AsyncFrameSlot> slots = {});
 
 private:
   friend class Session;

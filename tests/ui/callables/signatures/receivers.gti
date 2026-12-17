@@ -1,0 +1,18 @@
+// A closure exposes the receiver capability of its body and excludes captured values.
+import std.meta;
+import std.utility;
+import std.memory;
+void check<S, F>(std::meta::type<S> signature, F fn) {
+  static_assert(std::meta::is_same<std::meta::callable_signature<F>, S>());
+}
+int take(std::unique_ptr<int> value) { return *value; }
+int main() {
+  int offset = 2;
+  auto read = [offset](int n) { return offset + n; };
+  auto increment = [mut n = 0]() { n++; };
+  auto consume = [mut ptr = std::make_unique<int>(1)]() { return take(std::move(ptr)); };
+  check(std::meta::type<int(int)>(), std::move(read));
+  check(std::meta::type<void() mut>(), std::move(increment));
+  check(std::meta::type<int() &&>(), std::move(consume));
+  return 0;
+}

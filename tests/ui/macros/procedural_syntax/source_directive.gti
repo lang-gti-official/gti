@@ -1,0 +1,13 @@
+// The loader rejects an import inside an embedded GTI group before resolving it.
+// --- main.gti
+import "library.gti";
+int main() {
+  return view! { Café {import "absent.gti";} };  //~ ERROR GTI-I0015
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));
+}

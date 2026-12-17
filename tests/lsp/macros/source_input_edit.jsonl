@@ -1,0 +1,25 @@
+// An edit inside a source-input procedural macro call publishes no grammar
+// mismatch at any stage: the early body check scans each call with the input
+// grammar the source loader chose, and leaves a call the edit introduces to
+// the full analysis. The first publication of each version is final, so
+// versions 2 and 3 must be clean, while a malformed interpolation (4) and a
+// GTI syntax error (5) are still reported.
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "library.gti", "text": "export module library;\nimport std.syntax;\nexport #macro(proc) std::syntax::expr view(std::syntax::source input) {\n  auto groups = std::syntax::interpolations(input);\n  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));\n}\n"}}
+{"file": {"name": "main.gti", "text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return view! { Hello gap-3 {count} } - 42;\n}\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return view! { Hello gap-3 {count} } - 42;\n}\n"}}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return view! { Hello gap-2 {count} } - 42;\n}\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return view! { Hello gap-2 {count} } + view! { Don't {count} } - 84;\n}\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 4}, "contentChanges": [{"text": "import \"library.gti\";\nint main() {\n  int count = 42;\n  return view! { Hello gap-2 {count +} } - 42;\n}\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 4, "diagnostics": {"$contains": [{"code": "GTI-S2124", "message": "Syntax does not parse as one complete expression."}]}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 5}, "contentChanges": [{"text": "import \"library.gti\";\nint main() {\n  int count = 42\n  return view! { Hello gap-2 {count} } - 42;\n}\n"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 5, "diagnostics": {"$contains": [{"code": "GTI-P0001"}]}}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "shutdown"}}
+{"expect": {"id": 2, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit"}}
+{"exit": 0}

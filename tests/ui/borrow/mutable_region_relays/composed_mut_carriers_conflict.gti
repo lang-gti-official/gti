@@ -1,0 +1,39 @@
+// Both by-value exclusive carriers supply the composed result: either owner
+// is unavailable to readers and writers while the result is live.
+struct Buffer {
+  mut int32_t size;
+};
+class View<lifetime a> {
+public:
+  mut Buffer&<a> buffer;
+  View(mut Buffer&<a> buffer) : buffer(buffer) {}
+};
+View<a> choose<lifetime a>(View<a> first, View<a> second, bool pick_first) {
+  if (pick_first) { return first; }
+  return second;
+}
+int32_t read_second() {
+  mut Buffer one{.size = 1};
+  mut Buffer two{.size = 10};
+  mut View selected = choose(View(one), View(two), false);
+  int32_t seen = two.size;  //~ ERROR GTI-S2017 Cannot read storage
+  selected.buffer.size += 1;
+  return seen;
+}
+int32_t read_first() {
+  mut Buffer one{.size = 1};
+  mut Buffer two{.size = 10};
+  mut View selected = choose(View(one), View(two), false);
+  int32_t seen = one.size;  //~ ERROR GTI-S2017 Cannot read storage
+  selected.buffer.size += 1;
+  return seen;
+}
+int32_t write_second() {
+  mut Buffer one{.size = 1};
+  mut Buffer two{.size = 10};
+  mut View selected = choose(View(one), View(two), true);
+  two.size = 3;  //~ ERROR GTI-S2017 Cannot assign to storage
+  selected.buffer.size += 1;
+  return one.size;
+}
+int main() { return 0; }

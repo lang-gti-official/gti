@@ -65,6 +65,18 @@ foreach(required_file
           "share/gti/VERSION"
           "share/gti/llvm-backend-archives.txt"
           "share/gti/parser/gti.so"
+          "share/gti/parser/queries/gti/folds.scm"
+          "share/gti/parser/queries/gti/highlights.scm"
+          "share/gti/parser/queries/gti/indents.scm"
+          "share/gti/parser/queries/gti/injections.scm"
+          "share/gti/parser/queries/gti/locals.scm"
+          "share/gti/parser/queries/gti/rainbow-delimiters.scm"
+          "share/gti/parser/queries/gti_markup/folds.scm"
+          "share/gti/parser/queries/gti_markup/highlights.scm"
+          "share/gti/parser/queries/gti_markup/indents.scm"
+          "share/gti/parser/queries/gti_markup/injections.scm"
+          "share/gti/parser/queries/gti_markup/locals.scm"
+          "share/gti/parser/queries/gti_markup/rainbow-delimiters.scm"
           "share/gti/stdlib/prelude.gti"
           "share/gti/stdlib/module-map.json"
           "share/gti/stdlib/std/array.gti"
@@ -117,12 +129,12 @@ if(DEFINED stdlib_target)
         gti_require_receipt("${bundle}")
       endif()
     endforeach()
+    set(toolchain_package "${GTI_STAGE_DIR}/share/gti/precompiled-stdlib/packages/${stdlib_target}/${profile}/std.gtilib")
+    if(NOT EXISTS "${toolchain_package}" OR IS_DIRECTORY "${toolchain_package}" OR IS_SYMLINK "${toolchain_package}")
+      message(FATAL_ERROR "Release staging is missing a regular compiled stdlib: ${toolchain_package}")
+    endif()
+    gti_require_receipt("${toolchain_package}")
   endforeach()
-  set(toolchain_package "${GTI_STAGE_DIR}/share/gti/precompiled-stdlib/packages/${stdlib_target}/dev/std.gtilib")
-  if(NOT EXISTS "${toolchain_package}" OR IS_DIRECTORY "${toolchain_package}" OR IS_SYMLINK "${toolchain_package}")
-    message(FATAL_ERROR "Release staging is missing a regular compiled stdlib: ${toolchain_package}")
-  endif()
-  gti_require_receipt("${toolchain_package}")
 endif()
 
 file(STRINGS "${GTI_STAGE_DIR}/share/gti/llvm-backend-archives.txt"

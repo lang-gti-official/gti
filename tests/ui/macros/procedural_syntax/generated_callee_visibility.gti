@@ -1,0 +1,22 @@
+// Spliced parentheses must not give a generated callee access to caller imports.
+// --- main.gti
+import "private.gti";
+import "expand.gti";
+
+int main() {
+    return invoke! { () }; //~ ERROR GTI-S2024
+}
+
+// --- private.gti
+export module hidden;
+export int caller_only() { return 42; }
+
+// --- expand.gti
+export module expansion;
+import std.syntax;
+export #macro(proc) std::syntax::expr invoke(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    auto name = std::syntax::identifier("caller_only", at);
+    auto args = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+    return std::syntax::parse(std::syntax::join(name, args));
+}

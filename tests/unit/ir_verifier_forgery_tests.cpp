@@ -566,9 +566,9 @@ template <typename Predicate>
   const auto &steps = program.programInitializationPlan().steps;
   return literal ||
          std::any_of(steps.begin(), steps.end(), [&](const auto &step) {
-           const auto *value =
-               step.dataConstant ? std::get_if<std::string>(&*step.dataConstant)
-                                 : nullptr;
+           const auto *value = step.dataConstant
+                                   ? lang::constantText(*step.dataConstant)
+                                   : nullptr;
            return value != nullptr && value->find(text) != std::string::npos;
          });
 }
@@ -4124,6 +4124,36 @@ int main() {
 
 GTI_UNIT_TEST(ordered_raw_receiver_inputs) {
   testOrderedRawReceiverInputs();
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(designated_input_order) {
+  const auto frontend = lang::Frontend().analyze(
+      "designated-input-order.gti", R"(
+struct Pair { int left; int right; };
+int main() { Pair p{.right = 1, .left = 2}; return p.right - 1; }
+)",
+      {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "reordered designated constructor should verify");
+  for (const unsigned replacement : {0u, 1u, 3u}) {
+    auto malformed = frontend.mir;
+    bool changed = false;
+    auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+        malformed.functionInstances());
+    for (auto &function : functions)
+      for (auto &block : function.body.blocks)
+        for (auto &input : block.instructions)
+          if (input.designatedOrdinal == 2) {
+            expect(input.callInputIndex == 0,
+                   "second evaluation must initialize left");
+            input.designatedOrdinal = replacement;
+            changed = true;
+          }
+    expect(changed && !lang::verifyMirProgram(malformed).valid(),
+           "reject missing, duplicate or out-of-range designated ordinals");
+  }
   return failures == 0 ? 0 : 1;
 }
 

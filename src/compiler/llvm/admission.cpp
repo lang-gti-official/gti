@@ -330,15 +330,30 @@ private:
         // the box relocates and destroys it under independent use proofs.
         return !handle->resultBearing || self(self, handle->result) ||
                pointee(handle->result);
+      // A task or waker is one frame address. The frame's result and slots
+      // are admitted with the async body that owns them.
+      if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+          owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AsyncTaskGroup)
+        return true;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           owner->polymorphic || owner->abstract || owner->cOpaqueHandle ||
-          !owner->bases.empty() || !owner->structuralBases.empty())
+          owner->structuralBases != owner->bases)
         return false;
+      if (!owner->bases.empty()) {
+        const auto storage =
+            native_llvm::classifyHierarchyStorage(program, selected);
+        if (!storage.known() || storage.needsTransfer())
+          return false;
+      }
       if (crossed.contains(owner->id))
         return true;
       if (!visiting.insert(owner->id).second)
         return false;
       bool valid = true;
+      for (const auto &base : owner->bases)
+        valid = valid && self(self, base.type);
       for (const auto &field : owner->declaredFields)
         valid = valid && self(self, field.type);
       visiting.erase(owner->id);
@@ -622,7 +637,7 @@ public:
   bool contains(const SemanticType &type) const {
     // Unknown supplies no dispatch witness or transfer fact. The ordinary
     // inventory still owns rejection of that unsupported representation.
-    return native_llvm::classifyHierarchyStorage(program, type).contains();
+    return native_llvm::classifyHierarchyStorage(program, type).needsTransfer();
   }
   bool referent(const SemanticType &type) const {
     return type.kind == SemanticType::Reference && type.arguments.size() == 1 &&
@@ -901,26 +916,64 @@ public:
       return {};
     }
   }
-  std::optional<Shape> borrowed(const MirBody &body,
-                                const MirOperand &operand) {
+  std::optional<Shape> borrowed(const MirBody &body, const MirOperand &operand,
+                                const MirInstruction *use = nullptr) {
+    // A range cursor can protect the container while an accessor selects
+    // the element. Check the same place as emission for this Borrow and its
+    // operand. Other uses of the parent loan keep their own address proof.
+    if (use && use->kind == MirInstructionKind::Borrow && use->loan &&
+        operand.kind == MirOperandKind::Loan &&
+        operand.type.kind == SemanticType::Class) {
+      const auto *child = body.findLoan(*use->loan);
+      const auto *referent =
+          child && child->kind == MirLoanKind::Local
+              ? native_llvm::carrierBorrowSource(body, operand, *child)
+              : nullptr;
+      // An alias of a base view uses the parent itself. Only an
+      // independently selected accessor result supplies a new address.
+      const bool distinct =
+          referent && referent->root == MirPlaceRootKind::Loan &&
+          referent->loan != operand.loan && referent->projections.empty();
+      const auto *selected = distinct ? body.findLoan(referent->loan) : nullptr;
+      if (selected && selected->kind == MirLoanKind::CallResult &&
+          contains(operand.type)) {
+        const auto *parent = body.findLoan(operand.loan);
+        const auto *accessor = callResult(body, *selected);
+        if (!parent || !supportedLoan(body, *parent) ||
+            !supportedLoan(body, *child) || use->info.type != operand.type ||
+            !accessor || accessor->info.type != operand.type)
+          return {};
+        const auto access = child->access == AccessMode::Mutable
+                                ? MirOperandKind::BorrowWrite
+                                : MirOperandKind::BorrowRead;
+        return borrowed(
+            body,
+            {.kind = access, .place = referent->id, .type = operand.type});
+      }
+    }
     // A borrow of a closure holding hierarchy storage names its whole
-    // environment: a local or a hidden temporary, never another closure's
-    // capture or foreign storage. Its body selects each capture itself.
+    // environment. Its body selects each capture itself.
     if ((operand.kind == MirOperandKind::BorrowRead ||
          operand.kind == MirOperandKind::BorrowWrite ||
          operand.kind == MirOperandKind::Address) &&
         unreference(operand.type).kind == SemanticType::Lambda) {
       const auto &target = unreference(operand.type);
       const auto *place = body.findPlace(operand.place);
-      // A closure owned by value as another closure's capture is selected
-      // in place in that closure's own body.
-      const bool captured =
-          place && ownedCapture(body, *place) && place->projections.empty();
-      if (!place || place->type != target || place->foreignStorage ||
-          (place->capture && !captured) || !place->projections.empty() ||
-          (place->root != MirPlaceRootKind::Binding &&
-           place->root != MirPlaceRootKind::Temporary &&
-           place->root != MirPlaceRootKind::Value && !captured))
+      if (!place || place->type != target || place->foreignStorage)
+        return {};
+      const bool whole =
+          place->projections.empty() &&
+          (place->capture ? ownedCapture(body, *place)
+                          : place->root == MirPlaceRootKind::Binding ||
+                                place->root == MirPlaceRootKind::Temporary ||
+                                place->root == MirPlaceRootKind::Value);
+      // A callable wrapper invokes its own closure field in place. The
+      // field is a complete environment, even for a retained receiver.
+      const bool field =
+          !place->capture && place->root == MirPlaceRootKind::This &&
+          place->projections.size() == 1 &&
+          place->projections.front().kind == MirProjectionKind::Field;
+      if (!whole && !field)
         return {};
       const bool mut = operand.kind == MirOperandKind::BorrowWrite ||
                        (operand.type.kind == SemanticType::Reference &&
@@ -1089,16 +1142,61 @@ public:
       return related(value->info.type);
     return false;
   }
+  bool task(const SemanticType &type) const {
+    if (type.kind != SemanticType::Class)
+      return false;
+    // Admission reads the sealed MIR inventory directly; it has no live
+    // compiler-side carrier analysis to consult.
+    const auto &classes = program.classInstances();
+    const auto owner = std::find_if(
+        classes.begin(), classes.end(), [&](const MirClassInstance &candidate) {
+          return candidate.type.classId == type.classId &&
+                 candidate.type == type;
+        });
+    return owner != classes.end() &&
+           owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+  }
+  // The loan of the task this body returns. A task is a frame address; what
+  // it borrows is metadata, whatever storage that is.
+  bool taskLoan(const MirBody &body, const MirLoan &loan) const {
+    if (loan.entry || loan.referenceSelection || loan.storedField ||
+        !loan.conditions.empty() || loan.twoPhase)
+      return false;
+    if (loan.kind == MirLoanKind::Stored) {
+      for (const auto &block : body.blocks)
+        for (const auto &stage : block.instructions)
+          if (!stage.tombstone && stage.loan == loan.id)
+            return stage.kind == MirInstructionKind::Call &&
+                   stage.hirValue == loan.producedBy && task(stage.info.type);
+      return false;
+    }
+    if (loan.kind != MirLoanKind::Return || !loan.escapes)
+      return false;
+    bool returned = false;
+    for (const auto &block : body.blocks) {
+      const auto &term = block.terminator;
+      if (term.returnLoan != loan.id)
+        continue;
+      if (term.kind != MirTerminatorKind::Return || !term.value ||
+          term.value->kind != MirOperandKind::Value || !task(term.value->type))
+        return false;
+      returned = true;
+    }
+    return returned;
+  }
   // A use of a selected result's loan names the selecting call's result,
   // not a view of the storage the call borrowed.
   bool selectedOperand(const MirBody &body, const MirOperand &operand) {
     const auto *loan = operand.kind == MirOperandKind::Loan
                            ? body.findLoan(operand.loan)
                            : nullptr;
-    return loan && !related(operand.type) &&
-           (selection(body, *loan) || relayedSelection(body, *loan));
+    return loan && (taskLoan(body, *loan) || (!related(operand.type) &&
+                                              (selection(body, *loan) ||
+                                               relayedSelection(body, *loan))));
   }
   std::optional<Shape> loan(const MirBody &body, const MirLoan &loan) {
+    if (taskLoan(body, loan))
+      return Shape::NativeBorrowMetadata;
     if (relayedSelection(body, loan))
       return Shape::NativeBorrowedDispatchView;
     if (!supportedLoan(body, loan))
@@ -1115,6 +1213,7 @@ public:
       // inputs.
       if (!related(producer->info.type))
         return selectingInput(body, *producer, loan) ||
+                       plainReceiverChain(body, *producer, loan) ||
                        (producer->receiver
                             ? borrowedUse(body, *producer->receiver) &&
                                   borrowed(body, *producer->receiver)
@@ -1234,7 +1333,7 @@ private:
     return result;
   }
   bool metadataClass(const MirClassInstance &owner,
-                     std::set<HirClassInstanceId> &path) const {
+                     std::set<HirClassInstanceId> &path) {
     // A compiler-bound inline slot holds at most one object whose dynamic
     // type implements its interface; payloads are proved where constructed.
     if (native_llvm::polymorphicStorageRepresentation(program, owner)) {
@@ -1301,10 +1400,13 @@ private:
     path.erase(owner.id);
     return valid;
   }
-  // Inline hierarchy storage of a field: a class, a fixed array of it, or a
-  // payload enum whose alternatives hold it.
+  // A field can itself be a closure, as in an erased callable model.
+  // Hierarchy classification has already ruled out inline cycles. Reuse
+  // the complete environment proof, including capture modes and layout.
   bool metadataStorage(const SemanticType &type,
-                       std::set<HirClassInstanceId> &path) const {
+                       std::set<HirClassInstanceId> &path) {
+    if (type.kind == SemanticType::Lambda)
+      return metadata(type) == Shape::NativeHierarchyCapture;
     if (type.kind == SemanticType::Array)
       return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
              metadataStorage(type.arguments.front(), path);
@@ -2247,6 +2349,36 @@ private:
                ? target
                : nullptr;
   }
+  // A member returning a plain reference can itself be the receiver of
+  // another such call. Its address is already selected. Only the lifetime
+  // still refers to the outer hierarchy object. Each parent is checked
+  // independently in the loan inventory, so no recursive proof is needed.
+  bool plainReceiverChain(const MirBody &body, const MirInstruction &call,
+                          const MirLoan &loan) const {
+    if (!call.receiver || call.borrowOrigin != BorrowOriginKind::Receiver ||
+        !loan.parent || loan.parent == loan.id)
+      return false;
+    const auto *input = stagedBorrow(body, *call.receiver);
+    if (!input || input->callInputRole != MirCallInputRole::Receiver)
+      return false;
+    const auto &operand = input->operands.front();
+    if (operand.kind != MirOperandKind::BorrowRead &&
+        operand.kind != MirOperandKind::BorrowWrite)
+      return false;
+    const auto *place = body.findPlace(operand.place);
+    const auto *parent = body.findLoan(loan.parent);
+    if (!place || place->root != MirPlaceRootKind::Loan ||
+        !place->projections.empty() || place->loan != loan.parent || !parent ||
+        parent->source != loan.source || place->access != parent->access ||
+        related(place->type) || place->type != unreference(operand.type))
+      return false;
+    if (loan.access == AccessMode::Mutable &&
+        (parent->access != AccessMode::Mutable ||
+         operand.kind != MirOperandKind::BorrowWrite))
+      return false;
+    const auto *prior = callResult(body, *parent);
+    return prior && prior->info.type == place->type;
+  }
   // The hierarchy storage a call selected its result from: its receiver, or
   // an argument borrowed from the loan's own source, as a proved dispatch
   // view. Static, virtual and interface calls select alike.
@@ -2403,6 +2535,17 @@ private:
             stage.kind == MirInstructionKind::Borrow)
           return selectedRelay(body, stage);
     return false;
+  }
+  bool taskRelay(const MirBody &body, const MirInstruction &stage) const {
+    const auto *relay =
+        stage.kind == MirInstructionKind::Borrow && stage.loan &&
+                !stage.result && stage.operands.size() == 1 &&
+                stage.operands.front().kind == MirOperandKind::Loan &&
+                stage.operands.front().place == 0
+            ? body.findLoan(*stage.loan)
+            : nullptr;
+    return relay != nullptr && relay->kind == MirLoanKind::Return &&
+           taskLoan(body, *relay);
   }
   // A Borrow relaying a selected result into the Return loan of the value or
   // reference this body returns. It names the same storage the selecting
@@ -2851,13 +2994,14 @@ private:
       if (stage.kind == MirInstructionKind::InitializeBase &&
           address.kind == MirBodyKind::Constructor) {
         const auto *target = program.findConstructorInstance(address.owner);
-        if (!target ||
-            !contains(program.findClassInstance(target->owner)->type) ||
-            !metadata(program.findClassInstance(target->owner)->type) ||
+        const auto *derived =
+            target ? program.findClassInstance(target->owner) : nullptr;
+        if (!derived || derived->bases.empty() ||
+            (contains(derived->type) ? !metadata(derived->type)
+                                     : !natives(derived->type) || !planner()) ||
             (contains(stage.info.type) && !metadata(stage.info.type)))
           return {};
-        if (!target || !stage.destination ||
-            stage.constructorInitializer == 0 ||
+        if (!stage.destination || stage.constructorInitializer == 0 ||
             stage.constructorInitializer > target->initializers.size())
           return {};
         const auto &selected =
@@ -2885,8 +3029,7 @@ private:
                   (!this->body({MirBodyKind::Constructor, base->id}) ||
                    !this->body({MirBodyKind::Constructor, base->id})->shape)))
           return {};
-        if (!session->layouts().findBaseSubobject(
-                program.findClassInstance(target->owner)->type, owner.type))
+        if (!session->layouts().findBaseSubobject(derived->type, owner.type))
           return {};
         return Shape::NativeStaticDispatchStorage;
       }
@@ -3013,6 +3156,8 @@ private:
           return {};
         return Shape::NativeConsumingHierarchyReceiver;
       }
+      if (taskRelay(body, stage))
+        return Shape::NativeBorrowMetadata;
       if (selectedRelay(body, stage))
         return Shape::NativeBorrowedDispatchView;
       if ((stage.kind == MirInstructionKind::Borrow ||
@@ -3027,19 +3172,25 @@ private:
           if (!loan || !supportedLoan(body, *loan))
             return {};
         }
-        return borrowed(body, stage.operands.front());
+        return borrowed(body, stage.operands.front(), &stage);
       }
       // Invoking a closure holding hierarchy storage borrows its whole
       // environment; the closure body proves its own capture accesses.
       if (stage.kind == MirInstructionKind::Call && stage.receiver &&
           stage.lambdaTarget && !stage.functionTarget &&
           stage.callableInvocation &&
-          *stage.callableInvocation != CallableInvocationCapability::Once &&
           unreference(stage.receiver->type).kind == SemanticType::Lambda &&
-          contains(unreference(stage.receiver->type)))
+          contains(unreference(stage.receiver->type))) {
+        if (*stage.callableInvocation == CallableInvocationCapability::Once) {
+          const auto *input = stagedBorrow(body, *stage.receiver);
+          if (!input ||
+              input->callInputKind != HirCallInputKind::RetainedReceiver)
+            return {};
+        }
         return borrowed(body, *stage.receiver)
                    ? std::optional(Shape::NativeHierarchyCapture)
                    : std::nullopt;
+      }
       if (stage.kind == MirInstructionKind::Call && stage.receiver &&
           (borrowedUse(body, *stage.receiver) ||
            (stage.functionTarget &&
@@ -3794,6 +3945,9 @@ public:
     }
     // Native code is never constant evaluation: the query lowers to false and
     // evaluator-owned storage operations lower to a trap if ever reached.
+    if (stage.intrinsic == IntrinsicKind::ConstantConstructText ||
+        stage.intrinsic == IntrinsicKind::ConstantDestroyChars)
+      return mir_detail::constantCharacterStorage(program, stage);
     if (stage.intrinsic == IntrinsicKind::ConstantEvaluation ||
         stage.intrinsic == IntrinsicKind::ConstantAllocate ||
         stage.intrinsic == IntrinsicKind::ConstantRelease) {
@@ -5418,7 +5572,8 @@ public:
     }
   }
 
-  void operand(const MirOperand &operand, bool nativeFunctionBorrow = false) {
+  void operand(const MirOperand &operand, bool nativeFunctionBorrow = false,
+               const MirInstruction *use = nullptr) {
     const auto *place =
         currentBody ? currentBody->findPlace(operand.place) : nullptr;
     const bool selectedReference =
@@ -5436,7 +5591,7 @@ public:
     const bool borrowedUse = currentBody && !shellLoan &&
                              dispatchProofs.borrowedUse(*currentBody, operand);
     const auto view = currentBody
-                          ? dispatchProofs.borrowed(*currentBody, operand)
+                          ? dispatchProofs.borrowed(*currentBody, operand, use)
                           : std::nullopt;
     add(operand.kind,
         nativeFunctionBorrow ? std::optional(Shape::NativeCFunctionBorrow)
@@ -5604,15 +5759,22 @@ public:
             native_llvm::nativeAtomicConstructor(program, *constructor)
                 ? std::optional(Shape::NativeAtomicStorage)
                 : std::nullopt);
-      if (owner &&
-          owner->compilerCapability == CompilerCapabilityTypeKind::MutexStorage)
+      if (owner && owner->compilerCapability ==
+                       CompilerCapabilityTypeKind::MutexStorage) {
+        // The mutex witness describes inline storage, even when the
+        // payload's generated relocation has no dispatch state to rebuild.
+        const auto storage =
+            native_llvm::classifyHierarchyStorage(program, owner->type);
         add(Shape::MutexInitialization,
-            native_llvm::nativeMutexConstructor(program, *constructor) &&
+            storage.known() &&
+                    native_llvm::nativeMutexConstructor(program,
+                                                        *constructor) &&
                     mutexShape(owner->type)
-                ? std::optional(dispatchProofs.contains(owner->type)
+                ? std::optional(storage.contains()
                                     ? Shape::NativeHierarchyMutexStorage
                                     : Shape::NativeMutexStorage)
                 : std::nullopt);
+      }
     }
     type(mir.returnType);
     add(mir.returnType.kind == SemanticType::Reference ? Shape::BorrowReturn
@@ -5769,8 +5931,9 @@ public:
                                              : std::nullopt);
       if (!loan.additionalDependencies.empty())
         add(Shape::MultipleBorrowOrigins,
-            storedRecord ? std::optional(Shape::NativeBorrowMetadata)
-                         : borrowShape);
+            storedRecord || dispatchProofs.taskLoan(mir, loan)
+                ? std::optional(Shape::NativeBorrowMetadata)
+                : borrowShape);
       if (!loan.conditions.empty())
         add(Shape::ConditionalBorrow, borrowShape);
       for (const auto &dependency : loan.additionalDependencies) {
@@ -6109,7 +6272,7 @@ public:
         if (stage.receiver)
           operand(*stage.receiver);
         for (const auto &input : stage.operands)
-          operand(input, nativeFunctionBorrow);
+          operand(input, nativeFunctionBorrow, &stage);
         for (const auto &type : stage.parameterTypes)
           this->type(type);
         for (const auto &type : stage.closureCaptureTypes)

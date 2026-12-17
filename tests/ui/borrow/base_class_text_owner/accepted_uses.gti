@@ -1,0 +1,42 @@
+// Objects with base classes that hold views of live or static text are
+// accepted: read through either class while the owner lives, and kept in a
+// global when the text is static.
+//@ run-pass
+//@ stdout: heap string long enough for an allocation
+//@ stdout: literal
+import std.format;
+import std.string;
+
+class Root {
+public:
+  Root() = default;
+};
+
+class Shape : public Root {
+public:
+  Shape() = default;
+  virtual std::string_view name() { return "shape"; }
+};
+
+class Named : public Shape {
+  mut std::string_view text = "";
+
+public:
+  Named(std::string_view t) { text = t; }
+  std::string_view name() override { return text; }
+};
+
+mut std::string_view saved = "";
+
+std::size_t measure(Shape& shape) { return shape.name().size(); }
+
+int main() {
+  std::string local = std::string("heap string long enough for an allocation");
+  Named named{local.view()};
+  Shape& shape = named;
+  std::println("{}", named.name());
+  Named fixed{"literal"};
+  saved = fixed.name();
+  std::println("{}", saved);
+  return measure(shape) == local.size() ? 0 : 1;
+}

@@ -1,0 +1,20 @@
+// A reference into the owned field still protects that field against mutation.
+import std.vector;
+
+struct Row {
+  mut int value = 0;
+  Row() = default;
+};
+struct Frame {
+  mut int& root;
+  mut std::vector<Row> other{};
+  Frame(mut int& root) : root(root) {}
+};
+int main() {
+  mut int root = 7;
+  mut Frame frame{root};
+  mut auto& row = frame.other[0u64];
+  frame.other.clear();  //~ ERROR GTI-S2017
+  row.value = 42;
+  return 0;
+}

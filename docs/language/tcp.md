@@ -27,6 +27,9 @@ is a complete low-level loopback exchange, and
 [`examples/193-tcp-line-server.gti`](../../examples/193-tcp-line-server.gti) a
 line service built on `listen`, `serve` and `buffered_stream`.
 
+`std.async.tcp` provides the async twins of `stream` and `listener`, whose
+waits suspend a task instead of the thread ([async sockets](async.md#9-sockets-stdasynctcp)).
+
 ## Addresses
 
 `std::tcp::ipv4_address` and `std::tcp::ipv6_address` are plain copyable
@@ -274,8 +277,9 @@ runtime: `would_block`, `timed_out`, `connection_refused`, `connection_reset`,
 `address_unavailable`, `network_unreachable`, `host_unreachable`,
 `permission_denied`, `invalid_argument`, `invalid_address`, `name_not_found`,
 `name_resolution_failed`, `resource_exhausted`, `unsupported`, `not_open`,
-`close_failed` and `failed` (an unclassified host error). No native error
-number crosses the boundary.
+`close_failed`, `failed` (an unclassified host error) and `cancelled`, which
+only the async twins in `std.async.tcp` report, when a task waiting on a
+socket is asked to cancel. No native error number crosses the boundary.
 
 ## Cleanup
 
@@ -297,10 +301,35 @@ call-bounded pointer and length pairs inside lexical `unsafe` blocks; the
 runtime retains nothing. A blocking socket whose `SO_RCVTIMEO`/`SO_SNDTIMEO`
 expires reports `timed_out`, while a nonblocking socket reports
 `would_block`. Connection timeouts use a nonblocking `connect` and `poll`,
-then restore blocking mode. A poller passes its registrations to
+then restore blocking mode. The async twins start a connection with
+`gti_rt_tcp_connect_start_v1`, which leaves the descriptor nonblocking, and
+read its outcome with `gti_rt_tcp_connect_finish_v1` once it is writable. A
+`std::tcp::poller` passes its registrations to
 `gti_rt_tcp_poll_v1`, one `poll(2)` call on both macOS and Linux. That call
 checks each registration's identity, which `gti_rt_tcp_identity_v1`
 reports, before and after the wait.
+
+The `std.async` scheduler waits on a reactor instead, which belongs to its
+thread: kqueue on macOS, epoll on Linux. `gti_rt_tcp_reactor_watch_v1` watches
+a descriptor under a token and registers it with the host once, until it
+closes; `gti_rt_tcp_reactor_wait_v1` returns the tokens whose descriptors are
+ready or have closed, and `gti_rt_tcp_reactor_cancel_v1` ends a watch. A wait
+costs time in the sockets that became ready, not in every socket watched.
+
+A signal is a watch that another thread finishes.
+`gti_rt_tcp_reactor_signal_create_v1` makes one, `..._signal_watch_v1` watches
+it under a token, and `..._signal_post_v1`, from any thread and before or after
+the watch, finishes that watch. A post wakes the host wait, with a kqueue user
+event or an eventfd, only when the watching thread is in it. Each signal is
+used once and ends when its watch finishes, is cancelled, or
+`..._signal_drop_v1` drops it.
+
+`std::async::blocking` uses the same boundary for its job channel:
+`gti_rt_tcp_job_pair_v1` creates a connected, nonblocking descriptor pair with
+recorded identities, `gti_rt_tcp_job_signal_v1` writes one byte to an end,
+and `gti_rt_tcp_job_stop_install_v1` makes an end the calling thread's stop
+descriptor, which `gti_rt_tcp_job_stop_requested_v1` polls without waiting.
+The HTTP and process runtimes read that descriptor to stop a wait early.
 
 Importing `std.tcp` on Windows or an unknown target is a compile-time error;
 the runtime's Windows entries return `unsupported` only so the archive links.
@@ -308,6 +337,6 @@ the runtime's Windows entries return `unsupported` only so the archive links.
 ## Not Yet Provided
 
 UDP, Unix-domain sockets, TLS, edge-triggered or one-shot readiness, a
-cross-thread waker for a poller, kqueue or epoll backends, a concurrent or
-asynchronous `serve`, socket options beyond those listed,
+cross-thread waker for a poller, kqueue or epoll backends, an asynchronous
+`serve`, socket options beyond those listed,
 scatter/gather I/O and Windows support.

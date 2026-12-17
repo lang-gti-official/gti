@@ -1,0 +1,62 @@
+// Work that is ready runs while a timer is pending, and a sleeper never
+// resumes before its deadline. Checked against the clock, not against
+// output order, so the result does not depend on the machine's speed.
+//@ slow
+//@ run-pass
+//@ stdout: steps 50
+//@ stdout: woke after deadline
+import std.async;
+import std.chrono;
+
+struct Progress {
+  mut bool woke;
+  mut int32_t early;
+};
+
+// Both tasks observe the same progress record, so it lives outside them.
+thread_local mut Progress progress{.woke = false, .early = 0};
+
+int64_t now_nanoseconds() {
+  return std::chrono::steady_clock::now().value().time_since_origin().count();
+}
+
+async expected<void, std::async::wait_error> sleeper(int64_t deadline) {
+  ?await std::async::sleep_until(std::chrono::steady_time_point(
+      std::chrono::nanoseconds(deadline)));
+  if (now_nanoseconds() >= deadline) {
+    std::println("woke after deadline");
+  }
+  progress.woke = true;
+  return;
+}
+
+async int32_t worker(int64_t deadline) {
+  mut int32_t steps = 0;
+  for (mut int32_t step = 0; step < 50; step += 1) {
+    // Read the flag before the clock: a sleeper that has woken saw a clock
+    // at or past its deadline, so this reading is too.
+    bool woke = progress.woke;
+    if (woke && now_nanoseconds() < deadline) {
+      progress.early += 1;
+    }
+    steps += 1;
+    await std::async::yield_now();
+  }
+  return steps;
+}
+
+async int32_t all() {
+  int64_t deadline = now_nanoseconds() + 5000000i64;
+  auto sleeping = sleeper(deadline);
+  auto working = worker(deadline);
+  int32_t steps = await working;
+  std::print("steps ");
+  std::println(steps);
+  auto slept = await sleeping;
+  if (!slept.has_value() || !progress.woke) {
+    return 1;
+  }
+  return progress.early;
+}
+
+int main() { return std::async::run(all()); }

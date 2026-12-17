@@ -1,0 +1,33 @@
+// A lambda locks a mutex reached through a shared pointer it captures by value.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.memory;
+import std.mutex;
+import std.string_view;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+class Holder {
+  int& value;
+public:
+  Holder(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int main() {
+  auto shared = std::make_shared<std::mutex<Names>>(Names());
+  {
+    int seed = 2;
+    Holder held{seed};
+    if (held.read() != 2) return 1;
+  }
+  auto copy = shared.clone();
+  auto add = [state = std::move(copy)]() -> int {
+    mut auto guard = state->lock();
+    mut auto& pending = guard.get();
+    pending.push_back("x");
+    return int(pending.size());
+  };
+  return add() - 1;
+}

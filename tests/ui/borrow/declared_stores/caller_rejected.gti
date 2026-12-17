@@ -1,0 +1,42 @@
+// A caller depends on the signature, even if the body stores nothing.
+import std.string;
+import std.vector;
+
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+void keep_text<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string_view<a> text) {}
+void keep_owner<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) {}
+void keep_view<lifetime a>(mut std::vector<View<a>>& list, View<a> item) {}
+
+uint64_t text() {
+  mut std::string owner{"a text long enough to be on the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("literal");
+  keep_text(list, owner.view());
+  owner.clear(); //~ ERROR GTI-S2017
+  return list[0u64].size();
+}
+
+uint64_t owner() {
+  mut std::string owner{"a text long enough to be on the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("literal");
+  keep_owner(list, owner);
+  owner.clear(); //~ ERROR GTI-S2017
+  return list[0u64].size();
+}
+
+int view() {
+  int first = 1;
+  mut int second = 2;
+  mut std::vector<View> list{};
+  list.push_back(View(first));
+  keep_view(list, View(second));
+  second = 3; //~ ERROR GTI-S2017
+  return list[0u64].value;
+}
+
+int main() { return int(text()) + int(owner()) + view(); }

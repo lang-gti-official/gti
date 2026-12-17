@@ -1,0 +1,20 @@
+// Each returned closure carries its own owned environment.
+//@ run-pass
+mut int seen = 0;
+void unsubscribe(int id) { seen = id; }
+int run() {
+  auto factory = []() {
+    return []() { return 42; };
+  };
+  auto read = factory();
+  auto setup = [](int id) {
+    return [id]() { unsubscribe(id); };
+  };
+  auto first = setup(read());
+  auto second = setup(7);
+  second();
+  if (seen != 7) return 1;
+  first();
+  return seen - 42;
+}
+int main() { return run(); }

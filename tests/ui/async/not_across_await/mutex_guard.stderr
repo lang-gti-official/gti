@@ -1,0 +1,10 @@
+main.gti:11:3: error[GTI-S2141]: This 'await' may suspend while 'guard' is still live; it is or owns a value of 'std::mutex_guard', which must not be held across a suspension.
+ 11 |   await std::async::yield_now();  //~ ERROR GTI-S2141 'guard' is still live; it is or owns a value of 'std::mutex_guard'
+    |   ^~~~~
+main.gti:10:12: note: The value is declared here.
+ 10 |   mut auto guard = count.lock();
+    |            ^~~~~
+$STD/std/mutex.gti:43:51: note: This type is declared [[not_across_await]].
+ 43 | [[no_transfer, no_share, not_across_await]] class mutex_guard<std::movable T> {
+    |                                                   ^~~~~~~~~~~
+help: End the value's scope in a block of its own, or move it to a function that destroys it, before the suspension.

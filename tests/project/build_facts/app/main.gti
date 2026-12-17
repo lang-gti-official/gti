@@ -1,0 +1,19 @@
+import probe.probe;
+extern "C" { c_int native_facts(); }
+#if build.debug && build.profile == "dev" && build.optimization == 1
+#define SELECTED
+#elif build.release && build.profile == "release" && build.optimization == 3
+#define SELECTED
+#elif build.profile == "instrumented" && build.debug_info && build.optimization != 0 && !build.debug && !build.release
+#define SELECTED
+#endif
+#ifndef SELECTED
+#error "profile mismatch"
+#endif
+int main() {
+#if build.test
+  return native_facts() - 10 + expected_flag();
+#else
+  return native_facts() + expected_flag();
+#endif
+}

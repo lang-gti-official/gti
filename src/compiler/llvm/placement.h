@@ -44,11 +44,14 @@ namespace lang::native_llvm {
 // A complete exclusion query: Unknown carries the same static reason as the
 // throwing API, and must never be read as an exclusion proof.
 struct HierarchyStorageOutcome {
-  enum class Kind { Contains, Excludes, Unknown };
+  enum class Kind { Contains, Passive, Excludes, Unknown };
   Kind kind = Kind::Unknown;
   std::string_view reason;
 
-  [[nodiscard]] bool contains() const { return kind == Kind::Contains; }
+  [[nodiscard]] bool contains() const {
+    return kind == Kind::Contains || kind == Kind::Passive;
+  }
+  [[nodiscard]] bool needsTransfer() const { return kind == Kind::Contains; }
   [[nodiscard]] bool known() const { return kind != Kind::Unknown; }
   bool operator==(const HierarchyStorageOutcome &) const = default;
 };
@@ -58,15 +61,19 @@ struct HierarchyStorageOutcome {
 [[nodiscard]] HierarchyStorageOutcome
 classifyHierarchyStorage(const MirProgram &program, const SemanticType &type);
 
-// Exclusion only: inline hierarchy state cannot use ordinary object-byte
-// transport. Indirections transport addresses, not their referents. Unknown,
-// missing or cyclic storage fails closed; false is never inferred from it.
-// This does not establish layout, borrowing, fresh placement or admission.
+// Structural presence includes passive inherited objects. Indirections
+// transport addresses, not referents. Both queries throw on unknown storage.
+// Neither establishes layout, borrowing, fresh placement or admission.
 [[nodiscard]] bool containsHierarchyStorage(const MirProgram &program,
                                             const SemanticType &type);
 
-// While open on a thread, containsHierarchyStorage computes each type's
-// outcome for this exact immutable program once: Contains, Excludes, or Unknown
+// Does any inline hierarchy need specialized transfer? Passive bases remain
+// visible to structural queries but have ordinary generated value transport.
+[[nodiscard]] bool needsHierarchyTransfer(const MirProgram &program,
+                                          const SemanticType &type);
+
+// While open on a thread, classification computes each type's outcome for
+// this exact immutable program once: Contains, Passive, Excludes, or Unknown
 // with its original reason. Validation mode recomputes cache hits. A nested
 // scope for the same program reuses the open outcomes. Queries about any other
 // program, and every query outside a scope, compute the same answers directly.
@@ -223,6 +230,13 @@ enum class FreshObjectStorage { Local, Returned, Temporary, Argument, Element };
 freshObjectStorage(const MirProgram &program, MirBodyAddress address,
                    const MirBody &body, const Placement &placement,
                    const MirInstruction &producer);
+
+// When a Loan operand supplies only carrier provenance, the child loan's
+// source is the exact place to check and address in both admission and
+// emission.
+[[nodiscard]] const MirPlace *carrierBorrowSource(const MirBody &body,
+                                                  const MirOperand &operand,
+                                                  const MirLoan &produced);
 
 // A borrow of a carrier, such as an interface or base view of it, depends on
 // the carrier's own stored loans: provenance for the external owners the

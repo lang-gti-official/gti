@@ -29,11 +29,11 @@ namespace std {
       size_t offset;
       bool negative;
       chars_format format;
-      float_prefix(size_t start, bool sign, chars_format style)
+      constexpr float_prefix(size_t start, bool sign, chars_format style)
           : offset(start), negative(sign), format(style) {}
     };
 
-    float_prefix string_float_prefix(string_view input) {
+    constexpr float_prefix string_float_prefix(string_view input) {
       mut size_t index = 0;
       while (index < input.size() && numeric_space(input[index])) { index++; }
       mut bool negative = false;
@@ -65,7 +65,7 @@ namespace std {
     }
   }
 
-  export expected<float, parse_errc> stof(string_view input, mut size_t& position) {
+  export constexpr expected<float, parse_errc> stof(string_view input, mut size_t& position) {
     auto prefix = detail::string_float_prefix(input);
     if (prefix.offset < input.size() && (input[prefix.offset] == '-' || input[prefix.offset] == '+')) {
       return unexpected(parse_errc::invalid_argument);
@@ -77,12 +77,12 @@ namespace std {
     if (prefix.negative) { return -value; }
     return value;
   }
-  export expected<float, parse_errc> stof(string_view input) {
+  export constexpr expected<float, parse_errc> stof(string_view input) {
     mut size_t position = 0;
     return std::stof(input, position);
   }
 
-  export expected<double, parse_errc> stod(string_view input, mut size_t& position) {
+  export constexpr expected<double, parse_errc> stod(string_view input, mut size_t& position) {
     auto prefix = detail::string_float_prefix(input);
     if (prefix.offset < input.size() && (input[prefix.offset] == '-' || input[prefix.offset] == '+')) {
       return unexpected(parse_errc::invalid_argument);
@@ -94,7 +94,7 @@ namespace std {
     if (prefix.negative) { return -value; }
     return value;
   }
-  export expected<double, parse_errc> stod(string_view input) {
+  export constexpr expected<double, parse_errc> stod(string_view input) {
     mut size_t position = 0;
     return std::stod(input, position);
   }
@@ -211,26 +211,28 @@ namespace std {
       }
 
       constexpr size_t length() {
-        if (this.data.length() == size_t(0)) { return size_t(0); }
-        return this.data.length() - size_t(1);
+        size_t physical = this.data.length();
+        if (physical == size_t(0)) { return size_t(0); }
+        return physical - size_t(1);
       }
       constexpr size_t capacity() {
-        if (this.data.capacity() == size_t(0)) { return size_t(0); }
-        return this.data.capacity() - size_t(1);
+        size_t physical = this.data.capacity();
+        if (physical == size_t(0)) { return size_t(0); }
+        return physical - size_t(1);
       }
       constexpr char& read(size_t index) {
         gti_internal::index_bounds_check(index, this.length());
-        unsafe { return this.data.read_unchecked(index); }
+        unsafe { return this.read_unchecked(index); }
       }
       constexpr mut char& read_mut(size_t index) mut {
         gti_internal::index_bounds_check(index, this.length());
-        unsafe { return this.data.read_mut_unchecked(index); }
+        unsafe { return this.read_mut_unchecked(index); }
       }
       unsafe constexpr char& read_unchecked(size_t index) {
-        unsafe { return this.data.read_unchecked(index); }
+        unsafe { return std::borrow_owned_at(this.data.address() + index, this); }
       }
       unsafe constexpr mut char& read_mut_unchecked(size_t index) mut {
-        unsafe { return this.data.read_mut_unchecked(index); }
+        unsafe { return std::borrow_owned_mut_at(this.data.address() + index, this); }
       }
       constexpr prefix_owner<char>& prefix() { return this.data; }
       constexpr mut prefix_owner<char>& prefix_mut() mut { return this.data; }
@@ -244,11 +246,33 @@ namespace std {
         }
         unsafe { return this.data.address(); }
       }
-      unsafe constexpr void append(char value) mut {
-        size_t last = this.length();
+      // Implicit growth for push_back, append and a growing replace reaches at
+      // least twice the current capacity, so a sequence of appends takes
+      // amortized linear time. Explicit reserve and resize stay exact.
+      constexpr void grow_for(size_t additional) mut {
+        size_t length = this.length();
+        size_t capacity = this.capacity();
+        if (additional <= capacity - length) { return; }
+        gti_internal::require_container_argument(additional <= string::npos - length);
+        size_t required = length + additional;
+        mut size_t grown = required;
+        if (capacity > required - capacity) { grown = capacity + capacity; }
+        this.reserve(grown);
+      }
+      constexpr void append(char value) mut {
+        mut size_t live = this.data.length();
+        if (live == this.data.capacity()) {
+          this.grow_for(size_t(1));
+          live = this.data.length();
+        }
+        // A nonempty allocation has a live terminator. Growth established
+        // 1 <= live < physical capacity, so neither offset can wrap.
         unsafe {
-          this.data.read_mut_unchecked(last) = value;
-          this.data.append_unchecked('\0');
+          char* output = this.data.address();
+          output[gti_internal::integer_wrapping_sub(live, size_t(1))] = value;
+          std::construct_at(output + live, '\0');
+          this.data.set_initialized_length_unchecked(
+              gti_internal::integer_wrapping_add(live, size_t(1)));
         }
       }
       // Capacity includes the final NUL. The caller has reserved the complete
@@ -267,9 +291,13 @@ namespace std {
         unsafe {
           this.data.pop_unchecked();
           char* output = this.data.address();
-          for (mut size_t index = source_first; index < source_end; index++) {
-            size_t destination = gti_internal::integer_wrapping_add(first, index - source_first);
-            std::construct_at(output + destination, value[index]);
+          if (gti_internal::constant_evaluation()) {
+            gti_internal::constant_construct_text(output + first, value, source_first, count);
+          } else {
+            for (mut size_t index = source_first; index < source_end; index++) {
+              size_t destination = gti_internal::integer_wrapping_add(first, index - source_first);
+              std::construct_at(output + destination, value[index]);
+            }
           }
           std::construct_at(output + end, '\0');
           this.data.set_initialized_length_unchecked(
@@ -283,6 +311,36 @@ namespace std {
         unsafe {
           this.data.pop_unchecked();
           this.data.read_mut_unchecked(this.data.length() - size_t(1)) = '\0';
+        }
+      }
+      constexpr void resize(size_t requested) mut {
+        size_t previous = this.length();
+        if (requested == previous) { return; }
+        this.reserve(requested);
+        // Both logical lengths fit with their terminator. Character lifetime
+        // changes cannot throw, so publish the new physical prefix once.
+        size_t next = gti_internal::integer_wrapping_add(requested, size_t(1));
+        unsafe {
+          char* output = this.data.address();
+          if (requested > previous) {
+            // The old terminator becomes the first new zero character.
+            for (mut size_t i = gti_internal::integer_wrapping_add(previous, size_t(1));
+                 i < next; i = gti_internal::integer_wrapping_add(i, size_t(1))) {
+              std::construct_at(output + i, '\0');
+            }
+          } else {
+            output[requested] = '\0';
+            if (gti_internal::constant_evaluation()) {
+              gti_internal::constant_destroy_chars(
+                  output + next, gti_internal::integer_wrapping_sub(previous, requested));
+            } else {
+              for (mut size_t i = previous; i > requested;
+                   i = gti_internal::integer_wrapping_sub(i, size_t(1))) {
+                std::destroy_at(output + i);
+              }
+            }
+          }
+          this.data.set_initialized_length_unchecked(next);
         }
       }
       constexpr void clear() mut {
@@ -425,12 +483,12 @@ namespace std {
     public:
       string_mut_iterator(mut prefix_owner<char>& source, size_t end)
           : data(source), current_position(size_t(0)), final_position(end) {
-        if (end > source.length()) { gti_internal::index_bounds_check(end, source.length()); }
+        if (end > this.data.length()) { gti_internal::index_bounds_check(end, this.data.length()); }
       }
       string_mut_iterator(mut prefix_owner<char>& source, size_t position, size_t end)
           : data(source), current_position(position), final_position(end) {
         if (position > end) { gti_internal::index_bounds_check(position, end); }
-        if (end > source.length()) { gti_internal::index_bounds_check(end, source.length()); }
+        if (end > this.data.length()) { gti_internal::index_bounds_check(end, this.data.length()); }
       }
       char& operator*() {
         mut size_t position = this.current_position;
@@ -568,20 +626,6 @@ namespace std {
       return true;
     }
 
-    // Implicit growth for push_back, append and a growing replace reaches at
-    // least twice the current capacity, so a sequence of appends takes
-    // amortized linear time. Explicit reserve and resize stay exact.
-    constexpr void grow_for(size_t additional) mut {
-      size_t length = this.data.length();
-      size_t capacity = this.data.capacity();
-      if (additional <= capacity - length) { return; }
-      gti_internal::require_container_argument(additional <= string::npos - length);
-      size_t required = length + additional;
-      mut size_t grown = required;
-      if (capacity > required - capacity) { grown = capacity + capacity; }
-      this.data.reserve(grown);
-    }
-
     constexpr void check_position(size_t position) {
       if (position > this.data.length()) {
         gti_internal::index_bounds_check(position, this.data.length());
@@ -637,7 +681,7 @@ namespace std {
 
     constexpr string<uint64_t N>(char values[N]) : data(detail::terminated_prefix_owner(N)) {
       while (this.data.length() < N) {
-        unsafe { this.data.append(values[this.data.length()]); }
+        this.data.append(values[this.data.length()]);
       }
     }
 
@@ -961,13 +1005,7 @@ namespace std {
     }
 
     constexpr void resize(size_t requested) mut {
-      while (this.data.length() > requested) {
-        unsafe { this.data.pop(); }
-      }
-      this.reserve(requested);
-      while (this.data.length() < requested) {
-        unsafe { this.data.append('\0'); }
-      }
+      this.data.resize(requested);
     }
 
     constexpr void shrink_to_fit() mut {
@@ -975,9 +1013,7 @@ namespace std {
     }
 
     constexpr void push_back(char value) mut {
-      // Keep the common non-growing path to one comparison.
-      if (this.data.length() == this.data.capacity()) { this.grow_for(size_t(1)); }
-      unsafe { this.data.append(value); }
+      this.data.append(value);
     }
 
     /// Exchange two bytes; the terminating NUL is never part of the range.
@@ -997,12 +1033,12 @@ namespace std {
     }
 
     constexpr void append(string_view value) mut {
-      this.grow_for(value.size());
+      this.data.grow_for(value.size());
       unsafe { this.data.append(value); }
     }
 
     /// Concatenation owns its result and never consumes a named left operand.
-    string operator+(string_view suffix) {
+    constexpr string operator+(string_view suffix) {
       mut string result{};
       gti_internal::require_container_argument(suffix.size() <= string::npos - this.size());
       result.reserve(this.size() + suffix.size());
@@ -1011,26 +1047,26 @@ namespace std {
       return std::move(result);
     }
 
-    string operator+(string& suffix) {
+    constexpr string operator+(string& suffix) {
       return this + suffix.view();
     }
 
     /// A chain reuses the owned intermediate with amortized linear growth.
-    string operator+(string_view suffix) && {
+    constexpr string operator+(string_view suffix) && {
       this.append(suffix);
       return std::move(this);
     }
 
-    string operator+(string& suffix) && {
+    constexpr string operator+(string& suffix) && {
       this.append(suffix.view());
       return std::move(this);
     }
 
-    void operator+=(string_view suffix) mut {
+    constexpr void operator+=(string_view suffix) mut {
       this.append(suffix);
     }
 
-    void operator+=(string& suffix) mut {
+    constexpr void operator+=(string& suffix) mut {
       this.append(suffix.view());
     }
 
@@ -1054,7 +1090,7 @@ namespace std {
       size_t new_count = retained + value.size();
       size_t tail_start = position + removed;
       if (value.size() > removed) {
-        this.grow_for(value.size() - removed);
+        this.data.grow_for(value.size() - removed);
         this.resize(new_count);
         mut size_t source = old_count;
         while (source > tail_start) {

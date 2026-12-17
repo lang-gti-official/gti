@@ -1,0 +1,40 @@
+import std.memory;
+import std.vector;
+import std.string;
+
+interface Slot { int kind(); };
+
+struct Names<T> : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+
+struct Slots {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Slots() = default;
+};
+
+struct Pass {
+  mut Slots& stored;
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass(mut Slots& slots) : stored(slots) {}
+  ~Pass() {}
+  // Cloning a null handle alone is independent of the implementation set.
+  void commit() mut { this.stored.items.swap(this.items); }
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+
+int version() { return 3; }
+int main() {
+  mut Slots slots{};
+  mut Pass pass{slots};
+  bool empty = pass.check();
+  pass.commit();
+  return empty ? version() : 1;
+}

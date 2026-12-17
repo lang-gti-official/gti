@@ -1,0 +1,33 @@
+// Swapping an owner out through a mutex guard moves what the owner held, not
+// the guard's hold. An interface element type could hold any borrow.
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.memory;
+import std.mutex;
+import std.utility;
+import std.vector;
+
+interface target {
+  void run();
+};
+
+struct state {
+  mut std::vector<std::unique_ptr<target>> values{};
+  state() = default;
+};
+
+void drain(std::mutex<state>& shared) {
+  mut std::vector<std::unique_ptr<target>> left{};
+  {
+    mut auto guard = shared.lock();
+    mut auto& inner = guard.get();
+    std::swap(left, inner.values);
+  }
+}
+
+int main() {
+  auto shared = std::mutex<state>(state());
+  drain(shared);
+  return 0;
+}

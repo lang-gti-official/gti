@@ -1,0 +1,26 @@
+// A temporary lambda result supports an immediate virtual call and drops at full-expression end.
+//@ run-pass
+mut int drops = 0;
+interface Read {
+  int read();
+};
+struct Item : public Read {
+  int value;
+  Item(int value) : value(value) {}
+  Item(Item& other) = delete;
+  Item(Item&& other) = default;
+  int read() override { return this.value; }
+  ~Item() { drops++; }
+};
+
+int run() {
+  auto factory = [](int n) -> Item { return Item(n); };
+  int result = factory(42).read();
+  if (drops != 1) return 1;
+  return result - 42;
+}
+
+int main() {
+  if (run() != 0) return 1;
+  return drops - 1;
+}

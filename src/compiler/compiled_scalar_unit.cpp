@@ -70,6 +70,8 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
       continue;
     // An access to a part counts as one to the whole.
     const auto &summary = closed[f.id - 1];
+    if (summary.requiresClassInventory)
+      continue;
     std::map<std::string, bool> effects;
     if (summary.unknown)
       effects.emplace(packageAnyStorage, true);
@@ -90,12 +92,16 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
         (!effects.empty() && f.returnType.kind == SemanticType::Reference))
       continue;
     const auto *function = mir.findFunctionInstance(f.id);
-    const auto retention =
+    auto retention =
         function ? packageRetention(*function, carriers.retainingStores(f.id))
                  : std::nullopt;
     // A caller inspects the body of a function that copies what an argument
-    // holds or returns a reference to a value that an owner holds.
+    // holds or returns a reference to a value that an owner holds, and of one
+    // that relays text into its result, whose relays it verifies.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||
+        !function->publishedTextFields.empty() ||
+        function->dependentTextReturn ||
+        mir_detail::mirTypeMayCarryTextOrReference(mir, function->returnType) ||
         ((function->returnType.kind == SemanticType::Reference ||
           function->returnBorrowOrigin != BorrowOriginKind::None) &&
          std::ranges::any_of(function->body.loans, [&](const auto &loan) {
@@ -116,7 +122,8 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
                           std::size_t id, HirClassInstanceId owner,
                           const MirBody &body) {
     const auto *type = mir.findClassInstance(owner);
-    return id && id <= rows.size() && !rows[id - 1].unknown && type &&
+    return id && id <= rows.size() && !rows[id - 1].unknown &&
+           !rows[id - 1].requiresClassInventory && type &&
            !type->traits.containsBorrowedState && !type->unionLayout &&
            std::ranges::all_of(rows[id - 1].accesses,
                                [&](const auto &access) {
@@ -134,7 +141,6 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
                  });
            });
   };
-  const auto textFree = mir_detail::textFreeConstructors(mir);
   for (const auto &c : mir.constructorInstances()) {
     auto name = keys.constructor(scope, c.id);
     if (name.empty() || mir.packageConstructor(c.id))
@@ -143,12 +149,17 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
       ambiguous.insert(name);
     if (c.definitionKind != MirDefinitionKind::Source ||
         !c.mayRaiseDefinedFailure || c.dispatchState ||
-        c.id > textFree.size() || !textFree[c.id - 1] ||
         !silent(summaries.constructors, c.id, c.owner, c.body) ||
-        std::ranges::any_of(c.parameterTypes, [](const auto &type) {
-          return type.kind == SemanticType::Lambda ||
-                 type.kind == SemanticType::FunctionItem;
-        }))
+        std::ranges::any_of(c.parameterTypes,
+                            [](const auto &type) {
+                              return type.kind == SemanticType::Lambda ||
+                                     type.kind == SemanticType::FunctionItem;
+                            }) ||
+        // A constructor that stores a formal's text in a field, or builds a
+        // value that can carry text (its copy and move included): a client
+        // verifies text relays against its field initializers, so it stays
+        // a source body there.
+        mir_detail::constructorStoresTextInputs(mir, c))
       continue;
     const auto retention = carriers.packageConstructor(c.id);
     if (!retention)
@@ -420,9 +431,7 @@ std::string compiledScalarSymbol(std::string_view key) {
 }
 namespace {
 CompiledBorrowContract borrowContract(const MirFunctionInstance &function) {
-  if (!function.ownerlessTextParameters.empty() ||
-      !function.ownerlessTextFields.empty() ||
-      !function.publishedTextFields.empty() || function.dependentTextReturn ||
+  if (!function.publishedTextFields.empty() || function.dependentTextReturn ||
       function.returnBorrowPlace || function.restoresReferenceResult ||
       !function.restoredBorrowFields.empty() ||
       function.ownedPointeeProjection ||

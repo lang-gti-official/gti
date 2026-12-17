@@ -27,6 +27,11 @@ public:
                  bool indirect);
   void receiver(llvm::Value *address, const SemanticType &type);
   [[nodiscard]] llvm::Value *temporary(const SemanticType &type);
+  // Draft RFC 0015: the storage allocated for a root place's exact key, and
+  // the slot holding a loan's published address, or null when this body
+  // allocated none. Neither emits code.
+  [[nodiscard]] llvm::Value *rootStorage(const MirPlace &place) const;
+  [[nodiscard]] llvm::Value *loanStorage(MirLoanId id) const;
   [[nodiscard]] llvm::Value *load(llvm::Value *address,
                                   const SemanticType &type);
   void store(llvm::Value *value, llvm::Value *address,

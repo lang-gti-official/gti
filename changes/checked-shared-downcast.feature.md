@@ -1,0 +1,1 @@
+Use `owner.downcast<Derived>()` on a shared polymorphic base to recover a read-only shared handle to the exact original allocation type. A mismatch returns an empty handle and leaves the source intact.

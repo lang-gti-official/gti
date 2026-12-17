@@ -1,0 +1,9 @@
+// A target must implement the source interface.
+import std.memory;
+interface Slot { int read(); };
+struct Other { int n; };
+int main() {
+  std::shared_ptr<Slot> slot{};
+  auto wrong = slot.downcast<Other>();  //~ ERROR GTI-S2079 publicly derive
+  return 0;
+}

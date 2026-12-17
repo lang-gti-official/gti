@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "base": "387febc2f58ebca08ea477e3e9e3c59a4233f8a9",
+  "members": [
+    {
+      "pr": 1037,
+      "head": "db19b12a6ef02e364fa5a3b4950a3bbc3c3b30eb",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1037: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "cut_release_policy",
+          "field_symbol_identity",
+          "output_determinism",
+          "release_version_policy",
+          "repository_hosting",
+          "typed_program_model"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1037; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "cut_release_policy",
+          "field_symbol_identity",
+          "output_determinism",
+          "release_version_policy",
+          "repository_hosting",
+          "typed_program_model"
+        ]
+      }
+    },
+    {
+      "pr": 1038,
+      "head": "dd0894d121b3929e593c7087fe7a8d934612b04d",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1038: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "llvm_polymorphic_storage_mechanisms",
+          "llvm_cleanup_composition_execution",
+          "llvm_dispatch_plans",
+          "llvm_callable_null_owner_rollback"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1038; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "llvm_polymorphic_storage_mechanisms",
+          "llvm_cleanup_composition_execution",
+          "llvm_dispatch_plans",
+          "llvm_callable_null_owner_rollback"
+        ]
+      }
+    }
+  ]
+}

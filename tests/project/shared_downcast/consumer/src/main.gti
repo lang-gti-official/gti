@@ -1,0 +1,9 @@
+import views;
+import std.memory;
+int main() {
+  auto made = views::make();
+  auto back = made.downcast<views::Count>();
+  auto own = std::upcast_shared<views::Slot, views::Count>(std::make_shared<views::Count>(18));
+  if (views::version() != 3 || back == nullptr || back->kind() != 42) return 1;
+  return views::check(own) ? 0 : 2;
+}

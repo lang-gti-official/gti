@@ -82,6 +82,7 @@ public:
 
 private:
   friend class Frontend;
+  friend class StagedMirProgram;
   // The frontend supplies the root prefix captured during this same HIR
   // lowering, and the complete, successfully checked application MIR.
   [[nodiscard]] std::optional<MirProgram>

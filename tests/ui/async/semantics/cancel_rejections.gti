@@ -1,0 +1,20 @@
+// A cancellation request does not consume a task: std::async::cancel returns
+// it, and the returned task follows every task rule. Leaving it unawaited on
+// a normal path is GTI-S2137, from async and synchronous code alike
+// (discarding it is GTI-S2136, in cancel_discarded.gti).
+import std.async;
+
+async int32_t work() {
+  await std::async::yield_now();
+  return 1;
+}
+async int32_t forgets() {
+  auto running = work();
+  auto cancelled = std::async::cancel(std::move(running));  //~ ERROR GTI-S2137
+  return 0;
+}
+int32_t sync_forgets() {
+  auto cancelled = std::async::cancel(work());  //~ ERROR GTI-S2137
+  return 0;
+}
+int main() { return 0; }

@@ -1,0 +1,40 @@
+// The caller cannot use an owner that either task argument lends while the
+// composed task is live. A task's type grants exclusive access, so the first
+// task's referents are held exclusively even when that task only reads them;
+// the second keeps its own access.
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t peek(Buffer& buffer) { return buffer.size; }
+async int32_t bump(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t both(std::task<int32_t> first, std::task<int32_t> second) {
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t read_second_writer() {
+  mut Buffer x{.size = 0};
+  mut Buffer y{.size = 0};
+  auto task = both(bump(x), bump(y));
+  int32_t seen = y.size;  //~ ERROR GTI-S2017 Cannot read storage
+  return await task + seen;
+}
+async int32_t write_second_reader() {
+  mut Buffer x{.size = 0};
+  mut Buffer y{.size = 0};
+  auto task = both(bump(x), peek(y));
+  y.size = 2;  //~ ERROR GTI-S2017 Cannot assign to storage
+  return await task;
+}
+async int32_t read_first_reader() {
+  Buffer x{.size = 0};
+  auto task = both(peek(x), peek(x));
+  int32_t seen = x.size;  //~ ERROR GTI-S2017 Cannot read storage
+  return await task + seen;
+}
+int main() { return 0; }

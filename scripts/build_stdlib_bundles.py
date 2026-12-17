@@ -73,11 +73,13 @@ def build(stage, source):
         cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
         jobs = min(4, cpus)
         # Before any bundle below exists, so that it is compiled from source.
-        archive = build_stdlib_package.build(stage / "bin/gti", source, package / "toolchain-package", env)
-        installed = data / "precompiled-stdlib" / archive.relative_to(package / "toolchain-package")
-        outputs = [(archive, installed), (archive.with_suffix(".gtilib.sha256"),
-                                          installed.with_suffix(".gtilib.sha256"))]
+        outputs = []
         for profile in ("dev", "release"):
+            archive = build_stdlib_package.build(stage / "bin/gti", source, package / "toolchain-package",
+                                                 profile, env)
+            installed = data / "precompiled-stdlib" / archive.relative_to(package / "toolchain-package")
+            outputs.extend([(archive, installed), (archive.with_suffix(".gtilib.sha256"),
+                                                    installed.with_suffix(".gtilib.sha256"))])
             subprocess.run([str(stage / "bin/gti"), "build", "--all", "--offline",
                             "--profile", profile, "--jobs", str(jobs)],
                            cwd=package, env=env, check=True)

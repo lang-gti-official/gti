@@ -1,0 +1,10 @@
+// Earlier-written mutable and later-written shared borrows retain distinct origins.
+//@ run-pass
+struct Pair { int& source; int step = 2; mut int& destination; };
+void update(mut Pair p) { p.destination = p.source + p.step; }
+int main() {
+  int x = 40;
+  mut int y = 0;
+  update({.destination = y, .source = x});
+  return y - 42;
+}

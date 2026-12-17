@@ -1,0 +1,9 @@
+// A static method cannot introduce a runtime instance of a syntax-only owner.
+import std.syntax;
+struct Leaf {
+  std::syntax::tokens body;
+  static int count() { return 1; }
+};
+int main() {
+  return Leaf::count();  //~ ERROR GTI-S2124
+}

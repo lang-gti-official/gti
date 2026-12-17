@@ -1,0 +1,8 @@
+// Signature metadata never turns a native callback into a safe call.
+import std.meta;
+using Native = (int32_t) -> int32_t;
+int invoke(Native fn) {
+  static_assert(std::meta::is_same<std::meta::callable_signature<Native>, int32_t(int32_t)>());
+  return fn(1);  //~ ERROR GTI-S2055
+}
+int main() { return 0; }

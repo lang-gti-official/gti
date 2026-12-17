@@ -1,0 +1,10 @@
+module api;
+import std.syntax;
+#macro(proc) std::syntax::expr other(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
+int first = mark(view! { Don't miss Café ☕ });
+int read() { return first + second_value() - 4; }
+#ifdef CHECK_FORWARD
+constexpr int early = answer();
+#endif

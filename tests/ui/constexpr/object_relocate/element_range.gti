@@ -1,0 +1,14 @@
+// A range inside a fixed array is refused; an empty range still succeeds.
+import std.memory;
+constexpr int move_range(uint64 count) {
+  mut int[2] a = {1, 2};
+  mut int[2] b = {10, 40};
+  unsafe {
+    if (count != 0u64) { std::destroy_at(&a[0]); }
+    std::relocate_range_at(&a[0], &b[0], count);
+  }
+  return a[0] * 100 + a[1];
+}
+constexpr int empty = move_range(0u64);
+static_assert(empty == 102);
+constexpr int value = move_range(1u64);  //~ ERROR GTI-S2057 Constant evaluation cannot relocate an element or field on its own

@@ -1,0 +1,17 @@
+module api;
+import std.syntax;
+constexpr std::syntax::tokens inner(std::syntax::tokens input) { return input; }
+// The macro's demand analyses outer, whose call analyses inner on demand.
+// Syntax records stay legal in outer after inner's analysis returns.
+constexpr uint64_t outer(std::syntax::tokens input) {
+  auto copy = inner(input);
+  Held held = Held(copy);
+  return std::syntax::size(held.value);
+}
+#macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto tokens = std::syntax::lex(input, 0u64, std::syntax::raw_text(input).size());
+  if (outer(tokens) == 3u64) {
+    return std::syntax::parse(std::syntax::literal("3", std::syntax::raw_span(input, 0u64, 1u64)));
+  }
+  return std::syntax::fail(std::syntax::raw_span(input, 0u64, 1u64), "unexpected size");
+}

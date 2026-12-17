@@ -1,0 +1,13 @@
+// An ordinary local shadows the imported macro even with an opaque input.
+// --- main.gti
+import "library.gti";
+int main() {
+  int choose = 42;
+  return choose!({unknown});  //~ ERROR GTI-S2124
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  return std::syntax::parse(input);
+}

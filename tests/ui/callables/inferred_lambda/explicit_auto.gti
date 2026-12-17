@@ -1,0 +1,5 @@
+// The annotation may be omitted, but a written type must be concrete here.
+int main() {
+  auto invalid = []() -> auto { return 42; };  //~ ERROR GTI-S2027
+  return 0;
+}

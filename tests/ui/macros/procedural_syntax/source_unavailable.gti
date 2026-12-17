@@ -1,0 +1,14 @@
+// Lexical discovery alone cannot make an inactive macro executable.
+//@ define: HEADLESS
+// --- main.gti
+import "library.gti";
+int main() { return view! { Don't miss Café ☕ {42} }; }  //~ ERROR GTI-S2124
+// --- library.gti
+export module library;
+import std.syntax;
+#ifndef HEADLESS
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));
+}
+#endif

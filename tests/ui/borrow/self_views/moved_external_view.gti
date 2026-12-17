@@ -1,0 +1,20 @@
+// An object holding a view of other storage takes it along when it moves.
+//@ run-pass
+//@ stdout: outside
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<std::string_view> list;
+  Holder() : list(std::vector<std::string_view>()) {}
+};
+
+int main() {
+  std::string owner{"outside"};
+  mut Holder b{};
+  b.list.push_back(owner.view());
+  Holder c = std::move(b);
+  std::println(c.list[0u64]);
+  return 0;
+}

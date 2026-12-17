@@ -1,0 +1,17 @@
+// A ref_cell guard retains the external owner of a view stored in its dynamic contents.
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+int main() {
+  mut std::ref_cell<Names> cell{Names()};
+  mut std::string owner = std::string("borrowed text");
+  cell.get_mut().push_back(owner.view());
+  owner.clear();  //~ ERROR GTI-S2017
+  auto guard = cell.borrow();
+  std::string_view value = (*guard)[0];
+  return int(value.size());
+}

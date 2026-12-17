@@ -1,0 +1,6 @@
+// Signature queries never choose a class call operator or turn unrelated types into functions.
+import std.meta;
+class Functor { public: int operator()(int x) { return x; } };
+using Invalid = std::meta::callable_signature<Functor>;  //~ ERROR GTI-S2023
+using Scalar = std::meta::callable_signature<int>;  //~ ERROR GTI-S2023
+int main() { return 0; }

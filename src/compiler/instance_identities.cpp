@@ -98,6 +98,7 @@ class Identities {
   std::map<LambdaId, std::vector<const HirLambda *>> lambdaTypes;
   std::map<std::pair<Kind, std::size_t>, Slot> slots;
   unsigned depth = 0;
+  bool captureLayout = false;
 
   void record(const HirBody &body, Item parent) {
     // Rank distinct written lambdas within this creator. Multiple expansions
@@ -440,6 +441,14 @@ class Identities {
       types(r, context.functionTypes);
       values(r, context.classValues);
       values(r, context.functionValues);
+      if (captureLayout) {
+        r.number(l.lifecycleBoundBorrowCarrier);
+        r.number(l.captures.size());
+        for (const auto &capture : l.captures) {
+          r.number(static_cast<unsigned>(capture.mode));
+          type(r, capture.type);
+        }
+      }
       break;
     }
     case Kind::Fields:
@@ -593,8 +602,8 @@ public:
         f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
         f->cThreadOperation != CThreadRuntimeOperation::None ||
         f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
-        !f->callableParameters.empty() || !f->ownerlessTextFields.empty() ||
-        !f->publishedTextFields.empty() || f->dependentTextReturn ||
+        !f->callableParameters.empty() || !f->publishedTextFields.empty() ||
+        f->dependentTextReturn ||
         f->returnBorrowOrigin == BorrowOriginKind::Global ||
         f->returnBorrowPlace || f->restoresReferenceResult ||
         !f->restoredBorrowFields.empty() || f->ownedPointeeProjection)
@@ -615,9 +624,6 @@ public:
       r.number(f->requiresUnsafe);
       r.number(f->tracksCaller);
       r.number(f->neverReturns);
-      r.number(f->ownerlessTextParameters.size());
-      for (auto i : f->ownerlessTextParameters)
-        r.number(i);
       // Resolve field and alternative paths by their declarations, never by
       // the producer's snapshot-local symbol IDs. Ordered paths, alternative
       // suppliers and access modes are all part of the promise.
@@ -647,6 +653,10 @@ public:
       return {};
     }
   }
+  std::vector<std::string> classShapes() {
+    captureLayout = true;
+    return collect(Kind::Class, hir.classInstances().size());
+  }
   PersistentInstanceIdentities build() {
     return {collect(Kind::Class, hir.classInstances().size()),
             collect(Kind::Function, hir.functionInstances().size()),
@@ -660,6 +670,10 @@ PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &m, const HirProgram &h) {
   return Identities(m, h).build();
 }
+std::vector<std::string> applicationClassShapes(const SemanticModel &m,
+                                                const HirProgram &h) {
+  return Identities(m, h).classShapes();
+}
 std::string packageBorrowContract(const FunctionInfo &f) {
   // At declaration time there is no instance environment in which to
   // identify field projections or enum alternatives. Leave those bodies
@@ -667,8 +681,8 @@ std::string packageBorrowContract(const FunctionInfo &f) {
   if (f.returnBorrowOrigin == BorrowOriginKind::Global || f.returnBorrowPlace ||
       f.restoresReferenceResult || !f.restoredBorrowFields.empty() ||
       f.ownedPointeeProjection || f.returnedTextReference ||
-      f.dependentTextReturn || !f.ownerlessTextFields.empty() ||
-      !f.publishedTextFields.empty() || !f.rawBorrowContracts.empty())
+      f.dependentTextReturn || !f.publishedTextFields.empty() ||
+      !f.rawBorrowContracts.empty())
     return {};
   try {
     Recipe r;

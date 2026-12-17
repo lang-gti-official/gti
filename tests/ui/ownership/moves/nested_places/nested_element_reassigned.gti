@@ -1,0 +1,12 @@
+// An element moved out of a nested fixed array is available again after a
+// plain assignment to that exact element (issue 1087).
+//@ run-pass
+import std.string;
+
+int main() {
+  mut std::string[2][2] a = {{std::string("a"), std::string("b")},
+                             {std::string("cd"), std::string("e")}};
+  auto moved = std::move(a[1][0]);
+  a[1][0] = std::string("xyz");
+  return (int(moved.size()) * 10 + int(a[1][0].size())) == 23 ? 0 : 1;
+}

@@ -1,0 +1,11 @@
+// Exact signature metadata preserves receiver, reference access, void and native parameter order.
+import std.meta;
+using Native = (int32_t, bool) -> int32_t;
+static_assert(std::meta::is_same<std::meta::callable_signature<Native>, int32_t(int32_t, bool)>());
+static_assert(std::meta::is_same<std::meta::callable_signature<void() &&>, void() &&>());
+static_assert(std::meta::is_same<std::meta::callable_signature<int&(int&) mut>, int&(int&) mut>());
+void update(mut int& value, bool& flag) { if (flag) value++; }
+void check<F>(F fn) {
+  static_assert(std::meta::is_same<std::meta::callable_signature<F>, void(mut int&, bool&)>());
+}
+int main() { check(update); return 0; }

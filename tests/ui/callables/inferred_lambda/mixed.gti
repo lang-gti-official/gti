@@ -1,0 +1,16 @@
+// No earlier return can supply a conversion or a contextual literal width.
+int main() {
+  auto mixed = [](bool b) {
+    if (b) return 1;
+    return 2.0;  //~ ERROR GTI-S2003
+  };
+  auto widths = [](bool b) {
+    if (b) return int64_t(1);
+    return int32_t(2);  //~ ERROR GTI-S2003
+  };
+  auto literal = [](bool b) {
+    if (b) return int64_t(1);
+    return 2;  //~ ERROR GTI-S2003
+  };
+  return 0;
+}

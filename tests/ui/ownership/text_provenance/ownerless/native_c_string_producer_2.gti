@@ -1,4 +1,4 @@
-// Native c string producer: GTI owner-dependent C strings still fail at source, including inside unsafe code.
+// A local C string stays valid through destruction before its owner exits.
 import std.string;
 class NativeText {
   c_string text;
@@ -8,6 +8,6 @@ public:
 };
 int main() {
   std::string owner{"dynamic"};
-  unsafe { auto text = NativeText(owner.c_string()); }  //~ ERROR GTI-S2045
+  unsafe { auto text = NativeText(owner.c_string()); }
   return 0;
 }

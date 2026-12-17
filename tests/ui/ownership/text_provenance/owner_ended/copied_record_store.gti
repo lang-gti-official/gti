@@ -1,0 +1,9 @@
+// A method that copies its text into an owned field and stores the record keeps no borrow: the caller's owner may change afterwards.
+//@ run-pass
+//@ stdout: 4
+import std.string;
+import std.utility;
+import std.vector;
+class Person { public: mut std::string name; mut std::string_view kind; Person(std::string_view name) : name(std::string(name)), kind("person") {} };
+class People { mut std::vector<Person> list{}; public: People() = default; void add(std::string_view name) mut { this.list.push_back(Person(name)); } uint64_t size() { return this.list[0].name.size(); } };
+int main() { mut std::string name{"text"}; mut People people{}; people.add(name.view()); name.clear(); std::println(people.size()); return 0; }

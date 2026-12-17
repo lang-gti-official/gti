@@ -1,2 +1,6 @@
-// Rejected: invalid construction must stop compilation.
-struct S { int x = 0; int y = 0;  public: S() = default; }; int main(){ S s = {.y = 1, .x = 2}; return 0; }  //~ ERROR GTI-S2091
+// An out-of-order list must still reject a repeated field.
+struct S { int x = 0; int y = 0; };
+int main() {
+  S s = {.y = 1, .x = 2, .y = 3};  //~ ERROR GTI-S2091 Duplicate designated initializer
+  return 0;
+}

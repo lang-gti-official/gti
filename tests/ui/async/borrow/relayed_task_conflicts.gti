@@ -1,0 +1,72 @@
+// What a synchronous function's task borrows cannot be written, or end,
+// before the task does.
+import std.async;
+import std.string;
+
+async int32_t read(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+async T hold<T>(T& value) {
+  await std::async::yield_now();
+  return value;
+}
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+class Counter {
+  mut int32_t value = 0;
+
+public:
+  Counter() = default;
+  void add() mut { this.value += 1; }
+  std::task<int32_t> field() { return read(this.value); }
+};
+std::task<int32_t> second(int32_t& first, int32_t& other) { return read(other); }
+std::task<T> relay<T>(T& value) { return hold(value); }
+std::task<int32_t> deep(int32_t& n, int32_t left) {
+  if (left == 0) {
+    return read(n);
+  }
+  return deep(n, left - 1);
+}
+
+std::task<int32_t> owned(std::string& text) { return length(text.view()); }
+
+async int32_t member() {
+  mut Counter counter{};
+  auto task = counter.field();
+  counter.add();  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t parameter() {
+  int32_t unused = 0;
+  mut int32_t other = 1;
+  auto task = second(unused, other);
+  other = 2;  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t generic() {
+  mut int32_t value = 1;
+  auto task = relay(value);
+  value = 2;  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t recursive() {
+  mut int32_t value = 1;
+  auto task = deep(value, 2);
+  value = 2;  //~ ERROR GTI-S2017
+  return await task;
+}
+// No loan of the task names the text's owner; the function's contract does.
+async int32_t text() {
+  mut std::string text{"mine"};
+  auto task = owned(text);
+  text = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+
+int main() { return 0; }

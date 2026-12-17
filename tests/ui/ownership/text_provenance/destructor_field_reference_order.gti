@@ -1,0 +1,22 @@
+// Text stored through a reference into a field must outlive the record.
+import std.string;
+import std.vector;
+
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+struct Holder {
+  mut Label label;
+  Holder() : label(Label()) {}
+};
+
+int main() {  //~ ERROR GTI-S2017
+  mut Holder holder{};
+  std::string owner{"dynamic"};
+  mut Label& label = holder.label;
+  label.text = owner.view();
+  return 0;
+}

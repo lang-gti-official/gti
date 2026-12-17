@@ -1,0 +1,27 @@
+// A formatter call cannot hide a real store through a helper in an override.
+import std.format;
+import std.string;
+import std.utility;
+import std.vector;
+
+interface Source { int get(); };
+interface Sink { void write(Source& source, std::string_view name) mut; };
+
+class Recorder : public Sink {
+  mut std::string id{};
+  mut std::vector<std::string_view> saved{};
+  void label(std::string_view name) mut {
+    auto id = std::format("{}#{}", name, this.id.view());
+    this.id = std::move(id);
+    this.saved.push_back(name);
+  }
+
+public:
+  Recorder() = default;
+  void write(Source& source, std::string_view name) mut override {
+    [[discard]] source.get();
+    this.label(name); //~ ERROR GTI-S2017
+  }
+};
+
+int main() { return 0; }

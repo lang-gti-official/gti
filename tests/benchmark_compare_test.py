@@ -1877,7 +1877,7 @@ def test_real_smoke(
         )
     require(
         sequential_report.get("compile_limits", {}).get("constexpr-steps")
-        == 1048576,
+        == 33554432,
         "benchmark sidecar did not record the default compile limits",
     )
     for limits in ([], "1048576", {"constexpr-steps": 0},

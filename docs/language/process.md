@@ -90,8 +90,11 @@ be run more than once. The current slice inherits the caller's:
 - stdin, stdout, and stderr handles.
 
 `run()` retains this inherited-stream behavior. `output()` is the separate
-bounded capture operation below. Asynchronous child ownership, pipelines,
-arbitrary redirection and environment overrides remain future capabilities.
+bounded capture operation below. Their awaitable twins,
+`std::async::process::run` and `output` in `std.async.process`, run the same
+operations on a worker thread ([async](async.md#10-blocking-work-processes-and-http)).
+Asynchronous child ownership, pipelines, arbitrary redirection and environment
+overrides remain future capabilities.
 
 ## Bounded Captured Execution
 
@@ -189,6 +192,12 @@ exit code and a signal.
 | `spawn_failed` | host resources or process creation failed before execution |
 | `execute_failed` | the child could not execute the requested program |
 | `wait_failed` | GTI could not obtain a coherent termination status |
+| `cancelled` | the wait was stopped by a cancellation request; the child was killed and reaped |
+
+`cancelled` occurs only on a thread that runs an `std::async::blocking`
+operation whose awaiting task was asked to cancel: there the runtime watches
+the job's stop descriptor while it waits, kills the child (`run`) or its
+process group (`output`) and reaps it. Elsewhere no wait is interrupted.
 
 An `execute_failed` result is distinct from a child that successfully starts
 and exits with code 127. Native `errno`-style values remain private runtime

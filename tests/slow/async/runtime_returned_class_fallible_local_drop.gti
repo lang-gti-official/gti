@@ -1,0 +1,84 @@
+// An async function returning a class by value while another local's
+// destructor may fail keeps its result in the return slot until that cleanup
+// succeeds, then completes the frame: before or after a suspension, under an
+// `expected` result, with a by-value task parameter, and on a `?` exit (an
+// internal compiler error before).
+//@ slow
+//@ run-pass
+//@ stdout: drop 103
+//@ stdout: drop 101
+//@ stdout: drop 102
+//@ stdout: drop 3
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ stdout: drop 107
+//@ stdout: parent 13
+//@ stdout: drop 101
+//@ stdout: drop 104
+//@ stdout: drop 102
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ stdout: drop 4
+//@ stdout: drop 100
+//@ stdout: failed
+import std.async;
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0)
+    return value;
+  return unexpected(value);
+}
+
+// Never suspends: the result outlives a local declared after it.
+async Tracked immediate(int32_t id) {
+  Tracked result{id};
+  Tracked local{id + 100};
+  return result;
+}
+
+// Suspends first: the result is formed after a local declared before it.
+async Tracked sleeping(int32_t id) {
+  Tracked local{id + 100};
+  await std::async::yield_now();
+  Tracked result{id};
+  return result;
+}
+
+async expected<int32_t, int32_t> parent(std::task<Tracked> given,
+                                        int32_t input) {
+  Tracked guard{input + 100};
+  auto done = immediate(1);
+  auto waiting = sleeping(2);
+  int32_t value = ?check(input);
+  Tracked a = await done;
+  Tracked b = await waiting;
+  Tracked c = await given;
+  return value + a.value() + b.value() + c.value();
+}
+
+async int32_t top() {
+  expected<int32_t, int32_t> passed = await parent(immediate(3), 7);
+  if (passed.has_value()) {
+    std::print("parent ");
+    std::println(passed.value());
+  }
+  expected<int32_t, int32_t> failed = await parent(sleeping(4), 0);
+  if (!failed.has_value())
+    std::println("failed");
+  return passed.has_value() && passed.value() == 13 && !failed.has_value()
+             ? 0
+             : 1;
+}
+
+int main() { return std::async::run(top()); }

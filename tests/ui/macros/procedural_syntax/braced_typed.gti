@@ -1,0 +1,7 @@
+// A bare group must never be mistaken for a typed macro with zero arguments.
+#macro int answer() { return 42; }
+
+int main() {
+  int value = answer!();
+  return answer! { value };  //~ ERROR GTI-S2124 A typed macro requires a parenthesized argument list
+}

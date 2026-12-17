@@ -141,6 +141,51 @@ dumps, and `mir_loan_normalization` proves that dependency-only changes
 normalize away while a call target, a moved Drop and a Loan operand's kind
 still differ. Extending either list needs owner review.
 
+## Text as ordinary MIR borrows (L-OWN-02 phase 4, unreleased)
+
+Umbrella PR #971 retires the separate text provenance layer: the MIR
+text-contract verifier (`verifyOwnerlessTextContracts`, `verifyViewedText`,
+`verifyGuardedStores` and four redundant text checks), ownerless contract
+inference (`ownerlessTextParameters`, `ownerlessTextFields`), the package text
+records and most semantic text-storage `GTI-S2045` sites. Text is checked by
+the MIR borrow check, store summaries and the carrier flow. Earlier sections
+that mutate `TextContracts`, field contracts or ownerless requirements record
+evidence for those retired checks; those mutations no longer apply.
+
+For each declared virtual store of a borrowed value, MIR checks the formal
+source and destination together. The destination must map to caller storage
+on every visit and the source must have known, nonempty loan provenance.
+Other effects of an override can remain unknown.
+
+A helper can forward views to a mutable interface receiver without repeating
+the interface lifetime in its own signature. For a void virtual call with
+only text-view arguments, the helper's symbolic retention summary carries
+each view into the caller-supplied receiver when the interface declares all
+those stores and MIR maps every write. The caller must keep each owner live.
+This covers both a whole view and a subview.
+
+Evidence recorded in the branch's commits:
+- Each retirement step kept the UI suite passing and the misuse grid at 0
+  holes; retiring the verifier also took the grid from 36 ICEs to 0.
+- Unproven reads after a stored borrow ended fell from 83 to 19 on the
+  4,055-program corpus (static storage, hidden temporary slots and value-held
+  owners start known), and declared text globals and procedural syntax text
+  closed the 14 valid UI programs whose text reads were still unknown.
+  Rejecting unknown text reads after that then changed no corpus or UI
+  outcome.
+- Re-expected tests follow Rust: text kept in locals the owner outlives is
+  accepted; a use after the owner ends is `GTI-S2017`
+  (`tests/ui/ownership/text_provenance/owner_ended/` covers each accepted
+  shape's misuse); a store into a global is rejected at the caller whose text
+  it would keep (`GTI-S2045`). Misuse-grid refusals of valid programs fell
+  from 84 to 38, with no holes.
+- `tests/unit/ownerless_text_storage_api_tests.cpp` and
+  `tests/view_field_tests.cpp` drop the retired verifiers' mutation checks.
+
+Issue gti#975 records a pre-existing false `GTI-S2096` warning that a
+re-expected test shows; gti#976 records that declared lifetimes do not yet
+let a constructor keep a view of a reference parameter's referent.
+
 ## Terminal switch continuations and C++ text-borrow admission
 
 `tests/ui/mir/full_expressions/` analyzes the issue #309 generic accessor and independently
@@ -9985,7 +10030,7 @@ into the tiers of the redesign's §7:
 | Pull request, main dispatch, and merge queue with `GTI_QUEUE_MACOS=true` (`ci.yml` fast checks, macOS) | `gti_test_ui`, `gti_unit_tests` and one `tests/ui` shard: `gti_test_ui_<1 + (the first 12 hex digits of the commit mod 8)>` (`rotate: 1`) | the same step and reports. Hosted macOS runners are scarce (five at once on this plan, shared with full validation, which lost runs to jobs GitHub never started), and the PR gate measured 34–39 minutes of serial gti-test time per macOS job on 2026-11-17. Merge-queue candidates run this row only when `GTI_QUEUE_MACOS` is `true` (see below). The platform entries run on every pull request; the shard rotates with each PR's commit; every shard and `gti_test_examples` run on macOS in full validation's `darwin` set after integration, which reports a macOS-only `tests/ui` or example failure in `main-broken` |
 | Pull request budget (Linux, advisory) | cases the PR adds or changes | `scripts/gti_test_budget.py` runs `gti-test --changed HEAD^1` with `GTI_TEST_TIME_SCALE=2`; a case whose warm CPU time exceeds half its scaled limit becomes a warning annotation and a job-summary row, not a failure, until the rule is calibrated (below); other failures of changed cases still fail |
 | Per-commit full validation | the same entries | Linux runs every registered non-`slow` entry; macOS runs them through `tests/ci_darwin_tests.json`; their durations are in `tests/ci_test_durations.json` and refresh from each run |
-| Daily slow tier (`slow.yml`) | `gti_test_slow` (`tests/slow`), `gti_test_isolate` (`tests/ui`, each case in a fresh `gti` process) | labelled `slow`, so they run in the Linux `slow` shards and `merge-shards` proves them like any other slow test; per-case JUnit is uploaded with the shard evidence |
+| Daily slow tier (`slow.yml`) | `gti_test_slow` (`tests/slow`), `gti_test_isolate` (`tests/ui`, each case in a fresh `gti` process), `gti_test_package` (`tests/ui` run cases as a precompiled library and a client, compared with the last passing run's `gti_test_package.json`) | labelled `slow`, so they run in the Linux `slow` shards and `merge-shards` proves them like any other slow test; per-case JUnit and the package report are uploaded with the shard evidence; pull-request CI runs new and modified cases with `--package` on Linux |
 | Daily sanitizers (`sanitizers.yml`) | the `gti_test_ui` entries' cases, in sixteen shards | the library partition runs `tests/runner/check.py --without-cases` (the runner's self-test and tidy) with the ASan/UBSan `gti-test` and the shards' `GTI_TEST_TIME_SCALE=50`, since at 10 an instrumented check fixture exceeded its CPU limit at four jobs (run 45453554235); the `gti-test-instrumented` job runs `check.py --shard I/16` on sixteen standard hosted runners, two cases at a time with a 64 MiB stack, with `GTI_TEST_INSTRUMENTATION=address,undefined` (programs instrumented by the Clang of the linked LLVM) and `GTI_TEST_TIME_SCALE=50`, each under a 180-minute step bound, printing failures and progress as it goes and keeping its JUnit and JSON reports; the `Sanitizer verdict` requires every shard. One runner at one case at a time did not finish the 8,362 cases in 120 minutes (run 45349335403), and eight runners at four cases at a time each ran out of memory, with over a hundred healthy cases past a 10x CPU limit (run 45410520119) |
 
 **Merge-queue macOS fast checks are a switch (2026-11-18).** The `fast`

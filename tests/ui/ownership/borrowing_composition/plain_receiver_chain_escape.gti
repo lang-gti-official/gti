@@ -1,0 +1,19 @@
+// Returning a reference through a chained call still requires a live owner.
+import std.functional;
+
+struct Panel {
+  mut int value = 42;
+  Panel() = default;
+  int& read() { return this.value; }
+};
+struct Window {
+  mut Panel panel{};
+  std::move_only_function<void()> callback{};
+  Window() = default;
+  Panel& root() { return this.panel; }
+};
+
+int& invalid(Window& other) {
+  Window window{};
+  return window.root().read();  //~ ERROR GTI-S2017
+}

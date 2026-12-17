@@ -481,6 +481,51 @@ auto SemanticVisitor::Impl::expressionRequirementFact(
     if (const auto *get = exprAs<Get>(call->callee().get())) {
       receiver = parameter(get->object().get());
       fact.memberName = get->name().lexeme;
+      if (!receiver) {
+        // A move in an unevaluated requirement has no recorded call yet.
+        // Resolve the intrinsic, never a user function with the same name.
+        const auto movedParameter =
+            [&](const ExprPtr &value) -> std::optional<std::size_t> {
+          const auto *move = exprAs<Call>(value.get());
+          if (!move || !move->typeArguments().empty() ||
+              move->arguments().size() != 1)
+            return std::nullopt;
+          // Concepts resolve before ordinary function registration. Use
+          // declaration-site lookup and require an unambiguous intrinsic.
+          if (!exprAs<QualifiedName>(move->callee().get()))
+            return std::nullopt;
+          const auto *target = constraintCallDeclaration(*move);
+          if (!target ||
+              trustedIntrinsicKind(target->sourceUnit, target->namespaceScope,
+                                   target->syntax->name().lexeme) !=
+                  IntrinsicKind::Move)
+            return std::nullopt;
+          return parameter(move->arguments().front().get());
+        };
+        const auto moved = movedParameter(get->object());
+        if (!moved || get->access().kind != TokenKind::DOT ||
+            arguments[*moved].kind == SemanticType::Reference ||
+            query.inferredResult() || query.borrowedFrom() ||
+            arguments[query.parameters().size()].kind ==
+                SemanticType::Reference)
+          return std::nullopt;
+        fact.arguments = {arguments[*moved],
+                          arguments[query.parameters().size()]};
+        fact.consumingOperands.emplace();
+        std::vector<bool> used(query.parameters().size());
+        used[*moved] = true;
+        for (const auto &argument : call->arguments()) {
+          const auto transfer = movedParameter(argument);
+          const auto bound = transfer ? transfer : parameter(argument.get());
+          if (!bound || used[*bound] ||
+              arguments[*bound].kind == SemanticType::Reference)
+            return std::nullopt;
+          used[*bound] = true;
+          fact.arguments.push_back(arguments[*bound]);
+          fact.consumingOperands->push_back(transfer.has_value());
+        }
+        return fact;
+      }
     } else if (const auto bound = parameter(call->callee().get())) {
       receiver = bound;
       operation = OverloadedOperator::Call;
@@ -524,9 +569,7 @@ auto SemanticVisitor::Impl::expressionRequirementFact(
     return std::nullopt;
   }
   if (receiver) {
-    // An owned synthetic receiver can admit operations with a different
-    // access/consuming contract. It is a concrete filter, not evidence that
-    // the same operation is available through a read-only or mutable borrow.
+    // A plain owned binding cannot establish borrowed receiver access.
     if (arguments[*receiver].kind != SemanticType::Reference)
       return std::nullopt;
     fact.arguments = {referent(arguments[*receiver]),
@@ -696,6 +739,7 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
             active.arguments == wanted->arguments &&
             active.memberName == wanted->memberName &&
             active.mutableReceiver == wanted->mutableReceiver &&
+            active.consumingOperands == wanted->consumingOperands &&
             active.borrowSource == wanted->borrowSource &&
             (wanted->requiresUnsafe || !active.requiresUnsafe))
           return true;

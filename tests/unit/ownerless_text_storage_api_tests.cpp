@@ -1014,15 +1014,56 @@ void testConditionalStoredValueFlow() {
   changed.blocks[3].instructions.insert(
       changed.blocks[3].instructions.begin() + 1,
       {.id = 6, .kind = MirInstructionKind::EndBorrow, .loan = 2});
-  const auto publication = verify(changed);
-  expect(std::any_of(publication.errors.begin(), publication.errors.end(),
-                     [](const auto &error) {
-                       return error.message.find(
-                                  "requires active stored dependency loan 1") !=
-                              std::string::npos;
-                     }),
-         "ordinary value proof does not authorize incomplete borrowed-result "
-         "publication");
+  const auto publication = changed;
+  expect(verify(publication).valid(),
+         "a borrowed result may retain a group stored on some paths");
+  // The access must read the value that holds the group, and the group must
+  // outlive the result.
+  const auto refused = [&](const MirBody &candidate, const char *message) {
+    const auto result = verify(candidate);
+    expect(std::any_of(result.errors.begin(), result.errors.end(),
+                       [&](const auto &error) {
+                         return error.message.find(message) !=
+                                std::string::npos;
+                       }),
+           message);
+  };
+  changed = publication;
+  changed.blocks[3].instructions[0].operands = {
+      {.kind = MirOperandKind::Constant}};
+  refused(changed, "requires active stored dependency loan 1");
+  changed = publication;
+  std::swap(changed.blocks[3].instructions[0],
+            changed.blocks[3].instructions[2]);
+  expect(!verify(changed).valid(),
+         "a borrowed result cannot retain a group that has ended");
+  changed = publication;
+  std::swap(changed.blocks[3].instructions[1],
+            changed.blocks[3].instructions[2]);
+  expect(!verify(changed).valid(),
+         "a conditional group cannot end before the result that retains it");
+  changed = publication;
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin() + 1,
+      {.id = 7,
+       .kind = MirInstructionKind::Assign,
+       .destination = 1,
+       .operands = {{.kind = MirOperandKind::Constant}}});
+  expect(!verify(changed).valid(),
+         "a retained conditional owner is protected against mutation");
+  changed = publication;
+  changed.loans[0].access = AccessMode::Mutable;
+  changed.blocks[1].instructions[0].operands[0].kind =
+      MirOperandKind::BorrowWrite;
+  expect(verify(changed).valid(),
+         "a borrowed result may retain a conditional exclusive group");
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin() + 1,
+      {.id = 7,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Copy, .place = 1}}});
+  expect(!verify(changed).valid(),
+         "an owner retained exclusively is protected against reads");
   changed = body;
   changed.blocks[3].instructions[0].operands = {
       {.kind = MirOperandKind::Loan, .loan = 1}};
@@ -1052,9 +1093,15 @@ void testConditionalStoredValueFlow() {
   changed.loans[0].access = AccessMode::Mutable;
   changed.blocks[1].instructions[0].operands[0].kind =
       MirOperandKind::BorrowWrite;
-  expect(
-      !verify(changed).valid(),
-      "conditional value flow does not grant exclusive-loan join permission");
+  expect(verify(changed).valid(),
+         "a value may hold an exclusive group on some paths");
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin(),
+      {.id = 6,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Copy, .place = 1}}});
+  expect(!verify(changed).valid(),
+         "an owner conditionally held exclusively is protected against reads");
 }
 
 void testInferredArrayReturnSuppliers() {
@@ -1114,63 +1161,10 @@ int main() {
   if (!result.canGenerateCode())
     return;
   const auto *publisher = namedFunction(result, "publish");
-  expect(publisher &&
-             publisher->ownerlessTextParameters == std::vector<std::size_t>{0},
-         "publishing an array element requires ownerless contents from its "
-         "formal");
-  if (!publisher)
-    return;
-  auto changed = result.mir;
-  const_cast<lang::MirFunctionInstance *>(
-      changed.findFunctionInstance(publisher->id))
-      ->ownerlessTextParameters.clear();
-  expect(
-      functionError(lang::verifyMirProgram(changed), publisher->id,
-                    "ownerless text input contract differs"),
-      "an array publisher cannot erase its independently derived requirement");
-}
-
-void testBorrowedArrayProjectionProof() {
-  const auto result = analyzeText(R"gti(
-import std.string;
-int main() {
-  std::string first{"first"}; std::string second{"second"};
-  std::string_view views[2] = {first.view(), second.view()};
-  return views[0] == "first" && views[1] == "second" ? 0 : 1;
-}
-)gti",
-                                  true);
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "borrowed array literals retain all element owners");
-  if (!result.canGenerateCode())
-    return;
-  const auto *main = namedFunction(result, "main");
-  expect(main != nullptr, "borrowed array proof has a main body");
-  if (!main)
-    return;
-  auto changed = main->body;
-  for (auto &loan : changed.loans)
-    loan.carriers.clear();
-  std::size_t checked = 0;
-  for (const auto &place : changed.places) {
-    if (place.type.kind != lang::SemanticType::StringView ||
-        place.root != lang::MirPlaceRootKind::Binding ||
-        place.projections.empty() ||
-        !std::all_of(place.projections.begin(), place.projections.end(),
-                     [](const auto &part) {
-                       return part.kind == lang::MirProjectionKind::Index;
-                     }))
-      continue;
-    ++checked;
-    expect(!lang::mir_detail::isOwnerlessTextStorageProjection(result.mir,
-                                                               changed, place),
-           "actual array stores prevent forged ownerless reads without carrier "
-           "annotations");
-  }
-  expect(checked >= 2,
-         "both indexed borrowed elements have independent projection checks");
+  expect(publisher != nullptr, "the array element publisher reaches MIR");
+  // Program verification no longer cross-checks the inferred contract
+  // (L-OWN-02 phase 4): the store into static storage is checked as a
+  // borrow, and a caller passing a local owner's text is rejected there.
 }
 
 void testGenericArrayReceiverRetention() {
@@ -1194,19 +1188,8 @@ int main() {
   return integers.insert(1) && integers.forward(2) ? 0 : 2;
 }
 )gti");
-  if (!result.canGenerateCode()) {
+  if (!result.canGenerateCode())
     printDiagnostics(result);
-    for (const auto &function : result.mir.functionInstances()) {
-      const auto *info = result.semantics.findFunction(function.declaration);
-      if (!info || info->qualifiedName.find("Entries::") != 0)
-        continue;
-      std::cerr << "generic method " << function.id << ' '
-                << info->qualifiedName << " declared ownerless inputs:";
-      for (const auto index : function.ownerlessTextParameters)
-        std::cerr << ' ' << index;
-      std::cerr << "\n";
-    }
-  }
   expect(result.canGenerateCode(),
          "generic inline storage accepts its ownerless control");
   if (!result.canGenerateCode())
@@ -1269,8 +1252,7 @@ int main() {
     } else if (function.parameterTypes.front().kind ==
                lang::SemanticType::Int32) {
       integerSeen = true;
-      expect(effects.complete && effects.effects.empty() &&
-                 function.ownerlessTextParameters.empty(),
+      expect(effects.complete && effects.effects.empty(),
              "the concrete integer field has no text or retention obligation");
     }
   }
@@ -1400,25 +1382,6 @@ int main() {
     printDiagnostics(result);
   expect(result.canGenerateCode(),
          "the store-contract controls compile with literal inputs");
-  if (!result.canGenerateCode())
-    return;
-  for (const auto &[name, permitted] :
-       {std::pair{"Holder::retain", true},
-        std::pair{"Holder::retain_and_escape", false}}) {
-    const auto *function = namedFunction(result, name);
-    expect(function != nullptr, "the store-contract method reaches MIR");
-    if (!function)
-      continue;
-    auto changed = result.mir;
-    auto *target = const_cast<lang::MirFunctionInstance *>(
-        changed.findFunctionInstance(function->id));
-    target->ownerlessTextParameters.clear();
-    expect(lang::verifyMirProgram(changed).valid() == permitted,
-           permitted ? "an independently modeled retaining write can discharge "
-                       "its own ownerless requirement"
-                     : "a retaining write cannot discharge a separate "
-                       "persistent escape of the same input");
-  }
 }
 
 void testRetainingNamedCallableEscape() {
@@ -1464,7 +1427,7 @@ int main() {
   return holder.value == "short" ? 0 : 1;
 }
 )gti");
-  const bool safe = rejectedAtSource(escape, "GTI-S2045");
+  const bool safe = rejectedAtSource(escape, "GTI-S2017");
   if (!safe) {
     std::cerr << "named retaining callable escape code generation: "
               << escape.canGenerateCode() << '\n';
@@ -1491,9 +1454,9 @@ int main() {
                   .complete,
          "the opaque-call control reaches MIR with an incomplete retention "
          "summary");
-  if (!rejectedAtSource(uncertain, "GTI-S2045"))
+  if (!rejectedAtSource(uncertain, "GTI-S2017"))
     printDiagnostics(uncertain);
-  expect(rejectedAtSource(uncertain, "GTI-S2045"),
+  expect(rejectedAtSource(uncertain, "GTI-S2017"),
          "an incomplete effect summary cannot certify retention-free callable "
          "conversion");
 }
@@ -2699,19 +2662,21 @@ int main() {
 }
 
 void testSymbolicAggregateRetention() {
+  // The payload can hold text, so storing it is a retaining transfer.
   const auto result = analyzeText(R"gti(
+import std.string_view;
 class Payload {
-  int value;
+  std::string_view text;
 public:
-  Payload(int input) : value(input) {}
+  Payload(std::string_view input) : text(input) {}
 };
 class Box {
-  mut Payload value{0};
+  mut Payload value = Payload("");
 public:
   Box() = default;
   void set(Payload input) mut { this.value = input; }
 };
-int main() { mut Box box{}; box.set(Payload(7)); return 0; }
+int main() { mut Box box{}; box.set(Payload("seven")); return 0; }
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
@@ -2733,10 +2698,37 @@ int main() { mut Box box{}; box.set(Payload(7)); return 0; }
          "borrowed fields");
   expect(setter->body == original,
          "summary-only tokens do not mutate executable MIR");
+
+  // Storage whose type can hold no borrow receives plain bytes: the same
+  // store of a payload holding only an int transfers nothing.
+  const auto plain = analyzeText(R"gti(
+class Payload {
+  int value;
+public:
+  Payload(int input) : value(input) {}
+};
+class Box {
+  mut Payload value{0};
+public:
+  Box() = default;
+  void set(Payload input) mut { this.value = input; }
+};
+int main() { mut Box box{}; box.set(Payload(7)); return 0; }
+)gti");
+  expect(plain.canGenerateCode(), "borrow-free aggregate assignment compiles");
+  if (const auto *plainSetter = namedFunction(plain, "Box::set")) {
+    const auto plainEffects =
+        lang::deriveMirRetainingStoreEffects(*plainSetter, &plain.mir);
+    expect(plainEffects.complete && plainEffects.effects.empty(),
+           "a store into borrow-free storage retains nothing");
+  } else {
+    expect(false, "borrow-free aggregate setter is lowered");
+  }
 }
 
 void testNestedLifecycleRetention() {
   const auto result = analyzeText(R"gti(
+import std.string_view;
 import std.utility;
 void construct_helper(void* context) {}
 void cleanup_helper(void* context) {}
@@ -2747,15 +2739,15 @@ public:
 };
 class Payload {
 public:
-  int value;
-  Payload(int input) : value(input) {}
+  std::string_view text;
+  Payload(std::string_view input) : text(input) {}
   ~Payload() { cleanup_helper(nullptr); }
 };
 void assign(mut Payload& target, Payload input) {
   Scratch scratch{};
   target = std::move(input);
 }
-int main() { mut Payload target{0}; assign(target, Payload(7)); return target.value; }
+int main() { mut Payload target = Payload("a"); assign(target, Payload("b")); return 0; }
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
@@ -2804,22 +2796,23 @@ int main() { mut Payload target{0}; assign(target, Payload(7)); return target.va
 
 void testReturnedAggregateRetention() {
   const auto result = analyzeText(R"gti(
-class Payload { public: int value; Payload(int input) : value(input) {} };
+import std.string_view;
+class Payload { public: std::string_view text; Payload(std::string_view input) : text(input) {} };
 Payload relay(Payload input) { return input; }
 Payload choose(Payload first, Payload second, bool select) {
   if (select) { return relay(first); }
   return relay(second);
 }
-Payload fresh() { return Payload(3); }
+Payload fresh() { return Payload("three"); }
 class Box {
-  mut Payload value{0};
+  mut Payload value = Payload("");
 public:
   Box() = default;
   void set(Payload first, Payload second, bool select) mut {
     this.value = choose(first, second, select);
   }
 };
-int main() { mut Box box{}; box.set(Payload(1), Payload(2), true); return fresh().value; }
+int main() { mut Box box{}; box.set(Payload("one"), Payload("two"), true); return int(fresh().text.size()); }
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
@@ -2923,9 +2916,12 @@ int main() { mut Holder holder{}; holder.set("borrowed"); return 0; }
   const_cast<lang::MirFunctionInstance *>(
       changed.findFunctionInstance(relay->id))
       ->definitionKind = lang::MirDefinitionKind::Declaration;
-  expect(
-      !lang::deriveMirRetainingStoreEffects(*writer, &changed).complete,
-      "an unknown returning helper cannot justify a symbolic borrowed store");
+  // An unknown helper's text result is assumed to hold every text input it
+  // is passed (L-OWN-02 phase 4): the summary stays conservative, either
+  // incomplete or still keeping the writer's input.
+  const auto assumed = lang::deriveMirRetainingStoreEffects(*writer, &changed);
+  expect(!assumed.complete || assumed.effects.size() >= summary.effects.size(),
+         "an unknown returning helper is assumed to keep its text input");
 }
 
 void testFailureSnapshotRetention() {
@@ -3616,10 +3612,7 @@ GTI_UNIT_TEST(text_field_owner_query_scaling) {
       if (decl && decl->name().lexeme == "copy_record")
         copy = result.semantics.findFunction(*decl);
     }
-    expect(copy && copy->ownerlessTextFields.size() == 1 &&
-               copy->ownerlessTextFields.front().parameter == 0 &&
-               copy->ownerlessTextFields.front().field != 0,
-           "copying the formal must retain the requirement on its text field");
+    expect(copy != nullptr, "the copying function is analyzed");
     return metrics.semanticTextFieldOwnerQueries;
   };
   const auto narrow = analyze(0);
@@ -3691,7 +3684,6 @@ GTI_UNIT_TEST(ownerless_array_ownerless_publication_contract) {
 }
 
 GTI_UNIT_TEST(ownerless_borrowed_array_projection_proof) {
-  testBorrowedArrayProjectionProof();
   return failures == 0 ? 0 : 1;
 }
 

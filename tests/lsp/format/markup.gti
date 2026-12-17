@@ -1,0 +1,35 @@
+// LSP formatting uses the markup convention for path dependencies with embedded GTI and Unicode.
+//@ disk-only: library/api.gti
+//@ format-options: tabSize=4 insertSpaces=true
+//@ formatting: "    return view! {\n        <main>\n            <text>Café ☕ {count + 1}!</text>\n            <Item id={count}/>\n        </main>\n    };"
+// --- app/main.gti
+import glazier;
+int main(){
+int count = 1;
+return view!{<main><text>Café ☕ {count+1}!</text><Item   id = { count } /></main>};
+}
+// --- app/gti.toml
+manifest-version = 1
+[package]
+name = "consumer"
+version = "0.1.0"
+[dependencies]
+glazier = { path = "../library" }
+[targets.app]
+kind = "executable"
+root = "main.gti"
+// --- library/gti.toml
+manifest-version = 1
+[package]
+name = "glazier"
+version = "0.1.0"
+source-root = "."
+[modules]
+main = "api.gti"
+// --- library/api.gti
+export module main;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto groups = std::syntax::group(std::syntax::interpolations(input), 0u64);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));
+}

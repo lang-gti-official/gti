@@ -120,6 +120,7 @@ consumers = [
 area = "formatter"
 paths = [
   "src/compiler/formatter.cpp",
+  "src/compiler/markup_format.h",
   "src/compiler/format_config.cpp",
   "include/gti/formatter.h",
   "include/gti/format_config.h",
@@ -144,6 +145,7 @@ paths = [
   "src/compiler/standard_library.cpp",
   "src/compiler/frontend.cpp",
   "src/compiler/frontend_cache.cpp",
+  "src/compiler/application_body_cache.h",
   "src/compiler/instance_analysis_cache.cpp",
   "include/gti/source_loader.h",
   "include/gti/source_graph.h",
@@ -247,6 +249,7 @@ paths = [
   "tests/corpus/gti_corpus.cpp",
   "src/compiler/semantic_*",
   "include/gti/semantic_*",
+  "include/gti/test_case.h",
   "include/gti/generic_constraint.h",
   "include/gti/generic_instantiation_limits.h",
   "include/gti/concurrency.h",
@@ -295,6 +298,27 @@ consumers = [
   "lowered_program_corpus_census",
   "typed_differential_smoke",
   "feature_interaction_smoke",
+]
+
+[[area]]
+area = "procedural-execution"
+paths = [
+  "src/compiler/llvm/native_macro.cpp",
+  "src/compiler/mir_native_macro.h",
+  "src/compiler/mir_constant_evaluator.cpp",
+  "src/driver/native_macro.h",
+  "tests/procedural_html_tests.cpp",
+]
+owners = [
+  "procedural_execution_example",
+  "procedural_html_semantics",
+  "gti_unit_tests",
+]
+consumers = [
+  "procedural_html_lsp",
+  "procedural_html_workflow",
+  "procedural_html_installed",
+  "procedural_html_cost",
 ]
 
 [[area]]
@@ -710,6 +734,7 @@ paths = [
   "runtime/src/thread.cpp",
   "runtime/src/thread_internal.h",
   "runtime/src/native_thread.h",
+  "runtime/src/thread_mutex.h",
   "runtime/include/gti/runtime_thread.*",
 ]
 owners = [
@@ -741,6 +766,7 @@ risk = "system"
 paths = [
   "runtime/src/cthread*",
   "runtime/src/native_thread.h",
+  "runtime/src/thread_mutex.h",
   "runtime/include/gti/cthread.h",
 ]
 owners = [
@@ -1077,6 +1103,8 @@ consumers = [
 area = "stdlib-memory-resources"
 paths = [
   "stdlib/std/memory.gti",
+  "tests/fixtures/shared_ownership_upcast.gti",
+  "tests/fixtures/weak_ownership_failure.gti",
   "stdlib/std/ref_cell.gti",
   "stdlib/std/resource.gti",
   "stdlib/std/resource_vector.gti",
@@ -1179,6 +1207,10 @@ paths = [
   "include/gti/persistent_declaration.h",
   "src/compiler/compiled_interface_types.cpp",
   "src/compiler/compiled_scalar_unit.cpp",
+  "src/compiler/application_functions.cpp",
+  "include/gti/application_functions.h",
+  "src/compiler/instance_identities.cpp",
+  "include/gti/instance_identities.h",
   "src/compiler/compiled_template_body.cpp",
   "src/compiler/project_template.cpp",
   "include/gti/project_template.h",
@@ -1233,6 +1265,16 @@ consumers = [
   "native_packages",
   "module_discovery_lsp",
 ]
+
+[[area]]
+area = "background-release"
+risk = "system"
+paths = [
+  "include/gti/background_release.h",
+  "src/compiler/background_release.cpp",
+]
+owners = ["gti_unit_tests", "compiler_library_boundary"]
+consumers = ["cli_workflow", "project_cli_workflow"]
 
 [[area]]
 area = "driver-registry"
@@ -1517,6 +1559,8 @@ area = "release-packaging"
 risk = "system"
 paths = [
   "scripts/build_stdlib_bundles.py",
+  "scripts/build_stdlib_package.py",
+  "tests/ci_release_test.py",
   "scripts/stdlib_package_coverage.py",
   "cmake/stdlib-bundles/",
   "scripts/check_release_version.py",
@@ -1558,6 +1602,12 @@ area = "unit-test-cases"
 paths = ["tests/unit/*.cpp"]
 owners = ["gti_unit_tests"]
 consumers = []
+
+[[area]]
+area = "llvm-case-context"
+paths = ["tests/llvm_case_context_test.py"]
+owners = ["llvm_case_context_controls"]
+consumers = ["llvm_coverage_evidence"]
 
 [[area]]
 area = "test-infrastructure"

@@ -1,0 +1,24 @@
+// A task of an async member borrows its receiver even when the receiver itself
+// holds references and the call also has a borrowing argument.
+import std.async;
+import std.string;
+
+class View {
+  std::string& text;
+
+public:
+  View(std::string& text) : text(text) {}
+  async int32_t add(std::string& other) {
+    await std::async::yield_now();
+    return int32_t(this.text.size() + other.size());
+  }
+};
+
+async int32_t move_receiver(std::string& first, std::string& second) {
+  View view{first};
+  auto pending = view.add(second);
+  auto other = std::move(view);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+int main() { return 0; }

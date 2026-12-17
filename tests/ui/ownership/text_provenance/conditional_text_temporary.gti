@@ -1,0 +1,6 @@
+// An arm's temporary string does not live as long as the joined local.
+import std.string;
+int test(bool visible) {
+  auto text = visible ? std::string("lost").view() : "";  //~ ERROR GTI-S2045
+  return int(text.size());
+}

@@ -1,0 +1,17 @@
+// A value beside a reference is cleaned up exactly once after transfer.
+//@ run-pass
+mut int drops = 0;
+struct Token {
+  int value;
+  Token(int n) : value(n) {}
+  ~Token() { drops++; }
+};
+struct Reader { int& input; Token token; };
+int main() {
+  int source = 23;
+  {
+    Reader reader{.input = source, .token = Token(19)};
+    if (reader.input + reader.token.value != 42) return 1;
+  }
+  return drops == 1 ? 0 : 2;
+}

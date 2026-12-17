@@ -1,0 +1,63 @@
+// Text stored through an accessor or owning pointer cannot be read after its owner changes.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+class Box {
+  mut Names names{};
+
+public:
+  Box() = default;
+  mut Names& get() mut { return this.names; }
+};
+
+uint64_t pointer() {
+  std::string first{"one"};
+  mut std::string second{"two"};
+  mut auto names = std::make_unique<Names>();
+  names->push_back(first.view());
+  names->push_back(second.view());
+  second.clear(); //~ ERROR GTI-S2017
+  return (*names)[1].size();
+}
+
+uint64_t accessor() {
+  mut std::string first{"one"};
+  std::string second{"two"};
+  mut Box box{};
+  box.get().push_back(first.view());
+  box.get().push_back(second.view());
+  first.clear(); //~ ERROR GTI-S2017
+  return box.get()[0].size();
+}
+
+uint64_t copied_next_iteration() {
+  std::string first{"one"};
+  mut std::string second{"two"};
+  mut Box box{};
+  box.get().push_back(first.view());
+  mut std::string_view copy = "";
+  for (mut int i = 0; i < 2; i++) {
+    if (i == 1) { copy = box.get()[1]; }
+    box.get().push_back(second.view());
+  }
+  second.clear(); //~ ERROR GTI-S2017
+  return copy.size();
+}
+
+uint64_t changed_next_iteration() {
+  std::string first{"one"};
+  mut std::string second{"two"};
+  mut Box box{};
+  box.get().push_back(first.view());
+  for (mut int i = 0; i < 2; i++) {
+    second.push_back('x'); //~ ERROR GTI-S2017
+    box.get().push_back(second.view());
+  }
+  return box.get()[1].size();
+}
+
+int main() { return int(pointer() + accessor() + copied_next_iteration() + changed_next_iteration()); }

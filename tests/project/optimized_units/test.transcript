@@ -38,3 +38,15 @@ $ gti run --profile release --incremental --codegen-units 16 --codegen-threads 3
 stdout: calls 2
 ? 100
 $ python3 edit.py compare
+// One worker cannot rely on another worker to publish a pending library.
+// Cold serial and concurrent builds must agree byte for byte.
+$ python3 edit.py save
+$ gti run --profile release --incremental --codegen-units 16 --codegen-threads 1 -- one
+stdout: sum 46
+? 100
+$ python3 edit.py compare
+$ python3 edit.py save
+$ gti run --profile release --incremental --codegen-units 16 --codegen-threads 16 -- one
+stdout: sum 46
+? 100
+$ python3 edit.py compare

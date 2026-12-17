@@ -5,6 +5,6 @@ void publish(std::string_view values[2]) { published = values[0]; }
 int main() {
   std::string owner{"dynamic"};
   std::string_view values[2] = {owner.view(), "literal"};
-  publish(values);  //~ ERROR GTI-S2017
+  publish(values);  //~ ERROR GTI-S2045
   return 0;
 }

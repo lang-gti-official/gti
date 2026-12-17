@@ -1,0 +1,11 @@
+// Compile-time depth counts nested calls, not data nesting: a four-level
+// array in one call evaluates under a one-call limit.
+//@ run-pass
+//@ constexpr-depth: 1
+constexpr int go() {
+  mut int[1][1][1][1] a = {{{{41}}}};
+  a[0][0][0][0] = 42;
+  return a[0][0][0][0];
+}
+constexpr int v = go();
+int main() { return v - 42; }

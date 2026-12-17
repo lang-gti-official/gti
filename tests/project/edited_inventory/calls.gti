@@ -1,0 +1,7 @@
+import "compute.gti";
+namespace right {
+int compute(int value) { return value + 5; }
+}
+int helper() { return right::compute(6); }
+int render() { return left::compute(3); }
+int main() { return render() + helper(); }

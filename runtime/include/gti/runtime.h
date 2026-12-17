@@ -87,6 +87,9 @@ enum {
   GTI_PROCESS_SPAWN_FAILED_V1 = 3,
   GTI_PROCESS_EXECUTE_FAILED_V1 = 4,
   GTI_PROCESS_WAIT_FAILED_V1 = 5,
+  // The calling thread's stop descriptor (gti/tcp.h) was signalled while the
+  // child ran; the child was killed and reaped.
+  GTI_PROCESS_CANCELLED_V1 = 6,
 };
 
 typedef uint32_t gti_process_termination_kind_v1;

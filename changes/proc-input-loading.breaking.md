@@ -1,0 +1,1 @@
+Procedural macro invocations require the defining import and any namespace aliases to be visible before the call. The imported parameter selects GTI tokens or UTF-8 source with braced GTI expressions. Conditional alternatives must agree on the grammar. Qualify calls when possible bindings would select different grammars.

@@ -265,9 +265,9 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
 bool hierarchyThreadTask(const MirProgram &program,
                          const MirThreadTaskAdapter &adapter) {
   return nativeThreadTaskAdapter(program, adapter) &&
-         (containsHierarchyStorage(program, adapter.taskType) ||
+         (needsHierarchyTransfer(program, adapter.taskType) ||
           (adapter.resultType != SemanticType::Void &&
-           containsHierarchyStorage(program, adapter.resultType)));
+           needsHierarchyTransfer(program, adapter.resultType)));
 }
 
 bool isNativeThreadIntrinsic(IntrinsicKind intrinsic) {

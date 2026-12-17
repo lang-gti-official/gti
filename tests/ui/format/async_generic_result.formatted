@@ -1,0 +1,19 @@
+// A generic result type after 'async' keeps its angle brackets tight, for an
+// unqualified and a 'std::'-qualified result alike.
+//@ parse-pass
+//@ snapshot: format
+enum class lookup_error {
+  missing
+};
+async expected<int32_t, lookup_error> lookup(int32_t key) {
+  return key;
+}
+async std::vector<int32_t> keys() {
+  std::vector<int32_t> out{};
+  return out;
+}
+struct Cache {
+  static async expected<int32_t, lookup_error> first() {
+    return ?await lookup(1);
+  }
+};

@@ -5,6 +5,8 @@ namespace lang {
 const std::unordered_map<std::string_view, TokenKind> keywords{
     {"and", TokenKind::AND},
     {"alignof", TokenKind::ALIGNOF},
+    {"async", TokenKind::ASYNC},
+    {"await", TokenKind::AWAIT},
     {"break", TokenKind::BREAK},
     {"case", TokenKind::CASE},
     {"class", TokenKind::CLASS},

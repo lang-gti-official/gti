@@ -1,0 +1,54 @@
+// A task that a synchronous function ties to an input holds it until it ends.
+import std.async;
+
+async int32_t read(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+async int32_t twice(int32_t n) { return n * 2; }
+
+class Counter {
+protected:
+  mut int32_t value = 0;
+
+public:
+  Counter() = default;
+  void add() mut { this.value += 1; }
+  async int32_t get() {
+    await std::async::yield_now();
+    return this.value;
+  }
+  std::task<int32_t> relay() { return this.get(); }
+  std::task<int32_t> field() { return read(this.value); }
+  // One return borrows the object, so every call does.
+  std::task<int32_t> sometimes(bool borrow) {
+    if (borrow) {
+      return this.get();
+    }
+    return twice(1);
+  }
+  // Through a local, and through another relay.
+  std::task<int32_t> named() {
+    auto task = this.relay();
+    return task;
+  }
+  virtual std::task<int32_t> chosen() { return twice(2); }
+};
+
+std::task<int32_t> second(int32_t& first, int32_t& other) { return read(other); }
+std::task<int32_t> through(std::task<int32_t> task) { return task; }
+
+async int main() {
+  mut std::async::task_group<int32_t> group{};
+  mut Counter counter{};
+  group.spawn(counter.relay());  //~ ERROR GTI-S2140
+  group.spawn(counter.field());  //~ ERROR GTI-S2140
+  group.spawn(counter.sometimes(false));  //~ ERROR GTI-S2140
+  group.spawn(counter.named());  //~ ERROR GTI-S2140
+  group.spawn(counter.chosen());  //~ ERROR GTI-S2140
+  int32_t one = 1;
+  group.spawn(second(one, one));  //~ ERROR GTI-S2140
+  group.spawn(through(read(one)));  //~ ERROR GTI-S2140
+  await std::move(group);
+  return 0;
+}

@@ -1,0 +1,78 @@
+// `std::async::race(first, second)` returns the result of whichever task
+// finishes first, from either side. Before it returns, it asks the other
+// task to cancel and waits for it: the loser's sleep ends at once with
+// `wait_error::cancelled`, and its result is destroyed before `race`
+// returns. The winner's result is destroyed once, by its new owner.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the loser cancelled and awaited before race returns
+//@ run-pass
+//@ stdout: worker 1 slept to 10
+//@ stdout: worker 2 cancelled at 10
+//@ stdout: drop 2
+//@ stdout: race first 1 at 10
+//@ stdout: drop 1
+//@ stdout: worker 4 slept to 20
+//@ stdout: worker 3 cancelled at 20
+//@ stdout: drop 3
+//@ stdout: race second 4 at 20
+//@ stdout: drop 4
+import std.async;
+import std.chrono;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+async Tracked worker(int64_t milliseconds, int32_t id) {
+  auto slept =
+      await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  std::print("worker ");
+  std::print(id);
+  std::print(slept ? " slept to " : " cancelled at ");
+  std::println(elapsed());
+  return Tracked(id);
+}
+
+void report(std::async::either<Tracked, Tracked> outcome) {
+  switch (std::move(outcome)) {
+  case std::async::either<Tracked, Tracked>::first(value):
+    std::print("race first ");
+    std::print(value.value());
+    std::print(" at ");
+    std::println(elapsed());
+    break;
+  case std::async::either<Tracked, Tracked>::second(value):
+    std::print("race second ");
+    std::print(value.value());
+    std::print(" at ");
+    std::println(elapsed());
+    break;
+  }
+}
+
+async int32_t drive() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  report(await std::async::race(worker(10, 1), worker(30, 2)));
+  report(await std::async::race(worker(30, 3), worker(10, 4)));
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

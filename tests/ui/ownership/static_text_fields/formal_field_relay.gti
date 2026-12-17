@@ -1,0 +1,26 @@
+// A constructor that stores a class formal's text field in a
+// std::string_view<static> field does not re-root that field's owner: an
+// argument holding a local owner's text there is rejected, a literal-backed
+// one is accepted.
+import std.format;
+import std.string;
+
+struct Source {
+  std::string_view text;
+  Source(std::string_view text) : text(text) {}
+};
+
+struct Item {
+  std::string_view<static> text;
+  Item(Source source) : text(source.text) {}
+};
+
+int main() {
+  std::string owner = std::format("{}deg", 30);
+  Source dynamic = Source(owner.view());
+  Item rejected = Item(dynamic);  //~ ERROR GTI-S2045
+  Item accepted = Item(Source("literal"));
+  std::println(rejected.text);
+  std::println(accepted.text);
+  return 0;
+}

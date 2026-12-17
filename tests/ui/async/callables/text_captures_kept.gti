@@ -1,0 +1,44 @@
+// A lambda that captured text has no trace of the text's owner, so no field
+// owns one and no task that is kept runs one.
+import std.async;
+import std.string;
+
+class held<F> {
+  F call;
+public:
+  held(F call) : call(std::move(call)) {}
+  std::task<int32_t> run(int32_t n) { return this.call(n); }
+};
+held<F> hold<F>(F call) { return held<F>(std::move(call)); }
+async int32_t started<F>(F call) {
+  std::task<int32_t> pending = call(3);
+  return await pending;
+}
+std::task<int32_t> relayed<F>(F& call) { return call(3); }
+async int32_t field() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  std::string_view text = owner.view();
+  auto lambda = async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); };
+  auto holder = hold(std::move(lambda));  //~ ERROR GTI-S2046
+  auto pending = holder.run(3);
+  owner = std::string("b");
+  return await pending;
+}
+async int32_t by_value() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  std::string_view text = owner.view();
+  auto lambda = async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); };
+  auto pending = started(lambda);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  return await pending;
+}
+async int32_t by_reference() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  std::string_view text = owner.view();
+  auto lambda = async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); };
+  auto pending = relayed(lambda);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  return await pending;
+}
+
+int main() { return 0; }

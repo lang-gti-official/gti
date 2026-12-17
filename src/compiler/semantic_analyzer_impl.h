@@ -3,6 +3,7 @@
 
 #include "gti/semantic_analyzer.h"
 
+#include "application_body_cache.h"
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
@@ -15,6 +16,7 @@
 #include "gti/object_layout.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
+#include "gti/test_case.h"
 #include "gti/work_census.h"
 #include "semantic_body_context.h"
 #include "semantic_declaration_index.h"
@@ -39,6 +41,8 @@
 #include <unordered_set>
 
 namespace lang {
+
+struct MacroReplayCache;
 
 // Diagnostic text spelling lives in its own translation unit
 // (semantic_spelling.cpp); the analyzer consumes it unqualified.
@@ -110,6 +114,11 @@ class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
 public:
+  std::size_t genericInstanceLimit() const override {
+    return compileLimits.genericInstances;
+  }
+  const CompileLimits &limits() const { return compileLimits; }
+
   enum class ThreadTransferBoundary { Owned, Scoped };
 
   [[nodiscard]] std::optional<ScopedThreadTaskShape>
@@ -306,6 +315,7 @@ public:
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+  unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
@@ -427,7 +437,8 @@ public:
     [[nodiscard]] SemanticInstanceAnalysis finish() {
       // A build-local reuse places another analyzer's delta in a reserved
       // gap only where no delta of this analyzer lies.
-      if (visitor.buildLocalInstanceReuse && !visitor.summaryBase)
+      if ((visitor.buildLocalInstanceReuse || visitor.localInstances) &&
+          !visitor.summaryBase)
         visitor.reserveInstanceRange(visitor.semanticModel);
       visitor.instanceSymbolCeiling =
           visitor.semanticModel.database().symbolIdentityCeiling();
@@ -612,10 +623,12 @@ public:
   std::optional<std::vector<Diagnostic>>
   diagnoseRegisteredLookup(const Program &, const SourceManager &,
                            const Token &, const FunctionDecl *,
-                           const std::atomic<bool> *cancellation) const;
+                           const std::atomic<bool> *cancellation,
+                           const SourceSpan *requiredLocal) const;
   std::optional<std::vector<Diagnostic>>
   diagnoseEditedBody(const EditedFunctionBody &, const std::atomic<bool> *,
-                     const Token *lookup = nullptr) const;
+                     const Token *lookup = nullptr,
+                     const SourceSpan *requiredLocal = nullptr) const;
   [[nodiscard]] std::unique_ptr<Impl> blankLikeThis() const;
   [[nodiscard]] std::unique_ptr<Impl> freshRequest() const;
   void adoptPreambleState();
@@ -646,6 +659,7 @@ public:
 
   struct InstanceReuseProbe {
     const InstanceAnalysisKey &key;
+    bool privateTier = false;
     bool lookup = true;
     bool hit = false;
   };
@@ -667,7 +681,8 @@ public:
     const std::shared_ptr<BodyContext> context = requestSession.bodyContext;
     for (std::size_t round = 0;; ++round) {
       if (reuse != nullptr && reuse->lookup) {
-        if (auto cached = reuseInstance(reuse->key, reuse->lookup)) {
+        if (auto cached =
+                reuseInstance(reuse->key, reuse->lookup, reuse->privateTier)) {
           reuse->hit = true;
           return std::move(*cached);
         }
@@ -775,6 +790,11 @@ public:
   // The cache lives only as long as this analysis (an artifact build), so
   // every unit is as fixed as a trusted one is across editor snapshots.
   bool buildLocalInstanceReuse = false;
+  bool privateSweep = false;
+  // A private tier alongside the editor cache. Its keys can name application
+  // declarations. Neither the generation nor its entries are published.
+  std::shared_ptr<InstanceAnalysisCache> localInstances;
+  InstanceAnalysisCache::Generation localGeneration;
   enum class InstanceReuseState { Unprepared, Active, Unavailable };
   InstanceReuseState instanceReuseState = InstanceReuseState::Unprepared;
   InstanceAnalysisCache::Generation instanceGeneration;
@@ -789,63 +809,97 @@ public:
   std::vector<std::pair<InstanceAnalysisKey, InstanceAnalysisCacheEntry>>
       pendingInstanceEntries;
 
+  std::unordered_set<InstanceAnalysisKey, InstanceAnalysisKeyHash>
+      requestedInstances;
+  bool tracingInstances() const {
+    return (workMetrics && workMetrics->traceInstanceRequests) ||
+           traceInstanceWork.load(std::memory_order_relaxed);
+  }
+  void recordInstanceWork(WorkKind kind) const {
+    countWork(kind);
+    if (workMetrics)
+      ++workMetrics->instanceWork.counts[static_cast<std::size_t>(kind)];
+  }
+  void recordInstanceRequest(const InstanceAnalysisKey &key, WorkKind phase);
   void resetInstanceReuse();
   [[nodiscard]] bool prepareInstanceReuse();
   [[nodiscard]] std::uint64_t trustedRegistrationFingerprint() const;
   [[nodiscard]] bool trustedUnit(SourceUnitId unit) const;
   // A unit whose declarations an instance delta may name: a trusted unit,
   // or any unit when the cache is local to this analysis.
-  [[nodiscard]] bool reusableInstanceUnit(SourceUnitId unit) const {
-    return buildLocalInstanceReuse ? unit != 0 : trustedUnit(unit);
+  [[nodiscard]] bool reusableInstanceUnit(SourceUnitId unit, bool local) const {
+    return local ? unit != 0 : trustedUnit(unit);
   }
-  [[nodiscard]] bool reusableInstanceType(const SemanticType &type) const;
-  [[nodiscard]] bool reusableInstanceKey(const InstanceAnalysisKey &key);
+  [[nodiscard]] bool reusableInstanceType(const SemanticType &type,
+                                          bool local) const;
+  [[nodiscard]] bool reusableInstanceKey(const InstanceAnalysisKey &key,
+                                         bool local);
   [[nodiscard]] const Stmt *
   instanceDeclarationSyntax(const InstanceAnalysisKey &key) const;
   [[nodiscard]] const ConstructorInfo *
   constructorInfoById(ConstructorId id, bool *generated = nullptr) const;
-  [[nodiscard]] bool instanceRangeFree(const SemanticModel &delta) const;
+  [[nodiscard]] bool instanceRangeFree(const SemanticModel &delta,
+                                       bool local) const;
   void reserveInstanceRange(const SemanticModel &delta);
   [[nodiscard]] std::optional<SemanticInstanceAnalysis>
-  reuseInstance(const InstanceAnalysisKey &key, bool &retryAfterDemand);
+  reuseInstance(const InstanceAnalysisKey &key, bool &retryAfterDemand,
+                bool privateTier);
   void retainInstance(InstanceAnalysisKey key,
                       SemanticInstanceAnalysis &analysis,
                       const std::unordered_set<FunctionId> &consulted);
   void publishInstanceAnalyses();
+  void finishInstanceDiscovery() {
+    publishInstanceAnalyses();
+    // Discovery has finished. Don't keep the staging copy of the model alive
+    // through MIR verification or in a retained editor context. A retry that
+    // evaluates another constant recreates it from the current model.
+    stagedWorker = {};
+  }
+
+  void finishInstanceResult(const InstanceAnalysisKey &key,
+                            SemanticInstanceAnalysis &result);
 
   template <typename Analyze>
   [[nodiscard]] SemanticInstanceAnalysis
   analyzeReusableInstance(InstanceAnalysisKey key, Analyze analyze) {
+    recordInstanceRequest(key, WorkKind::InstanceProviderRequests);
     if (!lateDemandReady || bodyPhaseActive || instanceAnalysisActive ||
         !prepareInstanceReuse()) {
+      recordInstanceWork(WorkKind::InstanceUnavailable);
       auto result = withLateDemand(analyze);
-      preserveInvalidProgramEffectDiagnostics(key, result);
+      finishInstanceResult(key, result);
       return result;
     }
-    if (!reusableInstanceKey(key)) {
+    // Keep trusted queries in the session tier, so fresh analyses still
+    // populate it and later requests exercise its stricter checks.
+    const bool privateTier = !reusableInstanceKey(key, buildLocalInstanceReuse);
+    if (privateTier && (!localInstances || !reusableInstanceKey(key, true))) {
+      recordInstanceWork(WorkKind::InstanceIneligible);
       if (workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseIneligible;
       SemanticInstanceAnalysis result = withLateDemand(analyze);
-      preserveInvalidProgramEffectDiagnostics(key, result);
+      finishInstanceResult(key, result);
       reserveInstanceRange(result.model);
       return result;
     }
-    InstanceReuseProbe reuse{key};
+    InstanceReuseProbe reuse{key, privateTier};
     std::unordered_set<FunctionId> consulted;
-    journalNextInstance = true;
+    // The editor's private tier only transfers completed sweep work to
+    // HIR. Avoid journaling and retaining one-off application requests.
+    journalNextInstance = !privateTier;
     SemanticInstanceAnalysis result =
         withLateDemand(analyze, &consulted, &reuse);
     journalNextInstance = false;
-    preserveInvalidProgramEffectDiagnostics(key, result);
+    finishInstanceResult(key, result);
     if (reuse.hit) {
-      if (workMetrics != nullptr)
+      if (!privateTier && workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseHits;
       return result;
     }
-    if (workMetrics != nullptr)
+    if (!privateTier && workMetrics != nullptr)
       ++workMetrics->semanticInstanceReuseMisses;
     reserveInstanceRange(result.model);
-    if (lateDemandResultClean)
+    if (!privateTier && lateDemandResultClean)
       retainInstance(std::move(key), result, consulted);
     // Nothing outlives a build-local cache, so its entries serve this
     // analysis's own later requests at once.
@@ -919,6 +973,8 @@ public:
                                                const FunctionInfo &function);
   std::shared_ptr<BlockStmt> payloadEnumEqualBody(const FunctionDecl &function,
                                                   const FunctionInfo &info);
+  ApplicationBodyRequest *applicationBodies = nullptr;
+  bool analyzeApplicationReturn(const FunctionDecl &stmt);
   void analyzeFunctionBody(const FunctionDecl &stmt,
                            const FunctionInfo *functionInfo,
                            bool declarationErrors,
@@ -999,6 +1055,12 @@ public:
   void visitIndexSetExpr(const IndexSet &expr) override;
 
   void visitLambdaExpr(const Lambda &expr) override;
+  void checkLambda(const Lambda &expr, const LambdaInfo *environment,
+                   std::shared_ptr<const ExpressionStmt> specialization,
+                   std::vector<SemanticType> deductions);
+  std::optional<LambdaInfo>
+  specializeLambda(const LambdaInfo &environment,
+                   const std::vector<SemanticType> &arguments);
 
   enum class LayoutEvaluationError {
     None,
@@ -1142,6 +1204,9 @@ private:
     bool macroExpansion = false;
     bool threadConfinedCallback = false;
     bool testFunction = false;
+    bool asyncCompletion = false;
+    // `std::async::run` of the standard scheduler unit.
+    bool asyncRun = false;
     CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
     ProcessMemoryRuntimeOperation processMemoryOperation =
         ProcessMemoryRuntimeOperation::None;
@@ -1281,6 +1346,9 @@ private:
     std::string memberName;
     bool mutableReceiver = false;
     bool requiresUnsafe = false;
+    // Present only for a moved receiver. Each operand retains whether the
+    // requirement explicitly moved it, including an empty list for f().
+    std::optional<std::vector<bool>> consumingOperands;
     // Index in arguments: receiver=0, result=1 (never an origin), operands>=2.
     std::optional<std::size_t> borrowSource;
     // Free calls retain their declaration-site query and lookup scope. Their
@@ -1293,6 +1361,8 @@ private:
     const Call *call = nullptr;
     SemanticType type = SemanticType::Unknown;
     bool inferResultFromInstantiation = false;
+    // The call is the operand of `await`; `type` is then its task type.
+    bool awaited = false;
   };
 
   // How one expression's result is used, for choosing between otherwise exact
@@ -1824,6 +1894,7 @@ private:
     MetaParameterType,
     MetaReturnType,
     MetaCallableReturnType,
+    MetaCallableSignature,
     MetaConstructorList,
     MetaConstructorParameterList,
     MetaConstructorParameterType,
@@ -1835,7 +1906,19 @@ private:
     SyntaxSpan,
     SyntaxBinding,
     SyntaxDecodedString,
+    SyntaxSource,
+    MacroPackage,
+    MacroFile,
   };
+
+  static constexpr ComputedTypeProjectionKind
+  callableProjection(CompilerTypeKind kind) {
+    if (kind == CompilerTypeKind::MetaCallableReturnType)
+      return ComputedTypeProjectionKind::CallableReturn;
+    if (kind == CompilerTypeKind::MetaCallableSignature)
+      return ComputedTypeProjectionKind::CallableSignature;
+    return ComputedTypeProjectionKind::None;
+  }
 
   struct ClassInfo {
     enum class DefaultsState { Unresolved, Resolving, Resolved, Invalid };
@@ -1900,7 +1983,12 @@ private:
     std::optional<CapabilityCondition> transferCondition;
     std::optional<CapabilityCondition> shareCondition;
     bool unsafeOwned = false;
+    // `[[not_across_await]]`: values may not be live across a suspension.
+    bool notAcrossAwait = false;
     bool unsafeDisjoint = false;
+    // `[[unsafe_drop_unobserved]]`: the source destructor destroys what the
+    // object holds without reading a borrowed value in it.
+    bool unobservedDrop = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1923,7 +2011,9 @@ private:
 
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
+    std::optional<Token> notAcrossAwaitSource;
     std::optional<Token> unsafeDisjointSource;
+    std::optional<Token> unobservedDropSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;
@@ -2049,6 +2139,9 @@ private:
       std::string memberName;
       bool mutableReceiver = false;
       bool requiresUnsafe = false;
+      // Present only for a moved receiver. Each operand retains whether the
+      // requirement explicitly moved it, including an empty list for f().
+      std::optional<std::vector<bool>> consumingOperands;
       std::optional<std::size_t> borrowSource;
       const MemberRequirement *freeCallQuery = nullptr;
       std::vector<std::string> freeCallScope;
@@ -2276,6 +2369,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+    unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may
@@ -2305,6 +2399,7 @@ private:
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
     bool proceduralNativeLayout = false;
+    bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -2789,14 +2884,21 @@ private:
   // text field: a class without borrowed state, bases or a destructor, so no
   // code outside the creating body reads the field as ownerless text.
   [[nodiscard]] bool textPublicationOwner(const SemanticType &type) const;
-  // A publishable class with a text path under it: a text field, a text
-  // payload of a payload-enum field, or such a class in a field or payload.
-  // A dependent value of it nests its paths (L-OWN-02 phase 3).
-  [[nodiscard]] bool nestedTextClass(const SemanticType &type,
-                                     std::size_t depth = 0) const;
+  // Publication follows passive classes that can carry a text origin.
+  // StoredValue also checks all by-value storage of a mixed reference
+  // result. Polymorphic checks pointer pointees before erasing the model.
+  enum class TextStorageCheck { Publication, StoredValue, Polymorphic };
+  [[nodiscard]] bool mayRetainText(const SemanticType &type,
+                                   TextStorageCheck check,
+                                   std::size_t depth = 0) const;
+  [[nodiscard]] bool nestedTextClass(const SemanticType &type) const {
+    return mayRetainText(type, TextStorageCheck::Publication);
+  }
   // Whether a payload or field of `type` holds text: it is text, or a
   // nested text class.
   [[nodiscard]] bool holdsText(const SemanticType &type) const;
+  // A field or payload written `std::string_view<static>` (L-OWN-02).
+  [[nodiscard]] bool staticTextSymbol(SymbolId symbol) const;
   // Notes `expression` when it is a contract formal's reference relay to a
   // nested text class, or a field of one, of type `type`.
   void noteContractRelayUse(const Expr &expression, const SemanticType &type);
@@ -2940,7 +3042,7 @@ private:
   // receiver call) and arguments.
   void recordTextFieldUses(const ExprPtr *receiver, bool implicitReceiver,
                            std::span<const ExprPtr> arguments,
-                           const CallableCandidate &target);
+                           const CallableCandidate &target, bool keepsTask);
   bool requireOwnerlessTextField(const FunctionDecl *function,
                                  OwnerlessTextField field);
   void finalizeTextFieldContracts();
@@ -3038,12 +3140,6 @@ private:
                                    const ExprPtr &argument,
                                    SymbolId payload = 0);
 
-  void reportOwnerDependentTextStorage(const ExprPtr &expression,
-                                       std::string_view destination,
-                                       bool capturedText = false);
-  void reportOwnerDependentTextStorage(const Expr &expression,
-                                       std::string_view destination,
-                                       bool capturedText = false);
   // Whether rejected text is a lambda's text over its captures, whose owner
   // has no name, and the hint and return diagnostic that say so.
   [[nodiscard]] bool capturedTextValue(const Expr &expression) const;
@@ -3329,6 +3425,9 @@ private:
   // concepts (alternatives excluded: none is guaranteed).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   declaredOutlives(const FunctionDecl &syntax) const;
+  // Which inputs a signature's written lifetimes let it store in another.
+  [[nodiscard]] std::vector<DeclaredStore>
+  declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;
@@ -3495,6 +3594,8 @@ private:
   [[nodiscard]] const ExprPtr *
   storedBorrowSource(const ExprPtr &expression) const;
   [[nodiscard]] const ExprPtr *storedBorrowSource(const Expr *expression) const;
+  [[nodiscard]] const ExprPtr *
+  awaitedBorrowSource(const Expr *expression) const;
 
   [[nodiscard]] const Symbol *
   resolvedBorrowVariable(const Variable &variable) const;
@@ -4082,8 +4183,9 @@ private:
   };
   mutable std::vector<ActiveMemberRequirement> activeMemberRequirements;
   [[nodiscard]] std::optional<SemanticType>
-  symbolicReadMemberReturnType(const SemanticType &receiver,
-                               std::string_view member) const;
+  symbolicMemberReturnType(const SemanticType &receiver,
+                           std::string_view member,
+                           bool includeConsuming = false) const;
   [[nodiscard]] TypeSubstitution
   conceptSubstitution(const RegisteredConcept &conceptInfo,
                       std::span<const SemanticType> arguments) const;
@@ -4221,28 +4323,28 @@ private:
   [[nodiscard]] bool containsExactType(const SemanticType &type,
                                        const SemanticType &candidate) const;
 
-  // Whether `std::meta::callable_return_type` cannot reflect `subject`: a
+  // Whether `subject` is an unsupported reflection operand: a
   // concrete type with no callable signature, such as a class whose
   // operator() it does not select. Its written use reports GTI-S2023.
   [[nodiscard]] static bool
-  callableReturnSubjectUnsupported(const SemanticType &subject);
+  callableSubjectUnsupported(const SemanticType &subject);
 
-  // Whether `type` contains a callable-result projection over such a subject.
+  // Whether `type` contains a callable projection over such a subject.
   [[nodiscard]] bool
-  containsUnsupportedCallableReturn(const SemanticType &type) const;
+  containsUnsupportedCallableProjection(const SemanticType &type) const;
 
   // Whether a candidate's signature contains such a projection.
   [[nodiscard]] bool
   signatureReflectsUnsupportedCallable(const CallableCandidate &function) const;
 
   // Reports GTI-S2023 at `site` when instantiating `declared` as
-  // `instantiated` made its signature reflect such a callable's result, so
+  // `instantiated` made its signature reflect an unsupported callable, so
   // the call names no result type. A written projection is reported where
   // it is written instead.
   [[nodiscard]] bool
-  reportUnsupportedCallableReturn(const CallableCandidate &declared,
-                                  const CallableCandidate &instantiated,
-                                  const Token &site);
+  reportUnsupportedCallableProjection(const CallableCandidate &declared,
+                                      const CallableCandidate &instantiated,
+                                      const Token &site);
 
   [[nodiscard]] bool containsDisallowedCallableCaptureState(
       const SemanticType &type, std::vector<SemanticType> &visiting,
@@ -4514,6 +4616,7 @@ private:
   [[nodiscard]] static std::optional<SemanticCallGeometry>
   callArgumentGeometry(const Call &call);
 
+  void recordProceduralUse(const Token &site);
   void recordSelectedCallOccurrence(const Call &call,
                                     ResolvedCallInfo resolved);
 
@@ -4592,6 +4695,10 @@ private:
     candidates = std::move(retained);
   }
 
+  [[nodiscard]] static bool isDesignatedArgument(const ExprPtr &expression) {
+    const auto *init = exprAs<DirectInitializer>(expression.get());
+    return init && !init->designators().empty();
+  }
   [[nodiscard]] bool isContextualArrayArgument(const ExprPtr &expression) const;
 
   [[nodiscard]] static bool
@@ -4860,8 +4967,8 @@ private:
   void validateArrayExtent(const ArrayExtentExprPtr &extent);
 
   void validateType(const TypeRef &type, bool allowNativeFunctionType = false);
-  void validateTypeAliasTarget(const TypeRef &type,
-                               bool allowNativeFunctionType = false);
+  void validateTypeWithSyntax(const TypeRef &type,
+                              bool allowNativeFunctionType = false);
 
   [[nodiscard]] CompilerCapabilityTypeKind
   compilerCapabilityType(const TypeRef &type,
@@ -5128,6 +5235,11 @@ private:
 
   void prepareInstanceAnalysis();
 
+  // A lexical record or an exact instance-only invocation contract. Only
+  // lexical records can grant access to syntax for further specialization.
+  [[nodiscard]] const LambdaInfo *
+  lambdaCallRecord(const SemanticType &type) const;
+
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
   [[nodiscard]] std::optional<LambdaInfo>
@@ -5387,6 +5499,8 @@ private:
   void
   registerConstraintPredicateDeclarations(const StmtList &statements,
                                           std::vector<std::string> scope = {});
+  [[nodiscard]] const ConstraintPredicateDeclaration *
+  constraintCallDeclaration(const Call &expression) const;
   void recordConstraintPredicateUses(
       const std::vector<ConceptApplication> &requirements);
   [[nodiscard]] std::optional<PredicateCapability>
@@ -5581,6 +5695,81 @@ private:
   [[nodiscard]] bool analyzeProtocolOperationCall(const Call &expr,
                                                   const QualifiedName &callee,
                                                   ConceptId id);
+  // Draft RFC 0015 (semantic_async.cpp).
+  [[nodiscard]] ClassId asyncTaskClass() const;
+  [[nodiscard]] SemanticType asyncTaskType(SemanticType result) const;
+  [[nodiscard]] bool isAsyncTaskType(const SemanticType &type) const;
+  // A must-finish value held directly: a task, or a task group (a class whose
+  // own field is the group token).
+  [[nodiscard]] bool isAsyncTaskGroupType(const SemanticType &type) const;
+  [[nodiscard]] bool isMustFinishType(const SemanticType &type) const;
+  // The unborrowed-argument rule of [[unborrowed(parameter)]] (async slice 3,
+  // std-only until RFC 0004): the argument's complete borrow dependency set
+  // is known and empty.
+  [[nodiscard]] bool argumentCarriesNoBorrow(const Expr *argument) const;
+  void checkUnborrowedArguments(const Call &call, const FunctionInfo &target,
+                                std::span<const ExprPtr> arguments);
+  [[nodiscard]] std::optional<ConceptId> awaitableConcept() const;
+  [[nodiscard]] SemanticType analyzeAwait(const Unary &expr,
+                                          const SemanticType &operandType);
+  [[nodiscard]] CallerLocationOrigin suspensionLocation(const Token &site);
+  [[nodiscard]] std::vector<ResolvedTryablePropagationInfo::ExitWait>
+  propagationExitWaits(const Token &site);
+  // Whether the current unit imports the standard scheduler, `std.async`.
+  [[nodiscard]] bool asyncLibraryVisible() const;
+  void checkAsyncDeclaration(const FunctionDecl &stmt,
+                             const FunctionInfo *functionInfo);
+  // Whether the innermost callable being analyzed is an async body.
+  [[nodiscard]] bool insideAsyncBody() const;
+  // Async lambdas (RFC 0015 question 12).
+  void checkAsyncLambda(const Lambda &lambda, const SemanticType &result);
+  void refuseAsyncResult(const Token &site, std::string message);
+  [[nodiscard]] bool holdsTask(const SemanticType &type,
+                               std::size_t depth = 0) const;
+  [[nodiscard]] bool lendsResult(const SemanticType &task) const;
+  [[nodiscard]] ResolvedCallInfo taskTakeCall(const SemanticType &task) const;
+  [[nodiscard]] bool awaitedTaskLends(const ExprPtr &operand,
+                                      const SemanticType &task);
+  [[nodiscard]] bool suppliesTask(const SemanticType &type) const;
+  void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
+  void checkTaskLambdaArguments(const Call &call);
+  [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
+  [[nodiscard]] bool storesTextLambda(const SemanticType &type,
+                                      std::size_t depth = 0) const;
+  // The parameters whose arguments a task of this signature borrows.
+  [[nodiscard]] std::vector<std::size_t>
+  asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;
+  [[nodiscard]] std::optional<std::span<const Parameter>>
+  consumedAsyncLambda(const ExprPtr &callee) const;
+  [[nodiscard]] bool analyzeOwnedAsyncCall(const Call &expr);
+  // A synchronous function whose signature returns a task: its contract is
+  // an async call's, over the inputs its body may tie the task to.
+  [[nodiscard]] bool relaysTask(const FunctionInfo &function) const;
+  [[nodiscard]] static bool dispatchesTask(const FunctionInfo &function);
+  // A member whose result is its class's type parameter, selected by dispatch,
+  // and a task in this instance.
+  [[nodiscard]] bool dispatchedTaskResult(const FunctionDecl &syntax,
+                                          const SemanticType &returnType) const;
+  [[nodiscard]] const FunctionInfo *taskRelay(const FunctionDecl &syntax) const;
+  [[nodiscard]] FunctionInfo::TaskInputs
+  returnedTaskInputs(const FunctionInfo &function) const;
+  void recordTaskInputs(const FunctionDecl &syntax);
+  // Reports a moved object as the receiver of a call whose task borrows it.
+  void checkTaskReceiver(const ExprPtr &receiver);
+  // The closure of an async lambda's call must outlive the task.
+  [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
+  void recordAsyncLambdaCall(const Call &call, const SemanticType &closureType,
+                             AccessMode access,
+                             ResolvedLambdaCallInfo &resolved) const;
+  void noteImmediateTaskArguments(const Call &call);
+  // The call whose loans the analysis reads: a resolved call, or an async
+  // lambda's call in the same shape.
+  [[nodiscard]] const ResolvedCallInfo *borrowingCall(const Call &call) const;
+  // Calls whose task the same full expression consumes: the operand of an
+  // `await` and the argument of `std::async::run`.
+  std::unordered_set<const Call *> immediateTaskCalls;
+  void analyzeAsyncIntrinsicCall(const Call &expr,
+                                 const CallableCandidate &declaration);
   // Prefix `?` through the prelude's `std::tryable` protocol concept.
   [[nodiscard]] std::optional<ConceptId> tryableConcept() const;
   [[nodiscard]] std::optional<ResolvedCallInfo>
@@ -5966,6 +6155,11 @@ private:
   void resolveFunctionBorrowSummaries();
 
   void recordClassLifecycles();
+  [[nodiscard]] bool
+  canGenerateDesignatedConstructor(const ClassInfo &owner) const;
+  [[nodiscard]] ResolvedCallArguments
+  constructionArguments(const Expr *expression,
+                        const ResolvedConstructionInfo *construction) const;
   void registerDesignatedConstructors();
   void analyzeDesignatedInitializer(const DirectInitializer &expr);
 
@@ -6121,6 +6315,11 @@ private:
 
   [[nodiscard]] SourceUnitId statementSourceUnit(const Stmt &statement) const;
 
+  std::span<const StmtPtr> lambdaStatementTail;
+  std::size_t lambdaStatementEventStart = 0;
+  // Only the worker replaying the suspended statement sees this prefix.
+  std::span<const Expr *const> lambdaReplayEvents;
+  std::vector<std::pair<SemanticType, LambdaId>> lambdaSpecializations;
   void analyze(const StmtList &statements);
   void analyzeStatementsInRegion(const StmtList &statements, std::size_t region,
                                  std::size_t statementOffset);
@@ -6323,6 +6522,8 @@ private:
                               const SemanticType &subject) const;
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
+  [[nodiscard]] std::string
+  objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>
   metaQueryConstant(IntrinsicKind intrinsic, const SemanticType &subject,
                     const std::optional<SemanticType> &attribute,
@@ -6457,7 +6658,15 @@ private:
   // The element binding of the `constexpr for` copy being analysed and the
   // element it is initialized with; visitCallExpr binds the generated
   // initializer to a default construction of that element.
+  struct ExpansionSite {
+    LambdaSite site;
+    std::uint32_t parent = 0;
+  };
+  [[nodiscard]] std::vector<LambdaSite>
+  lambdaSites(const Token &bracket, std::uint32_t expansion) const;
   struct ConstexprForFrame {
+    std::uint32_t expansion = 0;
+    ExpansionSite origin{};
     const Call *initializer = nullptr;
     SemanticType element = SemanticType::Unknown;
   };
@@ -6480,6 +6689,9 @@ private:
     std::optional<ClassId> ownerClass;
     bool staticMember = false;
     bool definition = false;
+    // A constructed identifier's diagnostic span cannot provide import
+    // authority.
+    std::size_t definitionOffset = 0;
     // Opaque identity of a syntax::fresh binder, independent of its spelling.
     std::uint32_t localBindingIdentity = 0;
     // A definition may see only lexical frames created within its expansion.
@@ -6492,11 +6704,16 @@ private:
     // frames. Identity, not a reused numeric index, owns that permission.
     std::vector<ScopeOverlay> queryScopes;
     std::size_t declarationOrder = 0;
+    // Generated syntax keeps definition-site name lookup, but a sealed
+    // expression can evaluate bodies available at its invocation.
+    std::optional<std::size_t> evaluationOrder;
     std::optional<CallerLocationOrigin> caller;
     std::optional<Token> invocation;
     // Expression copies retain the lexical identity of caller-written
     // lambdas independently of their fresh lookup/binding expansion domain.
     std::optional<std::uint32_t> callableSourceExpansion;
+    // Immediate lexical caller, even when diagnostics use the outermost call.
+    std::optional<ExpansionSite> origin;
     std::unordered_map<std::string, SemanticType> types;
     std::unordered_map<std::string, CompileTimeValue> values;
   };
@@ -6553,7 +6770,8 @@ private:
   [[nodiscard]] bool
   analyzeMacroCall(const Call &call, const ExpressionStmt *statement = nullptr);
   bool analyzeCapturedCall(const Call &call);
-  bool executeProceduralMacro(const Call &call, const FunctionDecl &definition);
+  bool executeProceduralMacro(const Call &call, const FunctionDecl &definition,
+                              std::size_t groupStart);
   std::shared_ptr<ConstexprWorkBudget> proceduralWork;
   std::shared_ptr<SyntaxBudget> proceduralSyntaxBudget;
   struct ProceduralCachedExpansion {
@@ -6575,6 +6793,10 @@ private:
     TokenSourceName source;
     std::size_t sourceBegin = 0, sourceEnd = 0;
     int sourceLine = 0;
+    // Files the evaluation observed through std.macro (RFC 0018). Within one
+    // analysis every read comes from the same build snapshot, so a reuse
+    // observes the same bytes and needs no revalidation.
+    std::vector<MacroObservation> observations;
   };
   // Reuse within this analysis only; no editor-preamble or process cache
   // retains these frontend contexts. Bound retained cache memory. An exact
@@ -6582,11 +6804,19 @@ private:
   // only what a procedural body can observe (the definition, the limits and
   // the written argument tokens relative to their start), so equal arguments
   // written elsewhere replay one evaluation at their own locations.
+  std::shared_ptr<MacroReplayCache> proceduralReplays;
   std::vector<ProceduralCachedExpansion> proceduralExpansions;
   std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;
 
-  std::vector<std::pair<FunctionId, std::string>> proceduralActive;
+  struct ActiveProceduralExpansion {
+    // Recursion compares the selected function and the observable input text.
+    std::pair<FunctionId, std::string> request;
+    const Call *invocation;
+    // Set only once the result is sealed, while its caller checks it.
+    std::shared_ptr<const Expr> expression;
+  };
+  std::vector<ActiveProceduralExpansion> proceduralActive;
   bool allowProceduralSyntaxType = false;
   std::unordered_map<std::string, bool> proceduralNameKinds;
   [[nodiscard]] std::unique_ptr<Impl> makeMacroProbe(const Call &call);
@@ -6612,6 +6842,7 @@ private:
 
   [[nodiscard]] bool isNumericLibraryUnit(SourceUnitId sourceUnit) const;
   [[nodiscard]] bool isSimdLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isAsyncLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool
   isFunctionPointerLibraryUnit(SourceUnitId sourceUnit) const;
@@ -6790,6 +7021,8 @@ private:
   [[nodiscard]] const Symbol *resolve(const Token &name) const;
   void suggestVisibleLocalName(const Token &name, Diagnostic &diagnostic) const;
   [[nodiscard]] const Symbol *
+  resolveAsyncEntryReference(const NamePath &path) const;
+  [[nodiscard]] const Symbol *
   resolveGeneratedTestReference(const NamePath &path) const;
 
   [[nodiscard]] Symbol *resolveMutable(const Token &name);
@@ -6896,6 +7129,26 @@ private:
   analyzePayloadSwitchPattern(const ExprPtr &expression,
                               const SemanticType &subjectType,
                               bool consumingSubject);
+
+  // Inspect the symbol selected in the active caller scope. No captured
+  // arguments, parser diagnostics, macro execution or body demands enter this
+  // query.
+  struct MacroInputDiscovery {
+    enum class Status {
+      Missing,
+      Conflict,
+      InvalidSignature,
+      SameUnit,
+      NotYetVisible,
+      Resolved
+    };
+    Status status = Status::Missing;
+    const FunctionDecl *declaration = nullptr;
+    std::optional<ProceduralInputKind> input;
+  };
+  [[nodiscard]] MacroInputDiscovery
+  discoverMacroInput(const std::optional<Symbol> &symbol,
+                     const Call &call) const;
 
   [[nodiscard]] std::optional<Symbol>
   resolveExpressionSymbol(const ExprPtr &expression) const;
@@ -7157,6 +7410,10 @@ private:
                                   const ExprPtr &expression) const;
 
   void reinitializePlace(const SemanticPlace &place);
+
+  [[nodiscard]] std::string
+  projectedPlaceSpelling(std::string root,
+                         const std::vector<PlaceProjection> &projections) const;
 
   void reportUnavailablePlace(const Token &use,
                               const ProjectedValueState &state,
@@ -7605,6 +7862,9 @@ private:
     std::vector<ExactClassSpecialization> exactClassSpecializations;
     std::vector<RegisteredConformance> conformances;
     std::vector<EnumInfo> enums;
+    // Field and payload symbols written `std::string_view<static>`
+    // (staticTextDeclaration): they hold only ownerless text (L-OWN-02).
+    std::unordered_set<SymbolId> staticTextSymbols;
     std::unordered_set<const VariableDecl *> predeclaredVariables;
     std::unordered_map<const VariableDecl *, const Token *>
         mutableFieldGroupOrigins;
@@ -7993,7 +8253,6 @@ private:
         queryArgumentConstraints;
     std::vector<OwnerlessTextCallUse> ownerlessTextCallUses;
     std::vector<OwnerlessTextCallableUse> ownerlessTextCallableUses;
-    std::vector<const Expr *> textDependentValueOrder;
     std::unordered_map<const Expr *, TextDependentValueUse> textDependentValues;
     // Payload arguments of the constructor initializer being analysed that
     // name a text input formal; each call publishes that input's owner.
@@ -8088,6 +8347,9 @@ private:
     std::unordered_set<const FunctionDecl *> visitedFunctionDeclarations;
     std::unordered_set<const FunctionDecl *> analyzedBodies;
     std::unordered_set<const FunctionDecl *> bodiesInProgress;
+    // Functions whose task contract a call read before their bodies were
+    // complete: that contract, every borrowing input, stays theirs.
+    std::unordered_set<const FunctionDecl *> pinnedTaskContracts;
     bool bodyPhaseActive = false;
     bool onDemandBodyAnalysis = false;
     // Lexical order of every declaration-level statement the body pass has
@@ -8217,6 +8479,20 @@ private:
     std::size_t programStoragePlaceUseDepth = 0;
     std::vector<const Expr *> foreignAddressPlaces;
     std::unordered_map<std::string, const VariableDecl *> externCVariables;
+    // A signature query shares only its answer with nested requirement
+    // workers. All speculative expressions, effects and loans stay private.
+    struct LambdaSignatureQuery {
+      const Lambda *source;
+      LambdaId id;
+      std::vector<SemanticType> arguments;
+    };
+    std::shared_ptr<LambdaSignatureQuery> lambdaQuery;
+    // Calls in another concrete body can refer to a lambda that never
+    // appeared during symbolic analysis. Forks read a snapshot until a
+    // completed instance contributes new checked signatures.
+    using InstanceLambdaCalls =
+        std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
+    std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;
@@ -8354,6 +8630,8 @@ private:
   // once preceding source-defined constexpr predicates are available.
   std::vector<ConformanceTypeCheck> conformanceTypeChecks;
   std::vector<EnumInfo> &enums = requestSession.catalog.enums;
+  std::unordered_set<SymbolId> &staticTextSymbols =
+      requestSession.catalog.staticTextSymbols;
   std::vector<std::unordered_map<std::string, SemanticType>>
       &typeParameterScopes = requestSession.typeParameterScopes;
   std::vector<std::unordered_map<std::string, CompileTimeValue>>
@@ -8537,6 +8815,7 @@ private:
     bool analyzingCallCallee = false;
     bool currentStaticMemberFunction = false;
     bool allowPackTypeReference = false;
+    bool allowProceduralSyntaxType = false;
     LoanFlowState loanFlow;
     BodyFlowState bodyFlow;
     std::vector<ProgramFullExpressionState> fullExpressionStates;
@@ -8844,6 +9123,8 @@ private:
   // Collects the generic enums the type query in progress asks for.
   mutable std::vector<SemanticType> *enumsAsked = nullptr;
   const SourceManager *sources = nullptr;
+  // The written `async int main` can be the body of its generated entry.
+  bool asyncProgramEntryBound = false;
   // Mirrors FrontendOptions::toolingOccurrences; reapplied after the
   // model is cleared at the start of each check().
   bool toolingOccurrences = true;

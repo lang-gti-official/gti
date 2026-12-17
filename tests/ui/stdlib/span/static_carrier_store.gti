@@ -1,0 +1,34 @@
+// A wrapper stored in caller-owned storage keeps its by-value input's referent.
+//@ run-pass
+// --- main.gti
+import std.span;
+import std.vector;
+
+struct Entry {
+  std::span<uint8_t, static> bytes;
+  Entry(std::span<uint8_t, static> bytes) : bytes(bytes) {}
+};
+
+class Table {
+  mut std::vector<Entry> entries{};
+public:
+  Table() = default;
+  void add(std::span<uint8_t, static> data) mut {
+    this.entries.push_back(Entry(data));
+  }
+};
+
+void fill(mut Table& table) {
+  table.add(embed_bytes("data.txt"));
+  table.add(embed_bytes("more.txt"));
+}
+
+int main() {
+  mut Table table{};
+  fill(table);
+  return 0;
+}
+// --- data.txt
+GTI
+// --- more.txt
+bytes

@@ -1,0 +1,14 @@
+// Explicit accesses survive inference alongside written parameters.
+//@ run-pass
+int main() {
+  auto assign = [](mut &out, &input, int offset) {
+    out = input + offset;
+  };
+  mut int n = 0;
+  int value = 40;
+  assign(n, value, 2);
+  auto copy = [](&x) { return x; };
+  int result = copy(n);
+  n = 0;
+  return result - 42;
+}

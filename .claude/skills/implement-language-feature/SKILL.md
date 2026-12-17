@@ -34,6 +34,15 @@ implementation requests follow the implementation workflow below.
 7. Name the user-facing program, standard-library operation, or workflow this
    slice enables. Prefer a bounded end-to-end capability over generalized
    restriction machinery that has no immediate client.
+8. Define the expected successful-path cost, required runtime state/allocation
+   and how general optimization can see through the new abstraction. Runtime
+   performance is part of feature acceptance, not a later optional campaign.
+   Apply [ADR 012's performance requirement](../../../docs/decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09):
+   implement necessary architecture without requiring a prior benchmarked
+   regression, then validate costs and claims with representative evidence.
+9. Plan for libraries and fast builds as well: the feature must work, and
+   stay precompiled, when its code is in a package another package calls
+   ([Keep Features Precompilable](#keep-features-precompilable)).
 
 ## Apply The Generality Gate
 
@@ -79,8 +88,10 @@ source spelling
 Search the closest existing construct and follow its visitors/records. Add an
 AST node to every relevant visitor and lowering path. Put lookup, type,
 conversion, overload, ownership, access, lifecycle, and dispatch decisions in
-semantics. Reuse concrete semantic reanalysis for generic instances; do not add
-a second type system in HIR/MIR/backend/tooling.
+semantics. A concrete generic instance takes its meaning from semantics; do not
+add a second type system in HIR/MIR/backend/tooling. What a caller needs to
+know about a body must come from the checked package records, not from
+analysing that body's source again in every consumer.
 
 Preserve source-unit identity, precise byte spans, resolved declaration/call
 identities, target facts, and ownership/drop information downstream. Reject
@@ -88,26 +99,34 @@ invalid GTI before backend entry.
 
 ## Enforce The Executable Authority Gate
 
-Do not implement new or changed executable language behavior by adding or
-extending a C++ emission path that reads only AST, semantic, or HIR facts.
-Treat verified MIR that the production backend ignores as incomplete, not as
+Apply [the backend development policy](../../../docs/decisions/031-native-llvm-backend-foundation.md#backend-development-policy-2026-10-25):
+LLVM is the primary backend for new executable feature work. C++ is deprecated
+as primary and bug-fix-only through v1.0, not a required parallel implementation.
+Record backend support explicitly; lack of a C++ comparator needs independent
+GTI/native evidence, not C++ catch-up or weaker LLVM acceptance. The current
+shipped default does not override this development policy.
+
+Do not implement new or changed executable language behavior through an
+emission path that reads only AST, semantic, or HIR facts.
+Treat verified MIR that the selected executable backend ignores as incomplete, not as
 backend-independent execution.
 
 For an executable slice, either:
 
 1. lower the complete selected operation/body family through semantic analysis,
    concrete HIR, body-local MIR, effects and verification, then emit that family
-   from verified `BackendInput::mir`; or
+   from the sealed, verified `LoweredProgram` MIR; or
 2. stop and record the missing representation or migration prerequisite under
    `M-EXEC-01`, `M-FAIL-01`, `M-BACK-01`, or `M-BACK-02` in
    [`docs/plans/implementation-sequence.md`](../../../docs/plans/implementation-sequence.md).
 
 Keep one executable authority inside a body. Do not mix a MIR schedule with
-AST/HIR recursive emission, reconstruct missing semantics in `CppBackend` or
-`CppEmitter`, or call a feature complete because MIR snapshots exist while the
-runtime path bypasses them. Add verifier mutations and O0/O1/O3 runtime evidence
-for the selected MIR-emitted family; include C++20/C++23 parity when the backend
-representation can differ.
+AST/HIR recursive emission, reconstruct missing semantics in any backend,
+or call a feature complete because MIR snapshots exist while the
+runtime path bypasses them. Add verifier mutations and the owning native
+optimization-level matrix for the selected MIR-emitted family; retain
+C++20/C++23 comparisons for supported shapes and C++ bug fixes where applicable,
+without extending that backend for a new feature.
 
 While the immediate backend-authority recovery campaign in the implementation
 sequence is active, pause unrelated executable language expansion. Treat the
@@ -167,6 +186,43 @@ introduce an unrelated bytecode interpreter, push semantic branch selection to
 the backend, or claim that complete post-semantics MIR can satisfy constants
 that are prerequisites of lowering.
 
+## Keep Features Precompilable
+
+A package (`.gtilib`) ships its checked bodies, per-function facts and machine
+code so that its users neither check nor compile them again, and an edit
+re-analyses only what it changed. Build speed and library reuse are feature
+requirements like runtime cost. Nothing fails loudly when a new construct
+breaks them: the package silently falls back to source, or drops the
+function and every caller from its precompiled code. So a construct is not
+done until:
+
+1. The compiled body codec (`src/compiler/compiled_template_body.cpp`,
+   `compiled_template_nodes.def`) stores and restores it. Its statement and
+   expression kind switches have no `default`, so a new AST kind fails the
+   build until you encode it or name why a compiled body never holds it.
+2. The package code exporter (`src/compiler/llvm/package_code.cpp`) admits
+   what it lowers to. Its intrinsics, instructions, metadata and calling
+   conventions are an allowlist: anything unknown keeps the function, and
+   every caller of it, out of the package's machine code.
+3. Every fact derived from a body that a caller relies on (failure, storage
+   effects, retained borrows, text provenance, callable contracts) has a row
+   in the checked package records (`CheckedPackageFunction` in
+   `include/gti/source_graph.h`, the package entry effects and retentions), or
+   a stated reason it cannot vary. Without one the body is either kept on
+   source for every consumer or, worse, a consumer relies on a fact the
+   package never promised.
+
+Prove it with `build-release/gti-test --package <your run tests>`: each runs
+as a precompiled library holding everything but `main` and a client calling
+it, and must pass. Its JSON report's `sourceBodies` (and `gti build
+--verbose`'s "compiled N non-generic package bodies from source" in the
+client) counts library bodies the client compiled itself; a feature should
+not add to it. A case that cannot pass yet carries `//@ package-fails:
+<reason>` with the issue that tracks it; never weaken one silently.
+Pull-request CI runs new and modified run cases this way, and the daily slow
+tier runs every case and fails when a change makes clients compile more
+library code from source.
+
 ## Library And Runtime Choice
 
 Apply the independent systems-language direction in `AGENTS.md`. Reassess
@@ -190,7 +246,9 @@ obligations; do not claim a source-defined replacement before it is implemented.
 
 1. Add accepted and rejected `tests/ui/` cases ([Writing Tests](../../../AGENTS.md#writing-tests)),
    including recovery and concrete generic/ownership composition where
-   applicable, with user-defined types rather than library ones.
+   applicable, with user-defined types rather than library ones. Run the run
+   cases with `--package` too
+   ([Keep Features Precompilable](#keep-features-precompilable)).
 2. Inspect HIR/MIR and the affected backend output when their representation
    changes; test runtime edges independently. Do not assume emitted C++ is
    available or authoritative for every new language feature.
@@ -209,12 +267,13 @@ obligations; do not claim a source-defined replacement before it is implemented.
 6. Run `git diff --check`; inspect the full diff for accidental semantic or
    documentation drift. For an executable change, confirm that the diff adds no
    new AST/HIR-only `CppEmitter` behavior and cite the MIR-emitted family that
-   owns production execution. Advance `VERSION` when the repository's shipped
-   behavior/version policy requires it.
+   owns production execution. Add a changelog fragment for user-visible changes;
+   only the release train edits `VERSION` and `CHANGELOG.md`.
 7. Use the `agent-workflow` and `finish-release` skills to integrate validated
    work through its PR, sync local main and apply version policy. Respect
-   required PR checks; post-merge release packaging does not block completion.
-   Explicit PR-only or local-only user instructions override integration.
+   required PR checks; post-merge release publication does not block
+   completion. Explicit PR-only or local-only user instructions override
+   integration.
 
 Do not use `1.0` as a reason to postpone a capability needed by the systems-
 readiness workloads in ADR 012. The target is soft and revisable; accepted

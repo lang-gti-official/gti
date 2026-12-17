@@ -1,0 +1,12 @@
+// Bare returns, void expressions and empty bodies infer void.
+void notify() {}
+int main() {
+  auto empty = []() {};
+  auto invoke = [](bool skip) {
+    if (skip) return;
+    return notify();
+  };
+  empty();
+  invoke(false);
+  return 0;
+}

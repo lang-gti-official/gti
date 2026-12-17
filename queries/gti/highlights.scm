@@ -228,6 +228,10 @@
     name: (scoped_identifier
       name: (identifier) @function.call)))
 
+(build_condition
+  "build" @constant.builtin
+  property: ["debug" "release" "debug_info" "test" "profile" "optimization"] @property)
+
 (target_condition
   "target" @constant.builtin
   property: [
@@ -306,6 +310,11 @@
 ] @keyword.repeat
 
 "return" @keyword.return
+; Async functions, async lambdas and await.
+[
+  "async"
+  "await"
+] @keyword.coroutine
 ; In a conformance block, `for` introduces a declaration, not a loop.
 (conformance_declaration "for" @keyword.type)
 (unsafe_statement "unsafe" @keyword)

@@ -20,6 +20,7 @@ struct FormatConfigResult {
   FormatOptions options;
   std::optional<std::filesystem::path> configPath;
   std::vector<FormatConfigIssue> issues;
+  bool discoverMarkupMacros = true;
 };
 
 [[nodiscard]] std::string_view defaultFormatConfig();

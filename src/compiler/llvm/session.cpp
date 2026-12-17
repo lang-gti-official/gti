@@ -14,6 +14,7 @@
 #include "package_code.h"
 #include "private_atomics.h"
 
+#include <filesystem>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
 #include <llvm/Support/xxhash.h>
@@ -441,6 +442,8 @@ InstrumentationMode diagnosticMode(LlvmInstrumentationMode mode) {
 
 } // namespace
 
+void initializeHostTarget() { initializeTarget(); }
+
 std::unique_ptr<llvm::TargetMachine> makeMachine(const TargetInfo &target,
                                                  LlvmBackendOptions options) {
   const auto host = TargetInfo::host();
@@ -645,6 +648,53 @@ void Session::requireDefinition(llvm::Function &function) {
   if (std::find(requiredDefinitions_.begin(), requiredDefinitions_.end(),
                 &function) == requiredDefinitions_.end())
     requiredDefinitions_.push_back(&function);
+}
+
+// A consumer compiles a generic instance of a package's code itself, as in
+// rustc. Any other package body it defines is one the package did not
+// precompile.
+void Session::reportSourceCompiledPackageBodies() {
+  auto &package = *options_.packageCode;
+  const auto generic = [&](std::optional<LoweredClassInstanceId> owner,
+                           const auto &instance) {
+    const auto *type = owner ? program().findClassInstance(*owner) : nullptr;
+    return !instance.typeArguments.empty() ||
+           !instance.valueArguments.empty() ||
+           (type &&
+            (!type->typeArguments.empty() || !type->valueArguments.empty()));
+  };
+  for (const auto &[address, function] : bodies_) {
+    if (!function || function->isDeclaration())
+      continue;
+    const SourceSpan *source = nullptr;
+    SourceUnitId unit = 0;
+    if (address.kind == MirBodyKind::Function) {
+      const auto *instance = program().findFunctionInstance(address.owner);
+      if (instance && !generic(instance->owner, *instance)) {
+        source = &instance->source;
+        unit = instance->sourceUnit;
+      }
+    } else if (address.kind == MirBodyKind::Constructor) {
+      const auto *instance = program().findConstructorInstance(address.owner);
+      if (instance && !generic(instance->owner, *instance)) {
+        source = &instance->source;
+        unit = instance->sourceUnit;
+      }
+    } else if (address.kind == MirBodyKind::Destructor) {
+      const auto *instance = program().findDestructorInstance(address.owner);
+      const auto *type =
+          instance ? program().findClassInstance(instance->owner) : nullptr;
+      if (type && type->typeArguments.empty() && type->valueArguments.empty()) {
+        source = &instance->source;
+        unit = instance->sourceUnit;
+      }
+    }
+    if (source && package.partitionSources.contains(unit))
+      package.sourceCompiled.push_back(
+          std::filesystem::path(source->source).filename().string() + ":" +
+          std::to_string(source->line));
+  }
+  std::ranges::sort(package.sourceCompiled);
 }
 
 void Session::requireSourceDefinition(HirFunctionInstanceId id,
@@ -1641,6 +1691,12 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         ModuleAnalyses analyses;
         const auto simplified = [&] {
           facts[i] = plan.shared(*part, i);
+          // The snapshot owns its bitcode. Once all such snapshots are
+          // published, importers can run alongside the remaining library
+          // passes and machine code generation. A cache hit or an early
+          // failure still arrives through the scope guard.
+          done.release();
+          known.count_down();
           if (auto *used = part->getNamedGlobal("llvm.compiler.used"))
             used->eraseFromParent();
         };
@@ -2283,6 +2339,8 @@ BackendArtifact Session::emitObject() {
         if (!function.isDeclaration() && !function.hasFnAttribute("tune-cpu"))
           function.addFnAttr("tune-cpu", tune);
   }
+  if (options_.packageCode && !options_.packageCode->producer)
+    reportSourceCompiledPackageBodies();
   if (optimizedUnits)
     return emitOptimizedProgram();
   if (incrementalUnits) {

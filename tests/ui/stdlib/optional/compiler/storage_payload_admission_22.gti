@@ -3,6 +3,6 @@ import std.optional;
 import std.string;
 std::optional<c_string> escape() {
   std::string owner{"owned"};
-  return std::optional<c_string>(owner.c_string());  //~ ERROR GTI-S2045
+  return std::optional<c_string>(owner.c_string());  //~ ERROR GTI-S2017
 }
 int main() { auto result = escape(); return 0; }

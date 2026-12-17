@@ -1,0 +1,36 @@
+// A task group must finish like a task: a normal path that may still own an
+// unfinished group where its owner is destroyed is GTI-S2137, including
+// through an aggregate that owns the group. The check is MIR's.
+import std.async;
+
+struct Holder {
+  std::async::task_group<int32_t> group;
+};
+
+std::async::task_group<int32_t> make() {
+  std::async::task_group<int32_t> group{};
+  return group;
+}
+
+async int32_t one() { return 1; }
+
+async int32_t forgets() {
+  mut std::async::task_group<int32_t> group{};  //~ ERROR GTI-S2137
+  group.spawn(one());
+  return 0;
+}
+
+async int32_t maybe(bool flag) {
+  std::async::task_group<int32_t> group{};  //~ ERROR GTI-S2137
+  if (flag) {
+    await std::move(group);
+  }
+  return 0;
+}
+
+int32_t through_aggregate() {
+  Holder holder{.group = make()};  //~ ERROR GTI-S2137
+  return 0;
+}
+
+int main() { return 0; }

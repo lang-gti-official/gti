@@ -12,19 +12,61 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
     RegistryProvider &registries, bool lockedOnly, bool offline,
     const std::optional<RegistryPackageKey> &preferLatest,
     const std::vector<std::string> &reservedCanonicalNames) {
-  using Constraints =
-      std::map<RegistryPackageKey, std::vector<PackageVersionRequirement>>;
+  struct Requirement {
+    std::optional<PackageVersionRequirement> range;
+    std::string tag;
+    std::string target;
+    bool accepts(const PackageVersion &version) const {
+      return range ? range->accepts(version) : version.text() == target;
+    }
+  };
+  using Constraints = std::map<RegistryPackageKey, std::vector<Requirement>>;
   using Selected = std::map<RegistryPackageKey, RegistrySelection>;
+  // Resolve each mutable name once, independently of solver backtracking.
+  std::map<std::pair<RegistryPackageKey, std::string>, std::string> targets;
+  const auto constrain = [&](Constraints &constraints,
+                             const RegistryDependency &dep) {
+    const auto &key = dep.key;
+    const auto &tag = dep.requirement;
+    auto range = PackageVersionRequirement::parse(tag);
+    if ((!range && !validRegistryTag(tag)) ||
+        !validRegistryName(key.registry) || !validRegistryName(key.package))
+      throw RegistryError("GTI-B1710",
+                          "Invalid registry package identity or requirement.");
+    if (range) {
+      constraints[key].push_back({range, {}, {}});
+      return;
+    }
+    auto [it, fresh] = targets.try_emplace({key, tag});
+    if (fresh) {
+      if (targets.size() > 1024)
+        throw RegistryError("GTI-B1721", "Too many registry tag lookups.");
+      const auto *entry = lock.findRegistry(key.registry, key.package);
+      const bool pinned = entry && std::binary_search(entry->tags.begin(),
+                                                      entry->tags.end(), tag);
+      if (lockedOnly || offline ||
+          (preferLatest && key != *preferLatest && pinned)) {
+        if (pinned)
+          it->second = entry->version;
+      } else {
+        auto tags = registries.get(key.registry).tags(key.package, tag);
+        if (auto found = tags.find(tag); found != tags.end()) {
+          if (!parsePackageVersion(found->second))
+            throw RegistryError("GTI-B1714", "Invalid registry tag target.");
+          it->second = found->second;
+        }
+      }
+    }
+    constraints[key].push_back({std::nullopt, tag, it->second});
+  };
   Constraints rootConstraints;
   for (const auto &root : roots) {
-    auto range = PackageVersionRequirement::parse(root.requirement);
-    if (!range || !validRegistryName(root.key.registry) ||
-        !validRegistryName(root.key.package)) {
-      throw RegistryError(
-          "GTI-B1710",
-          "Invalid registry package identity or version requirement.");
-    }
-    rootConstraints[root.key].push_back(*range);
+    constrain(rootConstraints, root);
+    const auto &req = rootConstraints.at(root.key).back();
+    if (!lockedOnly && !offline && !req.range && req.target.empty())
+      throw RegistryError("GTI-B1711", "Tag '" + req.tag +
+                                           "' was not found for '" +
+                                           root.key.identity() + "'.");
   }
   std::map<std::pair<RegistryPackageKey, std::string>,
            std::optional<RegistrySelection>>
@@ -181,6 +223,13 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
           return std::nullopt;
         }
       }
+      for (auto &[key, package] : selected) {
+        std::set<std::string> tags;
+        for (const auto &req : constraints.at(key))
+          if (!req.range)
+            tags.insert(req.tag);
+        package.tags.assign(tags.begin(), tags.end());
+      }
       return selected;
     }
     const auto key = next->first;
@@ -201,14 +250,21 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
       }
       auto expanded = constraints;
       for (const auto &dep : candidate->metadata.dependencies) {
-        expanded[dep.key].push_back(
-            *PackageVersionRequirement::parse(dep.requirement));
+        constrain(expanded, dep);
       }
       auto assigned = selected;
       assigned.emplace(key, *candidate);
       return solve(std::move(expanded), std::move(assigned), onlyLock);
     };
     const auto *locked = lock.findRegistry(key.registry, key.package);
+    for (const auto &req : next->second) {
+      if (!req.range) {
+        if (req.target.empty() ||
+            (onlyLock && (!locked || locked->version != req.target)))
+          return std::nullopt;
+        return tryVersion(req.target);
+      }
+    }
     const bool latest = preferLatest && key == *preferLatest && !onlyLock;
     if (locked && !latest) {
       if (auto solution = tryVersion(locked->version)) {

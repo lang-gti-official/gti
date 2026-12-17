@@ -1,0 +1,2 @@
+// A registry package in [build-dependencies] is resolved and rebuilt. Author tags refresh only on explicit, unlocked online fetch.
+$ python3 registry_fixture.py $GTI

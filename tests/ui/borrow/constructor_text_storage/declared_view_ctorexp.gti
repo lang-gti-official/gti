@@ -1,0 +1,12 @@
+// A constructor with a declared lifetime retains the owner of the stored view.
+import std.string;
+struct Computed<lifetime a> {
+  std::string_view<a> text;
+  Computed(std::string&<a> owner) : text(owner.view()) {}
+};
+int main() {
+  mut std::string_view out = "";
+  { std::string owner{"dynamic"}; Computed<_> computed{owner}; out = computed.text; }
+  std::println(out);  //~ ERROR GTI-S2017
+  return 0;
+}

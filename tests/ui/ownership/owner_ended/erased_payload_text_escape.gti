@@ -1,0 +1,18 @@
+// An owned polymorphic slot cannot hide a view of a local text owner.
+import std.polymorphic;
+import std.string;
+interface View { int size(); };
+class Item : public View {
+  std::string_view data;
+public:
+  Item(std::string_view value) : data(value) {}
+  int size() override { return this.data[0] == 't' ? 1 : 0; }
+};
+using Slot = std::inline_polymorphic<View, 32, 8>;
+Slot escape() {
+  std::string owner{"temporary"};
+  mut Slot slot{};
+  slot.replace(Item(owner.view()));
+  return std::move(slot);
+}
+int main() { auto value = escape(); return value.get().size(); }  //~ ERROR GTI-S2019

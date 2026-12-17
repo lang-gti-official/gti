@@ -1,0 +1,1 @@
+Allow forwarding closures that own derived objects through variadic arguments, including shared callback construction. Also support chained reference accessors on objects containing polymorphic storage.

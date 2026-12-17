@@ -1,0 +1,10 @@
+// An ordinary constructor cannot hide a syntax operation behind a runtime signature.
+import std.syntax;
+struct Leaf { std::syntax::tokens body; };
+constexpr Leaf produce() { return produce(); }
+struct Ordinary {
+  constexpr Ordinary() {
+    auto hidden = produce();  //~ ERROR GTI-S2124
+  }
+};
+int main() { return 0; }

@@ -1,0 +1,29 @@
+// Async functions are accepted through verified MIR (draft RFC 0015 slice 1):
+// calling one yields std::task<T>, its body returns T, and `await` consumes a
+// temporary task, a named local task, or a by-value task parameter.
+//@ check-pass
+import std.async;
+
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async void notify() {}
+async int32_t first_code() {
+  Reply reply = await answer();
+  std::task<Reply> later = answer();
+  Reply second = await later;
+  await notify();
+  return reply.code + second.code;
+}
+async int32_t forward(std::task<Reply> pending) {
+  Reply reply = await pending;
+  return reply.code;
+}
+async int32_t chained() {
+  return await forward(answer()) + await first_code();
+}
+int main() { return 0; }

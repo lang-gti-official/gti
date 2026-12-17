@@ -1,0 +1,14 @@
+// Reading a borrowed place returns an independent value. Only the annotation borrows.
+//@ run-pass
+
+int observe() {
+  auto copy = [](int& value) { return value; };
+  auto borrow = [](mut int& value) -> mut int& { return value; };
+  mut int source = 41;
+  auto snapshot = copy(source);
+  mut int& alias = borrow(source);
+  alias++;
+  return snapshot + source;
+}
+
+int main() { return observe() - 83; }

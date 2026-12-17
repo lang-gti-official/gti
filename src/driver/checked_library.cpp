@@ -51,6 +51,7 @@ CheckedLibrary::CheckedLibrary(const ExecutableBuildRequest &request)
   addAll(library.functions);
   addNumber(library.packageCode);
   addNumber(library.automatic);
+  add(compilation.target().build.key());
   addNumber(compilation.optimization());
   addNumber(compilation.debugInfo());
   addNumber(compilation.target().executionProfile);

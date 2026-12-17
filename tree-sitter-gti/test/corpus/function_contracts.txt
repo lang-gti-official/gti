@@ -173,3 +173,30 @@ struct Item {
         (function_contract_attribute)
         (identifier)
         (block)))))
+
+==================
+A parameter whose argument borrows nothing
+==================
+
+class Group {
+  [[unborrowed(task)]] void spawn(Work task) mut {}
+};
+
+---
+
+(source_file
+  (class_declaration
+    (identifier)
+    (class_body
+      (method_declaration
+        (function_contract_attribute
+          (identifier))
+        (type)
+        (identifier)
+        (parameter_clause
+          (parameter
+            (type
+              (user_type
+                (identifier)))
+            (identifier)))
+        (block)))))

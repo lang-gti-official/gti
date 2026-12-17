@@ -1,0 +1,85 @@
+// A request at each suspend point of a function that sleeps, awaits a task,
+// yields and sleeps again. A sleep in progress ends with `cancelled`; a
+// request while the function awaits its child reaches the child's sleep; a
+// child whose timer has already expired when the request arrives still
+// reports success, so the yield runs and the next sleep fails at once; a
+// request after the function returned changes nothing. (At 20 the child's
+// timer and the requester's expire together; the requester's was set first,
+// so it runs first and finds the child queued.) In every case each
+// local that was constructed is destroyed exactly once, and the locals after
+// the exit point are never constructed.
+//@ slow
+//@ run-pass
+//@ stdout: at 5: error, made 1000 dropped 1000
+//@ stdout: at 15: error, made 1110 dropped 1110
+//@ stdout: at 20: error, made 1111 dropped 1111
+//@ stdout: at 25: error, made 1111 dropped 1111
+//@ stdout: at 35: value 4, made 11111 dropped 11111
+import std.async;
+import std.chrono;
+
+struct Counts {
+  mut int32_t made;
+  mut int32_t dropped;
+};
+
+thread_local mut Counts counts{.made = 0, .dropped = 0};
+
+// Each local has its own power-of-ten weight, so each decimal digit of a
+// count says how often one local was constructed or destroyed.
+class Tracked {
+  int32_t weight;
+public:
+  Tracked(int32_t weight) : weight(weight) { counts.made += weight; }
+  ~Tracked() { counts.dropped += this.weight; }
+};
+
+async expected<int32_t, std::async::wait_error> child() {
+  Tracked local{10};
+  ?await std::async::sleep(std::chrono::milliseconds(10));
+  return 1;
+}
+
+async expected<int32_t, std::async::wait_error> worker() {
+  Tracked first{1000};
+  ?await std::async::sleep(std::chrono::milliseconds(10));
+  Tracked second{100};
+  int32_t value = ?await child();
+  Tracked third{1};
+  await std::async::yield_now();
+  ?await std::async::sleep(std::chrono::milliseconds(10));
+  Tracked fourth{10000};
+  return value + 3;
+}
+
+async int32_t scenario(int64_t milliseconds) {
+  await std::async::yield_now();
+  counts.made = 0;
+  counts.dropped = 0;
+  auto running = worker();
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  auto result = await std::async::cancel(std::move(running));
+  std::print("at ");
+  std::print(milliseconds);
+  if (result.has_value()) {
+    std::print(": value ");
+    std::print(result.value());
+  } else {
+    std::print(": error");
+  }
+  std::print(", made ");
+  std::print(counts.made);
+  std::print(" dropped ");
+  std::println(counts.dropped);
+  return counts.made == counts.dropped ? 0 : 1;
+}
+
+int main() {
+  mut int32_t failures = 0;
+  failures += std::async::run_with_virtual_clock(scenario(5));
+  failures += std::async::run_with_virtual_clock(scenario(15));
+  failures += std::async::run_with_virtual_clock(scenario(20));
+  failures += std::async::run_with_virtual_clock(scenario(25));
+  failures += std::async::run_with_virtual_clock(scenario(35));
+  return failures;
+}

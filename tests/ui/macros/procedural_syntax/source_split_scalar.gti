@@ -1,0 +1,10 @@
+// A source range cannot split a multibyte UTF-8 scalar.
+// --- main.gti
+import "library.gti";
+int main() { return view! {☕}; }  //~ ERROR GTI-S2124
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  return std::syntax::fail(std::syntax::raw_span(input, 0u64, 1u64), "bad range");
+}

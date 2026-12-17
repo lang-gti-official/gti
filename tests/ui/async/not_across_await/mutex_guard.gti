@@ -1,0 +1,28 @@
+// std::mutex's guard declares [[not_across_await]]: on the single-threaded
+// scheduler another task could try the lock a suspended task holds, and wait
+// for it forever. Locking again after the await is accepted.
+//@ execution-profile: concurrent
+//@ snapshot: diagnostics
+import std.async;
+import std.mutex;
+
+async int32_t held(std::mutex<int32_t>& count) {
+  mut auto guard = count.lock();
+  await std::async::yield_now();  //~ ERROR GTI-S2141 'guard' is still live; it is or owns a value of 'std::mutex_guard'
+  guard.get() += 1;
+  return guard.get();
+}
+async int32_t reacquired(std::mutex<int32_t>& count) {
+  {
+    mut auto guard = count.lock();
+    guard.get() += 1;
+  }
+  await std::async::yield_now();
+  mut auto guard = count.lock();
+  return guard.get();
+}
+
+int main() {
+  std::mutex<int32_t> count{0};
+  return std::async::run(held(count)) + std::async::run(reacquired(count));
+}

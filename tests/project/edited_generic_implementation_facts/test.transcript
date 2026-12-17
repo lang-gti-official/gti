@@ -1,0 +1,62 @@
+// A recorded implementation fact depends on its type arguments. Giving the
+// argument, its base or its field's class a borrow is a declaration edit, so
+// the build starts over and records the new fact; no edit assumes the old one.
+// Each variant starts from a complete build of the base program.
+env GTI_EDIT_COMPARE=1
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0)" "helper(10)"
+$ gti run
+? 12
+$ python3 edit.py "helper(10)" "helper(11)"
+$ gti run --verbose
+? 13
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ python3 edit.py "int value = 1;" "int value = 1;@@  mut std::vector<std::string_view> views{};"
+$ gti run --verbose
+? 13
+stderr: compiled every function, because code outside functions changed
+!stderr: gti edit compare
+$ python3 edit.py "helper(11)" "helper(12)"
+$ gti run --verbose
+? 14
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0)" "helper(20)"
+$ gti run
+? 22
+$ python3 edit.py "helper(20)" "helper(21)"
+$ gti run --verbose
+? 23
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ python3 edit.py "int seed = 1;" "int seed = 1;@@  mut std::vector<std::string_view> views{};"
+$ gti run --verbose
+? 23
+stderr: compiled every function, because code outside functions changed
+!stderr: gti edit compare
+$ python3 edit.py "helper(21)" "helper(22)"
+$ gti run --verbose
+? 24
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0)" "helper(30)"
+$ gti run
+? 32
+$ python3 edit.py "helper(30)" "helper(31)"
+$ gti run --verbose
+? 33
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ python3 edit.py "int count = 1;" "int count = 1;@@  mut std::vector<std::string_view> views{};"
+$ gti run --verbose
+? 33
+stderr: compiled every function, because code outside functions changed
+!stderr: gti edit compare
+$ python3 edit.py "helper(31)" "helper(32)"
+$ gti run --verbose
+? 34
+stderr: compiled only 1 edited function
+stderr: gti edit compare:

@@ -1,0 +1,119 @@
+export module async.blocking;
+
+// std::async::blocking: runs one blocking operation on its own managed thread
+// while the calling task waits without blocking its scheduler.
+//
+// The worker and the scheduler share one connected descriptor pair. The
+// worker end travels with the task: destroying it, when the worker finishes or
+// the task is dropped, signals completion and closes it. The scheduler end is
+// what the awaiting frame parks on. A cancellation request made of the frame
+// is sent the other way, to the worker end, which the worker's thread installs
+// as its stop descriptor: runtime waits that support it (HTTP transfers,
+// child processes) end early with their cancelled outcome, and the operation
+// itself can ask through `std::async::blocking_stop_requested()`. The frame
+// always waits for the worker, so the work is never abandoned and its result
+// is never discarded.
+//
+// Starting a thread requires the concurrent execution profile.
+
+import std.async;
+import std.meta;
+import std.thread;
+import "../detail/tcp_readiness.gti";
+
+namespace gti_internal {
+  // Owns the scheduler end of a job channel.
+  export class async_job_channel {
+    int32_t descriptor;
+  public:
+    async_job_channel(int32_t descriptor) : descriptor(descriptor) {}
+    async_job_channel(async_job_channel&) = delete;
+    async_job_channel(async_job_channel&&) = default;
+    int32_t get() { return this.descriptor; }
+    ~async_job_channel() {
+      [[discard]] gti_internal::runtime::gti_rt_tcp_close_v1(this.descriptor);
+    }
+  };
+
+  // Owns the worker end of a job channel and travels with the task. The
+  // descriptor is process-wide, so moving it to the worker's thread keeps it
+  // valid; its cleanup only signals and closes it.
+  export [[unsafe_transfer, no_share]] class async_job_worker_end {
+    int32_t descriptor;
+  public:
+    async_job_worker_end(int32_t descriptor) : descriptor(descriptor) {}
+    async_job_worker_end(async_job_worker_end&) = delete;
+    async_job_worker_end(async_job_worker_end&&) = default;
+    // Makes this end the calling thread's stop descriptor.
+    void install() {
+      gti_internal::runtime::gti_rt_tcp_job_stop_install_v1(this.descriptor);
+    }
+    ~async_job_worker_end() {
+      gti_internal::runtime::gti_rt_tcp_job_stop_install_v1(int32_t(-1));
+      [[discard]] gti_internal::runtime::gti_rt_tcp_job_signal_v1(this.descriptor);
+      [[discard]] gti_internal::runtime::gti_rt_tcp_close_v1(this.descriptor);
+    }
+  };
+}
+
+export namespace std::async::detail {
+  // The worker's task: the caller's operation and the worker end it carries.
+  // A managed thread calls it through its public call operator, so it is
+  // declared outside the compiler-private namespace.
+  class blocking_job<Result, Task> {
+    mut Task task;
+    gti_internal::async_job_worker_end end;
+  public:
+    blocking_job(Task task, gti_internal::async_job_worker_end end)
+        : task(std::move(task)), end(std::move(end)) {}
+    blocking_job(blocking_job<Result, Task>&) = delete;
+    blocking_job(blocking_job<Result, Task>&&) = default;
+    Result operator()() mut {
+      this.end.install();
+      return this.task();
+    }
+  };
+}
+
+export namespace std::async {
+  /// Inside an operation run by `std::async::blocking`: whether the task
+  /// waiting for it has been asked to cancel. Elsewhere always false.
+  bool blocking_stop_requested() {
+    return gti_internal::runtime::gti_rt_tcp_job_stop_requested_v1() != uint32_t(0);
+  }
+
+  /// Runs `task`, a transfer-safe `Result()` callable, on its own managed
+  /// thread and waits for its result without blocking the scheduler. A
+  /// cancellation request reaches the operation as a stop request; the
+  /// awaiting task still waits for the result, which is never discarded.
+  /// Fails only when the thread or its channel cannot be created.
+  async expected<std::meta::callable_return_type<Task>, std::thread_errc> blocking<Task>(Task task) {
+    mut int32_t scheduler_end = int32_t(-1);
+    mut int32_t worker_end = int32_t(-1);
+    mut uint32_t status = uint32_t(0);
+    unsafe {
+      status = gti_internal::runtime::gti_rt_tcp_job_pair_v1(&scheduler_end, &worker_end);
+    }
+    if (status != uint32_t(0)) {
+      return unexpected(std::thread_errc::resource_unavailable);
+    }
+    gti_internal::async_job_channel channel{scheduler_end};
+    gti_internal::async_job_worker_end end{worker_end};
+    mut uint64_t identity = uint64_t(0);
+    unsafe {
+      status = gti_internal::runtime::gti_rt_tcp_identity_v1(channel.get(), &identity);
+    }
+    if (status != uint32_t(0)) {
+      return unexpected(std::thread_errc::resource_unavailable);
+    }
+    mut std::thread_result<std::meta::callable_return_type<Task>> worker{};
+    auto started = worker.start(std::async::detail::blocking_job<std::meta::callable_return_type<Task>, Task>(std::move(task), std::move(end)));
+    if (!started) {
+      return unexpected(started.error());
+    }
+    gti_internal::async_job_started();
+    await gti_internal::async_job_wait(channel.get(), identity);
+    gti_internal::async_job_finished();
+    return worker.join();
+  }
+}

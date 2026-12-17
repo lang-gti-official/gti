@@ -1,0 +1,19 @@
+// An early re-export suffices even when an ordinary function needs a later import.
+//@ run-pass
+// --- main.gti
+import "bridge.gti";
+int main() { return choose! {later()} - 42; }
+import "library.gti";
+import "ordinary.gti";
+// --- bridge.gti
+export module bridge;
+export import "library.gti";
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}
+// --- ordinary.gti
+export module ordinary;
+export int later() { return 42; }

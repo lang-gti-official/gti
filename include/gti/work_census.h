@@ -29,8 +29,23 @@ enum class WorkKind : std::size_t {
   MirBodyVerification,
   // MIR bodies emitted as LLVM functions.
   LlvmBody,
+  InstanceEffectRequests,
+  InstanceProviderRequests,
+  InstanceUniqueRequests,
+  InstanceRepeatedRequests,
+  InstanceUntrackedRequests,
+  InstanceUnavailable,
+  InstanceIneligible,
+  InstanceCold,
+  InstanceRejected,
+  InstanceLocalHits,
+  InstanceSessionHits,
+  InstanceDemandFallbacks,
   Count
 };
+
+// Key tracking costs memory. Only verbose commands and trace clients opt in.
+inline std::atomic<bool> traceInstanceWork{false};
 
 struct WorkCensus {
   std::array<std::size_t, static_cast<std::size_t>(WorkKind::Count)> counts{};

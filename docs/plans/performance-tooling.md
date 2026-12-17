@@ -1,5 +1,42 @@
 # GTI Performance Measurement And Optimization Tooling Plan
 
+## RFC 0017 stage 5 — shared lowering
+
+[Proposal](https://github.com/lang-gti-official/rfcs/pull/18) ·
+[HIR admission](../architecture/hir.md#reusing-a-scalar-return-across-revisions) ·
+[verification](../architecture/mir.md#lowering-and-verification)
+
+The first implementation covers scalar returns with no outgoing calls.
+In `tests/unit/lowering_reuse.cpp` a caller edit in a package importing its
+own transition module lowers two of four HIR functions and three of five
+MIR bodies in both frontend profiles. The test compares diagnostics and
+verified MIR with a fresh request. The LSP regression covers an error, undo
+and a distinct repair.
+
+In a Release editor session on Glazier `4d2061b`, changing the final
+Bézier divisor in `src/transition.gti` from `2.0` to `2.1` retained 104
+function instances and reused one HIR and one MIR body. MIR lowerings fell
+from 256 to 255. Both revisions verified cleanly. This sample establishes
+work reduction only. Wider coverage requires recording the specific settled
+summaries read by callers and validating them before replay. Persistent
+input reuse remains stage 6.
+
+## Shared frontend analysis (2026-12-12)
+
+[RFC 0017 stage 3](https://github.com/lang-gti-official/rfcs/pull/18) has
+a [differential probe](../architecture/frontend.md#checking-incremental-function-predictions)
+for ordinary integer functions. Run `gti_unit_tests --test frontend_shadow`
+in a Release build. Four leaf expressions and four caller shapes yield 16
+revisions and 256 ordered comparisons per profile. Require zero mismatches,
+including edits that change demand or stop propagating at an equal summary.
+Separate cases cover recursive calls, incompatible inputs, missing evidence
+and detection of deliberately incorrect records.
+
+Before using application results in stage 4, establish current diagnostic
+and occurrence coverage, rebind identities and spans, and measure work saved
+on invalid edits, undo and distinct repairs in both clients. This experiment
+skips no checks and claims no latency improvement.
+
 ## C-TIME-06: Rust build-time parity on the Glazier examples (2026-12-07)
 
 The target is to match Rust's build times for the seven Glazier examples
@@ -169,6 +206,18 @@ What still compiles in each program, largest first:
 - functions with text lifetime contracts or owner-held values;
 - semantic analysis of standard-library declarations and constant-evaluated
   bodies, about 0.2 s of the Notes edit.
+
+### Shared frontend application reuse (2026-12-12)
+
+[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) measures
+fresh semantic body checks with and without the
+[closed return cache](../architecture/semantic-analysis.md#application-return-reuse).
+In the Release `application_body_reuse` fixture the build and editor profiles
+both check 3 instead of 4 bodies on a sibling error, 2 instead of 5 on undo
+and 3 instead of 5 on a distinct repair. The fixture also checks the driver
+entry point. The editor transcript checks the current definition after the
+edit moves its source location. The counters exclude HIR and MIR savings.
+Measure those separately when replaying lowering demands in stage 5.
 
 ## C-TIME-05: work done by a one-body edit (2026-12-06)
 

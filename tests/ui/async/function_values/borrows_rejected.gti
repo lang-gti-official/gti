@@ -1,0 +1,37 @@
+// The task of a call through an async function value borrows the same
+// arguments as that of a direct call.
+import std.async;
+import std.string;
+
+async void clear(mut std::string& text) {
+  await std::async::yield_now();
+  text.clear();
+}
+
+async void append(mut std::string& text, std::string& more) {
+  await std::async::yield_now();
+  text += more;
+}
+
+async void first() {
+  mut std::string text = "x";
+  auto start = clear;
+  auto task = start(text);
+  text += "y";  //~ ERROR GTI-S2017
+  await std::move(task);
+}
+
+async void second() {
+  mut std::string text = "x";
+  mut std::string more = "y";
+  auto start = append;
+  auto task = start(text, more);
+  more += "z";  //~ ERROR GTI-S2017
+  await std::move(task);
+}
+
+async int main() {
+  await first();
+  await second();
+  return 0;
+}

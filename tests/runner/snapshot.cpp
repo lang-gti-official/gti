@@ -301,7 +301,9 @@ std::string selectMir(const lang::LoweredProgram &program,
       }
     }
     if (selected)
-      text += "function " + qualified + "\n" + printer.print(instance.body);
+      text += "function " + qualified + "\n" +
+              (instance.async ? printer.print(*instance.async) : "") +
+              printer.print(instance.body);
   }
   for (const std::string &name : names)
     if (!found.contains(name))

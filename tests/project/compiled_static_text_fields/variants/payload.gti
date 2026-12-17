@@ -1,0 +1,9 @@
+// A local owner's text cannot reach a compiled package's static text payload.
+import styles;
+import std.format;
+import std.string;
+int main() {
+  std::string owner = std::format("{}deg", 30);
+  styles::Declaration declaration = styles::Declaration::Transform(owner.view());
+  return 0;
+}

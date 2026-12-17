@@ -381,10 +381,10 @@ if(GTI_BUNDLE_LLVM)
   set(LLVM_NATIVE_ARCH "${GTI_LLVM_NATIVE_TARGET}")
 endif()
 llvm_map_components_to_libnames(
-  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes)
+  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes orcjit)
 if(NOT GTI_LLVM_BACKEND_DIRECT_LIBRARIES)
   message(FATAL_ERROR
-          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes")
+          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes/orcjit")
 endif()
 
 function(gti_collect_llvm_library_closure output)
@@ -599,6 +599,7 @@ add_library(
   "src/compiler/semantic_lifetime_contracts.cpp"
   "src/compiler/semantic_lifetime_names.cpp"
   "src/compiler/semantic_tryable_propagation.cpp"
+  "src/compiler/semantic_async.cpp"
   "src/compiler/semantic_declaration_analysis.cpp"
   "src/compiler/semantic_embedding.cpp"
   "src/compiler/semantic_flow_analysis.cpp"
@@ -665,6 +666,7 @@ add_library(
   "src/compiler/mir_function_summary.cpp"
   "src/compiler/mir_dominance.cpp"
   "src/compiler/mir_verification_cache.cpp"
+  "src/compiler/hir_mir_reuse.cpp"
   "src/compiler/mir_body_verification_key.cpp"
   "src/compiler/mir_staged_program_codec.cpp"
   "src/compiler/mir_failure_effects.cpp"
@@ -677,8 +679,11 @@ add_library(
   "src/compiler/mir_thread_local.cpp"
   "src/compiler/mir_storage_effects.cpp"
   "src/compiler/mir_raw_audit.cpp"
+  "src/compiler/mir_task_audit.cpp"
+  "src/compiler/mir_async_frames.cpp"
   "src/compiler/mir_borrow_audit_diagnostics.cpp"
   "src/compiler/mir_text_contracts.cpp"
+  "src/compiler/mir_declared_stores.cpp"
   "src/compiler/mir_verification_queries.cpp"
   "src/compiler/mir_backend.cpp"
   "src/compiler/mir_loan_normalization.cpp"
@@ -698,12 +703,14 @@ add_library(
   "src/compiler/parser.cpp"
   "src/compiler/syntax_capture.cpp"
   "src/compiler/procedural_syntax.cpp"
+  "src/compiler/macro_inputs.cpp"
   "src/compiler/process_memory_runtime.cpp"
   "src/compiler/semantic_model.cpp"
   "src/compiler/persistent_declaration.cpp"
   "src/compiler/instance_identities.cpp"
   "src/compiler/compiled_mir.cpp"
   "src/compiler/application_functions.cpp"
+  "src/compiler/frontend_shadow.cpp"
   "src/compiler/compiled_scalar_unit.cpp"
   "src/compiler/compiled_template_body.cpp"
   "src/compiler/project_template.cpp"
@@ -715,6 +722,7 @@ add_library(
   "src/compiler/semantic_type_printer.cpp"
   "src/compiler/source_graph.cpp"
   "src/compiler/source_loader.cpp"
+  "src/compiler/procedural_input.cpp"
   "src/compiler/background_release.cpp"
   "src/compiler/source_prefetch.cpp"
   "src/compiler/standard_library.cpp"
@@ -781,6 +789,7 @@ add_library(
   "src/compiler/llvm/admission.cpp"
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
+  "src/compiler/llvm/native_macro.cpp"
   "src/compiler/llvm/optimized_units.cpp"
   "src/compiler/llvm/package_code.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
@@ -982,6 +991,7 @@ add_library(
   "src/driver/build_script.cpp"
   "src/driver/build.cpp"
   "src/driver/application_records.cpp"
+  "src/driver/edit_comparison.cpp"
   "src/driver/checked_library.cpp"
   "src/driver/source_changes.cpp"
   "src/driver/verified_units.cpp"
@@ -1116,7 +1126,7 @@ if(GTI_BUILD_LSP)
   add_executable("gti_lsp" "src/lsp/main.cpp")
   target_include_directories("gti_lsp" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
   target_link_libraries(
-    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads
+    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
   )
   target_compile_definitions(
     "gti_lsp"
@@ -1254,6 +1264,8 @@ endif()
 install(TARGETS gti_tree_sitter
         LIBRARY DESTINATION "${CMAKE_INSTALL_DATADIR}/gti/parser"
         COMPONENT gti_toolchain)
+install(DIRECTORY "queries" DESTINATION "${CMAKE_INSTALL_DATADIR}/gti/parser"
+        COMPONENT gti_toolchain FILES_MATCHING PATTERN "*.scm")
 install(DIRECTORY "include/gti" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
         COMPONENT gti_toolchain)
 install(DIRECTORY "runtime/include/gti" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"

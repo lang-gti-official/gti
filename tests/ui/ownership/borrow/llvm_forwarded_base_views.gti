@@ -37,7 +37,12 @@ int main() {
     }
     {
       mut Base& view = owner;
-      write(view, 23);
+      write(view, 17);
+      if (read(view) != 17) { return 6; }
+      {
+        mut Base& again = view;
+        write(again, 23);
+      }
       if (read(view) != 23) { return 3; }
     }
     if (owner.value != 23) { return 4; }

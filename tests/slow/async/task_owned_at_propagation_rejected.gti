@@ -1,0 +1,57 @@
+// A '?' exit waits only for tasks that an async function's local bindings or
+// by-value parameters definitely own. Every other task still owned at a '?'
+// exit is GTI-S2138, with a hint naming why: a synchronous function cannot
+// wait; a binding moved on another path; a task owned through an aggregate;
+// and a task temporary of the '?' expression itself.
+//@ slow
+//@ snapshot: diagnostics
+import std.async;
+
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  await std::async::yield_now();
+  Reply reply{.code = 42};
+  return reply;
+}
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(value);
+}
+class Holder {
+public:
+  mut std::task<Reply> task;
+  Holder(std::task<Reply> task) : task(std::move(task)) {}
+};
+int32_t use(std::task<Reply> task, int32_t value) {
+  Reply reply = std::async::run(std::move(task));
+  return reply.code + value;
+}
+expected<int32_t, int32_t> synchronous(int32_t input) {
+  std::task<Reply> pending = answer();
+  int32_t value = ?check(input);  //~ ERROR GTI-S2138
+  Reply reply = std::async::run(std::move(pending));
+  return value + reply.code;
+}
+async expected<int32_t, int32_t> maybe_moved(bool flag, int32_t input) {
+  std::task<Reply> pending = answer();  //~ ERROR GTI-S2137
+  if (flag) {
+    Reply early = await pending;
+  }
+  int32_t value = ?check(input);  //~ ERROR GTI-S2138
+  return value;
+}
+async expected<int32_t, int32_t> aggregate(int32_t input) {
+  mut Holder holder{answer()};
+  int32_t value = ?check(input);  //~ ERROR GTI-S2138
+  Reply reply = await std::move(holder.task);
+  return value + reply.code;
+}
+async expected<int32_t, int32_t> temporary(int32_t input) {
+  int32_t value = use(answer(), ?check(input));  //~ ERROR GTI-S2138
+  return value;
+}
+int main() { return 0; }

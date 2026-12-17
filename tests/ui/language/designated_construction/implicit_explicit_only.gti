@@ -1,0 +1,7 @@
+// Designators cannot invoke a constructor lacking implicit.
+struct Box { int value; Box(int n) : value(n) {} };
+struct Data { Box box; };
+int main() {
+  Data data{.box = 4};  //~ ERROR GTI-S2091
+  return 0;
+}

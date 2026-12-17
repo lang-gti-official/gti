@@ -1,0 +1,1 @@
+Select GTI branches with build profile, optimization, debug information and test conditions. Native sources receive corresponding GTI_BUILD_ definitions and can opt into individual project flags with forward-defines.

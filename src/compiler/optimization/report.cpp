@@ -53,6 +53,8 @@ namespace {
     return "discharge-safety-check";
   case MirTransformKind::DevirtualizeCall:
     return "devirtualize-call";
+  case MirTransformKind::AsyncFrame:
+    return "async-frame";
   case MirTransformKind::Count:
     break;
   }
@@ -83,6 +85,8 @@ namespace {
     return "exact-receiver";
   case MirTransformProofKind::ExactParameterReceiver:
     return "exact-parameter-receiver";
+  case MirTransformProofKind::AsyncFrameReplay:
+    return "async-frame-replay";
   case MirTransformProofKind::Count:
     break;
   }

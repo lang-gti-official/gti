@@ -1,0 +1,7 @@
+// Even without a resolved declaration, no directive or import may escape a braced invocation.
+int main() {
+  return demo::view! {
+    #define STOLEN  //~ ERROR GTI-I0015
+    import "missing.gti";  //~ ERROR GTI-I0015
+  };
+}

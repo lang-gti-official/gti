@@ -747,7 +747,10 @@ not add or promise:
 
 - implicit/default capture and arbitrary reference init-captures; explicit
   shared/exclusive named-binding reference capture is implemented;
-- general inferred lambda or generic callable result types;
+- general inference for calls through open callable parameters. The later
+  [lambda result revision](../language/static-semantics.md#lambda-result-inference)
+  permits an omitted value or void annotation on a lambda definition.
+  Reference results still require an explicit contract;
 - lambda reference/borrowed-state results without an explicit origin summary;
 - unrestricted escaping borrowed closure graphs; scoped checked environments
   and signature-erased `function_ref` views are implemented;

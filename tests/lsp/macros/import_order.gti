@@ -1,0 +1,24 @@
+// Moving the import above a call clears its diagnostic and restores caller lookup.
+//@ disk-only: library.gti
+// --- main.gti
+int main() { return identity! {42}; }  //~ ERROR GTI-S2124
+import "library.gti";
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
+// --- step 2
+//@ definition @use: @decl
+import "library.gti";
+int main() {
+  int /*@decl*/local = 42;
+  return identity! { /*@use*/local };
+}
+// --- step 3
+int main() {
+  int local = 42;
+  return identity! { local };  //~ ERROR GTI-S2124
+}
+import "library.gti";

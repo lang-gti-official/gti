@@ -84,15 +84,81 @@ export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(
       input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
 }
-// An importing consumer writes: identity!({value + 1})
+// An importing consumer can write identity! {value + 1} or identity!({value + 1}).
 ```
 
-The `!` marks every macro invocation. The declaration determines whether its
-arguments are typed expressions or opaque procedural input. Input includes the outer braces; the example
-slices those off before parsing an expression. Parsing does not evaluate the
-input. The initial profile accepts one imported namespace-scope declaration,
-exactly one `tokens` parameter and an `expr` result. Overloads, defaults, packs,
-generics, member/operator forms and same-module invocation are not supported.
+The `!` marks every macro invocation. For procedural macros, `name! { ... }`
+and `name!({ ... })` pass the same single group, including its braces and all
+interior comments and whitespace. The example slices off those braces before
+parsing an expression. Parsing does not evaluate the input. An invocation is
+an expression, so an expression statement still requires a trailing `;`.
+Typed macros continue to require parentheses around their argument list.
+
+A procedural macro must be visible before its invocation. Import its defining
+module or a module that re-exports it before the call. Namespace aliases in
+the callee must also be visible at that point. Later imports still participate
+in ordinary function lookup.
+
+Files registered in one logical module share its private procedural
+declarations. A call can use a macro defined in another member file,
+including in a namespace initializer, regardless of registration order.
+A cycle in the required macro definitions is an error. This rule does
+not change runtime initialization order or make later ordinary
+`constexpr` functions available early.
+
+The initial profile accepts one visible namespace-scope declaration in a different file,
+exactly one by-value `std::syntax::tokens` or `std::syntax::source` parameter
+and a `std::syntax::expr` result. Overloads, defaults, packs, generics,
+member/operator forms and same-file invocation are unsupported.
+
+The parameter selects the input grammar for both spellings. A token macro
+uses GTI lexical rules throughout, so a closing brace in a comment or a
+character literal stays inside that token. A source macro accepts UTF-8
+text interleaved with braced GTI groups. For example, a macro that parses
+one embedded expression can accept an apostrophe and a URL in its text.
+
+```gti
+export module labels;
+import std.syntax;
+export #macro(proc) std::syntax::expr label(std::syntax::source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(
+      groups, 1u64, std::syntax::size(groups) - 1u64));
+}
+// In a caller that imported labels
+// int n = 41;
+// return label! { Don't miss Café ☕ https://example.org {n + 1} };
+```
+
+Outside the embedded groups, unescaped double quotes delimit quoted text.
+Braces inside it are literal. A backslash protects a brace, a double quote
+or another backslash. The original bytes survive these escapes. Unquoted,
+unescaped opening braces enter GTI, including its strings, comments,
+nested braces and lambdas. Every group and quote must close. Only the
+library decides which embedded groups to parse and evaluate.
+
+- `std::syntax::raw_text(input)` gives the exact interior, excluding the
+  outer braces and including the spelling of embedded groups.
+- `std::syntax::interpolations(input)` returns the ordered braced GTI
+  groups as one token sequence. Use `group` and `slice` to isolate a group.
+- `std::syntax::raw_span(input, begin, end)` maps a half-open interior
+  byte range to its written origin for diagnostics.
+- `std::syntax::lex(input, begin, end)` scans that range as GTI tokens
+  with caller locations. Both range operations require ordered endpoints
+  on UTF-8 boundaries inside the input.
+
+Literal text cannot issue directives. Directives and imports in embedded
+GTI or explicitly lexed ranges are errors. The source handle only exists
+during expansion. Generated expressions use ordinary ownership checks.
+
+Conditional declarations may provide the grammar even when disabled.
+Every alternative of one procedural declaration, including through type
+aliases, must agree on the input kind. The same applies to all possible
+bindings of a written call. If a conditional declaration shadows a
+`using namespace` fallback of a different kind, qualify the call
+(e.g. `ui::view! { ... }` or `fallback::view! { ... }`). A disabled
+declaration supplies no callable body. An active call still needs an
+active, accessible definition.
 
 The completed body and constexpr helpers execute through the bounded MIR
 constant engine. `std::syntax` provides inspection, token construction,
@@ -114,8 +180,34 @@ non-UTF-8 value, a range boundary inside a code point, or a generated token.
 Generated literals and non-UTF-8 values can still be read, and `location` can
 provide the whole-token diagnostic origin.
 
+A procedural parser can build an ordinary record tree for the duration of
+the expansion. For example, a node may hold a `std::syntax::tokens` field, a
+`std::syntax::span` and a `std::vector<Node>` of children. Use a `constexpr`
+constructor to initialize the fields. Nested records and generic containers
+carrying these handles are confined to the same expansion. A raw syntax
+handle still cannot be constructed, addressed or stored in a runtime value.
+
+A constrained helper can take a generator object. A requirement checks the
+signature without running the method. The selected implementation must be
+executable in the constexpr profile when expansion reaches it.
+
+```gti
+concept Emitter<G, T> = requires (G& generator, T input) {
+  { generator.emit(input) } -> T;
+};
+
+constexpr std::syntax::expr expand<G>(G generator, std::syntax::tokens input)
+    requires Emitter<G, std::syntax::tokens> {
+  return std::syntax::parse(generator.emit(input));
+}
+```
+
 Generated identifiers resolve in
-the definition context; spliced caller tokens preserve caller lookup. `fresh`
+the definition context. Spliced caller tokens preserve caller lookup.
+For a named call, the callee determines lookup even when the parentheses
+come from a different context. For example, a macro can append `()` to a
+caller-supplied `ui::Card` without importing `ui` itself. Supplying just the
+parentheses cannot expose caller imports to a generated name. `fresh`
 and `reference` create a binding independent of similarly spelled caller names.
 Syntax capabilities cannot be constructed or stored at runtime. Directives and
 imports inside any explicit macro input are rejected before source loading can act on
@@ -157,6 +249,47 @@ private helpers and generated declaration types use the definition's imports;
 caller interpolations retain caller access and borrow checks. `std::syntax::literal`
 validates one existing literal spelling; `string_literal(value, origin)` instead
 quotes text (including embedded zeroes) into one literal without source injection.
+
+#### Procedural file input
+
+A procedural macro or constexpr helper can read files through `std.macro`
+([RFC 0018](https://github.com/lang-gti-official/rfcs/pull/20)), for example a
+theme a UI library checks class names against:
+
+```gti
+import std.macro;
+
+auto theme = std::macro::caller().read("theme.css");  // std::optional<file>
+if (theme && declares(theme->contents(), name)) { /* ... */ }
+```
+
+`std::macro::caller()` is the package that wrote the outermost invocation;
+`std::macro::definition()` is the package that defines the macro. A
+`std::macro::package` reports its `name()` and reaches the packages its
+manifest lists through `dependency(alias)`, including build and test
+dependencies where the compiled unit can import them; an alias it does not
+list returns an empty optional. A compile without a manifest uses the source
+file's directory as its package root, as `embed_bytes` does.
+
+`read(path)` takes a path relative to the package root. Components are
+separated by `/` and are matched case-exactly on every platform; empty, `.`
+and `..` components, backslashes and a leading `/` are errors. A missing file
+is an empty optional. A directory or special file, a package whose files are
+not on disk (a precompiled package), or a file over 16 MiB is a located error;
+`std.macro` and `embed_bytes` share a 64 MiB budget per compilation. Symbolic
+links are followed. A `std::macro::file` returns its bytes verbatim through
+`contents()`, its package-relative `path()`, and `span(begin, end)`, a source
+span in the file that `std::syntax::fail_related` can point at.
+
+Every file an expansion read, and every path it found missing, is an input to
+the build: editing, creating or removing one reruns the expansions that read
+it, and cached builds are keyed by those files' contents. Reading inside a
+package's build output tree (`build/gti/`) is allowed but warns
+(`GTI-S2142`, group `macro-build-output`) once per macro and path, because
+such an expansion may change on every build. File input is available only to
+procedural expansion; ordinary constant evaluation cannot read files. See the
+runnable [`procedural-file-input.gti`](../../examples/procedural-file-input.gti)
+example.
 
 #### Typed statement macros
 
@@ -809,6 +942,9 @@ Each overload has its own policy. Virtual calls use the statically selected
 declaration, not the eventual override's annotation. An indirect callable with
 no selected annotated function retains the default non-discardable policy;
 this attribute is not part of a function-pointer or erased-callable type.
+
+An `await` statement in an async function follows the same rule for the
+value it produces ([async functions](async.md#3-await)).
 
 `[[discard]]` remains valid on annotated non-void calls. Ignoring a result does
 not skip the call, suppress failure, extend a borrow or disable borrow checks.
@@ -1822,7 +1958,9 @@ that itself hangs, aborts, long-jumps, or otherwise prevents control from
 returning is a host contract violation for which GTI cannot guarantee a report
 or status.
 
-The hosted runtime emits exactly one UTF-8 report line. Its unstyled form is:
+The hosted runtime emits exactly one UTF-8 report line, followed, only when the
+failure ended a running async task, by the indented lines of its pending awaits
+([async failure](async.md#13-failure)). The report line's unstyled form is:
 
 ```text
 <source>:<line>: runtime error[<code>]: <category> in <detail>\n

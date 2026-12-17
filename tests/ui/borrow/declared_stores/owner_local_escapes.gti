@@ -1,0 +1,9 @@
+// A borrow of a local owner that a call kept cannot leave the function.
+import std.string;
+import std.vector;
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+void own_local(mut std::vector<std::string_view>& list) {
+  std::string owner{"text"};
+  keep(list, owner); //~ ERROR GTI-S2045
+}
+int main() { return 0; }

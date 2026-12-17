@@ -3,7 +3,26 @@
 #include <algorithm>
 #include <utility>
 
+#include "embedded_tools.h"
+
 namespace lang::driver {
+
+std::map<std::string, std::string>
+projectEmbeddedLanguages(const std::filesystem::path &source) {
+  std::map<std::string, std::string> result;
+  for (const auto &[name, provider] : embedded::discover(source))
+    result.emplace(name, provider.language);
+  return result;
+}
+
+FormatConfigResult loadProjectFormatConfig(const std::filesystem::path &source,
+                                           FormatOptions options) {
+  auto result = loadFormatConfig(source, std::move(options));
+  if (!result.options.disableFormat)
+    embedded::configure(result.options, embedded::discover(source),
+                        result.discoverMarkupMacros);
+  return result;
+}
 
 std::vector<IncludeSearchRoot>
 projectIncludeSearchRoots(const ProjectFacts &facts) {
@@ -124,6 +143,18 @@ ProjectFacts::findTarget(std::string_view name) const {
   return match == resolvedTargets.end() ? nullptr : &*match;
 }
 
+const std::vector<PackageSourceRoot> *ProjectFacts::buildProgramSourceRoots(
+    const std::filesystem::path &source) const {
+  std::error_code error;
+  const auto canonical = std::filesystem::weakly_canonical(source, error);
+  if (error)
+    return nullptr;
+  for (const auto &[program, roots] : resolvedBuildPrograms)
+    if (program == canonical)
+      return &roots;
+  return nullptr;
+}
+
 const ProjectFactsTarget *
 ProjectFacts::targetForSource(const std::filesystem::path &source) const {
   if (resolvedTargets.size() == 1) {
@@ -160,6 +191,10 @@ std::optional<AnalysisConfiguration> ProjectFacts::analysisConfiguration(
   if (profile == nullptr || (targetName && projectTarget == nullptr)) {
     return std::nullopt;
   }
+  target.build = {profile->name, static_cast<unsigned>(profile->optimization),
+                  profile->debugInfo,
+                  projectTarget &&
+                      projectTarget->kind == ProjectTargetKind::Test};
   return AnalysisConfiguration(
       std::move(target), profile->executionProfile, runtimeProfile,
       composeProjectConfigurationFlags(
@@ -198,6 +233,16 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
   facts.explicitWorkspace = workspace.declared();
   facts.resolvedModelIdentity = workspace.modelIdentity();
   facts.resolvedSourceRoots = workspace.packageSourceRoots();
+  for (const ResolvedProjectPackage &package : workspace.packages()) {
+    const auto &script = package.manifest.package().buildScript;
+    if (!script || !script->source)
+      continue;
+    std::error_code error;
+    auto program = std::filesystem::weakly_canonical(*script->source, error);
+    if (!error)
+      facts.resolvedBuildPrograms.emplace_back(
+          std::move(program), workspace.buildProgramSourceRoots(package));
+  }
 
   facts.resolvedPackages.reserve(workspace.packages().size());
   for (const ResolvedProjectPackage &package : workspace.packages()) {
@@ -226,6 +271,7 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
                                 profile.rawPointerAuditLibraryFindings,
                             .warningPolicy = profile.warningPolicy,
                             .dependencyWarnings = profile.dependencyWarnings,
+                            .debugInfo = profile.debugInfo,
                             .defines = profile.defines});
   }
 

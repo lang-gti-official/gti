@@ -130,6 +130,9 @@ struct BuildCacheResult {
   std::size_t checkedPackageFunctions = 0;
   std::size_t importedPackageInstances = 0;
   std::size_t toolchainFunctions = 0;
+  // Dependency package bodies compiled from source (LlvmPackageCode's
+  // sourceCompiled).
+  std::vector<std::string> sourceCompiledPackageBodies;
   // How a rebuild after an edit went.
   std::string edit;
   // Why a precompiled standard library that is present was not used.
@@ -142,6 +145,7 @@ struct BuildCacheResult {
   std::size_t reusedVerifiedFunctions = 0;
   std::size_t reusedProceduralBodies = 0;
   std::size_t restoredStagedMacroPrograms = 0;
+  std::size_t rerunDependencyPrograms = 0;
   std::size_t restoredExpansions = 0;
   std::size_t restoredEvaluations = 0;
   std::size_t restoredStagedConstantPrograms = 0;

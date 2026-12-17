@@ -1,0 +1,5 @@
+// A native declaration cannot be async.
+//@ parse-fail
+extern "C" {
+  async int32_t native_tick();  //~ ERROR GTI-P0001 An async declaration requires a GTI function
+}

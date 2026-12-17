@@ -1,0 +1,4 @@
+// Declaration attributes still require public value fields.
+namespace tags { [[attribute]] struct Tag { int& key; }; }  //~ ERROR GTI-S2045
+struct Record { [[tags::Tag(1)]] int value; };  //~ ERROR GTI-S2113
+int main() { return 0; }
