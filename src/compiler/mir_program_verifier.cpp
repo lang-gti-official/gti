@@ -6376,7 +6376,20 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                                     depth <= body.values.size();
              ++depth) {
           const MirInstruction *definition = definitionFor(body, operand.value);
-          if (definition == nullptr || definition->operands.size() != 1)
+          // Only staging that carries the same value forward: a call or a
+          // conversion yields another value with its own provenance.
+          const bool staging =
+              definition != nullptr &&
+              (definition->kind == MirInstructionKind::Load ||
+               definition->kind == MirInstructionKind::Move ||
+               (definition->kind == MirInstructionKind::CallInput &&
+                (definition->callInputKind == HirCallInputKind::Value ||
+                 definition->callInputKind == HirCallInputKind::CopyValue ||
+                 definition->callInputKind == HirCallInputKind::MoveValue)));
+          if (!staging || definition->operands.size() != 1 ||
+              definition->operation != MirOperation::None ||
+              definition->intrinsic != IntrinsicKind::None ||
+              definition->functionTarget)
             return nullptr;
           operand = definition->operands.front();
         }
