@@ -1660,6 +1660,10 @@ and class scopes. Cycles, ambiguity and opaque computations supply no implied
 type fact. This index never selects executable calls or interprets an arbitrary
 predicate; concrete predicate validation and constant execution remain the
 ordinary semantic/constexpr path.
+For implication, a trusted `meta_type_relation` leaf retains the selector,
+both substituted subjects in order and its polarity. An exact match proves
+that leaf across distinct source expressions. It adds no operation or
+substitution to the open body's environment.
 Unary fact sets are closed over semantic implications before disjunctions are
 intersected, both while registering concepts and while checking active
 requirements. This retains common guarantees of distinct primitive categories
