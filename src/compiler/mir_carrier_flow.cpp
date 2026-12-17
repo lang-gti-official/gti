@@ -408,6 +408,9 @@ struct AnalysisContext {
   // The same table, read only for settled store targets; worker lanes see it.
   std::span<const mir_detail::MirFunctionSummary> settledSummaries;
   bool observedPendingBody = false;
+  // Call-effect solves in progress on this context. Their members hold
+  // provisional effects until the outermost one reaches its fixed point.
+  std::size_t activeSolves = 0;
   std::unordered_map<const SemanticType *, bool> scalarLayouts;
   // mayStoreBorrow answers, by type and access: each walks the type's whole
   // represented graph, and a body asks about every operand it reads.
@@ -610,6 +613,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           FlowEffects wanted = FlowEffects::Any);
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context);
+void solveCallEffects(const MirBody &body, AnalysisContext &context,
+                      const MirFunctionInstance *root);
+MirRetainingStoreEffects parentCallEffects(const MirFunctionInstance &function,
+                                           SharedCallEffects &shared);
 MirRetainingStoreEffects
 deriveConstructorEffects(const MirConstructorInstance &constructor,
                          AnalysisContext &context);
@@ -3722,7 +3729,20 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         auto [cached, inserted] =
             callEffects.try_emplace(*instruction.functionTarget);
         if (inserted && callee) {
-          cached->second = deriveEffects(*callee, context);
+          // A callee no solve has reached yet, such as one only a lambda's
+          // body calls. Solve its graph, so the answer is the one a single
+          // job reaches whatever this context has already cached: a worker
+          // lane takes it from its parent. Inside a solve in progress, a
+          // nested one would read that solve's provisional facts as closed.
+          if (context.shared) {
+            cached->second = parentCallEffects(*callee, *context.shared);
+          } else if (context.activeSolves == 0) {
+            callEffects.erase(cached);
+            solveCallEffects(callee->body, context, callee);
+            cached = callEffects.find(*instruction.functionTarget);
+          } else {
+            cached->second = deriveEffects(*callee, context);
+          }
           context.changed(*instruction.functionTarget);
         }
         const auto &effects = cached->second;
@@ -6754,20 +6774,7 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
       return;
     }
     if (auto *shared = context.shared; shared && function) {
-      // Solve an entire reachable graph under one lock. No worker can read
-      // a recursive provisional fact, even if an exceptional solve aborts.
-      std::lock_guard lock(shared->mutex);
-      if (shared->failure)
-        std::rethrow_exception(shared->failure);
-      auto &parent = *shared->parent;
-      try {
-        if (!parent.callEffects.contains(id))
-          solveCallEffects(function->body, parent, function);
-      } catch (...) {
-        shared->failure = std::current_exception();
-        throw;
-      }
-      context.callEffects.emplace(id, parent.callEffects.at(id));
+      context.callEffects.emplace(id, parentCallEffects(*function, *shared));
       context.changed(id);
       return;
     }
@@ -6804,14 +6811,33 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
         cleanup(drop.dropType);
       for (const auto &block : nested.blocks)
         for (const auto &instruction : block.instructions) {
+          // A virtual call whose signature declares stores reads the declared
+          // function's effects as obligations, like a static call's.
+          const auto *declared =
+              instruction.kind == MirInstructionKind::Call &&
+                      instruction.dispatch == CallDispatch::Virtual &&
+                      instruction.functionTarget
+                  ? context.program->findFunctionInstance(
+                        *instruction.functionTarget)
+                  : nullptr;
           if (instruction.kind == MirInstructionKind::Call &&
-              instruction.dispatch == CallDispatch::Static &&
+              (instruction.dispatch == CallDispatch::Static ||
+               (declared && !declared->declaredStores.empty())) &&
               instruction.functionTarget) {
             const auto target = *instruction.functionTarget;
             add(target);
             if (caller)
               callers[target].insert(*caller);
           }
+          // A called lambda's body runs as part of its caller, which reads
+          // the effects of what that body calls. Without these edges a
+          // caller derived before those callees settle would keep their
+          // provisional effects.
+          if (instruction.kind == MirInstructionKind::Call &&
+              instruction.lambdaTarget)
+            if (const auto *lambda =
+                    context.program->findLambda(*instruction.lambdaTarget))
+              self(self, lambda->body);
           if (instruction.constructorTarget)
             if (const auto *constructor =
                     context.program->findConstructorInstance(
@@ -6865,6 +6891,11 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     }
   }
 
+  struct ActiveSolve {
+    std::size_t &count;
+    explicit ActiveSolve(std::size_t &count) : count(++count) {}
+    ~ActiveSolve() { --count; }
+  } active(context.activeSolves);
   std::set<std::size_t> pending;
   for (const auto &[id, function] : functions)
     if (function)
@@ -6905,6 +6936,24 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     for (const auto caller : callers[id])
       pending.insert(order.at(caller));
   }
+}
+// A worker lane's parent solves the whole reachable graph under one lock, so
+// no worker can read a recursive provisional fact, even if an exceptional
+// solve aborts.
+MirRetainingStoreEffects parentCallEffects(const MirFunctionInstance &function,
+                                           SharedCallEffects &shared) {
+  std::lock_guard lock(shared.mutex);
+  if (shared.failure)
+    std::rethrow_exception(shared.failure);
+  auto &parent = *shared.parent;
+  try {
+    if (!parent.callEffects.contains(function.id))
+      solveCallEffects(function.body, parent, &function);
+  } catch (...) {
+    shared.failure = std::current_exception();
+    throw;
+  }
+  return parent.callEffects.at(function.id);
 }
 } // namespace
 
@@ -7444,6 +7493,7 @@ std::optional<bool> MirCarrierAnalysis::closureRelays(HirLambdaId id) {
   const auto *lambda = context.program->findLambda(id);
   if (!lambda)
     return std::nullopt;
+  solveCallEffects(lambda->body, context);
   return closureResult(*lambda, id, context);
 }
 
