@@ -1891,9 +1891,11 @@ struct RequestStorage {
     case S::ResolveWrite:
     case S::ResolveCleanup:
     case macro_abi::Storage::Resolve: {
-      // aux >> 32: the members a raw member read selects below the
-      // referent. The evaluator selects them only after the pointer's
-      // allocation resolves; the read charged them already.
+      // aux >> 32: the members the access selects below the referent, one
+      // count for every caller (procedural_lowering.h, resolveCharges). The
+      // evaluator selects them only after the pointer's allocation
+      // resolves: charged here with resolveCharges, otherwise the caller
+      // charged them already and an early failure refunds them.
       const Word members = aux >> 32;
       const bool designates = aux & macro_abi::resolveDesignator;
       const bool charges = aux & macro_abi::resolveCharges;

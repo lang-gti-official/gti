@@ -641,6 +641,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     // the referent's own path. A borrow instruction's designation charges
     // that path itself.
     const auto &pointer = body.findValue(place->value)->info.type;
+    // aux >> 32: the members below the referent, the single count the
+    // host charges (resolveCharges) or refunds (procedural_lowering.h).
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place, place->projections.size() - 1, true),
@@ -870,6 +872,8 @@ void ProceduralWork::read(const MirOperand &arg) {
       place->projections.size() > 1 && rawFront(*place)) {
     const auto &pointee =
         body.findValue(place->value)->info.type.arguments.at(0);
+    // aux >> 32: the members below the referent, the single count the
+    // host charges (resolveCharges) or refunds (procedural_lowering.h).
     const auto members = uint64_t(place->projections.size() - 1);
     // A negative index below the referent fails while locating, so the
     // read never charges the referent's path (aux 1).

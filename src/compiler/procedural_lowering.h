@@ -120,6 +120,13 @@ inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.
 inline constexpr std::uint64_t resolveDesignator = std::uint64_t{1} << 31;
+// Resolve's aux >> 32 has one meaning for every caller: the number of
+// members the access selects below the pointer's referent. Encoders set it
+// to that count and never OR a second count into it. With resolveCharges the
+// host charges it once the pointer resolves; without, the caller charged it
+// already and the host refunds it where the evaluator fails before selecting
+// (a null pointer, a released allocation, a destroyed owned object, an
+// index past the array).
 // Resolve's access word for a part of a pointer's referent: the members
 // (aux >> 32) are not yet charged. The host charges them once the pointer
 // resolves (a released allocation, a destroyed owned object or an index past
