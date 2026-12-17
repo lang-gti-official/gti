@@ -22,12 +22,15 @@ public:
   ClassTypeIndex() = default;
   ClassTypeIndex(const ClassTypeIndex &) {}
   ClassTypeIndex(ClassTypeIndex &&) noexcept {}
-  ClassTypeIndex &operator=(const ClassTypeIndex &) { return *this; }
-  ClassTypeIndex &operator=(ClassTypeIndex &&) noexcept { return *this; }
-  ~ClassTypeIndex() {
-    for (auto *table = table_.load(std::memory_order_acquire); table;)
-      delete std::exchange(table, table->previous);
+  ClassTypeIndex &operator=(const ClassTypeIndex &) {
+    reset();
+    return *this;
   }
+  ClassTypeIndex &operator=(ClassTypeIndex &&) noexcept {
+    reset();
+    return *this;
+  }
+  ~ClassTypeIndex() { reset(); }
 
   template <class Row>
   [[nodiscard]] typename std::vector<Row>::const_iterator
@@ -54,6 +57,14 @@ private:
     // Another thread may still be reading it.
     Table *previous = nullptr;
   };
+
+  // Catalog assignment, like destruction, requires exclusive ownership.
+  // Tables are shared by readers only while that catalog remains stable.
+  void reset() noexcept {
+    for (auto *table = table_.exchange(nullptr, std::memory_order_acq_rel);
+         table;)
+      delete std::exchange(table, table->previous);
+  }
 
   // Equal types have equal keys.
   static std::size_t key(const SemanticType &type) {
