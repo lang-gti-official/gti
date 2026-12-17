@@ -5460,7 +5460,8 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
   if (onDemandBodyAnalysis || declaration->isProceduralMacro()) {
     if (function.ownerClass ||
         visitedFunctionDeclarations.contains(declaration) ||
-        !lexicallyReachableFunctions.contains(declaration) ||
+        !lexicallyReachableFunctions ||
+        !lexicallyReachableFunctions->contains(declaration) ||
         !(declaration->isConstexpr() || declaration->isProceduralMacro()))
       return;
     if (bodiesInProgress.size() >= stagedNestingLimit) {
