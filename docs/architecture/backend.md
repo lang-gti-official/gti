@@ -5498,10 +5498,13 @@ binding or from a field of the receiver of a consuming method, whose body owns
 that receiver. A by-value enum parameter owns its binding from entry. Its
 initially active cleanup may be the source of a verified move into a fresh
 local, including the scrutinee of a consuming switch. The destination's
-cleanup still starts inside the body. A one-field alternative's field moves
-out by value from a whole enum binding into a fresh whole local. This
-covers `std::move(made).value()` on an `expected` or `optional` and by-move
-switch bindings. The type's generated relocation rebuilds each hierarchy
+cleanup still starts inside the body. Each hierarchy-bearing field in the
+selected alternative can move into its own fresh whole local. The consuming
+arm's verified extractions take every field once. Only sibling extractions
+may still read the subject, and the final extraction transfers the enum's
+cleanup obligation even when that field is scalar. This covers by-move
+switch bindings and `std::move(made).value()` on an `expected` or `optional`.
+The type's generated relocation rebuilds each hierarchy
 field's state in the destination. MIR's ownership event and its lifecycle
 transition prove the source is neither used nor dropped again. That transition
 moves, starts or ends the obligation exactly as the source owned it. A payload
