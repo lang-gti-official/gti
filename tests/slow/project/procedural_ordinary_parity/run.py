@@ -683,6 +683,7 @@ DIVERGENT = {
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+import time
 from pathlib import Path
 import re
 import subprocess
@@ -771,9 +772,7 @@ LARGE = 1000000
 
 # Ordinary code runs at a full budget: a growing container reserves its
 # charge before it spends it, so a tight budget can stop it earlier.
-for index, (name, (_, expected)) in enumerate(CASES.items()):
-    if index % parts != part - 1:
-        continue
+def check_case(name, expected):
     select(name)
     trace, request = parity_request(name, LARGE)
     assert trace == expected, (name, trace, expected)
@@ -817,6 +816,20 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
                 parity(name, limit)
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(check, limits))
+
+
+# One flushed line per finished case, so a long run shows its progress and a
+# stopped one leaves what it finished.
+mine = [name for index, name in enumerate(CASES) if index % parts == part - 1]
+for done, name in enumerate(mine, 1):
+    began = time.monotonic()
+    outcome = "FAIL"
+    try:
+        check_case(name, CASES[name][1])
+        outcome = "ok"
+    finally:
+        print(f"case {name} {outcome} {time.monotonic() - began:.1f}s "
+              f"{done}/{len(mine)}", flush=True)
 
 # Each listed divergence must keep both recorded answers until the evaluator
 # accepts the program; then it moves to CASES.

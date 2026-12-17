@@ -497,6 +497,40 @@ constexpr int h() { mut H x{}; replace(x); local(); holder(); owner(); return x.
   // An owner's pointee starts a new, empty path.
   refused(life, cleanup(site("owner", MirInstructionKind::Drop), 1),
           "a unique owner's pointee");
+  // An object destroyed in place (std::destroy_at) is reached through the
+  // pointer's designator: its own destructor is never a level 0 of its own,
+  // while a field's destructor one level down is reached through its node.
+  const auto destroys = macroUnit(R"(
+import std.memory;
+export class Foo { public: mut int x = 1; constexpr Foo() {} constexpr Foo(int k) : x(k) {} ~Foo() { this.x = 0; } };
+export class H { public: mut Foo f = Foo(1); constexpr H() {} };
+constexpr int h() {
+  mut Foo f = Foo(3); mut H x{};
+  unsafe { std::destroy_at(&f); std::construct_at(&f, Foo(4)); std::destroy_at(&x); std::construct_at(&x, H()); }
+  return f.x;
+}
+)");
+  const auto gone = ProceduralLowering::macro(destroys);
+  // The destroy_at instance for Foo (its own destructor) or H (none).
+  const auto destroyAt = [&](bool holder, uint64_t level) {
+    for (const auto &instance : destroys->program().functionInstances())
+      for (const auto &bb : instance.body.blocks)
+        for (const auto &row : bb.instructions)
+          if (const auto *recipe =
+                  row.intrinsic == IntrinsicKind::ObjectDestroy
+                      ? gone.cleanup({MirBodyKind::Function, instance.id}, row)
+                      : nullptr;
+              recipe && recipe->destructor.has_value() != holder) {
+            auto req = packet(gone, instance.id, bb.id, row.id, 40, 40);
+            req[macro_abi::Detail] = macro_abi::CleanupPathBudget;
+            req[macro_abi::Site] = level;
+            return req;
+          }
+    throw std::runtime_error("missing destroy_at");
+  };
+  refused(gone, destroyAt(false, 0), "an object destroyed in place at level 0");
+  refused(gone, destroyAt(true, 0), "a level with no destructor of its own");
+  (void)driver::decodeProceduralFailure(gone, destroyAt(true, 1));
   // The earlier form, an unsupported construct naming the level, is gone.
   for (uint64_t level : {0, 1}) {
     auto old = cleanup(replaced, 0, 40, level);

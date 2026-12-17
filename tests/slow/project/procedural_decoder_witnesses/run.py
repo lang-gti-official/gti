@@ -103,6 +103,14 @@ WITNESSES = {
         "export class H { int k; mut int& r; int m; public: constexpr H(mut int& x) : k(1), r(x), m(2) {} constexpr int get() mut { r = r + k; return r + m; } };",
         "mut int a = 5; mut H h = H(a); int v = h.get(); return v + a + 28;", "steps",
         {"Field": [9, 13, 14]}, [(8, 15)]),
+    # std::destroy_at in pop_back reaches its element's destructor through
+    # the vector's slot: level 1 last at 2088 and level 2 last at 2852 (an
+    # object destroyed in place has no level 0 of its own).
+    "cleanup_destroy": (
+        "import std.vector;\n" + FOO,
+        "mut std::vector<Foo> v{}; v.push_back(Foo(2)); v.pop_back(); return 42;",
+        "steps", {"CleanupPath": [2088, 2852]},
+        [(2086, 2089), (2850, 2853)]),
     "region": (
         "import std.vector;",
         "mut std::vector<int> v{}; v.reserve(3u64); v.push_back(42); "

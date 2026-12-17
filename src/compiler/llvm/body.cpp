@@ -4703,14 +4703,14 @@ private:
       });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
-        // A terminator's operand is normally a value its block computed; no
-        // return, branch or switch through a pointer or pointer member was
-        // found to read a place here. During a terminator `stage` names
-        // another row (its position, and Resolve or ResolveWrite by that
-        // row's destination), so such a read is refused at emission rather
-        // than charged at the wrong instruction.
-        if (!stage || terminating || !session.procedural()->localAccess(*stage))
+        // During a terminator `stage` still names an earlier row. A
+        // terminator only reads its operand, at its own position (row 0),
+        // as the evaluator does once it leaves the block's instructions.
+        const MirInstruction *row = terminating ? nullptr : stage;
+        if (!terminating &&
+            (!stage || !session.procedural()->localAccess(*stage)))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
+        const MirInstructionId at = row ? row->id : 0;
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
         if (offset) {
@@ -4719,22 +4719,22 @@ private:
               ir.CreatePtrToInt(pointer, ir.getInt64Ty()), offset};
           pointer = ir.CreateIntToPtr(
               frame.service(0, args, ir.getInt64(4 + 2 * isSigned), nullptr,
-                            current->id, stage->id),
+                            current->id, at),
               ir.getPtrTy());
         }
         // A member access already resolved and charged its pointer path
         // where the evaluator does (ProceduralWork::path).
         const bool cleanup =
-            stage->kind == MirInstructionKind::CleanupBeforeAssign &&
-            stage->replacementCleanup &&
-            stage->replacementCleanup->requiresActiveCleanup;
+            row && row->kind == MirInstructionKind::CleanupBeforeAssign &&
+            row->replacementCleanup &&
+            row->replacementCleanup->requiresActiveCleanup;
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(
                 cleanup ? macro_abi::Storage::ResolveCleanup
-                : stage->kind == MirInstructionKind::CleanupBeforeAssign
+                : !row || row->kind == MirInstructionKind::CleanupBeforeAssign
                     ? macro_abi::Storage::Resolve
-                : stage->destination ? macro_abi::Storage::ResolveWrite
-                                     : macro_abi::Storage::Resolve)),
+                : row->destination ? macro_abi::Storage::ResolveWrite
+                                   : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
         auto *resolved = frame.service(
@@ -4744,13 +4744,13 @@ private:
                         : !offset && work && work->resolvedPointer()
                             ? 1
                             : session.layouts().get(type).size << 1),
-            nullptr, current->id, stage->id);
+            nullptr, current->id, at);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is
         // replaced through a pointer (procedural admission).
         if (cleanup) {
-          if (stage->destination &&
-              input.findPlace(*stage->destination)->projections.size() != 1)
+          if (row->destination &&
+              input.findPlace(*row->destination)->projections.size() != 1)
             throw BackendUnsupportedError(
                 "procedural replacement below a pointer's referent");
           frame.setReplacementPath(frame.textAnswer());
