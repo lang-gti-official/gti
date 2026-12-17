@@ -4158,7 +4158,7 @@ private:
   predicateCapabilityFor(const ConceptApplication &application,
                          const std::vector<SemanticType> &arguments,
                          const std::vector<std::string> *lookupScope = nullptr,
-                         bool admitNegation = false) const;
+                         bool forImplication = false) const;
   mutable std::size_t expressionRequirementDepth = 0;
   mutable std::shared_ptr<std::size_t> requirementQueryWork;
   [[nodiscard]] bool
@@ -5519,7 +5519,7 @@ private:
   [[nodiscard]] std::optional<PredicateCapability>
   constraintPredicateCapability(const Call &call,
                                 const std::vector<SemanticType> &typeArguments,
-                                bool admitNegation = false);
+                                bool forImplication = false);
 
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);
