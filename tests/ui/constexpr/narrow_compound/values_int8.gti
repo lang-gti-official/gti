@@ -1,0 +1,74 @@
+// Compound assignment to a int8_t field through a pointer computes like the named form when nothing overflows.
+//@ run-pass
+
+class T0 { public: mut int8_t c = int8_t(5); constexpr T0() {} };
+constexpr int v0_pointer() { mut T0 t{}; unsafe { mut T0* p = &t; p->c += int8_t(3); } return int(t.c); }
+constexpr int v0_deref() { mut T0 t{}; unsafe { int8_t* p = &t.c; *p += int8_t(3); } return int(t.c); }
+constexpr int v0_named() { mut T0 t{}; t.c += int8_t(3); return int(t.c); }
+class T1 { public: mut int8_t c = int8_t(5); constexpr T1() {} };
+constexpr int v1_pointer() { mut T1 t{}; unsafe { mut T1* p = &t; p->c -= int8_t(3); } return int(t.c); }
+constexpr int v1_deref() { mut T1 t{}; unsafe { int8_t* p = &t.c; *p -= int8_t(3); } return int(t.c); }
+constexpr int v1_named() { mut T1 t{}; t.c -= int8_t(3); return int(t.c); }
+class T2 { public: mut int8_t c = int8_t(5); constexpr T2() {} };
+constexpr int v2_pointer() { mut T2 t{}; unsafe { mut T2* p = &t; p->c *= int8_t(3); } return int(t.c); }
+constexpr int v2_deref() { mut T2 t{}; unsafe { int8_t* p = &t.c; *p *= int8_t(3); } return int(t.c); }
+constexpr int v2_named() { mut T2 t{}; t.c *= int8_t(3); return int(t.c); }
+class T3 { public: mut int8_t c = int8_t(17); constexpr T3() {} };
+constexpr int v3_pointer() { mut T3 t{}; unsafe { mut T3* p = &t; p->c /= int8_t(3); } return int(t.c); }
+constexpr int v3_deref() { mut T3 t{}; unsafe { int8_t* p = &t.c; *p /= int8_t(3); } return int(t.c); }
+constexpr int v3_named() { mut T3 t{}; t.c /= int8_t(3); return int(t.c); }
+class T4 { public: mut int8_t c = int8_t(17); constexpr T4() {} };
+constexpr int v4_pointer() { mut T4 t{}; unsafe { mut T4* p = &t; p->c %= int8_t(5); } return int(t.c); }
+constexpr int v4_deref() { mut T4 t{}; unsafe { int8_t* p = &t.c; *p %= int8_t(5); } return int(t.c); }
+constexpr int v4_named() { mut T4 t{}; t.c %= int8_t(5); return int(t.c); }
+class T5 { public: mut int8_t c = int8_t(3); constexpr T5() {} };
+constexpr int v5_pointer() { mut T5 t{}; unsafe { mut T5* p = &t; p->c <<= int8_t(4); } return int(t.c); }
+constexpr int v5_deref() { mut T5 t{}; unsafe { int8_t* p = &t.c; *p <<= int8_t(4); } return int(t.c); }
+constexpr int v5_named() { mut T5 t{}; t.c <<= int8_t(4); return int(t.c); }
+class T6 { public: mut int8_t c = int8_t(100); constexpr T6() {} };
+constexpr int v6_pointer() { mut T6 t{}; unsafe { mut T6* p = &t; p->c >>= int8_t(2); } return int(t.c); }
+constexpr int v6_deref() { mut T6 t{}; unsafe { int8_t* p = &t.c; *p >>= int8_t(2); } return int(t.c); }
+constexpr int v6_named() { mut T6 t{}; t.c >>= int8_t(2); return int(t.c); }
+class T7 { public: mut int8_t c = int8_t(12); constexpr T7() {} };
+constexpr int v7_pointer() { mut T7 t{}; unsafe { mut T7* p = &t; p->c &= int8_t(10); } return int(t.c); }
+constexpr int v7_deref() { mut T7 t{}; unsafe { int8_t* p = &t.c; *p &= int8_t(10); } return int(t.c); }
+constexpr int v7_named() { mut T7 t{}; t.c &= int8_t(10); return int(t.c); }
+class T8 { public: mut int8_t c = int8_t(12); constexpr T8() {} };
+constexpr int v8_pointer() { mut T8 t{}; unsafe { mut T8* p = &t; p->c |= int8_t(3); } return int(t.c); }
+constexpr int v8_deref() { mut T8 t{}; unsafe { int8_t* p = &t.c; *p |= int8_t(3); } return int(t.c); }
+constexpr int v8_named() { mut T8 t{}; t.c |= int8_t(3); return int(t.c); }
+class T9 { public: mut int8_t c = int8_t(12); constexpr T9() {} };
+constexpr int v9_pointer() { mut T9 t{}; unsafe { mut T9* p = &t; p->c ^= int8_t(10); } return int(t.c); }
+constexpr int v9_deref() { mut T9 t{}; unsafe { int8_t* p = &t.c; *p ^= int8_t(10); } return int(t.c); }
+constexpr int v9_named() { mut T9 t{}; t.c ^= int8_t(10); return int(t.c); }
+constexpr bool all = v0_pointer() == 8 &&
+    v0_deref() == 8 &&
+    v0_named() == 8 &&
+    v1_pointer() == 2 &&
+    v1_deref() == 2 &&
+    v1_named() == 2 &&
+    v2_pointer() == 15 &&
+    v2_deref() == 15 &&
+    v2_named() == 15 &&
+    v3_pointer() == 5 &&
+    v3_deref() == 5 &&
+    v3_named() == 5 &&
+    v4_pointer() == 2 &&
+    v4_deref() == 2 &&
+    v4_named() == 2 &&
+    v5_pointer() == 48 &&
+    v5_deref() == 48 &&
+    v5_named() == 48 &&
+    v6_pointer() == 25 &&
+    v6_deref() == 25 &&
+    v6_named() == 25 &&
+    v7_pointer() == 8 &&
+    v7_deref() == 8 &&
+    v7_named() == 8 &&
+    v8_pointer() == 15 &&
+    v8_deref() == 15 &&
+    v8_named() == 15 &&
+    v9_pointer() == 6 &&
+    v9_deref() == 6 &&
+    v9_named() == 6;
+int main() { return all ? 0 : 1; }
