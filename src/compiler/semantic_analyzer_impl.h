@@ -2313,6 +2313,12 @@ private:
   // and the staging depth it was lowered at, and a lookup is honored only
   // where those still fit; work added to a closure after it is recorded must
   // either be charged on every reuse or be recorded as a new closure.
+  // The key counts pending constexpr definitions as available, but a closure
+  // has only the bodies complete when it was lowered: the pending ones it
+  // calls are declarations (Closure::pendingCallees), which other arguments
+  // may reach. Once any of them is complete the closure is stale, so a lookup
+  // is honored only while all of them are still pending, and the closure
+  // lowered in its place replaces it.
   // Resource exhaustion is attributed through ConstexprWorkBudget (see
   // recordLimitExhaustion and describeLimitExhaustion), never by matching
   // failure text.
@@ -2382,7 +2388,8 @@ private:
     [[nodiscard]] const Result *find(const Key &key) const;
     void record(Result result);
     [[nodiscard]] std::shared_ptr<const Closure>
-    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps);
+    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps,
+                const std::vector<FunctionId> &completed);
     std::shared_ptr<ClosureReservation>
     reserveClosure(std::shared_ptr<const Closure> closure);
     void recordClosure(ClosureReservation &reservation);

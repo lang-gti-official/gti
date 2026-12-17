@@ -1263,7 +1263,12 @@ meet; every other worker shares its creator's. Only an owner changes a state.
   preamble concept proofs, program-effect results and retained instance
   analyses are not recorded when a need arose while computing them. Staged
   result keys count pending constexpr definitions as available, so demanding
-  one does not change a key; lowering uses only completed definitions.
+  one does not change a key; lowering uses only completed definitions. A
+  closure therefore holds the pending callees it reaches as declarations, and
+  is reused only while all of them are still pending: an execution with other
+  arguments can reach one, and once its body is complete the closure is
+  lowered again and replaces the stale one. Otherwise which evaluation ran
+  first would decide whether the callee is available.
 - A request that still has a need, valid or not, is repeated by the frontend
   with those bodies required, before and after concrete discovery, under the
   late-demand round bound. The trusted-body parity tests assert that the
@@ -4796,7 +4801,8 @@ and receiver, and its environment: whether a concrete reanalysis is open and the
 constexpr definitions and constructors the worker may execute and HIR may lower.
 A successful value or void completion is replayed; the lowered call closure (HIR
 plus verified MIR, keyed without arguments and receiver) is executed again with
-new arguments instead of being lowered again. A replay charges the steps the
+new arguments instead of being lowered again, unless a pending constexpr callee
+it holds as a declaration has since been completed. A replay charges the steps the
 original evaluation, or the original lowering's nested work, consumed and
 replays its warnings, and is used only where those steps fit the remaining
 budget and the original staging depth is at least the current one; otherwise
