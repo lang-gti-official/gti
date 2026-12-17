@@ -311,12 +311,12 @@ namespace std {
         unsafe { this.data.relocate_to_unchecked(replacement); }
         this.data = std::move(replacement);
       }
-      void swap(mut terminated_prefix_owner& other) mut {
+      constexpr void swap(mut terminated_prefix_owner& other) mut {
         auto previous = std::move(this.data);
         auto replacement = other.replace_prefix(std::move(previous));
         this.data = std::move(replacement);
       }
-      prefix_owner<char> replace_prefix(prefix_owner<char> replacement) mut {
+      constexpr prefix_owner<char> replace_prefix(prefix_owner<char> replacement) mut {
         auto previous = std::move(this.data);
         this.data = std::move(replacement);
         return std::move(previous);

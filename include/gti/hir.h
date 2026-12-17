@@ -814,6 +814,11 @@ struct HirFunctionInstance {
   bool bodyOmitted = false;
   std::optional<SourceSpan> instantiationSite;
   bool staticMember = false;
+  // Signature facts of the declaration, kept when `source` is null because
+  // the body is unavailable to constant evaluation: a call to the instance
+  // still names its receiver access and operator.
+  ReceiverMutability receiverMutability = ReceiverMutability::ReadOnly;
+  std::optional<OverloadedOperator> overloadedOperator;
   bool internalLinkage = false;
   bool constexprFunction = false;
   bool proceduralFunction = false;

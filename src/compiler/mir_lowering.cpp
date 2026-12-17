@@ -580,13 +580,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
              .entryKind = instance.entryKind,
              .entryArgumentAppendTarget = instance.entryArgumentAppendTarget,
              .staticMember = instance.staticMember,
-             .receiverMutability = instance.source == nullptr
-                                       ? ReceiverMutability::ReadOnly
-                                       : instance.source->receiverMutability(),
-             .overloadedOperator =
-                 instance.source == nullptr || !instance.source->operatorName()
-                     ? std::nullopt
-                     : std::optional{instance.source->operatorName()->kind},
+             .receiverMutability = instance.receiverMutability,
+             .overloadedOperator = instance.overloadedOperator,
              .constexprFunction = instance.constexprFunction,
              .proceduralFunction = instance.proceduralFunction,
              .requiresUnsafe = instance.requiresUnsafe,
