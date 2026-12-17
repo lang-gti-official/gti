@@ -799,8 +799,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       if (!context.proceduralResult) {
         if (deferred && !complete())
           return true;
-        const auto result = executeStagedConstexpr(&definition, {}, {}, {},
-                                                   call.paren(), context);
+        auto result = executeStagedConstexpr(&definition, {}, {}, {},
+                                             call.paren(), context);
+        // A procedural closure executes only as verified MIR, so a staging
+        // rejection with a known reason is this invocation's failure.
+        if (!result)
+          result = std::move(context.stagingRejection);
         if (!result || !context.proceduralResult) {
           if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));

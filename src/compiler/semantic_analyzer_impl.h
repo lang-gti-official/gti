@@ -2402,6 +2402,11 @@ private:
     bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
+    // Why the latest staged evaluation could not prepare its closure, when
+    // staging knows. Staging still returns no result, so a context with a
+    // compatibility evaluator keeps falling back to it; a context without
+    // one reports this failure instead of an unexplained one.
+    std::optional<ConstexprEvaluation> stagingRejection;
     const Expr *immediateRoot = nullptr;
     const Expr *expressionRoot = nullptr;
     bool expressionNeedsMir = false;

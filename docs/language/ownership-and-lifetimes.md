@@ -3852,7 +3852,10 @@ conditional expressions cannot erase a dynamic operand's dependency.
 A conditional with two `std::string_view` arms can select a dynamic view,
 as in `length(hidden ? "" : path.view())`. Only the selected arm runs.
 The result keeps all possible owners borrowed through its last use, including
-when passed to a read-only reference parameter. A later argument cannot
+when passed to a read-only reference parameter. An arm that makes its view
+through a reference, as in `custom ? text : theme->view()`, keeps the
+referenced owner (`theme`) borrowed, just as assigning that view would; the
+reference itself ends with the arm. A later argument cannot
 consume or mutate a possible owner. The usual escape checks still apply to
 a returned or stored view. A constructor can initialize an owning field
 directly from the selected text, as in `key(page ? path.view() : "")` for

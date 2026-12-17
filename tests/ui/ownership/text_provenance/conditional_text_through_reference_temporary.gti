@@ -1,0 +1,7 @@
+// A view made through a reference to an arm's temporary does not live as long as the joined local.
+import std.string;
+import std.optional;
+int test(bool c) {
+  std::string_view v = c ? "x" : std::optional<std::string>(std::string("lost"))->view();  //~ ERROR GTI-S2045
+  return int(v.size());
+}
