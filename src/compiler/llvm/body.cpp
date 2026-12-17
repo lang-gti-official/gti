@@ -1714,12 +1714,13 @@ private:
       return nullptr;
     }
     if (const auto *plan = session.procedural();
-        plan && plan->refusesCall(instruction)) {
-      // Do not declare or reference an application symbol in the host
-      // library. Only the failing edge is live. Keep a detached insertion
-      // point so the remaining verified SSA uses retain their types.
+        plan && plan->refusal(instruction)) {
+      // Refused when reached: do not declare or reference an application
+      // symbol or an unsupported representation in the host library. Only
+      // the failing edge is live. Keep a detached insertion point so the
+      // remaining verified SSA uses retain their types.
       ProceduralFrame(ir, failureDestination, plan->frame(address))
-          .refuseCall(current->id, instruction.id);
+          .refuseCall(current->id, instruction.id, *plan->refusal(instruction));
       ir.SetInsertPoint(llvm::BasicBlock::Create(
           session.context(), "runtime.unreachable", &function));
       if (!instruction.result)

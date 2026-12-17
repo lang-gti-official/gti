@@ -302,6 +302,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
                        op.intrinsic == IntrinsicKind::UniqueOwnerIsNull ||
                        op.intrinsic == IntrinsicKind::UniqueOwnerSwap);
   if (unique && op.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+      !plan.refusal(op) &&
       (op.info.type.kind != SemanticType::UniqueOwner ||
        op.info.type.arguments.size() != 1 ||
        (op.info.type.arguments.front().kind == SemanticType::Class &&
@@ -1067,6 +1068,24 @@ bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
   return ctor && owner &&
          !procedural::constructorSchedule(ctor, owner,
                                           [](auto, auto, const auto &) {});
+}
+std::optional<ConstantEvaluationFailure>
+ProceduralLowering::refusal(const MirInstruction &op) const {
+  if (refusesCall(op))
+    return ConstantEvaluationFailure::RuntimeOnlyCall;
+  // The evaluator allocates an owned class object only by running its
+  // constructor in place (objectAllocation with a constructor target); an
+  // object allocation without one, or any other owner allocation of a
+  // class or with more than one value, is outside its profile.
+  if (isMacro() && op.kind == MirInstructionKind::Call && !op.receiver &&
+      !op.functionTarget && op.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
+      (op.objectAllocation
+           ? !op.constructorTarget
+           : (op.info.type.kind != SemanticType::UniqueOwner ||
+              op.info.type.arguments.size() != 1 || op.operands.size() > 1 ||
+              op.info.type.arguments.front().kind == SemanticType::Class)))
+    return ConstantEvaluationFailure::UnsupportedExpression;
+  return std::nullopt;
 }
 bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
   if (!isMacro() || !op.functionTarget || op.kind != MirInstructionKind::Call ||

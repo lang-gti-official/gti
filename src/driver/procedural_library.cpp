@@ -245,6 +245,18 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::UnsupportedExpression;
     result.detail = procedural::unavailableDestructor;
   } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
+             origin && !req[Detail] &&
+             plan.refusal(*origin) ==
+                 ConstantEvaluationFailure::UnsupportedExpression) {
+    // Refused when reached (ProceduralLowering::refusal).
+    if (req[Site] || !result.steps || result.steps > req[StepLimit] ||
+        req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.detail = procedural::outsideProfile;
+  } else if (req[Failure] ==
              static_cast<unsigned>(
                  ConstantEvaluationFailure::UnsupportedExpression)) {
     const auto level = req[Detail];
@@ -386,7 +398,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::RuntimeOnlyCall)) {
-    if (!origin || !plan.refusesCall(*origin) || req[Site] || req[Detail] ||
+    if (!origin ||
+        plan.refusal(*origin) != ConstantEvaluationFailure::RuntimeOnlyCall ||
+        req[Site] || req[Detail] ||
         !result.steps || result.steps > req[StepLimit] ||
         req[Depth] >= req[DepthLimit])
       invalid();
