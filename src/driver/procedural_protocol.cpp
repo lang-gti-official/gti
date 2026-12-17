@@ -1196,19 +1196,43 @@ struct RequestStorage {
       return Success;
     }
     case S::Advance: {
-      require(aux < 4 || aux == 4 || aux == 6);
-      if (!value || (!(aux & 2) && type > INT64_MAX) || type == (Word(1) << 63))
-        return fail(aux & 4 ? F::NonConstantReference : F::InvalidOperands);
-      if (!live(value))
+      // aux >> 32: the members selected below an indexed referent, already
+      // charged (or, with advanceCharges, not yet); the evaluator fails at
+      // the index, before selecting them.
+      const Word members = aux >> 32;
+      const bool charges = aux & macro_abi::advanceCharges;
+      const Word mode = aux & UINT32_MAX & ~macro_abi::advanceCharges;
+      require(mode < 4 || mode == 4 || mode == 6);
+      require(!members || mode >= 4);
+      const auto failed = [&](F failure) {
+        if (!charges)
+          p[Steps] -= std::min(members, p[Steps]);
+        return fail(failure);
+      };
+      if (!value || (!(mode & 2) && type > INT64_MAX) || type == (Word(1) << 63))
+        return failed(mode & 4 ? F::NonConstantReference : F::InvalidOperands);
+      if (!live(value)) {
+        // A released allocation, or an object its owner destroyed, fails
+        // at the index; a dead local's object only after the whole locate.
+        const auto cell = cells.find(base(value));
+        if (base(value) >= stride ||
+            (cell != cells.end() && !rootFor(cell->second)))
+          return failed(F::NonConstantReference);
+        // The whole locate is charged first.
+        if (charges && !charge(members)) {
+          p[Steps] = p[StepLimit];
+          return fail(F::ResourceLimit, ValueBudget);
+        }
         return fail(F::NonConstantReference);
+      }
       auto delta = std::bit_cast<int64_t>(type);
-      if (aux & 1)
+      if (mode & 1)
         delta = -delta;
       if (auto *e = element(value)) {
         const auto count = cells.at(e->cell).count;
         if (e->index > INT64_MAX || delta < -int64_t(e->index) ||
             delta > int64_t(count) - int64_t(e->index))
-          return fail(F::InvalidOperands);
+          return failed(F::InvalidOperands);
         p[Answer] = designate(e->cell, e->index + delta, p[StepLimit]);
         return Success;
       }
@@ -1217,7 +1241,7 @@ struct RequestStorage {
       auto count = r ? r->slots.size() : 0;
       if (index > count || delta < -int64_t(index) ||
           delta > int64_t(count - index))
-        return fail(F::InvalidOperands);
+        return failed(F::InvalidOperands);
       p[Answer] = value + delta;
       return Success;
     }
@@ -1848,17 +1872,33 @@ struct RequestStorage {
       // allocation resolves; the read charged them already.
       const Word members = aux >> 32;
       const bool designates = aux & macro_abi::resolveDesignator;
+      const bool charges = aux & macro_abi::resolveCharges;
       require(!designates || (operation == S::Resolve && (aux & 1)));
+      require(!charges || (operation == S::Resolve && !designates));
+      // Members already charged, which an early failure returns.
+      const Word refund = charges ? 0 : members;
+      const auto selectMembers = [&] {
+        if (!charges || charge(members))
+          return true;
+        p[Steps] = p[StepLimit];
+        return false;
+      };
       if (base(value) >= stride) {
         auto *r = region(value);
         if (!r) {
-          p[Steps] -= std::min(members, p[Steps]);
+          p[Steps] -= std::min(refund, p[Steps]);
           return fail(F::NonConstantReference);
         }
         if (!r->element || r->element != type)
           return fail(F::NonConstantReference);
-        if (offset(value) >= r->slots.size())
+        // One past the last slot: the evaluator fails at the index, before
+        // selecting any member.
+        if (offset(value) >= r->slots.size()) {
+          p[Steps] -= std::min(refund, p[Steps]);
           return fail(F::InvalidOperands);
+        }
+        if (!selectMembers())
+          return fail(F::ResourceLimit, ValueBudget);
         auto &slot = r->slots[offset(value)];
         if (operation == S::ResolveCleanup) {
           // A vacant slot answers its pointer, which only the tag check
@@ -1875,14 +1915,22 @@ struct RequestStorage {
           p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
         return Success;
       }
-      const Word access = aux & (UINT32_MAX ^ macro_abi::resolveDesignator);
+      const Word access = aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
+                                 macro_abi::resolveCharges);
       auto it = cells.find(base(value));
       // A designator into an object its owner destroyed: the evaluator
       // finds the released allocation right after the dereference's own
       // step, before selecting any member, and no address is answered.
       if (it != cells.end() && !rootFor(it->second)) {
-        p[Steps] -= std::min(members, p[Steps]);
+        p[Steps] -= std::min(refund, p[Steps]);
         return fail(F::NonConstantReference);
+      }
+      if (charges) {
+        if (const auto *e = element(value);
+            e && it != cells.end() && e->index >= it->second.count)
+          return fail(F::InvalidOperands);
+        if (!selectMembers())
+          return fail(F::ResourceLimit, ValueBudget);
       }
       // aux 1: an earlier resolve of this access already charged the path.
       if (it == cells.end() || it->second.depth > depth ||
@@ -1894,8 +1942,10 @@ struct RequestStorage {
         return Failed;
       }
       const auto *selected = element(value);
-      if (selected && selected->index >= it->second.count)
+      if (selected && selected->index >= it->second.count) {
+        p[Steps] -= std::min(refund, p[Steps]);
         return fail(F::InvalidOperands);
+      }
       const Word at = it->second.address +
                       (selected ? selected->index * it->second.width : 0);
       // access >> 1: the accessed byte size (0: a member access checks its

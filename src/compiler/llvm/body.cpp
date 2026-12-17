@@ -4745,9 +4745,7 @@ private:
             ir.getInt64(session.procedural()->elementKey(type))};
         auto *resolved = frame.service(
             0, args,
-            ir.getInt64(work && work->memberProbe
-                            ? uint64_t(work->memberProbe) << 32
-                        : !offset && work && work->resolvedPointer()
+            ir.getInt64(work && work->resolvedPointer()
                             ? 1
                             : session.layouts().get(type).size << 1),
             nullptr, current->id, stage->id);

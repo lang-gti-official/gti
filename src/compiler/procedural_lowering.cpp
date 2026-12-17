@@ -236,6 +236,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.kind == MirInstructionKind::EndBorrow) &&
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::RawDereference ||
+       op.unsafeOperation == UnsafeOperationKind::RawIndex ||
        op.unsafeOperation == UnsafeOperationKind::ErasedReferenceRestore) &&
       op.loan;
   // Loading the checked referent of an unsafe call retains the marker
@@ -713,7 +714,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
     // its fields and their elements, as through a reference.
     if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
         !place.projections.empty() &&
-        place.projections.front().kind == MirProjectionKind::RawDereference &&
+        (place.projections.front().kind == MirProjectionKind::RawDereference ||
+         place.projections.front().kind == MirProjectionKind::RawIndex) &&
         (place.projections.size() > 1 ||
          place.type.kind == SemanticType::Class) &&
         std::ranges::all_of(place.projections | std::views::drop(1),

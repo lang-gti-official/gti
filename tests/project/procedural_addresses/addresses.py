@@ -27,7 +27,10 @@ def compare(tag, code, steps, failure=0, *args):
         if failure:
             assert not path.exists() and "Evaluation stopped here." in log, log
             if failure == 4:
-                assert "Constant MIR execution-step limit exceeded." in log, log
+                # The evaluator words the limit by where it falls; both
+                # engines' diagnostics are compared below.
+                assert ("Constant MIR execution-step limit exceeded." in log or
+                        "Procedural constexpr-steps limit exceeded." in log), log
             elif failure == 5:
                 assert "could not be evaluated during compilation" in log, log
             else:
@@ -92,3 +95,24 @@ compare("dead-referent", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut Oute
 original = original.replace("import std.syntax;", "import std.syntax;\nimport std.memory;")
 compare("released-member", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut std::unique_ptr<Outer> h=std::make_unique<Outer>(); unsafe { p=&(*h); } } unsafe { return p->a==42; }", 191, 3)
 compare("released-part", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut std::unique_ptr<Outer> h=std::make_unique<Outer>(); unsafe { p=&(*h); } } unsafe { return boxed(p->in)==42; }", 191, 3)
+# A class element named through p[i] or *p: the indexed pointer is formed
+# as the access forms it, a part borrow charges the element's own path, and
+# an index past the array fails at the index before any member is selected.
+compare("index-referent", "mut Box[2] a = {Box(), Box()}; unsafe { mut Box* p=&a[0]; Box& r=p[1]; return r.get()==42; }", 157)
+compare("index-part", "mut Outer[2] a = {Outer(), Outer()}; unsafe { mut Outer* p=&a[0]; return boxed(p[1].in)==42; }", 205)
+compare("element-part", "mut Outer[2] a = {Outer(), Outer()}; unsafe { mut Outer* p=&a[1]; return boxed((*p).in)==42; }", 204)
+compare("index-part-past", "mut Outer[2] a = {Outer(), Outer()}; int k=a[0].a+1; unsafe { mut Outer* p=&a[0]; return boxed(p[k].in)==42; }", 147, 5)
+compare("index-member-past", "mut Outer[2] a = {Outer(), Outer()}; int k=a[0].a+2; unsafe { mut Outer* p=&a[0]; return p[k].in.z==42; }", 147, 5)
+# A part of *p where p was formed through fields and elements: the part
+# borrow reads the referent along its whole path (1, 2 and 4 selections),
+# including when the step limit falls inside it.
+original = original.replace("constexpr int* stale", "class Ps { public: mut int a = 1; mut int b = 42; constexpr Ps() {} };\nclass Pm { public: mut Ps s{}; mut Ps[2] e = {Ps(), Ps()}; constexpr Pm() {} };\nclass Pt { public: mut Pm m{}; mut Pm[2] n = {Pm(), Pm()}; constexpr Pt() {} };\nconstexpr int pass(int& r) { return r; }\nconstexpr int* stale")
+compare("depth1-field", "mut Pm m{}; unsafe { mut Ps* p=&m.s; mut int& r=p->b; return r==42; }", 163)
+compare("depth2-fields", "mut Pt t{}; unsafe { mut Ps* p=&t.m.s; mut int& r=p->b; return r==42; }", 417)
+compare("depth2-element", "mut Pm m{}; unsafe { mut Ps* p=&m.e[1]; mut int& r=p->b; return r==42; }", 171)
+compare("depth4", "mut Pt t{}; unsafe { mut Ps* p=&t.n[1].e[1]; mut int& r=p->b; return r==42; }", 439)
+compare("depth4-call", "mut Pt t{}; unsafe { mut Ps* p=&t.n[1].e[1]; return pass(p->b)==42; }", 441)
+for limit, steps in ((450, 430), (454, 435), (458, 439)):
+    compare(f"depth4-limit-{limit}", "mut Pt t{}; unsafe { mut Ps* p=&t.n[1].e[1]; mut int& r=p->b; return r==42; }", steps, 4, "--constexpr-steps", str(limit))
+for limit, steps in ((452, 432), (456, 437), (460, 441)):
+    compare(f"depth4-call-limit-{limit}", "mut Pt t{}; unsafe { mut Ps* p=&t.n[1].e[1]; return pass(p->b)==42; }", steps, 4, "--constexpr-steps", str(limit))
