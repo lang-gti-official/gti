@@ -516,6 +516,9 @@ private:
   bool formsAddress = false;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
+  // Set while a block's terminator is emitted, when `stage` still names the
+  // block's last instruction (or an earlier block's), not the terminator.
+  bool terminating = false;
   llvm::Value *cleanupToken = nullptr;
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
   llvm::AllocaInst *unwindState = nullptr;
@@ -4700,7 +4703,13 @@ private:
       });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
-        if (!stage || !session.procedural()->localAccess(*stage))
+        // A terminator's operand is normally a value its block computed; no
+        // return, branch or switch through a pointer or pointer member was
+        // found to read a place here. During a terminator `stage` names
+        // another row (its position, and Resolve or ResolveWrite by that
+        // row's destination), so such a read is refused at emission rather
+        // than charged at the wrong instruction.
+        if (!stage || terminating || !session.procedural()->localAccess(*stage))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
@@ -4836,12 +4845,14 @@ private:
       }
       // The evaluator stops at the originating checked instruction.
       // Its propagation-only continuation never consumes another step.
+      terminating = true;
       if (session.procedural() && !current->activeFailure &&
           (ir.GetInsertBlock()->empty() ||
            !ir.GetInsertBlock()->back().isTerminator())) {
         work->finish(*current);
       }
       terminator(*current);
+      terminating = false;
     }
     for (const auto &block : input.blocks)
       if (!visited.contains(block.id)) {

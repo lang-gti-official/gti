@@ -34,6 +34,22 @@ struct Caller {
   }
 };
 
+// Forms an address through a loan whose referent the host never saw: no
+// capture, owner, holder or region slot, and no binding token.
+std::uint32_t unrootedLoanAddress(std::uint64_t *p, std::uint64_t) {
+  static int referent = 0;
+  p[abi::ServiceSite] = 0;
+  p[abi::First] = static_cast<std::uint64_t>(abi::Storage::Local);
+  p[abi::Second] = reinterpret_cast<std::uintptr_t>(&referent);
+  p[abi::Third] = (std::uint64_t{sizeof referent} << 32) |
+                  static_cast<std::uint64_t>(SemanticType::Int32);
+  p[abi::TextSize] = 0;
+  p[abi::RootToken] = abi::rootBorrowed;
+  p[abi::Steps] = 1;
+  auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+  return service(p, abi::SyntaxWords);
+}
+
 GTI_UNIT_TEST(procedural_worker) {
   auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
@@ -294,6 +310,16 @@ GTI_UNIT_TEST(procedural_worker) {
   require(snapshot.read(*pkg, "absent.txt", &pending).status == missing.status);
   snapshot.commit(std::move(pending));
   require(snapshot.hostInputs().size() == 2);
+
+  // An address through a loan the host cannot root is a compiler defect:
+  // the host names it UnrootedAddress, which the decoder refuses as an
+  // internal error, never reads as a macro's unsupported construct.
+  auto unrooted = execute(q, &unrootedLoanAddress);
+  require(unrooted.status == abi::Failed &&
+          unrooted.packet[abi::Failure] ==
+              static_cast<std::uint64_t>(
+                  ConstantEvaluationFailure::UnsupportedExpression) &&
+          unrooted.packet[abi::Detail] == abi::UnrootedAddress);
   return 0;
 }
 } // namespace
