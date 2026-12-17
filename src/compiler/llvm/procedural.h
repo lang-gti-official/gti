@@ -86,6 +86,10 @@ public:
   // and charged, in the evaluator's order (read()). Consumes the mark.
   // An index guard reads the element as a value would.
   bool guardRead = false;
+  // Whether a signed index below the pointer of the raw place this row
+  // resolves (an operand or its receiver) is negative: the evaluator then
+  // fails while locating, before charging the referent's path.
+  llvm::Value *negativeRaw(const MirInstruction &);
   bool resolvedPointer() {
     if (!preResolved)
       return false;

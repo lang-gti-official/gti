@@ -4762,11 +4762,16 @@ private:
                                 : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
+        // A negative index below the referent: the evaluator fails while
+        // locating, so the access charges no path (aux 1).
         auto *resolved = frame.service(
             0, args,
-            ir.getInt64(work && work->resolvedPointer()
-                            ? 1
-                            : session.layouts().get(type).size << 1),
+            work && work->resolvedPointer()
+                ? ir.getInt64(1)
+                : ir.CreateSelect(
+                      work ? work->negativeRaw(*stage) : ir.getFalse(),
+                      ir.getInt64(1),
+                      ir.getInt64(session.layouts().get(type).size << 1)),
             nullptr, current->id, stage->id);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is

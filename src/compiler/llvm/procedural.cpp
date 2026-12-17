@@ -659,6 +659,19 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     *selected = base;
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
+llvm::Value *ProceduralWork::negativeRaw(const MirInstruction &row) {
+  llvm::Value *negative = ir.getFalse();
+  auto add = [&](const MirOperand &arg) {
+    if (const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+        place && place->root == MirPlaceRootKind::Value && rawFront(*place))
+      negative = ir.CreateOr(negative, negativeBelow(*place));
+  };
+  for (const auto &arg : row.operands)
+    add(arg);
+  if (row.receiver)
+    add(*row.receiver);
+  return negative;
+}
 // Whether a signed index below a raw place's pointer is negative.
 llvm::Value *ProceduralWork::negativeBelow(const MirPlace &place) {
   llvm::Value *negative = ir.getFalse();
