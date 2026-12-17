@@ -4702,7 +4702,10 @@ private:
       });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
-        if (!stage || !session.procedural()->localAccess(*stage))
+        // A raw access, or a nested index's guard below a pointer's referent.
+        if (!stage || !(session.procedural()->localAccess(*stage) ||
+                        (session.procedural()->isMacro() &&
+                         procedural::indexGuard(input, *stage))))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
@@ -4715,6 +4718,16 @@ private:
                             current->id, stage->id),
               ir.getPtrTy());
         }
+        // Only a destination reached through the pointer is written; a
+        // reference bound to the referent reads its place.
+        const bool writesThrough =
+            stage->destination &&
+            std::ranges::any_of(
+                input.findPlace(*stage->destination)->projections,
+                [](const auto &part) {
+                  return part.kind == MirProjectionKind::RawDereference ||
+                         part.kind == MirProjectionKind::RawIndex;
+                });
         // A member access already resolved and charged its pointer path
         // where the evaluator does (ProceduralWork::path).
         const bool cleanup =
@@ -4726,8 +4739,8 @@ private:
                 cleanup ? macro_abi::Storage::ResolveCleanup
                 : stage->kind == MirInstructionKind::CleanupBeforeAssign
                     ? macro_abi::Storage::Resolve
-                : stage->destination ? macro_abi::Storage::ResolveWrite
-                                     : macro_abi::Storage::Resolve)),
+                : writesThrough ? macro_abi::Storage::ResolveWrite
+                                : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
         auto *resolved = frame.service(

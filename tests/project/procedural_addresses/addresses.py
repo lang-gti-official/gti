@@ -71,8 +71,18 @@ compare("static", "unsafe { auto p=&values[0]; return *(p+2)==42; }", 67)
 # An address of an element or field nested inside an aggregate is formed
 # directly, as through a reference: an element of an array that is itself
 # an element or a field keeps its array, and its index is bounds-checked.
-original = original.replace("constexpr int* stale", "class Box { public: mut int z = 7; mut int v[3] = {20,21,42}; constexpr Box() {} };\nconstexpr int* stale")
+original = original.replace("constexpr int* stale", "class Box { public: mut int z = 7; mut int v[3] = {20,21,42}; constexpr Box() {} constexpr int get() { return this.v[2]; } };\nclass Outer { public: mut int a = 1; mut Box in{}; constexpr Outer() {} };\nconstexpr int boxed(Box& b) { return b.v[2]; }\nconstexpr int* stale")
 compare("nested-element", "mut int m[2][3]={{1,2,3},{4,5,42}}; unsafe { auto p=&m[1][0]; return *(p+2)==42 && &m[1][2]-p==2; }", 109)
 compare("field-element", "mut Box b{}; int i=2; unsafe { return &b.v[i]==&b.v[0]+2 && *&b.v[i]==42; }", 115)
 compare("element-field", "mut Box bs[2]={Box(), Box()}; int i=1; unsafe { int* p=&bs[i].z; *p=42; } return bs[1].z==42;", 143)
 compare("field-element-end", "mut Box b{}; int i=3; unsafe { auto p=&b.v[i]; return p!=nullptr; }", 49, 5)
+
+# A pointer's referent named whole or by a part: a reference bound to it,
+# a call or method on it, an element past its member array, and a dead
+# referent, which fails where the evaluator finds it.
+compare("bound-referent", "mut Box b{}; unsafe { Box* p=&b; Box& r=*p; return r.v[2]==42; }", 101)
+compare("call-referent", "mut Box b{}; unsafe { Box* p=&b; return boxed(*p)==42; }", 106)
+compare("method-referent", "mut Box b{}; unsafe { Box* p=&b; return (*p).get()==42; }", 105)
+compare("part-referent", "mut Outer o{}; unsafe { Outer* p=&o; return boxed(p->in)==42; }", 139)
+compare("past-referent", "mut Box b{}; int k=3; unsafe { Box* p=&b; return (*p).v[k]==42; }", 57, 5)
+compare("dead-referent", "mut Outer t{}; mut Outer* p=&t; if (t.a==1) { mut Outer o{}; unsafe { p=&o; } } unsafe { return boxed(p->in)==42; }", 146, 3)

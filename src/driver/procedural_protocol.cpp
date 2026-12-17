@@ -1847,6 +1847,8 @@ struct RequestStorage {
       // referent. The evaluator selects them only after the pointer's
       // allocation resolves; the read charged them already.
       const Word members = aux >> 32;
+      const bool designates = aux & macro_abi::resolveDesignator;
+      require(!designates || (operation == S::Resolve && (aux & 1)));
       if (base(value) >= stride) {
         auto *r = region(value);
         if (!r) {
@@ -1869,9 +1871,11 @@ struct RequestStorage {
         if (!slot)
           return fail(F::NonConstantReference);
         p[Answer] = slot->address();
+        if (designates)
+          p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
         return Success;
       }
-      const Word access = aux & UINT32_MAX;
+      const Word access = aux & (UINT32_MAX ^ macro_abi::resolveDesignator);
       auto it = cells.find(base(value));
       // aux 1: an earlier resolve of this access already charged the path.
       if (it == cells.end() || it->second.depth > depth ||
@@ -1904,6 +1908,11 @@ struct RequestStorage {
         return fail(F::ResourceLimit, ValueBudget);
       }
       p[Answer] = at;
+      // The referent's designator: the path its address was formed with,
+      // checked against the object's generation wherever it is used.
+      if (designates)
+        p[TextSize] = rememberBorrow(it->first, it->second.generation,
+                                     it->second.length);
       if (operation == S::ResolveCleanup) {
         endedTag = ended ? at : 0;
         // The cleanup's path is the pointer's designator: the evaluator's

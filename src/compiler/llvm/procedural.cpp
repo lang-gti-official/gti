@@ -556,6 +556,32 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         length = 0;
         continue;
       }
+      if (p.kind == MirProjectionKind::RawDereference && i == 0 && capture &&
+          retain && plan.isMacro() && place->root == MirPlaceRootKind::Value) {
+        // A reference to a pointer's referent: the evaluator locates the
+        // pointer's object (the dereference's own step), and the reference
+        // designates that object as the address does. Its later accesses
+        // charge the object's path; forming the reference charges none.
+        if (locate) {
+          budget.debit(block, op, i + 1 - charged, selectLimit);
+          charged = i + 1;
+        }
+        const auto &pointer = body.findValue(place->value)->info.type;
+        llvm::Value *args[] = {
+            ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+            ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+            ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
+        budget.service(0, args, ir.getInt64(1 | resolveDesignator), nullptr,
+                       block, op);
+        base = budget.textAnswer();
+        count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
+        length = 0;
+        // The access forming the reference's address resolves again
+        // without charging (read() may have marked it already).
+        if (!preResolved)
+          ++preResolved;
+        continue;
+      }
       if (p.kind != MirProjectionKind::Dereference &&
           p.kind != MirProjectionKind::RawDereference &&
           p.kind != MirProjectionKind::RawIndex)
@@ -592,12 +618,32 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     }
   if (place && locate && place->projections.size() > charged)
     budget.debit(block, op, place->projections.size() - charged, selectLimit);
+  if (place && locate && !retain && plan.isMacro() &&
+      place->root == MirPlaceRootKind::Value &&
+      place->projections.size() > 1 &&
+      place->projections.front().kind == MirProjectionKind::RawDereference &&
+      (arg.kind == MirOperandKind::BorrowRead ||
+       arg.kind == MirOperandKind::BorrowWrite)) {
+    // A borrow of a part of a pointer's referent: the evaluator finds a
+    // released allocation right after the dereference's own step (the host
+    // returns the parts' steps), a retired object once it has located the
+    // part, before it reads anything. Resolving charges nothing more.
+    const auto &pointer = body.findValue(place->value)->info.type;
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+        ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+        ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
+    budget.service(
+        0, args,
+        ir.getInt64(uint64_t(place->projections.size() - 1) << 32 | 1),
+        nullptr, block, op);
+  }
   if (selected)
     *selected = base;
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
-ProceduralWork::pastArrays(const MirPlace &place) {
+ProceduralWork::pastArrays(const MirPlace &place, bool belowPointer) {
   auto prefix = [&](size_t length) {
     return std::ranges::find_if(body.places, [&](auto &candidate) {
       return candidate.root == place.root &&
@@ -613,8 +659,15 @@ ProceduralWork::pastArrays(const MirPlace &place) {
   // The local's own parts, or a reference parameter's referent: never past
   // an owner's dereference.
   size_t at = 0;
-  if (!place.projections.empty() &&
-      place.projections.front().kind == MirProjectionKind::Dereference) {
+  // Or the parts of a pointer's referent below its dereference.
+  if (belowPointer) {
+    if (place.projections.empty() ||
+        place.projections.front().kind != MirProjectionKind::RawDereference)
+      return {};
+    at = 1;
+  } else if (!place.projections.empty() &&
+             place.projections.front().kind ==
+                 MirProjectionKind::Dereference) {
     auto root = prefix(0);
     if (root == body.places.end() || root->type.kind != SemanticType::Reference)
       return {};
@@ -755,6 +808,25 @@ void ProceduralWork::read(const MirOperand &arg) {
       (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
       place->projections.size() > 1 &&
       place->projections.front().kind == MirProjectionKind::RawDereference) {
+    // An index past its fixed array below the referent: the evaluator
+    // resolves the pointer and charges the read before it finds the element
+    // missing, which the address below then reports.
+    const auto &pointee =
+        body.findValue(place->value)->info.type.arguments.at(0);
+    branchPast(
+        pastArrays(*place, true),
+        [&](const MirPlace &) {
+          llvm::Value *args[] = {
+              ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+              ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+              ir.getInt64(plan.elementKey(pointee))};
+          budget.service(
+              0, args,
+              ir.getInt64(uint64_t(place->projections.size() - 1) << 32 | 1),
+              nullptr, block, op);
+          budget.debit(block, op, projectionCost(arg, work), ValueBudget);
+        },
+        [] {});
     // Resolve the record (charging its path) and select the member, then
     // check the member's own bytes against moved parts of the root.
     memberProbe = place->projections.size() - 1;
@@ -767,6 +839,27 @@ void ProceduralWork::read(const MirOperand &arg) {
     budget.service(
         0, args, ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
         nullptr, block, op);
+    ++preResolved;
+  }
+  // A borrow of a pointer's referent, or a loan naming it: the evaluator
+  // resolves the pointer while locating the operand, so a dead or stale
+  // referent fails first, then reads the referent, charging its own path.
+  // The access that forms the borrow's address resolves again uncharged.
+  if (place && place->root == MirPlaceRootKind::Value &&
+      (arg.kind == MirOperandKind::BorrowRead ||
+       arg.kind == MirOperandKind::BorrowWrite ||
+       arg.kind == MirOperandKind::Loan) &&
+      place->projections.size() == 1 &&
+      place->projections.front().kind == MirProjectionKind::RawDereference) {
+    const auto &pointee =
+        body.findValue(place->value)->info.type.arguments.at(0);
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+        ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+        ir.getInt64(plan.elementKey(pointee))};
+    budget.service(0, args,
+                   ir.getInt64(session.layouts().get(pointee).size << 1),
+                   nullptr, block, op);
     ++preResolved;
   }
   const bool referent = procedural::readsDesignator(body, arg);
@@ -930,7 +1023,8 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     }
   }
   if (plan.localAccess(row) && row.destination &&
-      row.kind != MirInstructionKind::CleanupBeforeAssign)
+      row.kind != MirInstructionKind::CleanupBeforeAssign &&
+      row.kind != MirInstructionKind::Initialize)
     budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::UniqueOwnerSwap) {
     // Resolve both mutable paths before rebuilding either container.

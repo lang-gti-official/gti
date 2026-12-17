@@ -281,6 +281,33 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
+  // A raw access only through a loan formed earlier (a reference bound to
+  // a pointer's referent, a call on it): no place here is reached through
+  // the pointer itself.
+  const auto rawPlace = [&](const MirOperand &arg) {
+    // A loan's place names the referent the loan was formed from, located
+    // again as the borrow located it.
+    if (arg.kind == MirOperandKind::Loan && arg.loan)
+      return false;
+    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    return place && std::ranges::any_of(place->projections, [](auto &part) {
+             return part.kind == MirProjectionKind::RawDereference ||
+                    part.kind == MirProjectionKind::RawIndex;
+           });
+  };
+  const auto *rawDestination =
+      op.destination ? body.findPlace(*op.destination) : nullptr;
+  const bool rawLoan =
+      plan.isMacro() && op.rawMemoryAccess &&
+      (op.kind == MirInstructionKind::Initialize ||
+       op.kind == MirInstructionKind::Call) &&
+      std::ranges::none_of(op.operands, rawPlace) &&
+      !(op.receiver && rawPlace(*op.receiver)) &&
+      !(rawDestination &&
+        std::ranges::any_of(rawDestination->projections, [](auto &part) {
+          return part.kind == MirProjectionKind::RawDereference ||
+                 part.kind == MirProjectionKind::RawIndex;
+        }));
   const bool storage = plan.isMacro() && plan.storageCall(op);
   if (storage &&
       (op.intrinsic == IntrinsicKind::RawBorrow ||
@@ -335,9 +362,10 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) ||
-      (op.rawMemoryAccess && !localAccess) ||
+      (op.rawMemoryAccess && !localAccess && !rawLoan) ||
       (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
        !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
+       !rawLoan &&
        !direct && !storage && !pointerArithmetic &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
@@ -681,15 +709,18 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
         reject("requires verified constant storage");
       continue;
     }
-    // A record reached through a raw pointer may be projected to its
-    // fields, as through a reference.
+    // A record reached through a raw pointer is named, and projected to
+    // its fields and their elements, as through a reference.
     if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
         !place.projections.empty() &&
         place.projections.front().kind == MirProjectionKind::RawDereference &&
-        place.projections.size() > 1 &&
-        std::ranges::all_of(
-            place.projections | std::views::drop(1),
-            [](auto &p) { return p.kind == MirProjectionKind::Field; }) &&
+        (place.projections.size() > 1 ||
+         place.type.kind == SemanticType::Class) &&
+        std::ranges::all_of(place.projections | std::views::drop(1),
+                            [](auto &p) {
+                              return p.kind == MirProjectionKind::Field ||
+                                     p.kind == MirProjectionKind::Index;
+                            }) &&
         local(place.type) && !place.foreignStorage) {
       auto *source = body.findValue(place.value);
       if (!source || source->info.type.kind != SemanticType::RawPointer ||
@@ -1044,7 +1075,14 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
           // The replaced value of a whole object assigned through a pointer.
           op.kind == MirInstructionKind::CleanupBeforeAssign ||
           (op.unsafeOperation == UnsafeOperationKind::RawMember &&
-           op.kind == MirInstructionKind::Load));
+           op.kind == MirInstructionKind::Load) ||
+          // A reference to a pointer's referent, or to a part of it.
+          op.kind == MirInstructionKind::Borrow ||
+          op.kind == MirInstructionKind::CallInput ||
+          // A reference bound from such a loan locates its place again.
+          (op.kind == MirInstructionKind::Initialize &&
+           op.operands.size() == 1 &&
+           op.operands.front().kind == MirOperandKind::Loan));
 }
 bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
   if (!isMacro() || address.kind != MirBodyKind::Constructor)

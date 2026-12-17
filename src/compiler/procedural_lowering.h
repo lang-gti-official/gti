@@ -116,6 +116,10 @@ inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
 // address and size are the array's, and only a moved part that encloses
 // the whole array fails, as a moved path prefix does in the evaluator.
 inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
+// Resolve's access word for a borrow of a pointer's referent: check the
+// referent as an access does, charge nothing, and answer (TextSize) the
+// designator of the object the pointer names, as a reference's.
+inline constexpr std::uint64_t resolveDesignator = std::uint64_t{1} << 31;
 inline constexpr std::uint64_t rootSymbol = std::uint64_t{1} << 62;
 // On an address's root token: the root binding is a reference, whose own
 // storage is not the object the address names. The object's root is the

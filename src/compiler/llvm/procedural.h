@@ -140,7 +140,7 @@ private:
   // The fixed arrays a place indexes in the local itself (or a reference
   // parameter's referent), each with whether its index is past the end.
   std::vector<std::pair<llvm::Value *, const MirPlace *>>
-  pastArrays(const MirPlace &);
+  pastArrays(const MirPlace &, bool belowPointer = false);
   // Runs `beyond` for the first array whose index is past its end, else
   // `inside`, so a check never forms a missing element's address.
   void
