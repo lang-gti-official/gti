@@ -5800,9 +5800,8 @@ private:
         if (formal.kind == SemanticType::Reference &&
             formal.arguments.size() == 1)
           formal = SemanticType(formal.arguments.front());
-        physical = !(callee != nullptr && callee->source != nullptr &&
-                     callee->source->receiverMutability() ==
-                         ReceiverMutability::Consuming);
+        physical = !(callee != nullptr && callee->receiverMutability ==
+                                               ReceiverMutability::Consuming);
       }
       if (!argument)
         continue;
@@ -8990,8 +8989,8 @@ private:
       return AccessMode::ReadOnly;
     }
     const HirFunctionInstance *target = program.findFunctionInstance(targetId);
-    return target != nullptr && target->source != nullptr &&
-                   receiverAllowsMutation(target->source->receiverMutability())
+    return target != nullptr &&
+                   receiverAllowsMutation(target->receiverMutability)
                ? AccessMode::Mutable
                : AccessMode::ReadOnly;
   }
@@ -12605,9 +12604,8 @@ private:
         completeSet(value.id).has_value()) {
       const auto *target = program.findFunctionInstance(*value.functionTarget);
       const auto receiver = receiverValue(value);
-      if (target && target->source && receiver &&
-          target->source->receiverMutability() ==
-              ReceiverMutability::Consuming) {
+      if (target && receiver &&
+          target->receiverMutability == ReceiverMutability::Consuming) {
         const auto moved = movedBorrowCarrierBinding(*receiver);
         const auto found = bindingLoans.find(moved);
         const auto *loan = found == bindingLoans.end()
