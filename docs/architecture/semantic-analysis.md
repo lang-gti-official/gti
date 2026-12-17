@@ -189,10 +189,22 @@ selection. Embedded bytes, compiled recipes and checked type and function
 facts also participate. This conservative proof covers new overloads and
 negative lookups. Unrelated source edits can therefore cause extra staging.
 
-An argument written directly in a separate entry module can be omitted
-when the producer cannot see that module, its spelling is contiguous and
-the caller has no configuration or directive ambiguity. Other arguments
-remain covered by the source fingerprint. Earlier tracked file observations
+Outside the producer's dependency closure the proof can omit the interiors
+of ordinary top-level application functions. The closure follows private
+and public imports, prelude roots and both directions of module implementation
+edges. The frontend uses parsed body extents and hashes the intervening source
+slices separately, retaining braces, signatures, declaration order and
+compile-time definitions. Generic, inferred-result, operator and macro bodies
+stay in the source key. Missing or inconsistent spans, compiled recipes and
+configured or directive-bearing units fall back to conservative source
+identity. The existing narrower exception for a contiguous argument in a
+separate, unconfigured entry module still applies. The complete caller syntax
+continues to drive parsing and checking. Expansion replay separately checks
+the invocation's arguments and observations. The project verification flag
+only schedules later runtime HIR work, so it does not affect producer identity.
+Recorded body and package facts still participate in the key.
+
+Earlier tracked file observations
 are inputs because they can affect declarations. Preparation that adds a new
 observation cannot publish under the earlier key. The current invocation
 validates its own observations even when its expansion is replayed.

@@ -2,6 +2,7 @@
 #include "../../src/driver/procedural_identity.h"
 #include "../../src/compiler/mir_staged_program_codec.h"
 #include "gti/frontend.h"
+#include "gti/mir_verification_cache.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(procedural_identity) {
@@ -45,6 +46,30 @@ GTI_UNIT_TEST(procedural_identity) {
   require(inputs(changedTarget) != baseline);
   graph = result.sourceGraph;
   require(inputs(target).empty());
+  // Request parser fingerprints without installing a global native driver.
+  struct EmptyStore final : StagedMacroStore {
+    std::optional<std::string> read(std::string_view) const override {
+      return std::nullopt;
+    }
+    void write(std::string_view, std::string_view) const override {}
+  };
+  options.mirVerificationCache = std::make_shared<MirVerificationCache>();
+  options.mirVerificationCache->setStagedMacroStore(
+      std::make_shared<EmptyStore>());
+  auto parsed = Frontend(options).analyze(
+      root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
+      {stdlib / "prelude.gti"}, {}, {stdlib});
+  require(parsed.semanticValid);
+  graph = parsed.sourceGraph;
+  const auto fresh = inputs(target);
+  require(!fresh.empty());
+  const auto dependency = graph.sourceUnitForPath(
+      (root / "tests/project/verified_macro_unit/library.gti").string());
+  require(dependency != 0);
+  graph.markVerifiedProjectBodies(dependency);
+  if (inputs(target) != fresh)
+    throw std::runtime_error(
+        "runtime verification invalidated the macro producer");
   const auto plan = ProceduralLowering::macro(unit);
   const auto env = currentLibraryEnvironment();
   require(env.has_value());

@@ -11,6 +11,8 @@
 #include <array>
 #include <limits>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace lang::mir_detail {
 namespace {
@@ -492,6 +494,68 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
            unit.sources, proof.steps, proof.native, proof.warnings);
 }
 
+namespace {
+// Private imports also matter: a helper can see declarations the root
+// cannot. Keep module implementations and their interfaces together.
+std::unordered_set<SourceUnitId> producerClosure(const SourceGraph &graph,
+                                                 SourceUnitId definition) {
+  std::unordered_multimap<SourceUnitId, SourceUnitId> dependencies;
+  for (const auto &edge : graph.dependencyEdges())
+    dependencies.emplace(edge.source, edge.target);
+  for (const auto &pair : graph.moduleImplementations()) {
+    dependencies.emplace(pair.interfaceUnit, pair.implementationUnit);
+    dependencies.emplace(pair.implementationUnit, pair.interfaceUnit);
+  }
+  std::unordered_set<SourceUnitId> keep;
+  std::vector<SourceUnitId> pending{definition};
+  for (const auto &unit : graph.sourceUnits())
+    if (unit.prelude)
+      pending.push_back(unit.id);
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (!keep.insert(id).second)
+      continue;
+    const auto [first, last] = dependencies.equal_range(id);
+    for (auto it = first; it != last; ++it)
+      pending.push_back(it->second);
+  }
+  return keep;
+}
+
+// Return separately framed source slices. A body edit may change its length,
+// but may never move text across a declaration boundary without a key change.
+std::vector<std::string_view> callerSlices(const SourceUnit &unit,
+                                           std::string_view source,
+                                           const Program &program) {
+  const auto &decls = program.declarations();
+  if (unit.declarationStart > decls.size() ||
+      unit.declarationCount > decls.size() - unit.declarationStart)
+    return {};
+  std::vector<std::string_view> slices;
+  size_t start = 0;
+  for (size_t i = 0; i < unit.declarationCount; ++i) {
+    const auto *fn =
+        stmtAs<FunctionDecl>(decls[unit.declarationStart + i].get());
+    if (!fn || !fn->body() || !fn->body()->extent() || fn->isConstexpr() ||
+        fn->isMacro() || fn->definitionOwner() || fn->operatorName() ||
+        !fn->sourceGenericParameters().empty() ||
+        fn->returnType().name.last().kind == TokenKind::AUTO)
+      continue;
+    const auto &body = *fn->body()->extent();
+    if (body.source != unit.path.string() || body.start < start ||
+        body.end > source.size() || body.start >= body.end ||
+        source[body.start] != '{' || source[body.end - 1] != '}')
+      return {};
+    slices.push_back(source.substr(start, body.start + 1 - start));
+    start = body.end - 1;
+  }
+  if (!slices.empty())
+    slices.push_back(source.substr(start));
+  return slices;
+}
+} // namespace
+
 // Use the complete ordered source and availability environment. This is
 // deliberately stronger than a list of selected callees: a newly visible
 // overload or a previously unsuccessful lookup can change a generic body.
@@ -499,7 +563,7 @@ std::string StagedProgramCodec::producerInputs(
     const SourceGraph &graph, const SourceManager &sources,
     const TargetInfo &target, const SyntaxCapture *capture,
     SourceUnitId definition, const VerifiedMacroUnit::SyntaxTypes &types,
-    std::vector<FunctionId> pending, size_t depth) {
+    std::vector<FunctionId> pending, size_t depth, const Program *program) {
   try {
     Archive<false> a;
     const auto &layout = target.dataLayout;
@@ -517,17 +581,20 @@ std::string StagedProgramCodec::producerInputs(
     const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
     a.fields(std::string(validation ? validation : ""),
              graph.compilationOrder());
+    const auto keep = producerClosure(graph, definition);
     a.fields(graph.sourceUnits().size());
     for (const auto &u : graph.sourceUnits()) {
       const auto path = u.path.string();
       const auto *source = sources.find(path);
       if (!source || !u.sourceDigest || !u.syntaxDigest)
         return {};
+      // verifiedProjectBodies selects later runtime HIR work only. Retain
+      // package and recorded-body facts that affect semantic body analysis.
       a.fields(u.id, u.moduleId, path, graph.isCompilerTrusted(u.id),
                u.packageIdentity, u.packageRelativePath, u.role, u.entry,
                u.prelude, u.standardLibraryName, u.compiledScalarInterface,
-               u.verifiedPackageBodies, u.recordedBodies,
-               u.verifiedProjectBodies, u.declarationStart, u.declarationCount);
+               u.verifiedPackageBodies, u.recordedBodies, u.declarationStart,
+               u.declarationCount);
       a.fields(u.noAmbientStorageDeclarations, u.embeddedFiles.size());
       for (const auto &file : u.embeddedFiles) {
         if (!file.bytes)
@@ -546,6 +613,24 @@ std::string StagedProgramCodec::producerInputs(
         a.fields(u.checkedTypes->classes.size());
         for (const auto &[at, traits] : u.checkedTypes->classes)
           a.fields(at, traits);
+      }
+      // An ordinary runtime body in a downstream application module cannot
+      // supply code to this producer. Keep all declarations and every
+      // compile-time body, including negative lookup candidates. The caller
+      // and its expansion are still checked against the actual syntax.
+      std::vector<std::string_view> slices;
+      if (program && graph.findUnit(definition) && !keep.contains(u.id) &&
+          !graph.sameModule(definition, u.id) &&
+          u.role == SourceUnitRole::Application && !u.compiledTemplate &&
+          u.configurationTokens.empty() && u.inactiveSpans.empty() &&
+          source->find('#') == std::string::npos &&
+          !u.stagedMacroSourceKey.empty())
+        slices = callerSlices(u, *source, *program);
+      a.fields(slices.size());
+      if (!slices.empty()) {
+        for (auto slice : slices)
+          hash(slice);
+        continue;
       }
       // Only omit a parser-delimited argument in a distinct, unconfigured
       // entry module. Its spelling cannot declare an overload. Keep the

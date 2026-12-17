@@ -26,7 +26,8 @@ struct StagedProgramCodec {
                                     SourceUnitId,
                                     const VerifiedMacroUnit::SyntaxTypes &,
                                     std::vector<FunctionId> pending,
-                                    size_t depth);
+                                    size_t depth,
+                                    const Program *program = nullptr);
   static std::string seal(const MacroProof &);
   static std::optional<MacroProof> load(std::string_view key,
                                         const SemanticModel &, FunctionId,

@@ -1665,7 +1665,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     auto inputs = Codec::producerInputs(
         *sourceGraph, *sources, stagingModel.analysisSeal().target,
         proceduralActive.back().invocation->capturedArguments().get(),
-        info->sourceUnit, context.procedural->types, std::move(pending), depth);
+        info->sourceUnit, context.procedural->types, std::move(pending), depth,
+        analyzedProgram);
     if (inputs.empty())
       return {};
     return stagedQueryIdentity({info->sourceUnit,

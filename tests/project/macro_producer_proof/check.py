@@ -74,6 +74,20 @@ try:
     check("hit", "hit", 123)
     payload.write_text("second")
     check("miss", r"(?:miss|hit)", 123)
+    # An edit inside an imported runtime caller does not change its producer.
+    helper.write_text(original)
+    sidebar = Path("sidebar.gti")
+    sidebar.write_text('export module sidebar;\nimport "library.gti";\n'
+                       'export int sidebarValue() { return pick!({7}); }\n')
+    main.write_text('import "sidebar.gti";\nint main() { return sidebarValue(); }\n')
+    check("miss", r"(?:miss|hit)", 7)
+    sidebar.write_text(sidebar.read_text().replace("{7}", "{123}"))
+    check("hit", "hit", 123)
+    sidebar.write_text(sidebar.read_text() + "constexpr int added() { return 1; }\n")
+    check("miss", r"(?:miss|hit)", 123)
+    sidebar.write_text(sidebar.read_text().replace("return 1;", "return 2;"))
+    check("miss", r"(?:miss|hit)", 123)
+
 finally:
     for root in (proofs, libraries):
         shutil.rmtree(root, ignore_errors=True)
