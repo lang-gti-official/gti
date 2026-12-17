@@ -1,0 +1,29 @@
+// A failed implicit consteval conversion leaves its call's type unknown. A
+// generic call that takes that call as an argument does not report a second
+// error for the type parameter it could not infer from it.
+import std.panic;
+import std.string_view;
+
+constexpr int pick(std::string_view name) {
+  if (name == "a") return 1;
+  std::panic("unknown name");
+}
+
+struct Key {
+  int value;
+  implicit consteval Key(std::string_view name) : value(pick(name)) {}
+};
+
+struct Table {
+  int matched;
+  Table(int matched) : matched(matched) {}
+  Table when(Key key) { return Table(key.value); }
+};
+
+T keep<T>(T value) { return value; }
+
+int main() {
+  Table start = Table(0);
+  Table result = keep(start.when("b"));  //~ ERROR GTI-S2057
+  return result.matched;
+}

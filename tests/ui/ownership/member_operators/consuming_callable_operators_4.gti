@@ -12,7 +12,7 @@ int invoke_once<Operation>(Operation operation) {
 
 int forward_twice<Operation>(Operation operation) {
   int first = invoke_once(std::move(operation));
-  return first + invoke_once(std::move(operation));  //~ ERROR GTI-S2018 //~ ERROR GTI-S2023 //~ ERROR GTI-S2046
+  return first + invoke_once(std::move(operation));  //~ ERROR GTI-S2018 //~ ERROR GTI-S2046
 }
 
 int main() { return forward_twice(Once()); }
