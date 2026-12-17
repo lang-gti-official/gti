@@ -5645,6 +5645,38 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         mappedAlternatives.insert(mappedAlternatives.end(),
                                   alternatives.begin(), alternatives.end());
       }
+      // A text value whose supplier holds text of several owners when the
+      // call evaluates it borrows each of those owners (lowering's
+      // severalTextOwners), as an inline text array does.
+      const auto severalTextOwners = [&] {
+        if (!inlineTextStorage(instruction.info.type) ||
+            instruction.info.type.kind == SemanticType::Array)
+          return false;
+        const auto suppliers =
+            instruction.borrowArguments.empty()
+                ? std::vector<std::size_t>{instruction.borrowArgument}
+                : instruction.borrowArguments;
+        return std::any_of(
+            suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+              if (index >= instruction.operands.size() ||
+                  index >= instruction.parameterTypes.size() ||
+                  (instruction.parameterTypes[index].kind !=
+                       SemanticType::StringView &&
+                   instruction.parameterTypes[index].kind !=
+                       SemanticType::CString) ||
+                  instruction.operands[index].kind != MirOperandKind::Value)
+                return false;
+              const auto *input =
+                  definitionFor(body, instruction.operands[index].value);
+              if (!input || input->kind != MirInstructionKind::CallInput)
+                return false;
+              if (!carriedValues)
+                carriedValues = carrierAnalysis.flow(body);
+              const auto read = carriedValues->reads.find(input->id);
+              return read != carriedValues->reads.end() && read->second &&
+                     read->second->size() > 1;
+            });
+      };
       // Reconstruct inline value dependencies at each checked argument
       // evaluation. Binding inventories and the primary input alone cannot
       // prove the owner set after replacement or aggregate construction.
@@ -5653,9 +5685,10 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           instruction.borrowAccess == AccessMode::ReadOnly &&
           instruction.info.category == ValueCategory::Value &&
           instruction.borrowFields.empty() &&
-          inlineTextArrayReturn(
-              instruction.info.type, instruction.parameterTypes,
-              instruction.borrowArgument, instruction.borrowArguments)) {
+          (inlineTextArrayReturn(
+               instruction.info.type, instruction.parameterTypes,
+               instruction.borrowArgument, instruction.borrowArguments) ||
+           severalTextOwners())) {
         const auto suppliers =
             instruction.borrowArguments.empty()
                 ? std::vector<std::size_t>{instruction.borrowArgument}
