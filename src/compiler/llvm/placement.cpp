@@ -1772,6 +1772,9 @@ private:
     const auto *place = body.findPlace(result.source.place);
     if (!place || place->id != result.source.place)
       malformed("LLVM payload relocation lost its source place");
+    const bool capturedClosure = !extraction &&
+                                 type.kind == SemanticType::Lambda &&
+                                 consumingCapture(*place);
     bool forwarded = false;
     if (extraction) {
       const auto *payload =
@@ -1841,15 +1844,16 @@ private:
       const auto *function = identity.kind == MirBodyKind::Function
                                  ? program.findFunctionInstance(identity.owner)
                                  : nullptr;
-      // A consumed receiver is this body's own object: moving its field
-      // begins the moved value's obligation.
       const bool receiverField =
           place->root == MirPlaceRootKind::This && !place->capture &&
           !place->foreignStorage && place->projections.size() == 1 &&
           place->projections.front().kind == MirProjectionKind::Field &&
           function &&
           function->receiverMutability == ReceiverMutability::Consuming;
-      if ((!wholeEnum(*place) && !wholeClosure(*place) && !receiverField) ||
+      // A consuming receiver or closure keeps its aggregate cleanup.
+      // Relocation clears only the moved slot and starts the value's cleanup.
+      const bool subobject = receiverField || capturedClosure;
+      if ((!wholeEnum(*place) && !wholeClosure(*place) && !subobject) ||
           place->type != type || result.source.type != type || !place->key ||
           !producer.ownership ||
           producer.ownership->kind != OwnershipEventKind::Move ||
@@ -1867,12 +1871,12 @@ private:
         const auto &event = producer.lifecycle.front();
         if (producer.lifecycle.size() != 1 || !event.target ||
             event.conditional || event.failureCleanup ||
-            (receiverField
+            (subobject
                  ? event.kind != MirLifecycleEventKind::Initialize ||
                        event.source
                  : event.kind != MirLifecycleEventKind::Move || !event.source))
           malformed("LLVM payload move lost its exact lifecycle transition");
-        if (!receiverField) {
+        if (!subobject) {
           // Both whole enums and closures can be owned from function
           // entry. A local binding must still start inside this body.
           const auto &from = obligation(event.source, parameter(*place));
@@ -1893,7 +1897,7 @@ private:
           malformed("LLVM payload move value obligation names other storage");
       } else if (canonical && canonical->requiresActiveCleanup) {
         malformed("LLVM active payload move has no lifecycle transition");
-      } else if (!receiverField && storageObligation(*place) &&
+      } else if (!subobject && storageObligation(*place) &&
                  storageObligation(*place)->dropType.requiresActiveCleanup) {
         malformed("LLVM payload move left its source obligation behind");
       }
@@ -2019,8 +2023,8 @@ private:
       result.publishes = FreshHierarchyPublication::Element;
       result.element = elementIndex;
     }
-    if (forwarded && !argument)
-      unsupported("LLVM pack closure requires a prepared argument");
+    if ((forwarded || capturedClosure) && !argument)
+      unsupported("LLVM forwarded closure requires a prepared argument");
     if (argument) {
       const auto *slot = body.findPlace(*publication->destination);
       const auto *prepared =
