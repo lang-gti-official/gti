@@ -1,0 +1,6 @@
+import "macro.gti";
+
+int main() {
+  int local = 13;
+  return select!({local}) + 2;
+}

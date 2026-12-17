@@ -10523,7 +10523,7 @@ invalidations must be distinguishable from unsupported reuse.
    at the common admission boundary. Demonstrate independent processes,
    changed arguments, changed observations and limits, selective invalidation
    on helper edits, and sensitivity to host and compiler compatibility.
-   No persisted bytes are executed in this step.
+   Implemented in 35f1cf8d4 without loading persisted bytes.
 2. **6.2 — Persist and load verified generations.** Start with full staging.
    Bind the key to authenticated image bytes and metadata in private storage,
    verify before loading through the same descriptor, and preserve the last
@@ -10531,6 +10531,13 @@ invalidations must be distinguishable from unsupported reuse.
    incompatible builds, cancellation and disabled caches. Run fresh workers
    on macOS arm64 and Linux x64. A changed invocation uses the saved library
    without emitting or linking again. Phase 5 may independently avoid loads.
+   The [driver store](../architecture/backend.md#saved-native-procedural-libraries)
+   now serves the common forced AOT path. The `macro_library_identity` and
+   `macro_library_cache` projects exercise fresh compiler processes, changed
+   inputs, authentication, concurrent publication, bypass and worker failure.
+   `procedural_store` covers cancellation at rename and the HMAC test vector.
+   Require the project tests on both platforms before closing this step.
+   A standalone loader check alone does not establish full worker coverage.
 3. **6.3 — Revalidate the producer before staging.** Persist stable
    declaration, resolution, substitution, availability and transitive input
    evidence. Recover the verified program and its service, charge and failure

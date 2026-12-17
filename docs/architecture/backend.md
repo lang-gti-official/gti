@@ -4914,7 +4914,8 @@ retained native call chain before applying the same `track_caller` rules
 as the interpreter, including when the panic message is empty. A budget
 failure on that instruction keeps its own location and takes priority.
 
-For each forced invocation the driver emits and links a new host library.
+For each forced invocation the driver stages the producer and looks up a
+saved native library. A miss requires fresh host emission and linking.
 The only permitted external definition is the versioned producer entry.
 The driver and worker inspect the linked image, including dynamic
 dependencies and initializers. Darwin permits the system umbrella.
@@ -4946,8 +4947,7 @@ bounds worker lifetime to 30 seconds. Each new request starts fresh.
 This is a restricted compiler profile, not an OS sandbox for arbitrary
 native libraries. The system compiler, linker, compiler installation and
 private temporary storage are trusted. The POSIX path targets Darwin and
-Linux with descriptor-closing spawn support. There is no resident worker,
-library cache or change to default execution.
+Linux with descriptor-closing spawn support. Each request starts a new worker. The interpreter remains the default.
 
 `GTI_MACRO_ENGINE=aot GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
 exercises the forced path. Run the output and check for exit status 20.
@@ -4965,10 +4965,10 @@ and execution. The intervals overlap.
 #### Native procedural library identity
 
 Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with forced AOT to emit one
-`macro-library-key` record per admitted invocation before object emission.
+`macro-library-key` record per admitted invocation before worker execution.
 Join it to the native trace by request and producer. The request number
-does not participate in the key. The trace is opt-in so ordinary builds
-do not pay for a compiler image digest or a second target machine.
+does not participate in the key. Forced AOT computes the key for reuse even when tracing is off.
+The interpreter does not compute this key.
 
 The driver hashes framed fields for the entry symbol (including the verified
 producer digest and root), grammar, ordered services and literals, worker
@@ -4984,7 +4984,42 @@ alone.
 Missing compatibility evidence yields `key=unavailable` and never authorizes
 reuse. This key is a lookup candidate after complete staging. It proves
 neither that staging can be skipped nor that any stored bytes are authentic.
-There is no persistent reader or writer at this milestone.
+The driver authenticates candidate bytes separately.
+
+#### Saved native procedural libraries
+
+On supported POSIX hosts the driver resolves the effective account's home
+through the account database. It checks ownership and permissions, opens
+private directories relative to descriptors without following symlinks and
+keeps the random 32-byte key in `~/.gti-macro-authority-v1/key`. The account
+and its private home are trusted. Other programs running as that user can
+access the key. Project files and build caches cannot supply an authority.
+Deleting the key invalidates existing records.
+
+The record at `~/.gti-macro-libraries-v1/default/<library-key>` contains a
+64-character lowercase hex HMAC-SHA256 followed by the linked image.
+The tag covers the format domain, namespace, library key and all image
+bytes. Readers bound the length and reject non-private, non-regular or
+multiply linked files. Invalid records and unavailable storage take the
+fresh native path. A hit must also pass image validation. The driver copies
+the authenticated bytes into a private snapshot. The worker checks the
+digest against the request, verifies the image and loads it through the
+same read-only descriptor. It still executes against current inputs and
+limits. A failed worker or invalid reply fails the invocation without retry
+and evicts the matching generation unless the request was cancelled.
+
+After a validated response the driver writes and syncs a private temporary,
+locks the namespace, checks cancellation and atomically renames the record.
+An interrupted writer can leave an ignored temporary. Readers never select
+temporaries. Concurrent misses can compile independently. No lock is held
+during compilation or execution. The cache currently has no size eviction.
+
+Project `--no-cache`, the presence of `GTI_MACRO_DISABLE_CACHE` and internal
+object inspection bypass both reads and writes. Tests may isolate records
+with `GTI_MACRO_CACHE_NAMESPACE` (64 lowercase hex digits). The native
+unit trace includes a `macro-library` line with lookup state, compilation,
+link, load, execution and publication counts. A hit has zero compilations
+and links and one load and execution. Expansion replay remains separate.
 
 ### LLVM Target, Layout And Execution ABI
 

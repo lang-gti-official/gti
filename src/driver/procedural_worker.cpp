@@ -8,6 +8,7 @@
 #include <thread>
 #include <utility>
 #if defined(__APPLE__) || defined(__linux__)
+#include "procedural_store.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -24,6 +25,7 @@
 #endif
 namespace lang::driver::worker {
 namespace {
+bool cacheEnabled = true;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 long long micros(Clock::time_point t) {
@@ -169,10 +171,9 @@ struct Actions {
     posix_spawnattr_destroy(&attr);
   }
 };
-void launch(Child &child, int socket, const std::filesystem::path &path) {
-  FD image(open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+void launch(Child &child, int socket, int image) {
   // Move sources above both reserved destinations before adding dup actions.
-  FD library(fcntl(image.fd, F_DUPFD_CLOEXEC, 5)),
+  FD library(fcntl(image, F_DUPFD_CLOEXEC, 5)),
       transport(fcntl(socket, F_DUPFD_CLOEXEC, 5));
   Actions a;
   require(!posix_spawn_file_actions_adddup2(&a.files, library.fd, imageFile) &&
@@ -274,16 +275,39 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   auto plan = ProceduralLowering::macro(unit);
   if (steps == UINT64_MAX || plan.services().size() > maxEdges)
     throw std::runtime_error("unsupported worker budget or service count");
-  if (std::getenv("GTI_TRACE_MACRO_LIBRARY_KEYS")) {
-    const auto key = libraryIdentity(plan);
-    std::fprintf(stderr, "macro-library-key request=%llu producer=%s key=%s\n",
-                 static_cast<unsigned long long>(requestId),
-                 unit->producerIdentity().c_str(),
-                 key ? key->c_str() : "unavailable");
+  const bool enabled =
+      cacheEnabled && !inspection && !std::getenv("GTI_MACRO_DISABLE_CACHE");
+  const bool traceKeys = std::getenv("GTI_TRACE_MACRO_LIBRARY_KEYS");
+  const auto key = enabled || traceKeys ? libraryIdentity(plan) : std::nullopt;
+  std::optional<saved::Store> store;
+  if (enabled && key)
+    store.emplace(*key);
+  const char *state = enabled ? "unavailable" : "disabled";
+  std::string savedBytes;
+  bool hit = false;
+  if (store && store->available()) {
+    switch (store->read(maxBytes, savedBytes)) {
+    case saved::Store::Lookup::Miss:
+      state = "miss";
+      break;
+    case saved::Store::Lookup::Invalid:
+      state = "invalid";
+      break;
+    case saved::Store::Lookup::Hit:
+      try {
+        verifyImage(savedBytes, plan.symbol());
+        hit = true;
+        state = "hit";
+      } catch (const std::runtime_error &) {
+        state = "invalid";
+        store->quarantine();
+      }
+      break;
+    }
   }
-  auto object =
-      ProceduralObject::emit(plan, inspection ? &inspection->ir : nullptr);
-  auto emission = micros(start);
+  if (r.cancelled && r.cancelled())
+    throw SyntaxError("Syntax request cancelled.");
+  long long emission = 0, link = 0;
   Request q{};
   q.generation = next.fetch_add(1);
   q.id = requestId ? requestId : epoch ^ q.generation;
@@ -297,87 +321,133 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   q.literals = plan.literals();
   q.sites.assign(plan.services().begin(), plan.services().end());
   MirProceduralEvaluation result;
-  start = Clock::now();
-  linkProcedural(
-      object, nullptr, [&](const auto &path, std::string_view bytes) {
-        const auto link = micros(start);
-        verifyImage(bytes, q.symbol);
-        q.image = digest(bytes);
-        auto raw = q.encode();
-        auto binding = digest(raw);
-        int pair[2];
-        require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
-        FD parent(pair[0]), child(pair[1]);
-        Pipe pipe(parent.fd, r.cancelled);
-        Child proc;
-        pipe.check();
-        auto startup = Clock::now();
-        launch(proc, child.fd, path);
-        child.close();
-        pipe.write(raw);
-        auto sent = micros(startup);
-        auto loading = duration(pipe.read());
-        auto ready = micros(startup);
-        if (trace)
-          std::fprintf(stderr,
-                       "macro-worker request=%llu pid=%d parent=%d entry=%s "
-                       "image=%s binding=%s\n",
-                       static_cast<unsigned long long>(q.id), proc.pid,
-                       getpid(), q.symbol.c_str(), q.image.c_str(),
-                       binding.c_str());
-        InputBroker broker(plan, r, q);
-        size_t queries = 0, serviceBytes = 0;
-        long long serviceTime = 0;
-        auto message = pipe.read();
-        // The versioned service frame starts with the binary protocol tag.
-        // Only the terminal duration is ASCII decimal.
-        while (!message.empty() &&
-               static_cast<unsigned char>(message.front()) == protocol) {
-          auto serviceStart = Clock::now();
-          if (inspection)
-            inspection->queries.push_back(message);
-          auto answer = broker.answer(message);
-          ++queries;
-          serviceBytes += message.size() + answer.size();
-          pipe.write(answer);
-          serviceTime += micros(serviceStart);
-          message = pipe.read();
-        }
-        auto execution = duration(message);
-        auto reading = Clock::now();
-        auto reply = pipe.read();
-        auto received = micros(reading);
-        proc.finish(pipe);
-        auto transfer = micros(startup) - loading - execution;
-        auto response = Response::decode(reply, binding);
-        if (inspection) {
-          inspection->object = object.bytes();
-          inspection->library = std::string(bytes);
-          inspection->request = q;
-          inspection->response = response;
-        }
-        result = broker.finish(response);
-        if (trace && queries)
-          std::fprintf(stderr,
-                       "macro-input request=%llu queries=%zu observations=%llu "
-                       "service_us=%lld bytes=%zu receipt=%s\n",
-                       static_cast<unsigned long long>(q.id), queries,
-                       static_cast<unsigned long long>(response.observations),
-                       serviceTime, serviceBytes, response.receipt.c_str());
-        if (trace)
-          std::fprintf(
-              stderr,
-              "macro-native request=%llu calls=%llu services=%zu steps=%zu "
-              "emit_us=%lld link_us=%lld ready_us=%lld load_us=%lld "
-              "execute_us=%lld spawn_send_us=%lld receive_us=%lld "
-              "ipc_start_stop_us=%lld sent=%zu received=%zu\n",
-              static_cast<unsigned long long>(q.id),
-              static_cast<unsigned long long>(
-                  response.packet[macro_abi::Invocations]),
-              response.edges.size(), result.execution.steps, emission, link,
-              ready, loading, execution, sent, received, transfer, raw.size(),
-              reply.size());
-      });
+  if (traceKeys)
+    std::fprintf(stderr, "macro-library-key request=%llu producer=%s key=%s\n",
+                 static_cast<unsigned long long>(q.id),
+                 unit->producerIdentity().c_str(),
+                 key ? key->c_str() : "unavailable");
+  auto executeImage = [&](int image, std::string_view bytes) {
+    q.image = digest(bytes);
+    auto raw = q.encode();
+    auto binding = digest(raw);
+    int pair[2];
+    require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    FD parent(pair[0]), child(pair[1]);
+    Pipe pipe(parent.fd, r.cancelled);
+    Child proc;
+    pipe.check();
+    auto startup = Clock::now();
+    launch(proc, child.fd, image);
+    child.close();
+    pipe.write(raw);
+    auto sent = micros(startup);
+    auto loading = duration(pipe.read());
+    auto ready = micros(startup);
+    if (trace)
+      std::fprintf(stderr,
+                   "macro-worker request=%llu pid=%d parent=%d entry=%s "
+                   "image=%s binding=%s\n",
+                   static_cast<unsigned long long>(q.id), proc.pid, getpid(),
+                   q.symbol.c_str(), q.image.c_str(), binding.c_str());
+    InputBroker broker(plan, r, q);
+    size_t queries = 0, serviceBytes = 0;
+    long long serviceTime = 0;
+    auto message = pipe.read();
+    // The versioned service frame starts with the binary protocol tag.
+    // Only the terminal duration is ASCII decimal.
+    while (!message.empty() &&
+           static_cast<unsigned char>(message.front()) == protocol) {
+      auto serviceStart = Clock::now();
+      if (inspection)
+        inspection->queries.push_back(message);
+      auto answer = broker.answer(message);
+      ++queries;
+      serviceBytes += message.size() + answer.size();
+      pipe.write(answer);
+      serviceTime += micros(serviceStart);
+      message = pipe.read();
+    }
+    auto execution = duration(message);
+    auto reading = Clock::now();
+    auto reply = pipe.read();
+    auto received = micros(reading);
+    proc.finish(pipe);
+    auto transfer = micros(startup) - loading - execution;
+    auto response = Response::decode(reply, binding);
+    if (inspection) {
+      inspection->library = std::string(bytes);
+      inspection->request = q;
+      inspection->response = response;
+    }
+    result = broker.finish(response);
+    if (trace && queries)
+      std::fprintf(stderr,
+                   "macro-input request=%llu queries=%zu observations=%llu "
+                   "service_us=%lld bytes=%zu receipt=%s\n",
+                   static_cast<unsigned long long>(q.id), queries,
+                   static_cast<unsigned long long>(response.observations),
+                   serviceTime, serviceBytes, response.receipt.c_str());
+    if (trace)
+      std::fprintf(
+          stderr,
+          "macro-native request=%llu calls=%llu services=%zu steps=%zu "
+          "emit_us=%lld link_us=%lld ready_us=%lld load_us=%lld "
+          "execute_us=%lld spawn_send_us=%lld receive_us=%lld "
+          "ipc_start_stop_us=%lld sent=%zu received=%zu\n",
+          static_cast<unsigned long long>(q.id),
+          static_cast<unsigned long long>(
+              response.packet[macro_abi::Invocations]),
+          response.edges.size(), result.execution.steps, emission, link, ready,
+          loading, execution, sent, received, transfer, raw.size(),
+          reply.size());
+  };
+  bool published = false;
+  if (hit) {
+    auto snapshot = store->snapshot();
+    saved::File reader;
+    if (snapshot.writeBytes({}, savedBytes, false))
+      reader = snapshot.reader();
+    if (reader.fd < 0) {
+      hit = false;
+      state = "unavailable";
+    } else {
+      try {
+        executeImage(reader.fd, savedBytes);
+      } catch (...) {
+        if (!(r.cancelled && r.cancelled()))
+          store->quarantine();
+        throw;
+      }
+    }
+  }
+  if (!hit) {
+    start = Clock::now();
+    auto object =
+        ProceduralObject::emit(plan, inspection ? &inspection->ir : nullptr);
+    emission = micros(start);
+    if (inspection)
+      inspection->object = object.bytes();
+    start = Clock::now();
+    linkProcedural(
+        object, nullptr, [&](const auto &path, std::string_view bytes) {
+          link = micros(start);
+          verifyImage(bytes, q.symbol);
+          FD image(open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+          executeImage(image.fd, bytes);
+          // Publish only after worker exit, response validation and the final
+          // cancellation check. No compiler error is retried via an
+          // interpreter.
+          if (store && store->available() && !(r.cancelled && r.cancelled()))
+            published = store->publish(bytes, r.cancelled);
+        });
+  }
+  if (trace)
+    std::fprintf(stderr,
+                 "macro-library request=%llu key=%s state=%s compilations=%u "
+                 "links=%u loads=1 executions=1 published=%u\n",
+                 static_cast<unsigned long long>(q.id),
+                 key ? key->c_str() : "unavailable", state, unsigned(!hit),
+                 unsigned(!hit), unsigned(published));
   return result;
 }
 #endif
@@ -411,6 +481,7 @@ MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit> unit,
   return run(std::move(unit), r, steps, depth, &inspection);
 }
 #endif
+void disableLibraryCache() { cacheEnabled = false; }
 int workerMain() {
 #if defined(__APPLE__) || defined(__linux__)
   try {

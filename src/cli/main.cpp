@@ -5162,6 +5162,8 @@ int main(int argc, char *argv[]) {
     if (argumentResult == ArgumentResult::ExitFailure) {
       return exitCode(ExitStatus::Usage);
     }
+    if (!options.useCache)
+      lang::driver::worker::disableLibraryCache();
     if (options.command == ProjectCommand::Verify) {
       return runProjectVerify(options, argv[0]);
     }
