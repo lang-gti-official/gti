@@ -1,0 +1,15 @@
+// A procedural closure that cannot be staged as verified MIR says why, at the construct.
+//@ snapshot: diagnostics
+// --- main.gti
+import "library.gti";
+int main() { return seven!{1} == 7 ? 0 : 1; }  //~ ERROR GTI-S2124 Compile-time evaluation does not support lambda expressions in the functions it executes.
+// --- library.gti
+export module library;
+import std.syntax;
+constexpr int call_it<F>(F& f) { return f(2); }
+export #macro(proc) std::syntax::expr seven(std::syntax::tokens input) {
+  auto next = [](int x) -> int { return x + 1; };
+  bool ok = call_it(next) == 3;
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  return std::syntax::parse(std::syntax::literal(ok ? "7" : "8", at));
+}
