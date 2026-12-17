@@ -73,6 +73,7 @@ enum class Storage : uint64_t {
   CheckWrite,
   // A member read through a record designator (aux): the member's address
   // and byte size (type word) must not overlap a moved part of the root.
+  // With movedWrite, a member write (see movedWrite).
   CheckMoved,
   // A destructor's receiver inside a registered local (aux: its byte size):
   // as in the evaluator, a receiver whose lifetime ended has no source body
@@ -116,6 +117,11 @@ inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
 // address and size are the array's, and only a moved part that encloses
 // the whole array fails, as a moved path prefix does in the evaluator.
 inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
+// CheckMoved's size word for a write below a pointer's referent: only a
+// moved part strictly enclosing the written place fails (with
+// enclosingArray: one enclosing or equal to the array whose index is past
+// its end), and the write restores the moved parts it covers.
+inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
 // Resolve's access word for a borrow of a pointer's referent: check the
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.

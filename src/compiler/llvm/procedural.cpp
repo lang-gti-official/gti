@@ -571,8 +571,13 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
             ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
             ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
             ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
-        budget.service(0, args, ir.getInt64(1 | resolveDesignator), nullptr,
-                       block, op);
+        // designatorMembers: the parts below the referent a write located
+        // before the pointer resolved, refunded where the evaluator finds
+        // the allocation released (Storage::Resolve).
+        llvm::Value *access = ir.getInt64(1 | resolveDesignator);
+        if (designatorMembers)
+          access = ir.CreateOr(access, ir.CreateShl(designatorMembers, 32));
+        budget.service(0, args, access, nullptr, block, op);
         base = budget.textAnswer();
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
         length = 0;
@@ -619,8 +624,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
   if (place && locate && place->projections.size() > charged)
     budget.debit(block, op, place->projections.size() - charged, selectLimit);
   if (place && locate && !retain && plan.isMacro() &&
-      place->root == MirPlaceRootKind::Value &&
-      place->projections.size() > 1 &&
+      place->root == MirPlaceRootKind::Value && place->projections.size() > 1 &&
       place->projections.front().kind == MirProjectionKind::RawDereference &&
       (arg.kind == MirOperandKind::BorrowRead ||
        arg.kind == MirOperandKind::BorrowWrite)) {
@@ -634,8 +638,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
         ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
     budget.service(
-        0, args,
-        ir.getInt64(uint64_t(place->projections.size() - 1) << 32 | 1),
+        0, args, ir.getInt64(uint64_t(place->projections.size() - 1) << 32 | 1),
         nullptr, block, op);
   }
   if (selected)
@@ -666,8 +669,7 @@ ProceduralWork::pastArrays(const MirPlace &place, bool belowPointer) {
       return {};
     at = 1;
   } else if (!place.projections.empty() &&
-             place.projections.front().kind ==
-                 MirProjectionKind::Dereference) {
+             place.projections.front().kind == MirProjectionKind::Dereference) {
     auto root = prefix(0);
     if (root == body.places.end() || root->type.kind != SemanticType::Reference)
       return {};
@@ -875,6 +877,141 @@ void ProceduralWork::read(const MirOperand &arg) {
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
 }
 
+// An assignment through a raw pointer, in the evaluator's order
+// (mir_constant_evaluator.cpp, MirInstructionKind::Assign): its operands,
+// then for a compound assignment a read of the destination as a load reads
+// it (readPlace) and the operation, then the write (writePlace). The write
+// locates the destination (one step for the dereference, whose pointer
+// must resolve, and one for each part below it), checks that no moved part
+// encloses the written place, charges one step for each node of the whole
+// path (the referent's designator, then the parts) as it descends, and
+// rebuilds every enclosing aggregate (Storage::Rebuild, before the store).
+// An index past its array fails where the descent reaches it.
+static bool belowReferent(const MirPlace &target) {
+  return target.projections.size() > 1 &&
+         (target.projections.front().kind ==
+              MirProjectionKind::RawDereference ||
+          target.projections.front().kind == MirProjectionKind::RawIndex);
+}
+static bool rawDestination(const MirPlace &target) {
+  return !target.projections.empty() &&
+         (target.projections.front().kind ==
+              MirProjectionKind::RawDereference ||
+          target.projections.front().kind == MirProjectionKind::RawIndex);
+}
+void ProceduralWork::readThrough(const MirInstruction &row) {
+  const auto &target = *body.findPlace(*row.destination);
+  if (!rawDestination(target)) {
+    budget.debit(block, op, 1, ValueBudget);
+    return;
+  }
+  if (belowReferent(target) &&
+      (target.root != MirPlaceRootKind::Value ||
+       target.projections.front().kind != MirProjectionKind::RawDereference ||
+       !std::all_of(target.projections.begin() + 1, target.projections.end(),
+                    [](const auto &part) {
+                      return part.kind == MirProjectionKind::Field ||
+                             part.kind == MirProjectionKind::Index;
+                    })))
+    throw BackendUnsupportedError(
+        "procedural write below a pointer's referent through another "
+        "indirection");
+  through = &row;
+  if (row.operation == MirOperation::Assign)
+    return;
+  // The operands' accesses come first in instruction(); the compound read
+  // of the destination follows them.
+  auto pending = std::exchange(preResolved, 0);
+  if (belowReferent(target)) {
+    MirOperand dest{};
+    dest.kind = MirOperandKind::Copy;
+    dest.place = target.id;
+    dest.type = target.type;
+    read(dest);
+  } else {
+    // The whole referent, resolved and charged as its load would be.
+    budget.debit(block, op, 1, ValueBudget);
+    readsDestination = true;
+    static_cast<void>(memory.address(target.id));
+    readsDestination = false;
+    preResolved = 1;
+  }
+  preResolved += pending;
+}
+void ProceduralWork::beforeDestination() {
+  if (!through)
+    return;
+  writeThrough(*std::exchange(through, nullptr));
+}
+void ProceduralWork::writeThrough(const MirInstruction &row) {
+  const auto &target = *body.findPlace(*row.destination);
+  // Every earlier access of this instruction was formed already.
+  if (preResolved)
+    throw std::logic_error("unbalanced procedural pointer resolution");
+  if (!belowReferent(target)) {
+    // The whole referent: the store resolves it (Storage::ResolveWrite),
+    // charging its path and rebuilding what encloses it.
+    budget.debit(block, op, 1, ValueBudget);
+    return;
+  }
+  MirOperand dest{};
+  dest.kind = MirOperandKind::Copy;
+  dest.place = target.id;
+  dest.type = target.type;
+  // Locate: the dereference's step and one for each part below it. The
+  // evaluator resolves the pointer between them, and fails a released
+  // allocation after the dereference's step only (the host refunds the
+  // parts); an ended or moved local it finds only when it writes.
+  // A negative index fails while it is located: only the parts up to it.
+  const uint64_t parts = target.projections.size() - 1;
+  llvm::Value *located = ir.getInt64(parts);
+  for (size_t i = parts; i >= 1; --i)
+    if (const auto &part = target.projections[i];
+        part.kind == MirProjectionKind::Index && part.index)
+      if (const auto domain =
+              constantIntegerDomain(body.findValue(part.index)->info.type);
+          domain && domain->signedValue)
+        located = ir.CreateSelect(ir.CreateIsNeg(operands.at(part.index)),
+                                  ir.getInt64(i), located);
+  budget.debit(block, op, ir.CreateAdd(located, ir.getInt64(1)), ValueBudget);
+  designatorMembers = located;
+  auto *selected = path(dest, false, true, false, nullptr, true);
+  designatorMembers = nullptr;
+  auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
+  auto *pointer = operands.at(target.value);
+  auto checkMoved = [&](llvm::Value *address, uint64_t word) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(address, ir.getInt64Ty()), ir.getInt64(word)};
+    budget.service(0, args, ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
+                   nullptr, block, op);
+  };
+  branchPast(
+      pastArrays(target, true),
+      [&](const MirPlace &array) {
+        // Only a moved part enclosing the array (or the array itself)
+        // fails; the descent then stops at the missing element, which the
+        // store's address reports.
+        preResolved = 1;
+        auto *at = memory.address(array.id);
+        checkMoved(at, session.layouts().get(array.type).size |
+                           macro_abi::movedWrite | macro_abi::enclosingArray);
+        budget.debit(
+            block, op,
+            ir.CreateSub(length, ir.getInt64(parts - array.projections.size())),
+            ValueBudget);
+      },
+      [&] {
+        preResolved = 1;
+        auto *at = memory.address(target.id);
+        checkMoved(at, session.layouts().get(target.type).size |
+                           macro_abi::movedWrite);
+        budget.debit(block, op, projectionCost(dest, length), ValueBudget);
+      });
+  // The store's own address resolves without charging again.
+  preResolved = 1;
+  pendingWrite = selected;
+}
 // A checked destination must exist before the evaluator would pay for
 // rebuilding the enclosing aggregates. Never charge after committing a write.
 void ProceduralWork::beforeStore() {
@@ -926,7 +1063,7 @@ void ProceduralWork::ownerWrite(llvm::Value *target, llvm::Value *source,
 }
 
 void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
-  if (pendingWrite)
+  if (pendingWrite || through)
     throw std::logic_error("missing procedural assignment charge");
   block = id;
   op = row.id;
@@ -1023,8 +1160,11 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     }
   }
   if (plan.localAccess(row) && row.destination &&
-      row.kind != MirInstructionKind::CleanupBeforeAssign &&
-      row.kind != MirInstructionKind::Initialize)
+      row.kind == MirInstructionKind::Assign)
+    readThrough(row);
+  else if (plan.localAccess(row) && row.destination &&
+           row.kind != MirInstructionKind::CleanupBeforeAssign &&
+           row.kind != MirInstructionKind::Initialize)
     budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::UniqueOwnerSwap) {
     // Resolve both mutable paths before rebuilding either container.

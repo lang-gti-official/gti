@@ -1751,13 +1751,23 @@ struct RequestStorage {
           root->moved.push_back({value, value + std::max<Word>(size, 1)});
       }
       return Success;
-    case S::CheckMoved:
+    case S::CheckMoved: {
+      const bool write = type & macro_abi::movedWrite;
+      const bool array = type & macro_abi::enclosingArray;
+      require(write || !array);
+      const Word size =
+          type & ~(macro_abi::movedWrite | macro_abi::enclosingArray);
       if (base(aux) < stride)
         if (auto it = cells.find(base(aux)); it != cells.end())
-          if (auto *root = rootFor(it->second);
-              root && movedOver(*root, value, type))
-            return fail(F::NonConstantReference);
+          if (auto *root = rootFor(it->second)) {
+            if (array ? coveredBy(*root, value, size)
+                      : movedOver(*root, value, size, write))
+              return fail(F::NonConstantReference);
+            if (write && !array)
+              restore(*root, value, size);
+          }
       return Success;
+    }
     case S::CheckWrite:
       if (auto *root = named(depth, token)) {
         // An index past its array: the array's range, which fails under a
@@ -1918,8 +1928,8 @@ struct RequestStorage {
       // The referent's designator: the path its address was formed with,
       // checked against the object's generation wherever it is used.
       if (designates)
-        p[TextSize] = rememberBorrow(it->first, it->second.generation,
-                                     it->second.length);
+        p[TextSize] =
+            rememberBorrow(it->first, it->second.generation, it->second.length);
       if (operation == S::ResolveCleanup) {
         endedTag = ended ? at : 0;
         // The cleanup's path is the pointer's designator: the evaluator's

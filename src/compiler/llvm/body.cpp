@@ -453,11 +453,40 @@ private:
       return;
     vacatePlace(row, *input.findPlace(*row.destination));
   }
+  // Whether a value of this type holds a payload enum in its own storage,
+  // whose variant a replacement may change.
+  bool holdsPayload(const SemanticType &type, size_t depth = 0) {
+    if (depth > 256) // by-value nesting is finite; stay conservative
+      return true;
+    if (type.kind == SemanticType::Enum)
+      return session.mir().findPayloadEnum(type) != nullptr;
+    if (type.kind == SemanticType::Array)
+      return type.arguments.size() != 1 ||
+             holdsPayload(type.arguments.front(), depth + 1);
+    if (type.kind != SemanticType::Class)
+      return false;
+    return std::ranges::any_of(session.layouts().instance(type).declaredFields,
+                               [&](const auto &field) {
+                                 return field.type.kind !=
+                                            SemanticType::Reference &&
+                                        holdsPayload(field.type, depth + 1);
+                               });
+  }
   // Vacate's type word: the place's byte size, marked when the place is a
-  // field, which stays a part even where it spans its whole record.
-  uint64_t vacated(const MirPlace &place) {
+  // field, which stays a part even where it spans its whole record. The
+  // value an assignment replaces is vacated as a part too: the evaluator
+  // keeps the object's generation (CleanupBeforeAssign preserves the
+  // shell), so addresses formed before the assignment designate the new
+  // value, and the assignment restores it (Storage::ResetValue). Not yet
+  // for a value holding a payload enum: an address into its variant must
+  // then check the variant, as the evaluator's path does.
+  uint64_t vacated(const MirPlace &place, const MirInstruction &row) {
     return session.layouts().get(place.type).size |
-           (place.projections.empty() ? 0 : macro_abi::vacatedPart);
+           (place.projections.empty() &&
+                    (row.kind != MirInstructionKind::CleanupBeforeAssign ||
+                     holdsPayload(place.type))
+                ? 0
+                : macro_abi::vacatedPart);
   }
   void vacatePlace(const MirInstruction &row, const MirPlace &place) {
     if (place.root != MirPlaceRootKind::Binding ||
@@ -470,7 +499,7 @@ private:
                     session.procedural()->frame(address))
         .root(rootWords(session, ir, memory, place))
         .storage(macro_abi::Storage::Vacate, current->id, row.id,
-                 memory.address(place.id), vacated(place));
+                 memory.address(place.id), vacated(place, row));
   }
   void vacateMoved(const MirInstruction &row) {
     if (addressTaken.empty() || !session.procedural() ||
@@ -490,7 +519,7 @@ private:
                       session.procedural()->frame(address))
           .root(rootWords(session, ir, memory, *place))
           .storage(macro_abi::Storage::Vacate, current->id, row.id,
-                   memory.address(place->id), vacated(*place));
+                   memory.address(place->id), vacated(*place, row));
     }
   }
   void trackMovedFields(const MirInstruction &row) {
@@ -3297,6 +3326,8 @@ private:
         if (!value)
           throw BackendUnsupportedError(
               "LLVM hierarchy replacement requires a value or checked view");
+        if (work)
+          work->beforeDestination();
         auto *target = memory.address(place.id);
         if (value->info.category == ValueCategory::Place)
           lifetimes.generatedCopy(ir, target, operand(source), place.type);
@@ -3359,6 +3390,8 @@ private:
       if (place.type.kind != SemanticType::Reference)
         result = scalars.convert(result, instruction.operands[0].type,
                                  place.type, false);
+      if (work)
+        work->beforeDestination();
       auto *target = memory.address(place.id);
       if (work) {
         work->beforeStore();
@@ -4734,22 +4767,28 @@ private:
             stage->kind == MirInstructionKind::CleanupBeforeAssign &&
             stage->replacementCleanup &&
             stage->replacementCleanup->requiresActiveCleanup;
+        // A member read's probe, or an access before() already resolved
+        // and charged, writes nothing: only the store's own unresolved
+        // access is the write (ProceduralWork::writeThrough).
+        const bool probe = work && work->memberProbe;
+        const bool charged =
+            !probe && !offset && work && work->resolvedPointer();
+        const bool write = writesThrough && !probe && !charged &&
+                           !(work && work->readsDestination);
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(
                 cleanup ? macro_abi::Storage::ResolveCleanup
                 : stage->kind == MirInstructionKind::CleanupBeforeAssign
                     ? macro_abi::Storage::Resolve
-                : writesThrough ? macro_abi::Storage::ResolveWrite
-                                : macro_abi::Storage::Resolve)),
+                : write ? macro_abi::Storage::ResolveWrite
+                        : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
         auto *resolved = frame.service(
             0, args,
-            ir.getInt64(work && work->memberProbe
-                            ? uint64_t(work->memberProbe) << 32
-                        : !offset && work && work->resolvedPointer()
-                            ? 1
-                            : session.layouts().get(type).size << 1),
+            ir.getInt64(probe     ? uint64_t(work->memberProbe) << 32
+                        : charged ? 1
+                                  : session.layouts().get(type).size << 1),
             nullptr, current->id, stage->id);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is

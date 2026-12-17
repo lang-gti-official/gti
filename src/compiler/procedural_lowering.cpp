@@ -365,8 +365,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.rawMemoryAccess && !localAccess && !rawLoan) ||
       (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
        !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
-       !rawLoan &&
-       !direct && !storage && !pointerArithmetic &&
+       !rawLoan && !direct && !storage && !pointerArithmetic &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
@@ -530,6 +529,21 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   case MirOperation::ShiftLeft:
   case MirOperation::ShiftRight:
     if (!plan.isMacro())
+      reject("unsupported scalar operation");
+    break;
+  // A compound assignment through a pointer (a named place's is a load and
+  // an operation): its operation fails as the separate one does.
+  case MirOperation::AddAssign:
+  case MirOperation::SubtractAssign:
+  case MirOperation::MultiplyAssign:
+  case MirOperation::DivideAssign:
+  case MirOperation::RemainderAssign:
+  case MirOperation::BitwiseAndAssign:
+  case MirOperation::BitwiseOrAssign:
+  case MirOperation::BitwiseXorAssign:
+  case MirOperation::ShiftLeftAssign:
+  case MirOperation::ShiftRightAssign:
+    if (!plan.isMacro() || !plan.localAccess(op))
       reject("unsupported scalar operation");
     break;
   case MirOperation::Identity:
@@ -1064,18 +1078,20 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   return false;
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
-  // A member read through a record pointer is admitted; a member write
-  // is not yet (its rebuild charges follow the designator's path).
+  // A read or a write (plain or compound) of a pointer's referent or of a
+  // member below it. A member write rebuilds along the referent's
+  // designator extended by the member's path (ProceduralWork::before).
+  const bool assign = op.kind == MirInstructionKind::Assign &&
+                      (op.operation == MirOperation::Assign ||
+                       (op.operation >= MirOperation::AddAssign &&
+                        op.operation <= MirOperation::ShiftRightAssign));
   return op.rawMemoryAccess &&
          (((op.unsafeOperation == UnsafeOperationKind::RawDereference ||
-            op.unsafeOperation == UnsafeOperationKind::RawIndex) &&
-           (op.kind == MirInstructionKind::Load ||
-            (op.kind == MirInstructionKind::Assign &&
-             op.operation == MirOperation::Assign))) ||
+            op.unsafeOperation == UnsafeOperationKind::RawIndex ||
+            op.unsafeOperation == UnsafeOperationKind::RawMember) &&
+           (op.kind == MirInstructionKind::Load || assign)) ||
           // The replaced value of a whole object assigned through a pointer.
           op.kind == MirInstructionKind::CleanupBeforeAssign ||
-          (op.unsafeOperation == UnsafeOperationKind::RawMember &&
-           op.kind == MirInstructionKind::Load) ||
           // A reference to a pointer's referent, or to a part of it.
           op.kind == MirInstructionKind::Borrow ||
           op.kind == MirInstructionKind::CallInput ||

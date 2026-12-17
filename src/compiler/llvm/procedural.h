@@ -78,6 +78,10 @@ public:
   void enter(const FunctionAbi &, std::span<const ParameterLane>,
              const SemanticType *);
   void before(MirBlockId, const MirInstruction &);
+  // Right before an assignment through a pointer forms its destination's
+  // address: the write's own charges, after its operands, the compound
+  // read and the operation (writeThrough).
+  void beforeDestination();
   void beforeStore();
   void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
@@ -90,6 +94,9 @@ public:
   size_t memberProbe = 0;
   // An index guard reads the element as a value would.
   bool guardRead = false;
+  // While before() reads a compound write's destination through a pointer:
+  // the raw access is a read (Storage::Resolve), not the write.
+  bool readsDestination = false;
   bool resolvedPointer() {
     if (!preResolved)
       return false;
@@ -151,5 +158,12 @@ private:
   void storeFieldPath(MirBlockId, MirInstructionId, SymbolId field,
                       llvm::Value *selected);
   void read(const MirOperand &);
+  // An assignment whose destination is reached through a raw pointer:
+  // before() reads a compound destination, beforeDestination() writes.
+  const MirInstruction *through = nullptr;
+  // The parts a write below a pointer's referent locates (path()).
+  llvm::Value *designatorMembers = nullptr;
+  void readThrough(const MirInstruction &);
+  void writeThrough(const MirInstruction &);
 };
 } // namespace lang::native_llvm
