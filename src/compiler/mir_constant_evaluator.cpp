@@ -2008,7 +2008,11 @@ private:
     return {.value = makeConstantAggregate(std::move(updated))};
   }
 
-  ConstantEvaluation readLocation(const Location &location) {
+  // `selecting` checks a selection, not its contents: the place and every
+  // place containing it must be available, while a part moved out below it
+  // does not matter.
+  ConstantEvaluation readLocation(const Location &location,
+                                  bool selecting = false) {
     const auto &value = storage(location);
     if (location.epoch != epoch(location) || !value)
       return {.failure = ConstantEvaluationFailure::NonConstantReference};
@@ -2016,7 +2020,7 @@ private:
       if (moved.root == location.root && moved.cell == location.cell &&
           moved.epoch == location.epoch &&
           (pathPrefix(moved.path, location.path) ||
-           pathPrefix(location.path, moved.path)))
+           (!selecting && pathPrefix(location.path, moved.path))))
         return {.failure = ConstantEvaluationFailure::NonConstantReference};
     }
     auto result = project(*value, location.path, *location.type, 0);
@@ -2736,7 +2740,13 @@ private:
           frame.body.findPlace(instruction.operands.front().place);
       if (place != nullptr && !place->projections.empty() &&
           place->projections.back().kind == MirProjectionKind::Index) {
-        const auto checked = readPlace(frame, place->id);
+        // The check reads the index and the places containing the element,
+        // not the element's contents, part of which may have been moved.
+        Location location;
+        const auto located = locate(frame, place->id, location);
+        const auto checked = located.failure == ConstantEvaluationFailure::None
+                                 ? readLocation(location, true)
+                                 : located;
         return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
       }
     }
