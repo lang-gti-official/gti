@@ -308,7 +308,29 @@ struct MirOuterStores {
 
 namespace mir_detail {
 struct MirFunctionSummary;
-}
+// Whether an object of a type holds no checked borrow, and whether that
+// answer relied on the class inventory, for each query in order and all in one
+// analysis context. A query that records the inventory dependency is marked
+// `tracked`. For tests.
+struct NoBorrowQuery {
+  SemanticType type;
+  bool tracked = false;
+};
+struct NoBorrowAnswer {
+  bool holdsNone = false;
+  bool usesClassInventory = false;
+  friend bool operator==(const NoBorrowAnswer &,
+                         const NoBorrowAnswer &) = default;
+};
+[[nodiscard]] std::vector<NoBorrowAnswer>
+noBorrowAnswers(const MirProgram &program,
+                const std::vector<NoBorrowQuery> &queries);
+// The unique cleanup recipe of each type in order, all asked in one analysis
+// context as carrier flow asks them. For tests.
+[[nodiscard]] std::vector<std::optional<MirDropType>>
+contextCleanupTypes(const MirProgram &program,
+                    const std::vector<SemanticType> &types);
+} // namespace mir_detail
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
