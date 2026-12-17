@@ -244,9 +244,7 @@ struct TextBody {
 bool textPublishableClass(const MirProgram &program, const SemanticType &type) {
   if (type.kind != SemanticType::Class)
     return false;
-  const auto instance = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
+  const auto instance = program.findClassByType(type);
   return instance != program.classInstances().end() &&
          !instance->traits.containsBorrowedState && instance->bases.empty() &&
          !instance->polymorphic &&
@@ -260,9 +258,7 @@ bool nestedTextClass(const MirProgram &program, const SemanticType &type,
                      std::size_t depth = 0) {
   if (depth > 8 || !textPublishableClass(program, type))
     return false;
-  const auto instance = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
+  const auto instance = program.findClassByType(type);
   const auto text = [&](const SemanticType &candidate) {
     return textType(candidate) ||
            (candidate.kind == SemanticType::Class &&
@@ -538,9 +534,7 @@ private:
     // against the declared layout; no raw or user-defined indexing qualifies.
     if (!payloadField && place.projections.size() > offset + 1 &&
         place.projections[offset].kind == MirProjectionKind::Field) {
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto instance = program.findClassByType(type);
       if (instance == program.classInstances().end())
         return std::nullopt;
       const auto field = std::find_if(
@@ -569,9 +563,7 @@ private:
 
   // Whether `field` is a payload-enum field of the class `type`.
   bool payloadEnumField(const SemanticType &type, SymbolId field) const {
-    const auto instance = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &candidate) { return candidate.type == type; });
+    const auto instance = program.findClassByType(type);
     return instance != program.classInstances().end() &&
            std::any_of(instance->declaredFields.begin(),
                        instance->declaredFields.end(), [&](const auto &entry) {

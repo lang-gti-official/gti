@@ -2250,9 +2250,7 @@ private:
         leaf = SemanticType(leaf.arguments.front());
       }
       schedule.leafType = leaf;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == leaf; });
+      const auto owner = program.findClassByType(leaf);
       std::optional<HirDestructorInstanceId> destructor;
       if (owner != program.classInstances().end()) {
         schedule.leafClassInstance = owner->id;
@@ -2331,11 +2329,7 @@ private:
       }
       if (value.kind != SemanticType::Class)
         return std::nullopt;
-      const auto pointee = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == type.arguments.front();
-          });
+      const auto pointee = program.findClassByType(type.arguments.front());
       if (pointee != program.classInstances().end() && pointee->polymorphic)
         return MirDropType{.type = type,
                            .uniquePointeeClass = pointee->id,
@@ -2368,11 +2362,7 @@ private:
     }
     if (type.kind != SemanticType::Class)
       return std::nullopt;
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const HirClassInstance &candidate) {
-                                      return candidate.type == type;
-                                    });
+    const auto owner = program.findClassByType(type);
     if (owner != program.classInstances().end() &&
         owner->compilerCapability == CompilerCapabilityTypeKind::SharedOwner) {
       if (type.arguments.size() != 1)
@@ -2694,11 +2684,7 @@ private:
         return lambda->traits;
     }
     if (type.kind == SemanticType::Class) {
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == type;
-          });
+      const auto instance = program.findClassByType(type);
       if (instance != program.classInstances().end()) {
         return instance->traits;
       }
@@ -2749,11 +2735,7 @@ private:
     if (type.kind != SemanticType::Class) {
       return std::nullopt;
     }
-    const auto instance = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const HirClassInstance &candidate) {
-                                         return candidate.type == type;
-                                       });
+    const auto instance = program.findClassByType(type);
     if (instance == program.classInstances().end()) {
       return std::nullopt;
     }
@@ -5642,11 +5624,7 @@ private:
               complete &=
                   appendChildren(capture.type, capture.bindingSymbol, nullptr);
         } else {
-          const auto owner = std::find_if(
-              program.classInstances().begin(), program.classInstances().end(),
-              [&](const HirClassInstance &candidate) {
-                return candidate.type == current;
-              });
+          const auto owner = program.findClassByType(current);
           complete = owner != program.classInstances().end();
           if (complete) {
             for (const auto &base : owner->bases) {
@@ -6902,14 +6880,9 @@ private:
       loan.lifecycleBound = true;
     const MirPlace *source = output.findPlace(loan.source);
     // Semantics' sole path is exact only for base-free classes.
-    const auto instance =
-        carrier == nullptr
-            ? program.classInstances().end()
-            : std::find_if(program.classInstances().begin(),
-                           program.classInstances().end(),
-                           [&](const HirClassInstance &candidate) {
-                             return candidate.type == carrier->info.type;
-                           });
+    const auto instance = carrier == nullptr
+                              ? program.classInstances().end()
+                              : program.findClassByType(carrier->info.type);
     const bool derivedClass =
         instance != program.classInstances().end() && !instance->bases.empty();
     if (loan.designatedFields.empty() && entries.size() == 1 &&
@@ -8041,11 +8014,7 @@ private:
         value.info.type.kind != SemanticType::Class ||
         !value.info.traits.copyable || value.info.traits.containsBorrowedState)
       return false;
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const HirClassInstance &candidate) {
-                                      return candidate.type == value.info.type;
-                                    });
+    const auto owner = program.findClassByType(value.info.type);
     return owner != program.classInstances().end() &&
            !owner->requiresActiveCleanup;
   }
@@ -9867,11 +9836,7 @@ private:
                      alternative.payloadTypes[index], &guard);
           }
       } else {
-        const auto owner = std::find_if(program.classInstances().begin(),
-                                        program.classInstances().end(),
-                                        [&](const HirClassInstance &candidate) {
-                                          return candidate.type == current;
-                                        });
+        const auto owner = program.findClassByType(current);
         if (owner == program.classInstances().end())
           return std::nullopt;
         const bool validatedNative = owner->cAbiRecord && owner->cAbiLayout;
@@ -10190,11 +10155,7 @@ private:
       if (std::find(visiting.begin(), visiting.end(), current) !=
           visiting.end())
         return false;
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == current;
-          });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end())
         return false;
       visiting.push_back(current);
@@ -10237,11 +10198,7 @@ private:
         exact = false;
         return;
       }
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == current;
-          });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end()) {
         exact = false;
         return;
@@ -10649,9 +10606,7 @@ private:
       }
       if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
         return 2;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto owner = program.findClassByType(type);
       if (owner == program.classInstances().end())
         return 2;
       if (owner->kind == ClassKind::Union || owner->cAbiRecord ||
