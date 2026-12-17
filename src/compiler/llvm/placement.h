@@ -128,6 +128,7 @@ enum class FreshHierarchyPublication {
   Replacement,
   Element,
   Task,
+  ObjectConstruction,
   Exchange
 };
 
@@ -208,6 +209,12 @@ private:
 // own final storage; the aggregate itself moves no object bytes.
 [[nodiscard]] bool isFreshHierarchyAggregate(const MirProgram &program,
                                              const MirInstruction &producer);
+
+// A targetless object construction can receive an already completed
+// enum value. Require its exact producer and cleanup handoff.
+[[nodiscard]] bool takesMovedPayload(const MirProgram &program,
+                                     const MirBody &body,
+                                     const MirInstruction &construction);
 
 // Ordinary construction publishes directly into fresh final storage. This is
 // not copy/move permission. Both admission and emission use the same verified

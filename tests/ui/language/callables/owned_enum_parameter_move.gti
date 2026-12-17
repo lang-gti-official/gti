@@ -1,0 +1,33 @@
+// Moving a by-value enum parameter into a switch transfers its owned callable exactly once.
+//@ run-pass
+//@ stdout: 42
+//@ stdout: 7
+//@ stdout: 1
+import std.functional;
+import std.utility;
+
+class Token {
+public:
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { std::println(this.id); }
+};
+
+using Action = std::move_only_function<void() &&>;
+enum Item { Run(Action fn), Empty };
+
+void dispatch(Item item) {
+  switch (std::move(item)) {
+    case Item::Run(fn): std::move(fn)(); break;
+    case Item::Empty: std::println(1); break;
+  }
+}
+
+int main() {
+  auto action = [held = Token(7)]() { std::println(held.id * 6); };
+  dispatch(Item::Run(Action(std::move(action))));
+  dispatch(Item::Empty);
+  return 0;
+}
