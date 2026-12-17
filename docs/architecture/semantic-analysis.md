@@ -195,9 +195,13 @@ and public imports, prelude roots and both directions of module implementation
 edges. The frontend uses parsed body extents and hashes the intervening source
 slices separately, retaining braces, signatures, declaration order and
 compile-time definitions. Generic, inferred-result, operator and macro bodies
-stay in the source key. Missing or inconsistent spans, compiled recipes and
-configured or directive-bearing units fall back to conservative source
-identity. The existing narrower exception for a contiguous argument in a
+stay in the source key. The loader records whether the complete lexical
+stream contains a hash directive, including `#macro`, before processing
+directives. Cached processed units retain that fact. Hashes inside strings
+and comments do not disable caller slicing. Missing lexical evidence,
+missing or inconsistent spans, compiled recipes and configured or
+directive-bearing units fall back to conservative source identity.
+The existing narrower exception for a contiguous argument in a
 separate, unconfigured entry module still applies. The complete caller syntax
 continues to drive parsing and checking. Expansion replay separately checks
 the invocation's arguments and observations. The project verification flag

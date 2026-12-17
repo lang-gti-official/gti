@@ -74,8 +74,21 @@ try:
     check("hit", "hit", 123)
     payload.write_text("second")
     check("miss", r"(?:miss|hit)", 123)
-    # An edit inside an imported runtime caller does not change its producer.
     helper.write_text(original)
+    # Hashes in caller literals and comments are not directives. Even
+    # directive spellings inside the body leave the saved proof usable.
+    body = main.read_text()
+    for text in ('auto color = "#abcdef";', '/* #if */', '// #define FLAG\n'):
+        main.write_text(body.replace("return", text + " return"))
+        check("hit", "hit", 123)
+    # A real directive still requires the full caller, including its body.
+    main.write_text("#define FLAG\n" + body)
+    check("miss", r"(?:miss|hit)", 123)
+    main.write_text("#define FLAG\n" + body.replace("{123}", "{7}"))
+    check("miss", "hit", 7)
+    main.write_text(body)
+
+    # An edit inside an imported runtime caller does not change its producer.
     sidebar = Path("sidebar.gti")
     sidebar.write_text('export module sidebar;\nimport "library.gti";\n'
                        'export int sidebarValue() { return pick!({7}); }\n')

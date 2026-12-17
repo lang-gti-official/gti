@@ -1304,6 +1304,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
     loadedUnit->tokens = unit->tokens;
     loadedUnit->inactiveSpans = unit->inactiveSpans;
     loadedUnit->configurationTokens = unit->configurationTokens;
+    loadedUnit->hashDirectiveFree = unit->hashDirectiveFree;
     flagIndependentUnits.insert(unitId);
   };
 
@@ -1322,6 +1323,16 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
     return finishLoad();
   }
 
+  // Directives may disappear during processing. Use the selected lexical
+  // stream so hashes in literals and comments do not disable caller slicing.
+  const bool hashDirectiveFree =
+      !lexed.empty() && lexed.back().kind == TokenKind::END_OF_FILE &&
+      (lexical->source.find('#') == std::string::npos ||
+       std::none_of(lexed.begin(), lexed.end(), [](const Token &token) {
+         return isDirectiveToken(token.kind) ||
+                token.kind == TokenKind::HASH_MACRO;
+       }));
+  graph.findUnit(unitId)->hashDirectiveFree = hashDirectiveFree;
   const bool requiresDirectiveProcessing =
       std::any_of(lexed.begin(), lexed.end(), [](const Token &token) {
         return isDirectiveToken(token.kind) ||
@@ -1344,6 +1355,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                token.kind == TokenKind::HASH_ERROR;
       });
   const auto store = [&](ProcessedSourceUnit unit) {
+    unit.hashDirectiveFree = hashDirectiveFree;
     auto shared = std::make_shared<const ProcessedSourceUnit>(std::move(unit));
     if (cache != nullptr && !inputDependent) {
       cache->storeProcessed(lexical->cacheKey, lexical->source, shared);

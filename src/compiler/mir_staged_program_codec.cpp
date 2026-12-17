@@ -623,8 +623,7 @@ std::string StagedProgramCodec::producerInputs(
           !graph.sameModule(definition, u.id) &&
           u.role == SourceUnitRole::Application && !u.compiledTemplate &&
           u.configurationTokens.empty() && u.inactiveSpans.empty() &&
-          source->find('#') == std::string::npos &&
-          !u.stagedMacroSourceKey.empty())
+          u.hashDirectiveFree && !u.stagedMacroSourceKey.empty())
         slices = callerSlices(u, *source, *program);
       a.fields(slices.size());
       if (!slices.empty()) {
@@ -640,7 +639,7 @@ std::string StagedProgramCodec::producerInputs(
           !capture->tokens.empty() && u.id == graph.entryUnit() &&
           !graph.sameModule(u.id, definition) &&
           !graph.isVisible(definition, u.id) && u.inactiveSpans.empty() &&
-          source->find('#') == std::string::npos &&
+          u.hashDirectiveFree &&
           capture->tokens.front().source.text() == path &&
           !capture->tokens.front().generated &&
           !capture->tokens.front().expansion &&
