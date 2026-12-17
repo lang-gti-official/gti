@@ -1,0 +1,15 @@
+import "bridge.gti";
+import "leaf.gti";
+
+int extra() { return 2; }
+int& keep(int& outer) {
+    int local = 1;
+    return relay(outer);
+}
+int main() {
+    mut int input = 3;
+    write(input);
+    int& ref = keep(input);
+    int& held = state;
+    return compute(ref) + held;
+}

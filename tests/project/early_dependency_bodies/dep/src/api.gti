@@ -1,0 +1,13 @@
+export module framework;
+export namespace ui {
+    struct Window {
+        mut int width = 37;
+        Window() = default;
+        void set(int value) mut { width = value; }
+        int read() { return width; }
+    };
+    mut int state = 3;
+    mut int spare = 0;
+    void update() { spare = 4; }
+    int offset() { return 2; }
+}
