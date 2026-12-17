@@ -1,0 +1,19 @@
+// main holds a mutable reference to a global across calls through a
+// function that takes a pointer. An edit that makes the pointer's target,
+// or a lambda behind it, write that global must be rejected as a whole
+// build rejects it, although the program records no class inventory.
+$ gti run
+? 2
+$ python3 edit.py "int target(int value) { return value; }" "int target(int value) {@@  total = total + 1;@@  return value;@@}"
+$ gti build --verbose
+? 65
+stderr: compiled every function, because what a function called through a pointer can do changed
+stderr: error[GTI-S2045]
+$ cp base.gti src/main.gti
+$ gti run
+? 2
+$ python3 edit.py "return Fn([](int value) -> int { return value; });" "return Fn([](int value) -> int {@@    total = total + 1;@@    return value;@@  });"
+$ gti build --verbose
+? 65
+stderr: compiled every function, because what a lambda called through a pointer can do changed
+stderr: error[GTI-S2045]

@@ -1,0 +1,18 @@
+// An edited async function: an await, a parameter used after it, and a loop.
+// The comparison numbers the HIR values, statements and bindings in its frame
+// and await locations as the whole build does.
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 59
+!stderr: compiled only
+$ python3 edit.py main.gti "mut int t = 3;" "mut int t = 9;"
+$ gti run --verbose
+? 89
+stderr: compiled only
+stderr: gti edit compare:
+stderr: equal a whole build
+$ python3 edit.py main.gti "return x + y;" "return x + y + n;"
+$ gti run --verbose
+? 94
+stderr: compiled only
+stderr: equal a whole build
