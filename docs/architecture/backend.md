@@ -4988,6 +4988,36 @@ own records against the same snapshot. A hit saves worker startup, loading
 and native execution while retaining syntax validation and parsing.
 `GTI_MACRO_DISABLE_CACHE=1` bypasses all three native stores.
 
+#### Checking native reuse
+
+The `macro_reuse_matrix` project exercises a successful caller and a failing
+caller of one producer. To audit additional direct source programs, supply
+entry files that each reach at least one procedural request. Use a new
+output directory for each run.
+
+```sh
+python3 scripts/build_window.py --kind suite -- python3 \
+  tests/project/macro_reuse_matrix/check_macro_reuse.py \
+  --gti build-release/gti --out build-release/reuse-audit \
+  tests/project/procedural_*/main.gti tests/project/procedural_inputs/nested.gti \
+  tests/project/procedural_inputs/read.gti
+```
+
+The audit first records native requests with replay disabled in an isolated
+namespace. It compares the interpreter, a fresh namespace, a warm process
+and storage-disabled execution against that inventory. Each request must
+have a matching producer and outcome. The comparison includes the first
+failure site, remaining budget, charged steps, sealing, diagnostics, exit
+status and emitted MIR digest. Native passes also check library identity,
+worker entry and publication. Serial cold execution must compile each
+distinct key once. Every warm request must reuse its producer and replay
+without a worker. The report counts these events separately and preserves
+per-process traces and outcomes for inspection.
+
+This direct-source audit assumes stable inputs and serial traces. Use the
+owning project tests for edits, concurrent writers, interruption and
+corruption. Repeat the admission run whenever the native profile changes.
+
 #### Native procedural library identity
 
 Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with forced AOT to emit one

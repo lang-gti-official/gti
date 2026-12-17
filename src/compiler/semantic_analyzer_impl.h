@@ -2359,6 +2359,14 @@ private:
       unsigned uses = 1;
     };
     std::unordered_multimap<std::size_t, ClosureEntry> closures;
+    // Request-local locators only. No closure, MIR or syntax survives eviction.
+    struct EvictedProof {
+      Key key;
+      std::size_t depth;
+      std::string query;
+      std::string producer;
+    };
+    std::vector<EvictedProof> evictedProofs;
     std::size_t closureBytes = 0;
     double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,

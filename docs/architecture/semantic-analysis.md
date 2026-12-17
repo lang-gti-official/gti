@@ -204,8 +204,16 @@ numbers stay within that graph. The codec binds the current snapshot and
 reissues sealed function contracts from the current semantic model. It checks
 the root, syntax types, failure metadata and remaining budget before reuse.
 The ordinary closure path charges preparation and republishes warnings.
-Missing or rejected evidence takes the normal staging path. Both paths
-run native admission and independently look up the linked library.
+Eviction may remove the in-memory closure between calls. The analysis
+retains up to 256 references to saved proofs of committed closures. A
+different argument or a change in pending declarations can change the
+persistent key even when the in-memory closure would still match. After
+an exact miss, the compiler may reopen the original proof under the same
+request-local closure key and depth rules. It authenticates the original
+record again, checks the producer identity and charges the current budget.
+It never publishes an alias under the changed key. These references expire
+with the analysis. Missing or rejected evidence takes the normal staging
+path. Both paths run native admission before expansion or library lookup.
 
 With `GTI_TRACE_MACRO_UNITS=1`, join `macro-proof` and `macro-library`
 by request. Proof states `hit` and `memory` skip staging. A `miss` or

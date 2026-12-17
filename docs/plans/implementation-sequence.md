@@ -10583,7 +10583,11 @@ invalidations must be distinguishable from unsupported reuse.
    worker protocol. Require Phase 4 approval and integration with Phase 5
    before declaring Phase 6 complete.
 
-Only the first step is implemented here. The interpreter remains the default.
+Steps 6.1 through 6.4 are implemented on the saved-macros branch.
+The 6.5 [cross-process audit](../architecture/backend.md#checking-native-reuse)
+checks each measured admission against four independent comparisons. The
+interpreter remains the default. Final acceptance still needs the complete
+approved Phase 4 inventory, integration with Phase 5 and both supported hosts.
 
 ### L-TEXT-01: Formatting, Parsing, And Text Policy
 

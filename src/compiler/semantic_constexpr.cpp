@@ -17,6 +17,7 @@
 #include <chrono>
 #include <functional>
 #include <random>
+#include <ranges>
 #include <span>
 
 namespace lang {
@@ -892,12 +893,14 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   bool nativeObjectLayout = false;
   std::size_t estimatedBytes = 0;
   double preparationCostPerByte = 0;
+  std::string proofQuery;
 
   void measureRetention(std::chrono::steady_clock::duration preparation) {
     const auto &mir = program();
     estimatedBytes =
-        sizeof(*this) + (macro ? macro->retainedBytes() : sizeof(*staged)) +
-        programBytes(hir) + programBytes(mir) +
+        sizeof(*this) + proofQuery.size() +
+        (macro ? macro->retainedBytes() : sizeof(*staged)) + programBytes(hir) +
+        programBytes(mir) +
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
                    hir.sourceStatementOwners(), mir.payloadEnums(),
                    mir.integralEnums(), mir.failureMetadata().sites(),
@@ -955,7 +958,17 @@ auto SemanticVisitor::Impl::StagedConstantResults::reserveClosure(
           return a.second.priority < b.second.priority;
         });
     evictionAge = victim->second.priority;
-    closureBytes -= victim->second.closure->estimatedBytes;
+    // A later use may have a different persistent query (another capture
+    // or fewer pending declarations) while still matching findClosure.
+    // Remember only proofs from committed entries, never pending writes.
+    const auto &old = *victim->second.closure;
+    if (!old.proofQuery.empty()) {
+      if (evictedProofs.size() == closureCapacity)
+        evictedProofs.erase(evictedProofs.begin());
+      evictedProofs.push_back(
+          {old.key, old.depth, old.proofQuery, old.macro->producerIdentity()});
+    }
+    closureBytes -= old.estimatedBytes;
     closures.erase(victim);
   }
   return held;
@@ -1680,9 +1693,29 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                            : proofKey.empty() ? "bypass"
                                               : "miss";
   if (!proofKey.empty()) {
-    if (auto saved = Codec::load(proofKey, stagingModel, info->id,
-                                 context.procedural->types);
-        saved && context.work->steps <= compileLimits.constexprSteps &&
+    auto query = proofKey;
+    auto saved =
+        Codec::load(query, stagingModel, info->id, context.procedural->types);
+    if (!saved) {
+      // Apply the same request-local equivalence and depth rule as a
+      // resident closure. Load the original authenticated proof again.
+      // Never publish it under the new query.
+      for (const auto &prior :
+           std::views::reverse(stagedConstants->evictedProofs)) {
+        if (prior.depth < depth || prior.query == proofKey ||
+            !StagedConstantResults::same(prior.key, *closureKey))
+          continue;
+        auto candidate = Codec::load(prior.query, stagingModel, info->id,
+                                     context.procedural->types);
+        if (candidate &&
+            candidate->unit->producerIdentity() == prior.producer) {
+          query = prior.query;
+          saved = std::move(candidate);
+        }
+        break;
+      }
+    }
+    if (saved && context.work->steps <= compileLimits.constexprSteps &&
         saved->steps <= compileLimits.constexprSteps - context.work->steps) {
       throwIfCancelled();
       auto restored = std::make_shared<StagedConstantResults::Closure>();
@@ -1697,6 +1730,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       if (onMacroUnit)
         onMacroUnit(restored->macro);
       restored->key = *closureKey;
+      restored->proofQuery = std::move(query);
       restored->measureRetention(std::chrono::steady_clock::now() - proofStart);
       if (auto held = stagedConstants->reserveClosure(restored))
         writeBodyDependentCache(
@@ -1997,6 +2031,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                          lowered->nativeObjectLayout, lowered->warnings});
         if (!bytes.empty()) {
           throwIfCancelled();
+          lowered->proofQuery = proofKey;
           writeBodyDependentCache(
               [proofHost, proofKey, bytes = std::move(bytes)] {
                 proofHost->write(proofKey, bytes);
