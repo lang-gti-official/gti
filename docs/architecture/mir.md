@@ -2368,9 +2368,12 @@ Read-only structural range elements retain the exact iterator dereference
 a range reached through a borrowed-success carrier and reference accessor.
 Source-defined iterators can carry that exact owner through a separate
 `storedDependency` rather than a parent reborrow; both relations retain their
-independent identity and child-first endpoint checks. When the range is a
-reference formal's referent, the range loan is the formal's entry loan, which
-no local binding carries: the cursor keeps its `begin()` `Stored` loan directly
+independent identity and child-first endpoint checks. A structural traversal
+through a read-only formal with an opaque, single stored entry group gives
+the hidden range reference a loop-local reborrow below the formal. That
+loan names the selected range storage and keeps the external dependency
+separate, even when another accessor also uses the formal. When the range
+loan is the formal's entry loan, the cursor keeps its `begin()` `Stored` loan directly
 below the entry, and the staged element owner and element alias carry the
 element access `CallResult` whose `storedDependency` is that cursor. The
 program verifier
