@@ -318,7 +318,15 @@ private:
           return true;
         if (!visiting.insert(owner->id).second)
           return false;
-        const bool valid = self(self, owner->type.arguments[0]);
+        const auto &payload = owner->type.arguments.front();
+        // A vacant slot needs only the payload representation. Hierarchy
+        // metadata proves that layout, just as for an allocation's pointee.
+        // This grants no construction, relocation or cleanup of the payload.
+        const bool valid =
+            self(self, payload) ||
+            (native_llvm::classifyHierarchyStorage(program, payload)
+                 .needsTransfer() &&
+             pointee(payload));
         visiting.erase(owner->id);
         return valid;
       }

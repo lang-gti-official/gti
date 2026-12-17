@@ -744,8 +744,16 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
     return inspect(owner, [&]() -> std::optional<bool> {
       if (sharedOwnerRepresentation(program, *owner))
         return false;
-      if (uninitializedStorageRepresentation(program, *owner))
-        return self(self, owner->type.arguments.front());
+      if (uninitializedStorageRepresentation(program, *owner)) {
+        // A reservation has the layout of T but no live T to transfer.
+        // Preserve structural presence and reject unknown inline storage.
+        // Operations on a live object in the slot are checked against T.
+        const auto payload = self(self, owner->type.arguments.front());
+        if (!payload)
+          return std::nullopt;
+        sawPassive |= *payload;
+        return false;
+      }
       if (owner->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer) {
         if (!mir_detail::functionPointerSignature(program, selected) ||

@@ -5472,6 +5472,16 @@ ordinary payload enum through copies, replacements, arguments and returns.
 For remaining hierarchy payloads, a copy of the enum cannot use the class
 copy plan. Unsupported transfers report `PolymorphicTransfer`.
 
+An uninitialized storage capability reserves the size and alignment of its
+payload without starting its lifetime. The hierarchy query still validates
+the inline representation and propagates unknown storage. A reservation
+alone needs no hierarchy transfer, including when an enum alternative owns
+an erased callable. Admission requires a native representation or verified
+hierarchy layout for the payload. The generated empty constructor installs
+no dispatch metadata and starts no cleanup. Explicit operations on a live
+object in the slot retain their own transfer and destruction checks. This
+allows a vector swap to use a temporary slot without copying an owner.
+
 `NativeHierarchyPayload` admits payload enums that hold hierarchy storage,
 such as `std::optional` of an erased callable. Each payload field of an
 alternative is published directly in its slot: either a fresh construction or
