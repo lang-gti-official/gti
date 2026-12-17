@@ -18372,6 +18372,25 @@ private:
         (through->entry || !through->designatedFields.empty() ||
          !through->additionalDependencies.empty()))
       return 0;
+    // An opaque entry group retains a formal's external owners, but does
+    // not identify the selected range storage. Give its hidden reference
+    // a loop-local reborrow below the formal. The cursor and element then
+    // share that exact traversal and keep the separate stored dependency.
+    if (through->entry && through->kind == MirLoanKind::Parameter &&
+        through->access == AccessMode::ReadOnly && through->storedDependency) {
+      const auto *group = output.findLoan(through->storedDependency);
+      if (group && group->entry && group->kind == MirLoanKind::Stored &&
+          group->designatedFields.empty() && group->conditions.empty() &&
+          group->additionalDependencies.empty() &&
+          std::any_of(source.statements.begin(), source.statements.end(),
+                      [&](const HirStatement &statement) {
+                        const auto &range = statement.rangeIteration;
+                        return range && range->rangeCarrier == binding &&
+                               range->strategy ==
+                                   RangeIterationStrategy::Structural;
+                      }))
+        return 0;
+    }
     // A loan held only through read-only references grants its reborrowers
     // shared authority whatever the loan itself protects.
     const auto heldReadOnly = [&] {
