@@ -1,0 +1,23 @@
+// Lambda deduction can read a procedural result built from a returned string.
+// --- main.gti
+import "number.gti";
+int main() {
+    auto identity = [](value) { return value; };
+    auto result = number!({});
+    return identity(result) == 42 ? 0 : 1;
+}
+// --- number.gti
+export module numbers;
+import std.string;
+import std.syntax;
+
+constexpr std::string digits() {
+    std::string text{"42"};
+    return text;
+}
+
+export #macro(proc) std::syntax::expr number(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    auto text = digits();
+    return std::syntax::parse(std::syntax::literal(text.view(), at));
+}

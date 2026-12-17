@@ -3858,6 +3858,7 @@ private:
   SourceDebugRecord<SemanticSourceDebugModelTables> sourceDebug_;
   ExecutionProfile executionProfile_ = ExecutionProfile::SingleThreaded;
   std::size_t placeSnapshot_ = 0;
+  bool speculativeDelta = false;
   // Instance-delta base; see beginInstanceDelta.
   const SemanticModel *base = nullptr;
   std::unordered_set<const FunctionDecl *> analyzedFunctionBodies;

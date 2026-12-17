@@ -1,0 +1,22 @@
+// Checking a typed macro argument preserves the helper's implicit return move.
+// --- main.gti
+import "number.gti";
+#macro int keep(int value) { return value; }
+int main() { return keep!(number!({})) == 42 ? 0 : 1; }
+// --- number.gti
+export module numbers;
+import std.string;
+import std.syntax;
+
+constexpr std::string digits() {
+    mut std::string text{};
+    text.push_back('4');
+    text.push_back('2');
+    return text;
+}
+
+export #macro(proc) std::syntax::expr number(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    auto text = digits();
+    return std::syntax::parse(std::syntax::literal(text.view(), at));
+}

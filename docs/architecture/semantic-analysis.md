@@ -194,6 +194,11 @@ its selection or its diagnostics. A probe never completes shared bodies itself.
 The probe forks request context separately from semantic facts,
 reads existing facts through a model delta and owns a copy of active loan
 identities; it does not deep-copy the growing whole-program expression model.
+When a probe stages a previously checked helper, it reads the implicit
+return move from the same model as the return expression's ownership event.
+This keeps the returned owner alive after the helper exits. A local event
+shadows the inherited decision. Concrete generic instances still decide
+implicit moves independently, using their own copy and move traits.
 The expression-order cache and active full-expression cleanup frames are local
 to a semantic-model snapshot. A probe starts with both empty: the context fork
 temporarily detaches those two members while cloning the remaining request
@@ -2768,7 +2773,9 @@ instance-dependent `auto` rather than selecting an arbitrary concrete type.
 An omitted lambda parameter type creates a separate deduction position.
 The signature query uses an isolated semantic model to discover argument types
 from a call or a structural requirement. Only the type tuple returns to the
-declaration. The worker inherits the move state at the lambda. On its
+declaration. If replay needs a deferred body, the owning request completes
+that body and retries discovery with a fresh probe before using the tuple.
+The worker inherits the move state at the lambda. On its
 first statement only, it reuses the checked type of a move already recorded
 in that statement's ownership events. Matching uses the exact expression
 node. Another move of the same place still observes its consumed state,
