@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -2308,8 +2309,14 @@ MirProceduralEvaluation InputBroker::finish(const Response &out) {
           ConstantEvaluationFailure::UnsupportedExpression;
       result.execution.detail = "Every constant allocation must be destroyed "
                                 "before constant evaluation finishes.";
-    } else
+    } else {
+      // Which budget or refusal the worker named; tests assert it occurs.
+      if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+        std::fprintf(stderr, "macro-native-failure failure=%llu detail=%llu\n",
+                     static_cast<unsigned long long>(p[Failure]),
+                     static_cast<unsigned long long>(p[Detail]));
       result.execution = decodeProceduralFailure(plan, p);
+    }
   }
   if (auto index = p[NativeLayout]) {
     const auto &facts = plan.unit().objectLayouts();
