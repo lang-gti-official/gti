@@ -738,6 +738,36 @@ llvm::Value *ProceduralWork::projectionCost(const MirOperand &arg,
       }
   return work;
 }
+llvm::Value *ProceduralWork::variantAddress(const MirPlace *place) {
+  if (!plan.checksVariants() || !place ||
+      (place->root != MirPlaceRootKind::Binding &&
+       place->root != MirPlaceRootKind::Loan &&
+       place->root != MirPlaceRootKind::This))
+    return nullptr;
+  // The referent of the last reference on the place: the parts below it
+  // stay inside the same variant, and forming them checks nothing early.
+  size_t referent = 0;
+  for (size_t i = 0; i < place->projections.size(); ++i) {
+    const auto kind = place->projections[i].kind;
+    if (kind == MirProjectionKind::RawDereference ||
+        kind == MirProjectionKind::RawIndex ||
+        kind == MirProjectionKind::PackElement ||
+        (kind == MirProjectionKind::Field &&
+         plan.referenceField(place->projections[i].field)))
+      return nullptr;
+    if (kind == MirProjectionKind::Index && !referent)
+      return nullptr;
+    if (kind == MirProjectionKind::Dereference)
+      referent = i + 1;
+  }
+  if (referent)
+    return memory.addressPrefix(place->id, referent);
+  if (place->type.kind == SemanticType::Reference)
+    return ir.CreateLoad(ir.getPtrTy(), memory.address(place->id));
+  if (place->root != MirPlaceRootKind::Binding && place->projections.empty())
+    return memory.address(place->id);
+  return nullptr;
+}
 void ProceduralWork::read(const MirOperand &arg) {
   llvm::Value *selected = nullptr;
   auto *work =
@@ -870,8 +900,12 @@ void ProceduralWork::read(const MirOperand &arg) {
   // captured path nor an erased handle.
   if (referent && !(llvm::isa<llvm::ConstantInt>(selected) &&
                     llvm::cast<llvm::ConstantInt>(selected)->isZero())) {
+    // With the referent's address, the host also checks that every payload
+    // enum on the path still holds the variant the path selects.
+    auto *at = variantAddress(place);
     llvm::Value *args[] = {
-        ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected};
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
+        at ? ir.CreatePtrToInt(at, ir.getInt64Ty()) : ir.getInt64(0)};
     budget.service(0, args, nullptr, nullptr, block, op);
   }
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
@@ -1151,6 +1185,15 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     MirOperand dest{};
     dest.place = *row.destination;
     auto *selected = path(dest, true, true);
+    // A write through a reference into a payload enum's variant fails, as
+    // a read does, once the enum holds another variant.
+    if (auto *at = variantAddress(body.findPlace(dest.place));
+        at && procedural::readsDesignator(body, dest)) {
+      llvm::Value *args[] = {
+          ir.getInt64(static_cast<uint64_t>(Storage::CheckPath)), selected,
+          ir.CreatePtrToInt(at, ir.getInt64Ty())};
+      budget.service(0, args, nullptr, nullptr, block, op);
+    }
     // A named field or element write into a registered local: the evaluator
     // checks the local holds a value outside any moved part before rebuilding
     // it.
@@ -1259,8 +1302,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       payloadHeld = referent && whole ? referent : designate(arg);
       // A member's designator projects the referent's path once more.
       if (referent && !whole)
-        budget.debit(block, op,
-                     ir.CreateAnd(referent, ir.getInt64(UINT32_MAX)),
+        budget.debit(block, op, ir.CreateAnd(referent, ir.getInt64(UINT32_MAX)),
                      ValueBudget);
       payloadBorrow = &row;
     }

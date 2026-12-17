@@ -1232,6 +1232,11 @@ ProceduralLowering::ProceduralLowering(
       for (const auto &op : block.instructions) {
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
           owners_ = true;
+        if (op.operation == MirOperation::PayloadExtract &&
+            op.payloadExtractionKind == PayloadExtractionKind::BorrowValue)
+          payloadBorrows_ = true;
+        if (op.rawMemoryAccess)
+          rawAccess_ = true;
         if (macro)
           for (const auto &arg : op.operands) {
             const auto *place =

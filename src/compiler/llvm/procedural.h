@@ -165,6 +165,10 @@ private:
   void storeFieldPath(MirBlockId, MirInstructionId, SymbolId field,
                       llvm::Value *selected);
   void read(const MirOperand &);
+  // The address a reference's designator names, for the variant check of an
+  // access through a reference (ProceduralLowering::checksVariants), or
+  // null when the unit needs none or the place is not reached through one.
+  llvm::Value *variantAddress(const MirPlace *place);
   // An assignment whose destination is reached through a raw pointer:
   // before() reads a compound destination, beforeDestination() writes.
   const MirInstruction *through = nullptr;

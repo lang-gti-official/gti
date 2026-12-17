@@ -5,6 +5,7 @@ class Part { public: mut int k = 1; mut int[3] arr = {6, 7, 42}; constexpr Part(
 enum class Shape { none, part(Part a), pair(int[3] x, int y) };
 class Holder { public: mut int k = 2; mut Shape s = Shape::part(Part()); constexpr Holder() {} };
 constexpr int* at(mut int& z) { unsafe { return &z; } }
+constexpr bool same(int& a) { return a == 42; }
 constexpr int pick(const Shape* p) { unsafe { switch (*p) { case Shape::pair(auto& x, auto& y): return x[2] + y; default: return 0; } } }
 constexpr int held(const Holder* p) { unsafe { switch (p->s) { case Shape::pair(auto& x, auto& y): return y + p->k; default: return p->k; } } }
 constexpr bool probe() {

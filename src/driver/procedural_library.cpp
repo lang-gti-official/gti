@@ -303,9 +303,13 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
              (req[Failure] ==
                   static_cast<unsigned>(
                       ConstantEvaluationFailure::NonConstantReference) ||
-              req[Failure] ==
-                  static_cast<unsigned>(
-                      ConstantEvaluationFailure::InvalidOperands))) {
+              // Another variant than an address below a payload node
+              // selects: only a unit that borrows a variant's field forms
+              // one.
+              (plan.borrowsPayloads() &&
+               req[Failure] ==
+                   static_cast<unsigned>(
+                       ConstantEvaluationFailure::InvalidOperands)))) {
     result.failure = static_cast<ConstantEvaluationFailure>(req[Failure]);
     if (result.failure == ConstantEvaluationFailure::NonConstantReference)
       result.detail = procedural::outsideProfile;
@@ -386,7 +390,19 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
          origin->kind == MirInstructionKind::CleanupBeforeAssign) &&
         plan.cleanup(result.body, *origin) &&
         activePayloadEnum(*plan.cleanup(result.body, *origin));
-    if (!restore && !comparison && !offset && !region && !tag &&
+    // An access through a reference whose path selects a variant its enum
+    // no longer holds (Storage::CheckPath with the referent's address).
+    const auto *checked = findMirBody(plan.mir(), result.body);
+    const bool variant =
+        plan.checksVariants() &&
+        (procedural::checksDesignator(*checked, *origin) ||
+         (origin->kind == MirInstructionKind::Assign && origin->destination &&
+          [&] {
+            MirOperand written{};
+            written.place = *origin->destination;
+            return procedural::readsDesignator(*checked, written);
+          }()));
+    if (!restore && !comparison && !offset && !region && !tag && !variant &&
         !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)

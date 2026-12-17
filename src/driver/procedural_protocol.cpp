@@ -1785,6 +1785,29 @@ struct RequestStorage {
           }
         }
       }
+      // type: the referent's address. Each payload enum on the path must
+      // still hold the variant the path selects, as the evaluator finds
+      // when it projects the path (the enum's bytes are live: the path's
+      // roots were checked above). The guards come shallowest first.
+      if (type && !payloadNodes.empty() && !(value & erasedTag)) {
+        auto selectedGuards = guardsFor(selected, type);
+        if (!selectedGuards)
+          return fail(F::UnsupportedExpression, UnrootedAddress);
+        for (const auto &guard : *selectedGuards) {
+          std::uint32_t tag;
+          std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
+                      sizeof tag);
+          if (tag == guard.variant)
+            continue;
+          // The read projects the path down to the first node whose enum
+          // holds another variant, charging each node it reaches.
+          if (!charge(guard.length)) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          return fail(F::InvalidOperands);
+        }
+      }
       return Success;
     }
     case S::Capture: {
