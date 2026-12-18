@@ -138,7 +138,8 @@ public:
                     *this, ConstantEvaluationFailure::ResourceLimit,
                     syntaxOperations
                         ? tracePosition
-                        : std::optional<TracePosition>(TracePosition{}));
+                        : std::optional<TracePosition>(TracePosition{}),
+                    TraceMessage::ProceduralSteps);
                 if (!charge(work))
                   throw SyntaxLimitError(
                       &CompileLimits::constexprSteps,
@@ -231,6 +232,8 @@ public:
     if (!procedural) {
       importedArguments.reserve(arguments.size());
       for (const auto &argument : arguments) {
+        const TraceFailureScope traced(*this, traceFailure, tracePosition,
+                                       TraceMessage::PersistentInput);
         auto imported = transferConstant(argument, Boundary::Import);
         if (!imported)
           return {.failure = imported.failure,
@@ -304,6 +307,8 @@ public:
                       "execution; return a passive value instead.";
     }
     if (result && result.value && !procedural) {
+      const TraceFailureScope traced(*this, traceFailure, tracePosition,
+                                     TraceMessage::PublishedAddress);
       auto published = transferConstant(*result.value, Boundary::Publish);
       result.value = std::move(published.value);
       if (!result.value) {
@@ -3861,7 +3866,8 @@ private:
       // A receiver that is not exact fails at the callee's entry, before
       // its frame exists.
       const TraceFailureScope traced(*this, traceFailure,
-                                     TracePosition{.function = id});
+                                     TracePosition{.function = id},
+                                     TraceMessage::ReceiverExact);
       const auto exact = exactValue(*receiver, owner->type);
       if (!exact)
         return {
@@ -4160,7 +4166,11 @@ private:
           return fail(frame, ConstantEvaluationFailure::NonConstantReference);
         expected = argumentOrigins[index]->type;
       }
-      const auto exact = exactValue(arguments[index], *expected);
+      const auto exact = [&] {
+        const TraceFailureScope traced(*this, traceFailure, tracePosition,
+                                       TraceMessage::ArgumentExact);
+        return exactValue(arguments[index], *expected);
+      }();
       if (!exact) {
         return fail(
             frame, exact.failure,
@@ -4292,7 +4302,7 @@ private:
       if (e.procedural && e.procedural->cancelled && e.procedural->cancelled())
         throw SyntaxError("Syntax request cancelled.");
       if (e.traceSteps)
-        e.traceStep(1, e.steps + 1, &a.frame);
+        e.traceStep(1, e.steps + 1, &a.frame, TraceMessage::MirSteps);
       if (e.steps++ >= e.limits.steps) {
         a.result = e.stepLimitFailure(a.frame);
         return 0;
@@ -4404,7 +4414,7 @@ private:
                                   std::optional<Location> *referenceResult) {
     frame.instruction = 0;
     if (traceSteps)
-      traceStep(1, steps + 1, &frame);
+      traceStep(1, steps + 1, &frame, TraceMessage::MirSteps);
     if (steps++ >= limits.steps)
       return stepLimitFailure(frame);
     const auto &terminator = block.terminator;
@@ -4669,7 +4679,7 @@ private:
       return value;
     };
     const auto ownedText = [&](std::string_view value) -> ConstantEvaluation {
-      if (!charge(value.size()))
+      if (!chargeProcedural(value.size()))
         throw SyntaxLimitError(&CompileLimits::constexprSteps,
                                "Procedural constexpr-steps limit exceeded.");
       return {.value = std::string(value)};
@@ -4730,7 +4740,7 @@ private:
       const auto begin = index(1), end = index(2);
       if (begin > end || end > bytes.size())
         throw SyntaxError("File span range is out of bounds.");
-      if (!charge(begin))
+      if (!chargeProcedural(begin))
         throw SyntaxLimitError(&CompileLimits::constexprSteps,
                                "Procedural constexpr-steps limit exceeded.");
       const auto line =
@@ -4891,7 +4901,8 @@ private:
       // A step limit reached while checking an argument is reported as the
       // invalid argument this check raises, so the trace records that.
       const TraceFailureScope traced(
-          *this, ConstantEvaluationFailure::InvalidOperands);
+          *this, ConstantEvaluationFailure::InvalidOperands, tracePosition,
+          TraceMessage::IntrinsicArgument);
       for (std::size_t i = 0; i < args.size(); ++i)
         if (instruction.operands[i].type != parameters[i] ||
             !exactValue(args[i], parameters[i]))
@@ -4915,7 +4926,7 @@ private:
       const auto *value = constantText(argument(i));
       if (!value)
         throw SyntaxError("Syntax spelling requires compile-time text.");
-      if (!charge(value->size()))
+      if (!chargeProcedural(value->size()))
         throw SyntaxLimitError(&CompileLimits::constexprSteps,
                                "Procedural constexpr-steps limit exceeded.");
       return std::string(*value);
@@ -4950,7 +4961,7 @@ private:
       auto raw = arena.text(syntaxHandle<RawSource>(argument(0)).capture);
       if (raw.size() < 2 || raw.front() != '{' || raw.back() != '}')
         throw SyntaxError("Invalid source capture.");
-      if (!charge(raw.size()))
+      if (!chargeProcedural(raw.size()))
         throw SyntaxLimitError(&CompileLimits::constexprSteps,
                                "Procedural constexpr-steps limit exceeded.");
       return {.value = raw.substr(1, raw.size() - 2)};
@@ -5078,22 +5089,83 @@ private:
   std::optional<TracePosition> tracePosition;
   // Syntax operations executing; their limit errors fail at their frame.
   std::size_t syntaxOperations = 0;
+  // The detail a step-limit failure carries, which a procedural macro
+  // prints as its diagnostic. Other constant contexts print their own
+  // bounded-limit text for every ResourceLimit failure.
+  enum class TraceMessage : unsigned char {
+    None,
+    BoundedLimit,
+    MirSteps,
+    ProceduralSteps,
+    ArgumentExact,
+    ReceiverExact,
+    IntrinsicArgument,
+    PersistentInput,
+    PublishedAddress,
+    Unlisted,
+  };
+  struct TraceMessageText {
+    const char *id;
+    const char *text;
+  };
+  // BoundedLimit carries no detail: the context names its subject, as in
+  // "The procedural macro 'm' exceeded the compiler's bounded evaluation
+  // limit."
+  static constexpr TraceMessageText kTraceMessages[] = {
+      {"none", ""},
+      {"bounded-limit", ""},
+      {"mir-steps", "Constant MIR execution-step limit exceeded."},
+      {"procedural-steps", "Procedural constexpr-steps limit exceeded."},
+      {"argument-exact",
+       "Constant argument does not have the exact parameter type."},
+      {"receiver-exact",
+       "The constant receiver does not retain an exact live value."},
+      {"intrinsic-argument", "Invalid procedural intrinsic argument type."},
+      {"persistent-input", "A constant request requires a persistent input."},
+      {"published-address",
+       "A published constexpr address must refer to immutable constexpr "
+       "program storage."},
+      {"unlisted", ""},
+  };
+  TraceMessage traceMessage = TraceMessage::BoundedLimit;
   struct TraceFailureScope {
     Evaluation &owner;
     ConstantEvaluationFailure previous;
     std::optional<TracePosition> previousPosition;
+    TraceMessage previousMessage;
     TraceFailureScope(Evaluation &owner, ConstantEvaluationFailure failure,
-                      std::optional<TracePosition> position = std::nullopt)
+                      std::optional<TracePosition> position = std::nullopt,
+                      TraceMessage message = TraceMessage::BoundedLimit)
         : owner(owner), previous(owner.traceFailure),
-          previousPosition(std::move(owner.tracePosition)) {
+          previousPosition(std::move(owner.tracePosition)),
+          previousMessage(owner.traceMessage) {
       owner.traceFailure = failure;
       owner.tracePosition = std::move(position);
+      owner.traceMessage = message;
     }
     ~TraceFailureScope() {
       owner.traceFailure = previous;
       owner.tracePosition = std::move(previousPosition);
+      owner.traceMessage = previousMessage;
     }
   };
+
+  bool chargeProcedural(std::size_t amount) {
+    const TraceFailureScope traced(*this, traceFailure, tracePosition,
+                                   TraceMessage::ProceduralSteps);
+    return charge(amount);
+  }
+
+  static const char *traceMessageId(const MirConstantEvaluation &result) {
+    if (result.failure == ConstantEvaluationFailure::None)
+      return kTraceMessages[0].id;
+    if (result.detail.empty())
+      return kTraceMessages[1].id;
+    for (const auto &entry : kTraceMessages)
+      if (*entry.text != '\0' && result.detail == entry.text)
+        return entry.id;
+    return "unlisted";
+  }
 
   static bool stepTraceRequested() {
     static const bool requested = [] {
@@ -5103,7 +5175,8 @@ private:
     return requested;
   }
 
-  void traceStep(std::size_t amount, std::size_t reported, const Frame *frame) {
+  void traceStep(std::size_t amount, std::size_t reported, const Frame *frame,
+                 std::optional<TraceMessage> fixed = std::nullopt) {
     if (!traceBegun) {
       static std::atomic<std::uint64_t> evaluations{0};
       traceBegun = true;
@@ -5135,9 +5208,11 @@ private:
     std::snprintf(
         line, sizeof line,
         "macro-step eval=%llu%s before=%zu amount=%zu steps=%zu failure=%u "
-        "function=%llu block=%llu instruction=%llu\n",
+        "message=%s function=%llu block=%llu instruction=%llu\n",
         static_cast<unsigned long long>(traceEval), request, steps, amount,
         reported, static_cast<unsigned>(traceFailure),
+        kTraceMessages[static_cast<std::size_t>(fixed.value_or(traceMessage))]
+            .id,
         static_cast<unsigned long long>(at.function),
         static_cast<unsigned long long>(at.block),
         static_cast<unsigned long long>(at.instruction));
@@ -5149,10 +5224,10 @@ private:
       return;
     char line[200];
     std::snprintf(line, sizeof line,
-                  "macro-step-end eval=%llu steps=%zu failure=%u "
+                  "macro-step-end eval=%llu steps=%zu failure=%u message=%s "
                   "function=%llu block=%llu instruction=%llu\n",
                   static_cast<unsigned long long>(traceEval), result.steps,
-                  static_cast<unsigned>(result.failure),
+                  static_cast<unsigned>(result.failure), traceMessageId(result),
                   static_cast<unsigned long long>(result.function),
                   static_cast<unsigned long long>(result.block),
                   static_cast<unsigned long long>(result.instruction));

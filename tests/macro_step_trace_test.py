@@ -7,8 +7,10 @@ program compiles, each evaluation that runs reports its own step limit L on
 its begin line (the request's budget less what semantics spent before it).
 The tuple derived from the record at L (the first charge with
 before + amount > L, or the record's end tuple when none overruns) must equal
-the tuple the evaluation really reports. Tracing must change no diagnostic,
-output or exit status at any budget, and charges no step itself.
+the tuple the evaluation really reports, and the text of the derived
+message id must be the primary diagnostic the run prints. Tracing must change
+no diagnostic, output or exit status at any budget, and charges no step
+itself.
 """
 
 import os
@@ -21,10 +23,33 @@ from pathlib import Path
 BEGIN = re.compile(r"^macro-step-begin eval=(\d+) name=(\S+) limit=(\d+)$")
 STEP = re.compile(
     r"^macro-step eval=(\d+)(?: request=\d+)? before=(\d+) amount=(\d+) "
-    r"steps=(\d+) failure=(\d+) function=(\d+) block=(\d+) instruction=(\d+)$")
-END = re.compile(
-    r"^macro-step-end eval=(\d+) steps=(\d+) failure=(\d+) function=(\d+) "
+    r"steps=(\d+) failure=(\d+) message=([a-z-]+) function=(\d+) "
     r"block=(\d+) instruction=(\d+)$")
+END = re.compile(
+    r"^macro-step-end eval=(\d+) steps=(\d+) failure=(\d+) "
+    r"message=([a-z-]+) function=(\d+) block=(\d+) instruction=(\d+)$")
+ERROR = re.compile(r"error\[GTI-[A-Z]\d+\]: (.*)$")
+BOUNDED = "exceeded the compiler's bounded evaluation limit."
+RESOURCE_LIMIT = 4
+
+
+def message_table():
+    """The evaluator's message ids and texts, read from its one table."""
+    source = (Path(__file__).resolve().parent.parent / "src" / "compiler" /
+              "mir_constant_evaluator.cpp").read_text()
+    body = source.split("kTraceMessages[] = {", 1)[1].split("};", 1)[0]
+    table = {}
+    for m in re.finditer(r'\{"([a-z-]+)",\s*((?:"[^"]*"\s*)+)\}', body):
+        table[m[1]] = "".join(re.findall(r'"([^"]*)"', m[2]))
+    assert {"bounded-limit", "mir-steps", "procedural-steps"} <= set(table)
+    return table
+
+
+MESSAGES = message_table()
+
+
+def field(value):
+    return value if value[0].isalpha() else int(value)
 
 # A nested call fails inside the callee at small budgets; a fixed array's
 # default value is one bulk charge of its length; a by-value record argument
@@ -104,10 +129,10 @@ def split(stderr):
             evaluations.append(current)
         elif m := STEP.match(line):
             assert current is not None and int(m[1]) == current["eval"], line
-            current["steps"].append(tuple(int(x) for x in m.groups()[1:]))
+            current["steps"].append(tuple(field(x) for x in m.groups()[1:]))
         elif m := END.match(line):
             assert current is not None and int(m[1]) == current["eval"], line
-            current["end"] = tuple(int(x) for x in m.groups()[1:])
+            current["end"] = tuple(field(x) for x in m.groups()[1:])
             current = None
         elif line.startswith("macro-step"):
             raise AssertionError(f"malformed trace line: {line}")
@@ -139,7 +164,26 @@ def derive(evaluation, budget):
     return step[2:] if step else evaluation["end"]
 
 
-def check(gti, name, files, workdir, entry_name, shapes):
+def check_text(name, budget, procedural, stderr, end):
+    """The derived message is the run's primary diagnostic."""
+    errors = [m[1] for line in stderr.splitlines()
+              if (m := ERROR.search(line))]
+    if end[1] == 0:
+        return
+    assert errors, (name, budget, end)
+    primary, message = errors[0], end[2]
+    text = MESSAGES[message]
+    if procedural and text:
+        # A procedural macro prints the evaluator's detail as its message.
+        assert primary == text, (name, budget, message, primary)
+    else:
+        # Other constant contexts, and a failure with no detail, print their
+        # own bounded-limit text for every step-limit failure.
+        assert end[1] == RESOURCE_LIMIT, (name, budget, end)
+        assert BOUNDED in primary, (name, budget, message, primary)
+
+
+def check(gti, name, files, workdir, entry_name, shapes, messages):
     for path, text in files.items():
         (workdir / path).write_text(text)
     entry = workdir / entry_name
@@ -157,7 +201,7 @@ def check(gti, name, files, workdir, entry_name, shapes):
             assert following[0] == previous[0] + previous[1], (name, previous)
         assert evaluation["end"][0] == last[0] + last[1] or \
             evaluation["end"][1] != 0, name
-    failing, limits, seen = set(), set(), set()
+    failing, limits, seen, said = set(), set(), set(), set()
     budget, passed = 0, 0
     # Past the first budget that compiles, a few more must agree as well.
     while passed < 3:
@@ -179,14 +223,16 @@ def check(gti, name, files, workdir, entry_name, shapes):
             expected = derive(recorded[key], limit)
             actual = evaluation["end"]
             assert actual == expected, (name, budget, key, expected, actual)
+            check_text(name, budget, name == "macro", traced_plain, actual)
             if actual[1] != 0:
                 failing.add(limit)
                 step = overrun(recorded[key], limit)
                 root = int(key[0].split(":")[1])
                 if step[1] > 1:
                     seen.add("bulk")
-                if step[4] not in (0, root):
+                if step[5] not in (0, root):
                     seen.add("nested")
+                said.add(step[4])
                 if step[3] != 4:
                     seen.add("other failure")
             # The charges made up to this limit's failure match the record.
@@ -201,8 +247,10 @@ def check(gti, name, files, workdir, entry_name, shapes):
     assert set(range(0, total)) <= failing, (name, total, sorted(failing))
     assert any(limit >= total for limit in limits), name
     assert shapes <= seen, (name, shapes, seen)
+    assert messages <= said, (name, messages, said)
     print(f"{name}: {budget} budgets, limits {min(limits)}..{max(limits)}, "
-          f"{len(failing)} failing, {len(recorded)} evaluations")
+          f"{len(failing)} failing, {len(recorded)} evaluations, "
+          f"messages {' '.join(sorted(said))}")
 
 
 def main():
@@ -211,12 +259,16 @@ def main():
         workdir = Path(directory) / "constant"
         workdir.mkdir()
         check(gti, "constant", {"main.gti": CONSTANT}, workdir, "main.gti",
-              {"bulk", "nested"})
+              {"bulk", "nested"},
+              {"bounded-limit", "mir-steps", "argument-exact",
+               "receiver-exact"})
         workdir = Path(directory) / "macro"
         workdir.mkdir()
         check(gti, "macro", {"main.gti": MACRO_MAIN,
                              "library.gti": MACRO_LIBRARY}, workdir,
-              "main.gti", {"nested", "other failure"})
+              "main.gti", {"nested", "other failure"},
+              {"mir-steps", "procedural-steps", "argument-exact",
+               "intrinsic-argument"})
     print("macro step trace tests passed")
 
 
