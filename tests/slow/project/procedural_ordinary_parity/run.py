@@ -644,25 +644,21 @@ CASES = {
     'sw_store_in_vector': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, two(int a, int b) };\nconstexpr void w(mut E& p) { switch (p) { case E::two(auto& a, mut auto& b): { b = a + 4; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::two(auto& a, auto& b): return a + b; default: return 0; } }\nexport constexpr int value() { mut std::vector<E> v{}; v.push_back(E::two(1, 2)); w(v[0u64]); return r(v[0u64]); }", "return value() + 36;"], (3591, 0, 0, 0, 0)),
 }
 
-# For each sw_ case, every budget inside an instruction that charges more
-# than one step (and each edge of it), as inclusive ranges; for the vector
-# case only its last 300 steps, where the payload is stored. Measured with
-# the evaluator. GTI_PARITY_FULL_SWEEP=1 sweeps every budget instead (split
-# it with the part argument, one process per part).
+# For the sw_ cases with a bulk charge (one charge of several steps: an
+# aggregate, a path, text, a call's arguments, an element's address), the
+# macro budgets inside each such charge and at its edges, as inclusive
+# ranges measured with the evaluator. The payload store cases run at a full
+# budget only; their rebuilds are witnessed by procedural_decoder_witnesses.
+# GTI_PARITY_FULL_SWEEP=1 sweeps every budget of every sw_ case instead
+# (split it with the part argument, one process per part).
 WINDOWS = {
-    'sw_element_address': [(6, 8), (13, 23), (25, 31), (35, 39), (41, 63), (70, 73), (92, 109)],
-    'sw_heap_element_address': [(9, 11), (16, 26), (28, 40), (45, 47), (52, 54), (61, 66), (75, 79), (81, 103), (111, 114), (116, 119), (136, 153)],
-    'sw_aggregate': [(9, 20), (24, 26), (29, 44), (46, 59), (63, 67), (70, 74), (77, 83), (86, 89), (93, 95), (98, 100), (105, 107), (129, 146)],
-    'sw_deep_store': [(8, 15), (17, 21), (25, 32), (34, 52), (55, 65), (70, 74), (78, 92), (96, 100), (103, 111), (116, 130), (133, 137), (140, 148), (151, 155), (158, 166), (188, 205)],
-    'sw_text': [(24, 27), (34, 37), (64, 69), (119, 136)],
-    'sw_call_arguments': [(8, 17), (19, 24), (30, 33), (41, 51), (53, 57), (60, 62), (89, 106)],
-    'sw_payload': [(7, 15), (22, 27), (31, 60), (62, 67), (77, 82), (86, 115), (117, 122), (149, 166)],
-    'sw_store_one': [(5, 7), (11, 13), (17, 29), (31, 35), (43, 45), (49, 65), (89, 106)],
-    'sw_store_two': [(6, 9), (13, 16), (20, 49), (53, 58), (68, 71), (75, 108), (132, 149)],
-    'sw_store_several': [(7, 11), (15, 19), (23, 69), (72, 78), (89, 93), (97, 143), (168, 185)],
-    'sw_store_nested': [(7, 16), (20, 25), (29, 64), (66, 74), (76, 135), (139, 148), (165, 170), (174, 211), (213, 278), (286, 289), (313, 330)],
-    'sw_store_in_array': [(6, 9), (12, 14), (18, 20), (22, 33), (35, 94), (98, 107), (117, 119), (121, 130), (132, 197), (221, 238)],
-    'sw_store_in_vector': [(3294, 3302), (3304, 3314), (3325, 3332), (3345, 3348), (3350, 3357), (3373, 3446), (3451, 3453), (3456, 3459), (3462, 3466), (3469, 3474), (3476, 3481), (3483, 3501), (3518, 3527), (3536, 3538), (3570, 3587)],
+    'sw_element_address': [(13, 16), (21, 23), (50, 55), (58, 60), (95, 99), (101, 109)],
+    'sw_heap_element_address': [(16, 19), (24, 26), (90, 95), (98, 100), (139, 143), (145, 153)],
+    'sw_aggregate': [(9, 13), (24, 26), (29, 34), (42, 44), (86, 89), (132, 136), (138, 146)],
+    'sw_deep_store': [(8, 10), (25, 27), (39, 41), (86, 91), (124, 129), (191, 195), (197, 205)],
+    'sw_text': [(64, 69), (122, 126), (128, 136)],
+    'sw_call_arguments': [(8, 11), (30, 33), (92, 96), (98, 106)],
+    'sw_payload': [(7, 9), (152, 156), (158, 166)],
 }
 
 # Temporary, ruled divergences, each a refusal by the interpreter that
@@ -764,6 +760,12 @@ def parity(name, limit):
     return interpreter
 
 
+def parity_request(name, limit):
+    """parity(), with the step budget the macro request received."""
+    interpreter = parity(name, limit)
+    return interpreter[0], interpreter[1]
+
+
 LARGE = 1000000
 
 
@@ -773,8 +775,11 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
     if index % parts != part - 1:
         continue
     select(name)
-    trace = parity(name, LARGE)[0]
+    trace, request = parity_request(name, LARGE)
     assert trace == expected, (name, trace, expected)
+    # --constexpr-steps bounds the whole compilation; the macro receives what
+    # is left of it, so a macro budget b is the option b + offset.
+    offset = LARGE - request
     # A constructor's stored reference fields, and the cursors range-for
     # builds from them, once charged a word their carrier never held: the
     # native count then varied from run to run. These, the designation
@@ -790,7 +795,7 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
     # A budget too small to start the request stops both engines before
     # either runs the macro, with the same diagnostics; the sweep ends there.
     if name.startswith("ixl_"):
-        for limit in range(trace[0] - 1, trace[0] - 7, -1):
+        for limit in range(trace[0] - 1 + offset, trace[0] - 7 + offset, -1):
             if not started(limit):
                 break
             parity(name, limit)
@@ -801,10 +806,10 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
     # stop at the same charge with the same message.
     if name.startswith("sw_"):
         if os.environ.get("GTI_PARITY_FULL_SWEEP") == "1":
-            limits = range(trace[0] - 1, 0, -1)
+            limits = range(trace[0] - 1 + offset, 0, -1)
         else:
-            limits = [limit for first, last in reversed(WINDOWS[name])
-                      for limit in range(last, first - 1, -1)]
+            limits = [limit + offset for first, last in WINDOWS.get(name, ())
+                      for limit in range(first, last + 1)]
         # Budgets below the request's floor start nothing; both engines
         # must refuse them alike. Each budget is an independent compile.
         def check(limit):

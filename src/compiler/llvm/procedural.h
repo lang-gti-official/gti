@@ -93,6 +93,7 @@ public:
   void beforeStore();
   void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
+  void chargeFieldStore(MirBlockId, MirInstructionId);
   void finish(const MirBlock &);
   // Whether this instruction's next raw member access was already resolved
   // and charged, in the evaluator's order (read()). Consumes the mark.
@@ -132,6 +133,8 @@ private:
   const std::vector<llvm::Value *> &operands;
   ProceduralFrame budget;
   llvm::Value *pendingWrite = nullptr;
+  // A constructor frame's count of fields its receiver holds so far.
+  llvm::Value *storedFields = nullptr;
   llvm::Value *self, *scratch = nullptr, *receiver = nullptr;
   std::map<MirValueId, llvm::Value *> values;
   std::map<MirLoanId, llvm::Value *> loans;

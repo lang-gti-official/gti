@@ -1,0 +1,2 @@
+// A call's receiver below a pointer's element referent is charged as the interpreter does.
+$ python3 receivers.py "$GTI"

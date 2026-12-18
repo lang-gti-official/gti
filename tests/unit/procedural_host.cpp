@@ -584,6 +584,127 @@ constexpr int h() { mut S s{}; return w(s); }
       }
     }
   require(addresses == 2, "missing the derived address or the addition");
+  // A destructor that writes its receiver rebuilds the cleanup's path, whose
+  // nodes are as wide as the recipe selects: here a payload of three.
+  const auto cleanups = macroUnit(R"(
+export class Foo { public: mut int x = 1; constexpr Foo() {} ~Foo() { this.x = 0; } };
+export enum E { none, a(Foo p, Foo q, Foo r) };
+constexpr int h() { mut E e = E::a(Foo(), Foo(), Foo()); return 1; }
+)");
+  const auto wide = ProceduralLowering::macro(cleanups);
+  require(wide.canRebuild(2) && !wide.canRebuild(3),
+          "the rebuild bound is not the widest cleanup node");
+
+  // A cleanup that cannot reach its destructor's receiver: the step limit,
+  // with the cleanup level in Site.
+  const auto lifetimes = macroUnit(R"(
+import std.memory;
+export class Foo { public: mut int x = 1; constexpr Foo() {} constexpr Foo(int k) : x(k) {} ~Foo() { this.x = 0; } };
+export class H { public: mut Foo f = Foo(1); constexpr H() {} };
+constexpr void replace(mut H& x) { x.f = Foo(2); }
+constexpr void local() { mut Foo f = Foo(3); }
+constexpr void holder() { mut H x{}; }
+constexpr void owner() { mut std::unique_ptr<Foo> p = std::make_unique<Foo>(); }
+constexpr int h() { mut H x{}; replace(x); local(); holder(); owner(); return x.f.x; }
+)");
+  const auto life = ProceduralLowering::macro(lifetimes);
+  const auto site = [&](std::string_view name, MirInstructionKind kind) {
+    const auto id = find(lifetimes, name);
+    const auto &body = lifetimes->program().findFunctionInstance(id)->body;
+    for (const auto &bb : body.blocks)
+      for (const auto &row : bb.instructions)
+        if (row.kind == kind && life.cleanup({MirBodyKind::Function, id}, row))
+          return std::tuple{id, bb.id, row.id};
+    throw std::runtime_error("missing cleanup in " + std::string(name));
+  };
+  const auto cleanup =
+      [&](std::tuple<HirFunctionInstanceId, MirBlockId, MirInstructionId> at,
+          uint64_t level, uint64_t steps = 40,
+          uint64_t detail = macro_abi::CleanupPathBudget) {
+        auto req = packet(life, std::get<0>(at), std::get<1>(at),
+                          std::get<2>(at), steps, 40);
+        req[macro_abi::Detail] = detail;
+        req[macro_abi::Site] = level;
+        return req;
+      };
+  const auto replaced =
+      site("replace", MirInstructionKind::CleanupBeforeAssign);
+  const auto reached =
+      driver::decodeProceduralFailure(life, cleanup(replaced, 0));
+  require(reached.failure == Failure::ResourceLimit && reached.steps == 40 &&
+              reached.exhaustedLimit == &CompileLimits::constexprSteps &&
+              reached.detail.empty(),
+          "refused a replaced field's cleanup path");
+  refused(life, cleanup(replaced, 0, 41), "a cleanup path over the limit");
+  refused(life, cleanup(replaced, 0, 39), "a cleanup path below the limit");
+  refused(life, cleanup(replaced, 1), "a cleanup level with no destructor");
+  refused(life, cleanup(replaced, 1, 40, macro_abi::RebuildBudget),
+          "Site on another budget");
+  // A dropped local's own path is empty.
+  refused(life, cleanup(site("local", MirInstructionKind::Drop), 0),
+          "a dropped local's empty path");
+  // A field's destructor, one level down, is reached through its node.
+  const auto held = site("holder", MirInstructionKind::Drop);
+  (void)driver::decodeProceduralFailure(life, cleanup(held, 1));
+  refused(life, cleanup(held, 0), "a level with no destructor of its own");
+  // An owner's pointee starts a new, empty path.
+  refused(life, cleanup(site("owner", MirInstructionKind::Drop), 1),
+          "a unique owner's pointee");
+  // The earlier form, an unsupported construct naming the level, is gone.
+  for (uint64_t level : {0, 1}) {
+    auto old = cleanup(replaced, 0, 40, level);
+    old[macro_abi::Failure] = uint64_t(Failure::UnsupportedExpression);
+    old[macro_abi::Site] = 0;
+    refused(life, old, "an unsupported construct naming a cleanup level");
+  }
+
+  // A constructor publishes its mutable reference parameters into their
+  // fields at entry, the k-th charging k (the fields its receiver already
+  // holds, plus one), wherever the field sits in the layout.
+  const auto entries = macroUnit(R"(
+export class R2 { int k; mut int& a; int m; mut int& b; public: constexpr R2(mut int& x, mut int& y) : k(1), a(x), m(2), b(y) {} };
+constexpr int h() { mut int x = 1; mut int y = 2; R2 r = R2(x, y); return x; }
+)");
+  const auto two = ProceduralLowering::macro(entries);
+  const auto entry = [&](uint64_t remaining) {
+    const auto caller = find(entries, "h");
+    const auto &body = entries->program().findFunctionInstance(caller)->body;
+    for (const auto &bb : body.blocks)
+      for (const auto &row : bb.instructions)
+        if (row.constructorTarget) {
+          const auto *ctor = entries->program().findConstructorInstance(
+              *row.constructorTarget);
+          std::vector<uint64_t> req(
+              macro_abi::syntaxWords(macro_abi::maxSyntaxDepth()), 0);
+          const auto outer = call(two, two.root(), caller);
+          const std::array<uint64_t, 3> inner{
+              two.frame({MirBodyKind::Function, caller}), bb.id, row.id};
+          std::copy(outer.begin(), outer.end(),
+                    req.begin() + macro_abi::SyntaxWords);
+          std::copy(inner.begin(), inner.end(),
+                    req.begin() + macro_abi::SyntaxWords + 3);
+          req[macro_abi::StepLimit] = 40;
+          req[macro_abi::DepthLimit] = 512;
+          req[macro_abi::Steps] = 40 - remaining;
+          req[macro_abi::Depth] = 2;
+          req[macro_abi::Failure] =
+              uint64_t(ConstantEvaluationFailure::ResourceLimit);
+          req[macro_abi::Owner] =
+              two.frame({MirBodyKind::Constructor, *row.constructorTarget});
+          req[macro_abi::Block] = ctor->body.entry;
+          req[macro_abi::Detail] = macro_abi::FieldBudget;
+          return req;
+        }
+    throw std::runtime_error("missing constructor call");
+  };
+  for (uint64_t remaining : {0, 1}) {
+    const auto published =
+        driver::decodeProceduralFailure(two, entry(remaining));
+    require(published.failure == Failure::ResourceLimit &&
+                published.exhaustedLimit == &CompileLimits::constexprSteps,
+            "refused an entry publication's field charge");
+  }
+  refused(two, entry(2), "an entry field charge above its publications");
   return 0;
 }
 

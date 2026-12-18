@@ -4,6 +4,7 @@
 // backend must not reach the syntax arena or the AST through it.
 #include "gti/mir.h"
 #include <algorithm>
+#include <optional>
 
 namespace lang::procedural {
 inline constexpr char outsideProfile[] =
@@ -12,6 +13,48 @@ inline constexpr char wrongRestoration[] =
     "Constant restoration requires the exact original referent type.";
 inline constexpr char unavailableDestructor[] =
     "Constant destruction requires an available source body.";
+// The width of the path node a cleanup recipe selects `child` through, as
+// native cleanup projects it: the variant's payload of a payload enum, a
+// fixed array's elements, or a class's declared fields. A unique owner's
+// pointee is reached through the owner, not projected (nullopt).
+inline std::optional<std::size_t> cleanupNodeWidth(const MirProgram &mir,
+                                                   const MirDropType &item,
+                                                   const MirDropType &child) {
+  if (item.fixedArray || item.type.kind == SemanticType::Enum) {
+    if (const auto *payload = mir.findPayloadEnum(item.type))
+      return payload->variants.at(child.payloadVariant.value())
+          .payloadTypes.size();
+    return item.type.arrayLength;
+  }
+  if (item.type.kind == SemanticType::UniqueOwner)
+    return std::nullopt;
+  return mir.findClassInstance(item.classInstance.value())
+      ->declaredFields.size();
+}
+// Whether a source destructor `depth` recipe levels down (1 is `item`) can be
+// reached through a non-empty path: the edge into it is a projection, not a
+// unique owner's pointee, whose path restarts at zero. `projected` says the
+// same of the edge into `item` (the destroyed place's own path).
+inline bool destructorOnPath(const MirProgram &mir, const MirDropType &item,
+                             std::size_t depth, bool projected) {
+  if (!item.requiresActiveCleanup || !depth)
+    return false;
+  if (depth == 1)
+    return projected && item.destructor.has_value();
+  return std::ranges::any_of(item.aggregate, [&](const MirDropType &child) {
+    return destructorOnPath(mir, child, depth - 1,
+                            cleanupNodeWidth(mir, item, child).has_value());
+  });
+}
+// The widest node any cleanup under `item` selects through.
+inline std::size_t widestCleanupNode(const MirProgram &mir,
+                                     const MirDropType &item) {
+  std::size_t widest = 0;
+  for (const auto &child : item.aggregate)
+    widest = std::max({widest, cleanupNodeWidth(mir, item, child).value_or(0),
+                       widestCleanupNode(mir, child)});
+  return widest;
+}
 // A staged signature may be reachable but not callable at compile time.
 // Its arguments still execute before the call reports RuntimeOnlyCall.
 inline bool runtimeOnly(const MirFunctionInstance &fn, bool macro) {

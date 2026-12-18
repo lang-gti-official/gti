@@ -171,9 +171,31 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     // inside an instruction stops at the limit with no detail, which reports
     // the bounded evaluation limit. Each budget kind below keeps that rule.
     result.failure = ConstantEvaluationFailure::ResourceLimit;
-    if (req[Site])
+    if (req[Site] && req[Detail] != CleanupPathBudget)
       invalid();
-    if (receiver) {
+    if (req[Detail] == CleanupPathBudget) {
+      // A cleanup reading its destructor's receiver ran out, as the
+      // evaluator's read does, at the limit. The path's length is a run-time
+      // value the packet does not carry, so whether it exceeded the steps
+      // left is checked by procedural_decoder_witnesses (the budget below
+      // and at each cleanup witness's length), not here.
+      const auto level = req[Site];
+      const auto *recipe =
+          origin ? plan.cleanup(result.body, *origin) : nullptr;
+      // Only a replaced place has its own path at level 0: a dropped
+      // local's is empty, and std::destroy_at reaches a destructor only on
+      // a whole object or a region slot, whose path is empty too (on a
+      // field or element it is outside the profile, in both engines).
+      const bool placed =
+          origin && origin->kind == MirInstructionKind::CleanupBeforeAssign;
+      if (!plan.isMacro() || !recipe || level > maxSyntaxDepth() ||
+          req[Depth] + level + 1 >= req[DepthLimit] ||
+          result.steps != req[StepLimit] || result.steps < level + 2 ||
+          !cleanupAt(recipe, level + 1, {}, true) ||
+          !procedural::destructorOnPath(plan.mir(), *recipe, level + 1, placed))
+        invalid();
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
+    } else if (receiver) {
       auto *fn = plan.mir().findFunctionInstance(callee);
       if (!plan.isMacro() || !fn || fn->id != callee || !fn->owner ||
           fn->staticMember || req[Block] || req[Instruction] ||
@@ -299,14 +321,7 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   } else if (req[Failure] ==
              static_cast<unsigned>(
                  ConstantEvaluationFailure::UnsupportedExpression)) {
-    const auto level = req[Detail];
-    if (!origin || req[Site] || !level || level > maxSyntaxDepth() ||
-        req[Depth] + level + 1 >= req[DepthLimit] ||
-        result.steps != req[StepLimit] || result.steps < level + 2 ||
-        !cleanupAt(plan.cleanup(result.body, *origin), level + 1, {}, true))
-      invalid();
-    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
-    result.detail = procedural::unavailableDestructor;
+    invalid();
   } else if (storage &&
              req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
