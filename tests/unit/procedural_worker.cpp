@@ -14,6 +14,19 @@ namespace {
 using namespace lang;
 using namespace lang::driver::worker;
 namespace abi = lang::macro_abi;
+// An image entry that sends one storage request (Storage::Resolve and its
+// kin) for a null pointer with the given access word, and answers the
+// host's status.
+template <abi::Storage Operation, std::uint64_t Access>
+std::uint32_t storageRequest(std::uint64_t *p, std::uint64_t) {
+  auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+  p[abi::ServiceSite] = 0;
+  p[abi::First] = static_cast<std::uint64_t>(Operation);
+  p[abi::Second] = 0;
+  p[abi::Third] = 0;
+  p[abi::TextSize] = Access;
+  return service(p, abi::SyntaxWords);
+}
 
 template <class F> void refuses(F operation) {
   try {
@@ -244,6 +257,23 @@ GTI_UNIT_TEST(procedural_worker) {
         return abi::Success;
       },
       "scratch word");
+  // A resolve's access size goes alone, or for a cleanup also beside bit 0
+  // (1 | size << 1, the replaced object's extent after its path was
+  // charged); a plain or writing resolve with a charged path carries none.
+  // The host refuses that word before it inspects the pointer, which a
+  // null pointer otherwise fails with an ordinary failure.
+  constexpr std::uint64_t charged = 1 | std::uint64_t{8} << 1;
+  served(storageRequest<abi::Storage::Resolve, charged>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(storageRequest<abi::Storage::ResolveWrite, charged>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  for (const auto entry :
+       {storageRequest<abi::Storage::ResolveCleanup, charged>,
+        storageRequest<abi::Storage::ResolveCleanup, (std::uint64_t{8} << 1)>,
+        storageRequest<abi::Storage::Resolve, (std::uint64_t{8} << 1)>}) {
+    auto reply = execute(q, entry);
+    require(reply.status == abi::Failed && reply.error.empty());
+  }
   // A worker exchange past its deadline is a host that could not run the
   // request, never a refusal by the image.
   {

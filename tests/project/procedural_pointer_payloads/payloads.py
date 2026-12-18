@@ -84,3 +84,15 @@ compare("derive-other", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { int* z
 compare("derive-other-use", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { int* z = &q->arr[k]; return *z == 7; }", 129, 5)
 compare("derive-restored", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { int* z = &q->arr[k]; s = Shape::part(Part()); return *z == 7; }", 206)
 compare("derive-same", derive + "s = Shape::part(Part()); unsafe { int* z = &q->arr[k]; return *z == 7; }", 189)
+
+# A switch on an element named through p[i], or a part of one below the
+# referent: its by-reference bindings locate the element as *p's do, and an
+# index guard below the referent reads it, checking its lifetime.
+compare("index-switch", "Shape[2] a = {Shape::none, Shape::pair({1, 2, 38}, 4)}; return pickAt(&a[0], 1) == 42;", 154)
+compare("index-switch-member", "mut Holder[2] h = {Holder(), Holder()}; h[1].s = Shape::pair({1, 2, 3}, 40); return heldAt(&h[0], 1) == 42;", 323)
+compare("index-switch-part", "Row[2] r = {Row(), Row()}; return rowAt(&r[0], 1, 1) == 42;", 309)
+dead = "mut int k = 1; mut Row[2] r = {Row(), Row()}; mut Row* p = &r[0]; if (k == 1) { mut Row[2] t = {Row(), Row()}; unsafe { p = &t[0]; } } "
+compare("index-switch-dead", dead + "return rowAt(p, 1, k) == 42;", 260, 3)
+compare("index-read-dead", dead + "unsafe { return p[1].k == 1; }", 248, 3)
+compare("derive-referent", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { Part* z = &*q; return z != nullptr; }", 156)
+compare("derive-referent-use", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { Part* z = &*q; return z->k == 1; }", 125, 5)

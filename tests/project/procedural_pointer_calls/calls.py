@@ -63,3 +63,8 @@ compare("method-moved", "mut W w{}; mut W* p = &w; W z = std::move(w); return bu
 compare("method-released", "mut std::unique_ptr<W> o = std::make_unique<W>(); mut W* p = &*o; o = std::make_unique<W>(); return bump(p, 1) == 0;", 179, 3)
 compare("method-reassigned", "mut W w{}; mut W* p = &w; w = W(); return bump(p, 1) + w.n == 11;", 218)
 library.write_text(original)
+# An operator called on a member of the referent borrows its receiver as a
+# call input does, which charges the referent's path once: for an element
+# referent too.
+compare("operator-element", "mut Oa[2] k = {Oa(), Oa()}; mut Oa* p = &k[1]; unsafe { return p->e == k[0].e; }", 133)
+compare("operator-local", "mut Oa k{}; mut Oa j{}; mut Oa* p = &k; unsafe { return p->e == j.e; }", 124)

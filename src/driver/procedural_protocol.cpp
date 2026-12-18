@@ -2184,9 +2184,11 @@ struct RequestStorage {
       // address is formed (forming resolves an already charged path).
       require(!forming || !(aux & macro_abi::resolveNegative));
       // An access size comes only from a whole referent: alone, or with a
-      // designation (1 | resolveDesignator, a payload read through *p);
-      // never beside charges, forming, a negative index or a member count.
-      // A size that reached a flag bit is refused here (resolveSizeLimit).
+      // designation (1 | resolveDesignator, a payload read through *p), or
+      // for a cleanup's resolve beside bit 0 (1 | size << 1: the replaced
+      // object's extent after its path was charged); never beside charges,
+      // forming, a negative index or a member count. A size that reached a
+      // flag bit is refused here (resolveSizeLimit).
       const Word flags = macro_abi::resolveDesignator |
                          macro_abi::resolveCharges | macro_abi::resolveForming |
                          macro_abi::resolveNegative | 1;
@@ -2194,7 +2196,9 @@ struct RequestStorage {
       require(!sizeBits ||
               (!(aux & (macro_abi::resolveCharges | macro_abi::resolveForming |
                         macro_abi::resolveNegative | ~Word{UINT32_MAX})) &&
-               !(aux & 1) == !designates));
+               (operation == S::ResolveCleanup
+                    ? !designates
+                    : !(aux & 1) == !designates)));
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
       const auto selectMembers = [&] {

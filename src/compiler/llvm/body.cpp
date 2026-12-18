@@ -3027,8 +3027,10 @@ private:
           const auto &place =
               *input.findPlace(instruction.operands.at(0).place);
           // A part of a pointer's referent is rooted where the referent is
-          // (Storage::Derive).
+          // (Storage::Derive); the referent itself is the pointer.
           const bool derived = procedural::derivedAddress(place);
+          if (derived && place.projections.size() == 1)
+            break;
           ProceduralFrame frame(ir, failureDestination, plan->frame(address));
           if (!derived)
             frame.root(addressRootWords(session, ir, memory, place));
@@ -4822,26 +4824,35 @@ private:
         // A negative index below the referent: the evaluator fails while
         // locating, so the access charges no path (aux 1). Forming the
         // address of a part of the referent checks no lifetime.
-        auto *resolved = frame.service(
-            0, args,
-            charged ? ir.getInt64(forming ? 1 | macro_abi::resolveForming : 1)
+        // A cleanup's resolve keeps the replaced object's extent, which its
+        // checks find ended, however its path was charged.
+        auto *access =
+            charged ? ir.getInt64(
+                          forming ? 1 | macro_abi::resolveForming
+                          : cleanup
+                              ? 1 | session.layouts().get(type).size << 1
+                              : 1)
             : forming
                 ? throw std::logic_error("unresolved procedural address")
                 : ir.CreateSelect(
                       work && row ? work->negativeRaw(*row) : ir.getFalse(),
                       ir.getInt64(1 | macro_abi::resolveNegative),
-                      ir.getInt64(session.layouts().get(type).size << 1)),
-            nullptr, current->id, site);
+                      ir.getInt64(session.layouts().get(type).size << 1));
+        auto *resolved =
+            frame.service(0, args, access, nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's
-        // designator, as the evaluator's does. Only a whole pointee is
-        // replaced through a pointer (procedural admission).
-        if (cleanup) {
-          if (row->destination &&
-              input.findPlace(*row->destination)->projections.size() != 1)
-            throw BackendUnsupportedError(
-                "procedural replacement below a pointer's referent");
+        // designator, as the evaluator's does: the whole referent's, or for
+        // a part of it the path before() extended from that designator.
+        if (cleanup && row->destination &&
+            input.findPlace(*row->destination)->projections.size() == 1)
           frame.setReplacementPath(frame.textAnswer());
-        }
+        // The address of the referent itself (&*p, &p[i]) is the pointer the
+        // access resolved, as the evaluator's resolvePointer answers it: an
+        // element pointer stays one of its array.
+        if (forming && row->operands.size() == 1 &&
+            input.findPlace(row->operands.front().place)->projections.size() ==
+                1)
+          return pointer;
         return ir.CreateIntToPtr(resolved, ir.getPtrTy());
       };
       work.emplace(session, ir, failureDestination, address, input, memory,

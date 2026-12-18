@@ -1384,17 +1384,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       row.kind == MirInstructionKind::Borrow ||
       (row.kind == MirInstructionKind::Call && row.receiver &&
        !row.functionTarget && plan.localAccess(row)) ||
-      (extracted && plan.isMacro() &&
-       extracted->root == MirPlaceRootKind::Value &&
-       !extracted->projections.empty() &&
-       extracted->projections.front().kind ==
-           MirProjectionKind::RawDereference &&
-       std::all_of(extracted->projections.begin() + 1,
-                   extracted->projections.end(), [](const auto &part) {
-                     return part.kind == MirProjectionKind::Field;
-                   }));
+      (extracted && plan.isMacro() && procedural::referentPart(*extracted));
   // An index guard is an address of its place too, but it reads the place
-  // (readPlace): only an address that registers storage is formed.
+  // (the evaluator's readPlace): only an address that registers storage is
+  // formed, so a guard's resolves check the referent's lifetime and variants.
   forming = procedural::registersStorage(body, row) &&
             row.operands.size() == 1 && row.operands.front().place &&
             procedural::derivedAddress(
@@ -1445,7 +1438,13 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (row.kind == MirInstructionKind::CleanupBeforeAssign) {
     MirOperand dest{};
     dest.place = *row.destination;
-    auto *selected = path(dest, true, true);
+    // A part of a pointer's referent: its cleanup projects from the
+    // referent's designator, as the evaluator's location extends the
+    // pointer's. Locating it checks no lifetime (the cleanup does).
+    const bool part = belowReferent(*body.findPlace(dest.place));
+    const bool was = std::exchange(forming, forming || part);
+    auto *selected = path(dest, true, true, false, nullptr, part);
+    forming = was;
     ir.CreateStore(selected, slot(1));
     auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
     if (!row.replacementCleanup->requiresActiveCleanup)
@@ -1528,20 +1527,14 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (row.operation == MirOperation::PayloadExtract) {
     auto &arg = row.operands.front();
     const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
-    // A pointer's referent, or a member of it: the extraction projects the
-    // referent's path again below the pointer the operand read resolved.
-    // The host answers the referent's designator, whose path extends the
-    // enum's (Storage::Resolve), and checks a whole referent; a member's
-    // parts are checked where path() resolves them.
+    // A pointer's referent (*p or p[i]), or a member of it: the extraction
+    // projects the referent's path again below the pointer the operand read
+    // resolved. The host answers the referent's designator, whose path
+    // extends the enum's (Storage::Resolve), and checks a whole referent; a
+    // member's parts are checked where path() resolves them.
     llvm::Value *referent = nullptr;
     const bool whole = place && place->projections.size() == 1;
-    if (place && plan.isMacro() && place->root == MirPlaceRootKind::Value &&
-        !place->projections.empty() &&
-        place->projections.front().kind == MirProjectionKind::RawDereference &&
-        std::all_of(place->projections.begin() + 1, place->projections.end(),
-                    [](const auto &part) {
-                      return part.kind == MirProjectionKind::Field;
-                    })) {
+    if (place && plan.isMacro() && procedural::referentPart(*place)) {
       const auto &pointee =
           body.findValue(place->value)->info.type.arguments.at(0);
       if (whole &&
@@ -1549,7 +1542,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
         throw BackendUnsupportedError("procedural access too large");
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
-          ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+          referentPointer(*place, 0, false),
           ir.getInt64(plan.elementKey(pointee))};
       budget.service(
           0, args,

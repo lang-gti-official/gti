@@ -73,3 +73,12 @@ compare("index-plain", "mut Box b{}; int k=id(1); unsafe { Box* p=&b; p[k].z=42;
 vacant = "mut std::vector<Box> w{}; w.push_back(Box()); w.push_back(Box()); unsafe { Box* p=&w[std::size_t(1)]; w.pop_back(); "
 compare("vacant-form", vacant + "int* q=&p->v[1]; int* r=&p->z; return q!=nullptr && r!=nullptr; }", 6284)
 compare("vacant-use", vacant + "int* q=&p->z; return *q==7; }", 5843, 3)
+
+# The address of the referent itself (&*p, &p[i]) is the pointer the access
+# resolves: an element pointer stays one of its array, and forming it checks
+# the pointer as an access does, but not the object's lifetime.
+compare("referent-address", "mut Box b{}; unsafe { Box* p=&b; Box* q=&*p; q->z=42; return q==p && b.z==42; }", 108)
+compare("referent-address-index", "mut Box[3] a = {Box(), Box(), Box()}; unsafe { Box* p=&a[0]; Box* q=&p[2]; Box* r=&*q; r->z=42; return r-p==2 && a[2].z==42; }", 188)
+compare("referent-address-past", "mut Box[3] a = {Box(), Box(), Box()}; unsafe { Box* p=&a[0]; Box* q=&p[3]; return q!=nullptr; }", 113, 5)
+compare("referent-address-null", "unsafe { Box* p=nullptr; Box* q=&*p; return q!=nullptr; }", 18, 3)
+compare("referent-address-vacant", vacant + "Box* q=&*p; return q!=nullptr; }", 6266)
