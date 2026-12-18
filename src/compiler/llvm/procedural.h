@@ -102,6 +102,9 @@ private:
   // The instruction being charged is a borrow, whose designation charges
   // its referent's own path (after()).
   bool designating = false;
+  // The instruction forms the address of a part of a pointer's referent:
+  // the pointer resolves without a lifetime check (Storage::Derive).
+  bool forming = false;
   Session &session;
   llvm::IRBuilder<> &ir;
   const ProceduralLowering &plan;

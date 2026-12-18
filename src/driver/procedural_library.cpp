@@ -305,6 +305,15 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
             origin->operands.front().type.arguments.front().arguments.front());
     const bool designator = procedural::checksDesignator(
         *findMirBody(plan.mir(), result.body), *origin);
+    // The address of a part of a pointer's referent resolves the pointer
+    // (p[i] as well as *p): a null pointer, a released allocation or a
+    // destroyed owned object fails there (Storage::Derive).
+    const bool derived =
+        origin->operation == MirOperation::AddressOf &&
+        origin->operands.size() == 1 && origin->operands.front().place &&
+        procedural::derivedAddress(
+            *findMirBody(plan.mir(), result.body)
+                 ->findPlace(origin->operands.front().place));
     // A named field write into a registered local (Storage::CheckWrite).
     const auto *written =
         origin->kind == MirInstructionKind::Assign && origin->destination
@@ -333,7 +342,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                  plan.elementKey(operand.type);
         });
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
-        !fieldWrite && !ownerCleanup && !designator && !placeRead &&
+        !fieldWrite && !ownerCleanup && !designator && !derived &&
+        !placeRead &&
         !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&

@@ -1,6 +1,7 @@
 // Prove native execution from a detached, verified procedural macro.
 #include "../../src/compiler/llvm/coverage.h"
 #include "../../src/compiler/procedural_lowering.h"
+#include "../../src/compiler/procedural_mir_queries.h"
 #include "../../src/compiler/verified_macro_unit.h"
 #include "../../src/driver/procedural_library.h"
 #include "gti/backend.h"
@@ -431,6 +432,39 @@ constexpr int h() { mut int x = 1; w(x); return x; }
       if (row.kind == MirInstructionKind::Assign)
         refused(flat, packet(flat, id, bb.id, row.id, 12, 12),
                 "a rebuild where no path node exists");
+  // Forming the address of a part of a pointer's referent resolves the
+  // pointer, which may name no live object (Storage::Derive), through p[i]
+  // as through *p; an addition resolves nothing.
+  const auto derive = macroUnit(R"(
+export class S { public: mut int a = 1; mut int[2] v = {2, 3}; constexpr S() {} };
+constexpr int w(mut S& s) { unsafe { mut S* p = &s; int* q = &p[0].v[1]; int k = s.a; return k + 2; } }
+constexpr int h() { mut S s{}; return w(s); }
+)");
+  const auto formed = ProceduralLowering::macro(derive);
+  const auto wid = find(derive, "w");
+  const auto &wbody = derive->program().findFunctionInstance(wid)->body;
+  int addresses = 0;
+  for (const auto &bb : wbody.blocks)
+    for (const auto &row : bb.instructions) {
+      auto req = packet(formed, wid, bb.id, row.id, 12, 64);
+      req[macro_abi::Failure] =
+          uint64_t(ConstantEvaluationFailure::NonConstantReference);
+      req[macro_abi::Detail] = 0;
+      if (row.operation == MirOperation::AddressOf &&
+          row.operands.size() == 1 && row.operands.front().place &&
+          procedural::derivedAddress(
+              *wbody.findPlace(row.operands.front().place))) {
+        ++addresses;
+        require(driver::decodeProceduralFailure(formed, req).failure ==
+                    Failure::NonConstantReference,
+                "refused a pointer that names no object");
+      } else if (row.kind == MirInstructionKind::Compute &&
+                 row.operation == MirOperation::Add) {
+        ++addresses;
+        refused(formed, req, "a missing object at an addition");
+      }
+    }
+  require(addresses == 2, "missing the derived address or the addition");
   return 0;
 }
 

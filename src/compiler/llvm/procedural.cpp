@@ -571,8 +571,10 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
             ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
             referentPointer(*place),
             ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
-        budget.service(0, args, ir.getInt64(1 | resolveDesignator), nullptr,
-                       block, op);
+        budget.service(
+            0, args,
+            ir.getInt64(1 | resolveDesignator | (forming ? resolveForming : 0)),
+            nullptr, block, op);
         base = budget.textAnswer();
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
         length = 0;
@@ -714,7 +716,7 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
   return budget.service(
       0, args,
       ir.getInt64(members << 32 | (charges ? advanceCharges : 0) |
-                  (4 + 2 * isSigned)),
+                  (forming ? advanceForming : 0) | (4 + 2 * isSigned)),
       nullptr, block, op);
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
@@ -1010,6 +1012,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   block = id;
   op = row.id;
   designating = row.kind == MirInstructionKind::Borrow;
+  forming = row.operation == MirOperation::AddressOf &&
+            row.operands.size() == 1 && row.operands.front().place &&
+            procedural::derivedAddress(
+                *body.findPlace(row.operands.front().place));
   preResolved = 0;
   budget.charge(block, op);
   if (!plan.isMacro())
@@ -1448,7 +1454,8 @@ llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                                : ir.getInt64(0),
                          ir.getInt64(type)};
   llvm::Value *length = nullptr;
-  if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static) {
+  if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static ||
+      kind == macro_abi::Storage::Derive) {
     auto *scratch =
         ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
     length = ir.CreateLoad(ir.getInt64Ty(),

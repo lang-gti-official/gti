@@ -520,12 +520,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
           place->root == MirPlaceRootKind::Value ||
           (place->root == MirPlaceRootKind::Symbol &&
            place->access == AccessMode::ReadOnly)) ||
-        !std::ranges::all_of(place->projections,
-                             [](auto &p) {
-                               return p.kind == MirProjectionKind::Field ||
-                                      p.kind == MirProjectionKind::Index ||
-                                      p.kind == MirProjectionKind::Dereference;
-                             }) ||
+        // A part of a pointer's referent: the pointer's own dereference or
+        // index, then the members the address selects in the referent
+        // (Storage::Derive). The referent itself is the pointer.
+        !(procedural::derivedAddress(*place) ||
+          std::ranges::all_of(place->projections,
+                              [](auto &p) {
+                                return p.kind == MirProjectionKind::Field ||
+                                       p.kind == MirProjectionKind::Index ||
+                                       p.kind == MirProjectionKind::Dereference;
+                              })) ||
         op.info.type.kind != SemanticType::RawPointer ||
         op.info.type.arguments.size() != 1 ||
         op.info.type.arguments.front() != place->type)

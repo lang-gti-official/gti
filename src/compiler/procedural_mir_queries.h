@@ -194,6 +194,19 @@ inline bool designatesSubobject(const MirBody &body, const MirOperand &arg) {
 // The only instructions that register a host storage cell (Storage::Local
 // or Static). A frame containing one releases its cells on return
 // (Storage::Leave), so a later frame never reuses a cell it registered.
+// The address of a part of a pointer's referent: the pointer's own
+// dereference or index, then the fields and elements it selects. The host
+// forms it from the referent's designator (Storage::Derive).
+inline bool derivedAddress(const MirPlace &place) {
+  return place.root == MirPlaceRootKind::Value && place.projections.size() > 1 &&
+         (place.projections.front().kind == MirProjectionKind::RawDereference ||
+          place.projections.front().kind == MirProjectionKind::RawIndex) &&
+         std::all_of(place.projections.begin() + 1, place.projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field ||
+                              part.kind == MirProjectionKind::Index;
+                     });
+}
 inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
   return op.operation == MirOperation::AddressOf && !indexGuard(body, op);
 }

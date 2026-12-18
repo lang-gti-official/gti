@@ -152,3 +152,14 @@ compare("operator-assign", "mut Op o{}; unsafe { mut Op* p=&o; *p += 2; } return
 compare("operator-member", "mut Oh h{}; unsafe { mut Oh* p=&h; p->o[1] += 40; return p->o[1]==42; }", 222)
 compare("operator-member-add", "mut Oh h{}; unsafe { mut Oh* p=&h; return p->o + 2==42; }", 136)
 compare("operator-null", "unsafe { mut Op* p=nullptr; *p += 2; } return true;", 19, 3)
+
+# The address of a part of a pointer's referent names the referent's root,
+# with the generation the pointer designated: an element of an array in it
+# is an element pointer, and forming it checks no lifetime (an access does).
+compare("derive-field", "mut Pm m{}; unsafe { mut Pm* p=&m; int* q=&p->s.b; return *q==42; }", 152)
+compare("derive-element", "mut Pm m{}; int k=m.s.a; unsafe { mut Pm* p=&m; Ps* q=&p->e[k]; return q->b==42 && q==&m.e[1] && q-&p->e[0]==1; }", 194)
+compare("derive-heap", "mut std::unique_ptr<Pm> h=std::make_unique<Pm>(); unsafe { mut Pm* p=&(*h); int* q=&p->e[1].b; return *q==42; }", 205)
+compare("derive-index", "mut Pm[2] a={Pm(), Pm()}; unsafe { mut Pm* p=&a[0]; int* q=&p[1].e[1].b; return *q==42; }", 247)
+compare("derive-dead", "mut Pm t{}; mut Pm* p=&t; if (t.s.a==1) { mut Pm o{}; unsafe { p=&o; } } unsafe { int* q=&p->e[1].b; return q!=nullptr; }", 252)
+compare("derive-dead-use", "mut Pm t{}; mut Pm* p=&t; if (t.s.a==1) { mut Pm o{}; unsafe { p=&o; } } unsafe { int* q=&p->e[1].b; return *q==42; }", 216, 3)
+compare("derive-null-index", "unsafe { mut Pm* p=nullptr; int* q=&p[1].s.b; return q!=nullptr; }", 19, 3)
