@@ -4822,8 +4822,8 @@ private:
             !macro_abi::resolveSizeFits(session.layouts().get(type).size))
           throw BackendUnsupportedError("procedural access too large");
         // A negative index below the referent: the evaluator fails while
-        // locating, so the access charges no path (aux 1). Forming the
-        // address of a part of the referent checks no lifetime.
+        // locating, so the access charges no path (1 | resolveNegative).
+        // Forming the address of a part of the referent checks no lifetime.
         // A cleanup's resolve keeps the replaced object's extent, which its
         // checks find ended, however its path was charged.
         auto *access =

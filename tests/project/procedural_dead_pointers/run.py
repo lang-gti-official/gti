@@ -1,6 +1,7 @@
 """Pointers into an ended local of a live frame: arithmetic, including
 p++, p-- and p += n, moves them as the evaluator does, and a negative
-index below one fails at the index.
+index below one fails at the index; a write through a pointer into a
+released allocation fails after the dereference's own step.
 Both macro engines stop alike, also one budget before the end and at it."""
 import os
 import re
@@ -27,19 +28,37 @@ def run(engine, main, steps=None):
     return result.returncode, [r[0] for r in rows], notes, rows
 
 
+total = 1000000
+
+
+def requested(main):
+    env = dict(os.environ, GTI_MACRO_ENGINE="interpreter",
+               GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_DISABLE_REPLAY="1")
+    result = subprocess.run([sys.argv[1], main, "--emit-mir", "-o", os.devnull,
+                             "--constexpr-steps", str(total)],
+                            capture_output=True, text=True, env=env,
+                            timeout=60)
+    found = re.findall(r"^macro-request .* steps=(\d+)", result.stderr, re.M)
+    assert len(found) == 1, (main, result.stderr)
+    return int(found[0])
+
+
 # (main, exit code, the macro's failure: 0 completes, 3 non-constant
 # reference, 5 invalid operands)
 cases = [("moved.gti", 0, 0), ("past.gti", 65, 5), ("used.gti", 65, 3),
          ("negative.gti", 65, 5), ("indexed.gti", 65, 5),
-         ("stepped.gti", 0, 0), ("stepped_past.gti", 65, 5)]
+         ("stepped.gti", 0, 0), ("stepped_past.gti", 65, 5),
+         ("released.gti", 65, 3)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)
     assert interpreter[0] == code, (main, interpreter)
     assert int(interpreter[3][0][2]) == failure, (main, interpreter)
-    # The total budget includes staging before the macro runs.
+    # The total budget includes staging before the macro runs: the request
+    # reports the steps left for the macro under a known total.
     steps = int(interpreter[3][0][1])
-    for limit in (steps - 1, steps):
+    staged = total - requested(main)
+    for limit in (staged + steps - 1, staged + steps):
         a = run("interpreter", main, limit)
         b = run("aot", main, limit)
         assert a[:3] == b[:3], (main, limit, a, b)

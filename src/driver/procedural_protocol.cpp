@@ -1446,19 +1446,19 @@ struct RequestStorage {
             p[Answer] = value;
           return Success;
         }
-        // A negative index below the referent: the evaluator fails there,
-        // after the same locate, before it checks the object's lifetime.
-        if (aux & macro_abi::advanceNegative && cell != cells.end()) {
-          if (charges && !charge(members)) {
-            p[Steps] = p[StepLimit];
-            return fail(F::ResourceLimit, ValueBudget);
-          }
-          return fail(F::InvalidOperands);
-        }
-        // The whole locate is charged first, then an access fails here.
         // Forming an address checks no lifetime: the element is answered
         // below.
         if (!forming) {
+          // A negative index below the referent: the evaluator fails there,
+          // after the same locate, before it checks the object's lifetime.
+          if (aux & macro_abi::advanceNegative && cell != cells.end()) {
+            if (charges && !charge(members)) {
+              p[Steps] = p[StepLimit];
+              return fail(F::ResourceLimit, ValueBudget);
+            }
+            return fail(F::InvalidOperands);
+          }
+          // The whole locate is charged first.
           if (charges && !charge(members)) {
             p[Steps] = p[StepLimit];
             return fail(F::ResourceLimit, ValueBudget);
@@ -2179,7 +2179,7 @@ struct RequestStorage {
                            !charges && !(aux & UINT32_MAX &
                                          ~(macro_abi::resolveForming |
                                            macro_abi::resolveDesignator | 1))));
-      require(!charges || (operation == S::Resolve && !designates));
+      require(!charges || operation == S::Resolve);
       // A negative index below the referent is never sent while an
       // address is formed (forming resolves an already charged path).
       require(!forming || !(aux & macro_abi::resolveNegative));
