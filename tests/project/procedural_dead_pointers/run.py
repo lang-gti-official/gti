@@ -1,7 +1,7 @@
 """Pointers into an ended local of a live frame: arithmetic, including
 p++, p-- and p += n, moves them as the evaluator does, and a negative
-index below one fails at the index; a write through a pointer into a
-released allocation fails after the dereference's own step.
+index below one fails at the index, also a write's; a write through a
+pointer into a released allocation fails after the dereference's own step.
 Both macro engines stop alike, also one budget before the end and at it."""
 import os
 import re
@@ -48,7 +48,7 @@ def requested(main):
 cases = [("moved.gti", 0, 0), ("past.gti", 65, 5), ("used.gti", 65, 3),
          ("negative.gti", 65, 5), ("indexed.gti", 65, 5),
          ("stepped.gti", 0, 0), ("stepped_past.gti", 65, 5),
-         ("released.gti", 65, 3)]
+         ("released.gti", 65, 3), ("written_below.gti", 65, 5)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)

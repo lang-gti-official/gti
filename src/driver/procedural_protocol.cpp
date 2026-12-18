@@ -2216,6 +2216,11 @@ struct RequestStorage {
         // lifetime, as for any other ended object: it answers the slot's
         // designator, whose object every use then finds missing
         // (Storage::Derive gives it a slot root that is not live).
+        // A negative index below a vacant slot's object (a write's member
+        // index, macro_abi::resolveNegative): the evaluator fails at the
+        // index, after the same locate, before it finds the object missing.
+        if (!slot && !forming && (aux & macro_abi::resolveNegative))
+          return fail(F::InvalidOperands);
         if (!slot && !forming)
           return fail(F::NonConstantReference);
         p[Answer] = slot ? slot->address() : value;

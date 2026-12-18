@@ -91,6 +91,19 @@ constexpr int released() {
 export #macro(proc) std::syntax::expr m_released(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, released() == 1 ? 2u64 : 1u64));
 }
+constexpr int written_below() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S d{}; p = &d; }
+    mut int i = -5;
+    p->v[i] = 9;
+    return 1;
+  }
+}
+export #macro(proc) std::syntax::expr m_written_below(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, written_below() == 1 ? 2u64 : 1u64));
+}
 export #macro(proc) std::syntax::expr m_stepped(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, stepped() == 1 ? 2u64 : 1u64));
 }

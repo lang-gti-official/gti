@@ -588,6 +588,13 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
           access = ir.CreateOr(
               access, ir.CreateOr(ir.CreateShl(designatorMembers, 32),
                                   ir.getInt64(resolveCharges)));
+        // A write's negative member index below an ended referent fails at
+        // the index (resolveNegative), as a read's does.
+        if (designatorNegative)
+          access = ir.CreateOr(
+              access, ir.CreateSelect(designatorNegative,
+                                      ir.getInt64(resolveNegative),
+                                      ir.getInt64(0)));
         budget.service(0, args, access, nullptr, block, op);
         base = budget.textAnswer();
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
@@ -1250,18 +1257,23 @@ void ProceduralWork::writeThrough(const MirInstruction &row) {
   // A negative index fails while it is located: only the parts up to it.
   const uint64_t parts = target.projections.size() - 1;
   llvm::Value *located = ir.getInt64(parts);
+  llvm::Value *negative = ir.getFalse();
   for (size_t i = parts; i >= 1; --i)
     if (const auto &part = target.projections[i];
         part.kind == MirProjectionKind::Index && part.index)
       if (const auto domain =
               constantIntegerDomain(body.findValue(part.index)->info.type);
-          domain && domain->signedValue)
-        located = ir.CreateSelect(ir.CreateIsNeg(operands.at(part.index)),
-                                  ir.getInt64(i), located);
+          domain && domain->signedValue) {
+        auto *below = ir.CreateIsNeg(operands.at(part.index));
+        located = ir.CreateSelect(below, ir.getInt64(i), located);
+        negative = ir.CreateOr(negative, below);
+      }
   budget.debit(block, op, 1, ValueBudget);
   designatorMembers = located;
+  designatorNegative = negative;
   auto *selected = path(dest, false, true, false, nullptr, true);
   designatorMembers = nullptr;
+  designatorNegative = nullptr;
   auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
   auto *pointer = operands.at(target.value);
   auto checkMoved = [&](llvm::Value *address, uint64_t word) {
