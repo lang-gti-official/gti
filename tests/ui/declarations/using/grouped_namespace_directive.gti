@@ -1,0 +1,3 @@
+// A whole-namespace directive rejects a grouped selector.
+namespace ui {}
+using namespace ui::{missing};  //~ ERROR GTI-P0001 'using namespace' requires a namespace name

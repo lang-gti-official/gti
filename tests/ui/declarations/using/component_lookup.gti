@@ -1,0 +1,11 @@
+// A component library can supply explicitly selected components and a namespace of helpers.
+//@ run-pass
+namespace ui {
+constexpr int Button() { return 40; }
+constexpr int ThemeProvider(int value) { return value; }
+namespace layout { constexpr int gap() { return 2; } }
+}
+using ui::{Button, ThemeProvider};
+using namespace ui::layout;
+int render() { return ThemeProvider(Button() + gap()); }
+int main() { return render() - ThemeProvider(Button() + gap()); }

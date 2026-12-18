@@ -1,0 +1,4 @@
+// A grouped selective declaration requires at least one member.
+namespace ui {}
+using ui::{};  //~ ERROR GTI-P0001 Expect a member name
+int recovered() { return 0; }

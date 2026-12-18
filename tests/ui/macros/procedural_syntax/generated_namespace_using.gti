@@ -1,0 +1,15 @@
+// A generated identifier sees a preceding namespace directive in the macro definition's source unit.
+// --- main.gti
+import "library.gti";
+namespace caller { struct Answer { int value; }; }
+using namespace caller;
+int main() { return read! {ignore} - 42; }
+// --- library.gti
+export module library;
+import std.syntax;
+namespace provider { constexpr int Answer = 42; }
+using namespace provider;
+export #macro(proc) std::syntax::expr read(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  return std::syntax::parse(std::syntax::identifier("Answer", at));
+}
