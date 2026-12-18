@@ -2718,6 +2718,13 @@ private:
       // Verification pairs this passive preparation with its assignment.
       // Preserve the aggregate shell; the assignment replaces the value and
       // retires the applicable generation. Bounds are checked at preparation.
+      // A binding moved from holds no value: as at run time, its old value
+      // is cleaned up only while the binding's drop obligation is live.
+      for (const auto &obligation : frame.body.dropObligations)
+        if (obligation.place == *instruction.destination &&
+            obligation.kind == MirDropObligationKind::Binding &&
+            !frame.liveDrops[obligation.id])
+          return {};
       Location location;
       const auto located = locate(frame, *instruction.destination, location);
       if (located.failure != ConstantEvaluationFailure::None)
