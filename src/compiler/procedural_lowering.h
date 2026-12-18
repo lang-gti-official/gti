@@ -146,6 +146,9 @@ inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
 // fails) but checks no lifetime, which only an access through the address
 // does (Storage::Derive). It leaves the access size 0.
 inline constexpr std::uint64_t resolveForming = std::uint64_t{1} << 29;
+// Resolve's access word carries the accessed byte size shifted left by one,
+// below its lowest flag bit; a larger access is not lowered.
+inline constexpr std::uint64_t resolveSizeLimit = resolveForming >> 1;
 // Advance's mode bit with the same meaning for an indexed referent's parts.
 inline constexpr std::uint64_t advanceCharges = 8;
 // Advance's mode bit (with mode 4 or 6) while an address of a part of the
