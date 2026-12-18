@@ -934,6 +934,23 @@ struct RequestStorage {
     require(!token || (root.base == base && root.size == size));
     return it->second;
   }
+  // The root of the heap object holding an address: a unique owner's
+  // object or an occupied region slot, registered on first use as forming
+  // an address into it would register it. 0: no live heap object.
+  Word heapRoot(Word address, Word limit) {
+    if (const auto holder = ownerHolding(address))
+      return rootId(0, 0, holder->first, holder->second, limit);
+    if (const auto slot = slotHolding(address))
+      return slotRoot(*slot, limit);
+    // A live local's root (a member moved out through a pointer to it):
+    // the innermost registered one holding the address.
+    Word found = 0, extent = 0;
+    for (const auto &[id, root] : roots)
+      if (root.live && root.token && !root.slot && root.base <= address &&
+          address - root.base < root.size && (!found || root.size < extent))
+        found = id, extent = root.size;
+    return found;
+  }
   // The registered root a local service names, if it has been registered.
   Root *named(Word depth, Word token) {
     if (!token)
@@ -2115,6 +2132,19 @@ struct RequestStorage {
       }
       return Success;
     case S::Vacate:
+      // No token: a part moved out of a heap object (vacatedPart), which
+      // the evaluator retires in the object's allocation as it does in a
+      // local's, so an access through a pointer into it fails. A local the
+      // host cannot register holds no heap object.
+      if (!token) {
+        if (const auto id = type & macro_abi::vacatedPart
+                                ? heapRoot(value, p[StepLimit])
+                                : 0) {
+          const Word size = type & ~macro_abi::vacatedPart;
+          roots.at(id).moved.push_back({value, value + std::max<Word>(size, 1)});
+        }
+        return Success;
+      }
       if (auto *root = named(depth, token)) {
         // A field stays a part of its record even where it spans all of it.
         const Word size = type & ~macro_abi::vacatedPart;
@@ -2129,21 +2159,55 @@ struct RequestStorage {
     case S::CheckMoved: {
       const bool write = type & macro_abi::movedWrite;
       const bool array = type & macro_abi::enclosingArray;
+      const bool path = type & macro_abi::movedChargesPath;
       require(write || !array);
+      // A deferred path follows a member read's resolve (an overlap check)
+      // or a borrowed part's (movedWrite | enclosingArray: covered only).
+      require(!path || array || !write);
       const Word size =
-          type & ~(macro_abi::movedWrite | macro_abi::enclosingArray);
-      if (base(aux) < stride)
-        if (auto it = cells.find(base(aux)); it != cells.end())
-          if (auto *root = rootFor(it->second)) {
-            if (array ? coveredBy(*root, value, size)
-                      : movedOver(*root, value, size, write))
-              return fail(F::NonConstantReference);
-            if (write && !array)
-              restore(*root, value, size);
-          }
+          type & ~(macro_abi::movedWrite | macro_abi::enclosingArray |
+                   macro_abi::movedChargesPath);
+      const auto check = [&](Root &root) {
+        if (array ? coveredBy(root, value, size)
+                  : movedOver(root, value, size, write))
+          return false;
+        if (write && !array)
+          restore(root, value, size);
+        return true;
+      };
+      // A region slot's pointer: the slot's object is its own root, found
+      // by address, and its designator has no path to charge.
+      if (base(aux) >= stride) {
+        if (const auto id = heapRoot(value, p[StepLimit]);
+            id && !check(roots.at(id)))
+          return fail(F::NonConstantReference);
+        return Success;
+      }
+      if (auto it = cells.find(base(aux)); it != cells.end()) {
+        if (auto *root = rootFor(it->second); root && !check(*root))
+          return fail(F::NonConstantReference);
+        // The referent's path its resolve deferred (resolveDeferPath).
+        if (path && !charge(offset(it->second.length))) {
+          p[Steps] = p[StepLimit];
+          return fail(F::ResourceLimit, ValueBudget);
+        }
+      }
       return Success;
     }
     case S::CheckWrite:
+      // No token: a named write into a member of a heap object, which fails
+      // inside a moved part and restores the moved parts it covers.
+      if (!token) {
+        if (const auto id = type & macro_abi::enclosingArray
+                                ? 0
+                                : heapRoot(value, p[StepLimit])) {
+          auto &root = roots.at(id);
+          if (movedOver(root, value, type, true))
+            return fail(F::NonConstantReference);
+          restore(root, value, type);
+        }
+        return Success;
+      }
       if (auto *root = named(depth, token)) {
         // An index past its array: the array's range, which fails under a
         // moved part enclosing it or equal to it, and writes nothing.
@@ -2162,7 +2226,15 @@ struct RequestStorage {
       wholes.insert({value, type});
       return Success;
     case S::CheckWhole:
-      p[Answer] = wholes.erase({value, type});
+      // The retired object itself, once; or a member of one, which the
+      // evaluator skips as long as an enclosing part is retired.
+      p[Answer] = wholes.erase({value, type}) ||
+                  std::ranges::any_of(wholes, [&](const auto &whole) {
+                    return whole.first <= value &&
+                           value + std::max<Word>(type, 1) <=
+                               whole.first + whole.second &&
+                           type < whole.second;
+                  });
       return Success;
     case S::Unpublished:
       return fail(F::UnsupportedExpression, UnpublishedPath);
@@ -2254,6 +2326,10 @@ struct RequestStorage {
                                            macro_abi::resolveFormingWhole | 1))));
       require(!whole || (!designates && !(aux >> 32)));
       require(!charges || operation == S::Resolve);
+      // A deferred path: a member read's resolve, whose CheckMoved charges
+      // the referent's path (movedChargesPath).
+      const bool deferPath = aux & macro_abi::resolveDeferPath;
+      require(!deferPath || (charges && members && !designates && !forming));
       // A negative index below the referent is never sent while an
       // address is formed (forming resolves an already charged path).
       require(!forming || !(aux & macro_abi::resolveNegative));
@@ -2265,15 +2341,16 @@ struct RequestStorage {
       // flag bit is refused here (resolveSizeLimit).
       const Word flags = macro_abi::resolveDesignator |
                          macro_abi::resolveCharges | macro_abi::resolveForming |
-                         macro_abi::resolveNegative | 1;
-      const Word sizeBits =
-          aux & UINT32_MAX & ~flags & ~(whole ? macro_abi::resolveFormingWhole : 0);
+                         macro_abi::resolveNegative |
+                         macro_abi::resolveDeferPath | 1;
+      const Word sizeBits = aux & UINT32_MAX & ~flags &
+                            ~(whole ? macro_abi::resolveFormingWhole : 0);
       require(!sizeBits ||
               (!(aux & (macro_abi::resolveCharges | macro_abi::resolveForming |
-                        macro_abi::resolveNegative | ~Word{UINT32_MAX})) &&
-               (operation == S::ResolveCleanup
-                    ? !designates
-                    : !(aux & 1) == !designates)));
+                        macro_abi::resolveNegative |
+                        macro_abi::resolveDeferPath | ~Word{UINT32_MAX})) &&
+               (operation == S::ResolveCleanup ? !designates
+                                               : !(aux & 1) == !designates)));
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
       const auto selectMembers = [&] {
@@ -2342,7 +2419,7 @@ struct RequestStorage {
           aux &
           (UINT32_MAX ^ macro_abi::resolveDesignator ^
            macro_abi::resolveCharges ^ macro_abi::resolveForming ^
-           macro_abi::resolveNegative) &
+           macro_abi::resolveNegative ^ macro_abi::resolveDeferPath) &
           ~(whole ? macro_abi::resolveFormingWhole : 0);
       auto it = cells.find(base(value));
       // A designator into an object its owner destroyed: the evaluator
@@ -2386,8 +2463,10 @@ struct RequestStorage {
       // access >> 1: the accessed byte size (0: a member access checks its
       // own bytes, Storage::CheckMoved). A read overlapping a moved part
       // fails, a write only inside one, before the value's path is charged.
+      // A cleanup's resolve fails on none: as in the evaluator, the cleanup
+      // charges a moved part and skips it (Storage::CheckWhole).
       auto &root = *rootFor(it->second);
-      if ((access >> 1) &&
+      if ((access >> 1) && operation != S::ResolveCleanup &&
           movedOver(root, at, access >> 1, operation == S::ResolveWrite))
         return fail(F::NonConstantReference);
       // An address formed below a payload node selects its variant: the
@@ -2415,7 +2494,7 @@ struct RequestStorage {
       // reads the tag, which fails for an ended object (Storage::CheckTag):
       // the cleanup charges that path, not the resolve.
       const bool lapsed = operation == S::ResolveCleanup && !held(it->second);
-      if (!(access & 1) && operation != S::ResolveCleanup &&
+      if (!(access & 1) && !deferPath && operation != S::ResolveCleanup &&
           !charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
         return fail(F::ResourceLimit, ValueBudget);

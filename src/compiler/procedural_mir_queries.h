@@ -271,6 +271,43 @@ inline bool derivedAddress(const MirPlace &place) {
                               part.kind == MirProjectionKind::Index;
                      });
 }
+// A part of an object named through a loan (`t->u` borrows `*t`) or a
+// unique owner's dereference (`(*t).u`), by fields only. The evaluator
+// retires a member moved out of a heap object in its allocation, as it does
+// a local's part, and a named write there restores it: the host finds the
+// heap object by address (a loan of a local finds none). With `whole`, the
+// referent itself too, whose write restores every moved member.
+inline bool heapMember(const MirBody &body, const MirPlace &place,
+                       bool whole = false) {
+  auto from = place.projections.begin();
+  if (place.root == MirPlaceRootKind::Binding) {
+    if (place.projections.empty() ||
+        from->kind != MirProjectionKind::Dereference ||
+        !std::ranges::any_of(body.places, [&](const MirPlace &root) {
+          return root.root == MirPlaceRootKind::Binding &&
+                 root.binding == place.binding && root.projections.empty() &&
+                 root.type.kind == SemanticType::UniqueOwner;
+        }))
+      return false;
+    ++from;
+  } else if (place.root != MirPlaceRootKind::Loan)
+    return false;
+  return (whole || from != place.projections.end()) &&
+         std::all_of(from, place.projections.end(), [](const auto &part) {
+           return part.kind == MirProjectionKind::Field;
+         });
+}
+// A member of a pointer's referent by fields only (`p->u`): moved out, it
+// is retired in the object the pointer names, wherever that lives.
+inline bool rawMember(const MirPlace &place) {
+  return place.root == MirPlaceRootKind::Value &&
+         place.projections.size() > 1 &&
+         place.projections.front().kind == MirProjectionKind::RawDereference &&
+         std::all_of(place.projections.begin() + 1, place.projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field;
+                     });
+}
 inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
   return op.operation == MirOperation::AddressOf && !indexGuard(body, op);
 }

@@ -688,6 +688,15 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     // the referent's own path. A borrow instruction's designation charges
     // that path itself.
     const auto &pointer = body.findValue(place->value)->info.type;
+    // The referent's path waits for read()'s moved check, unless an index
+    // below the referent may fail first (past its array), as the evaluator
+    // charges the path before it finds the element missing.
+    const bool defer =
+        !designating &&
+        std::none_of(place->projections.begin() + 1, place->projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Index;
+                     });
     // aux >> 32: the members below the referent, the single count the
     // host charges (resolveCharges) or refunds (procedural_lowering.h).
     llvm::Value *args[] = {
@@ -700,8 +709,12 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
                                 resolveCharges | uint64_t(designating)),
                     ir.CreateSelect(negativeBelow(*place),
                                     ir.getInt64(1 | resolveNegative),
-                                    ir.getInt64(0))),
+                                    ir.getInt64(defer ? resolveDeferPath : 0))),
         nullptr, block, op);
+    // read() then checks the part against moved parts of the root, as the
+    // evaluator reads a passed reference's referent, which fails only
+    // inside a moved part, and charges the referent's path after that.
+    borrowedPart = {place, defer};
   }
   if (selected)
     *selected = base;
@@ -1001,8 +1014,25 @@ llvm::Value *ProceduralWork::variantAddress(const MirPlace *place,
 }
 void ProceduralWork::read(const MirOperand &arg) {
   llvm::Value *selected = nullptr;
+  borrowedPart = {};
   auto *work =
       path(arg, arg.kind != MirOperandKind::Value, false, false, &selected);
+  // A borrowed or loaned part of a pointer's referent (path()): it fails
+  // only inside a moved part or as one (movedWrite | enclosingArray: the
+  // moved part covering it, restoring nothing), then charges the
+  // referent's path its resolve deferred. The access that forms the
+  // borrow's address resolves again as before.
+  if (const auto [part, deferred] = std::exchange(borrowedPart, {}); part) {
+    ++preResolved;
+    auto *member = memory.address(part->id);
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(member, ir.getInt64Ty()),
+        ir.getInt64(session.layouts().get(part->type).size | movedWrite |
+                    macro_abi::enclosingArray |
+                    (deferred ? movedChargesPath : 0))};
+    budget.service(0, args, referentPointer(*part), nullptr, block, op);
+  }
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
   const bool value = arg.kind == MirOperandKind::Copy ||
                      arg.kind == MirOperandKind::Move || guardRead;
@@ -1080,36 +1110,42 @@ void ProceduralWork::read(const MirOperand &arg) {
     // A negative index below the referent fails while locating, so the
     // read never charges the referent's path (aux 1).
     auto *negative = negativeBelow(*place);
-    const auto resolve = [&] {
+    const auto resolve = [&](bool defer) {
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
           referentPointer(*place, members, true),
           ir.getInt64(plan.elementKey(pointee))};
-      budget.service(0, args,
-                     ir.CreateOr(ir.getInt64(members << 32 | resolveCharges),
-                                 ir.CreateSelect(
-                                     negative, ir.getInt64(1 | resolveNegative),
-                                     ir.getInt64(0))),
-                     nullptr, block, op);
+      budget.service(
+          0, args,
+          ir.CreateOr(
+              ir.getInt64(members << 32 | resolveCharges),
+              ir.CreateSelect(negative, ir.getInt64(1 | resolveNegative),
+                              ir.getInt64(defer ? resolveDeferPath : 0))),
+          nullptr, block, op);
     };
     // An index past its fixed array below the referent: the evaluator
-    // charges the read before it finds the element missing, which the
-    // address below then reports.
+    // charges the read, the referent's path included, before it finds the
+    // element missing, which the address below then reports (no
+    // CheckMoved follows, so the resolve charges the path itself).
     branchPast(
         pastArrays(*place, true),
         [&](const MirPlace &) {
-          resolve();
+          resolve(false);
           budget.debit(block, op, projectionCost(arg, work), ValueBudget);
         },
-        [&] { resolve(); });
+        [&] { resolve(true); });
     // Select the member, then check its own bytes against moved parts of
-    // the root.
+    // the root, and charge the referent's own path its resolve deferred
+    // (none after a negative index, which charges no path).
     ++preResolved;
     auto *member = memory.address(place->id);
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
         ir.CreatePtrToInt(member, ir.getInt64Ty()),
-        ir.getInt64(session.layouts().get(place->type).size)};
+        ir.CreateSelect(negative,
+                        ir.getInt64(session.layouts().get(place->type).size),
+                        ir.getInt64(session.layouts().get(place->type).size |
+                                    movedChargesPath))};
     budget.service(0, args, referentPointer(*place), nullptr, block, op);
     ++preResolved;
   }
@@ -1516,6 +1552,12 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                          memory.address(target->id),
                          session.layouts().get(target->type).size);
           });
+    // A named write into a member of a unique owner's object restores the
+    // moved parts it covers (the host finds the object by address).
+    else if (procedural::heapMember(body, *target, true))
+      budget.storage(Storage::CheckWrite, block, op,
+                     memory.address(target->id),
+                     session.layouts().get(target->type).size);
     if (!llvm::isa<llvm::ConstantInt>(selected) ||
         !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
       auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
@@ -1758,6 +1800,12 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       auto *length = path(arg, true);
       if (row.operation == MirOperation::PayloadExtract)
         continue;
+      // A member moved out through a pointer: the evaluator locates it
+      // again to retire it, selecting the members below the referent,
+      // which path() leaves to a read's resolve.
+      if (const auto *place = body.findPlace(arg.place);
+          plan.isMacro() && place && procedural::rawMember(*place))
+        budget.debit(id, row.id, place->projections.size() - 1, ValueBudget);
       auto *next = ir.CreateAdd(length, ir.getInt64(1));
       if (!receiver ||
           body.findPlace(arg.place)->root != MirPlaceRootKind::This)
