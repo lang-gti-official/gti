@@ -56,6 +56,34 @@ constexpr int indexed() {
     return p[j].v[i];
   }
 }
+constexpr int stepped() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    p++;
+    p--;
+    p += 1;
+    p -= 2;
+    return 1;
+  }
+}
+constexpr int stepped_past() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    p++;
+    p += 2;
+    return 1;
+  }
+}
+export #macro(proc) std::syntax::expr m_stepped(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, stepped() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_stepped_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, stepped_past() == 1 ? 2u64 : 1u64));
+}
 export #macro(proc) std::syntax::expr m_moved(std::syntax::tokens input) {
   if (moved() == 1)
     return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));

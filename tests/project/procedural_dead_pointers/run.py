@@ -1,5 +1,6 @@
-"""Pointers into an ended local of a live frame: arithmetic moves them as
-the evaluator does, and a negative index below one fails at the index.
+"""Pointers into an ended local of a live frame: arithmetic, including
+p++, p-- and p += n, moves them as the evaluator does, and a negative
+index below one fails at the index.
 Both macro engines stop alike, also at the last budgets before the end."""
 import os
 import re
@@ -29,7 +30,8 @@ def run(engine, main, steps=None):
 # (main, exit code, the macro's failure: 0 completes, 3 non-constant
 # reference, 5 invalid operands)
 cases = [("moved.gti", 0, 0), ("past.gti", 65, 5), ("used.gti", 65, 3),
-         ("negative.gti", 65, 5), ("indexed.gti", 65, 5)]
+         ("negative.gti", 65, 5), ("indexed.gti", 65, 5),
+         ("stepped.gti", 0, 0), ("stepped_past.gti", 65, 5)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)
