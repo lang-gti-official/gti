@@ -1271,6 +1271,8 @@ ProceduralLowering::ProceduralLowering(
       if (drop.dropType.requiresActiveCleanup)
         for (auto target : mirDropDestructorTargets(drop.dropType))
           enqueue({MirBodyKind::Destructor, target});
+    const auto tracked = macro ? trackedLocals(*findMirBody(mir(), address))
+                               : std::set<HirBindingId>{};
     for (const auto &block : findMirBody(mir(), address)->blocks)
       for (const auto &op : block.instructions) {
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
@@ -1313,6 +1315,18 @@ ProceduralLowering::ProceduralLowering(
             // So does a member moved out of a heap object, in the object's
             // allocation, however its later cleanup reaches it.
             if (procedural::heapMember(*findMirBody(mir(), address), *place))
+              moved = &movedFields_;
+            // So does a field moved out of a local whose address is taken:
+            // a pointer write may replace it, and the replaced value's
+            // cleanup, reached through the pointer, is charged and skipped.
+            if (place->root == MirPlaceRootKind::Binding &&
+                !place->projections.empty() &&
+                std::ranges::all_of(place->projections,
+                                    [](const auto &part) {
+                                      return part.kind ==
+                                             MirProjectionKind::Field;
+                                    }) &&
+                tracked.contains(place->binding))
               moved = &movedFields_;
             if (procedural::elementPart(*place))
               moved = &movedElements_;

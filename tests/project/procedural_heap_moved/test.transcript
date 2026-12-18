@@ -1,4 +1,4 @@
-// A member moved out of a heap object, then read, written or replaced
-// through a pointer formed before the move, stops alike in both macro
-// engines, also one budget before the end and at the end.
+// A member moved out of a heap object or a local, then read, written or
+// replaced through a pointer formed before the move, stops alike in both
+// macro engines, also one budget before the end and at the end.
 $ python3 run.py "$GTI"

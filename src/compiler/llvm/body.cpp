@@ -2617,8 +2617,30 @@ private:
         ir.SetInsertPoint(run);
       };
       if (at)
-        if (auto it = movedFields.find(*at); it != movedFields.end())
-          skipIf(ir.CreateLoad(ir.getInt1Ty(), it->second), "cleanup.present");
+        if (auto it = movedFields.find(*at); it != movedFields.end()) {
+          auto *moved = ir.CreateLoad(ir.getInt1Ty(), it->second);
+          // A local whose address is taken: a pointer write may have
+          // replaced the field since, whose replaced value's cleanup then
+          // consumed the record (Storage::CheckWhole). The field is skipped
+          // only while the record stands, as the evaluator skips a part
+          // only while it is retired.
+          if (addressTaken.contains(at->first) && plan->movedField(item.type)) {
+            auto *ask = llvm::BasicBlock::Create(session.context(),
+                                                 "cleanup.retired", &function);
+            auto *run = llvm::BasicBlock::Create(session.context(),
+                                                 "cleanup.restored", &function);
+            ir.CreateCondBr(moved, ask, run);
+            ir.SetInsertPoint(ask);
+            skipIf(ir.CreateIsNotNull(
+                       frame.storage(macro_abi::Storage::CheckWhole,
+                                     current->id, instruction.id, storage,
+                                     session.layouts().get(item.type).size)),
+                   "cleanup.present");
+            ir.CreateBr(run);
+            ir.SetInsertPoint(run);
+          } else
+            skipIf(moved, "cleanup.present");
+        }
       if ((item.type.kind == SemanticType::Class && !item.destructor &&
            plan->movedWhole(item.type)) ||
           plan->movedElement(item.type) || plan->movedField(item.type))
@@ -2787,7 +2809,17 @@ private:
     // So is a member moved out of a heap object, in its allocation.
     const bool member = procedural::heapMember(input, *place) &&
                         plan->movedField(place->type);
-    if (!receiver && !element && !field && !member)
+    // And a field moved out of a local whose address is taken, which a
+    // pointer write may replace (see destroy's cleanup.present).
+    const bool local =
+        place->root == MirPlaceRootKind::Binding &&
+        !place->projections.empty() && addressTaken.contains(place->binding) &&
+        std::ranges::all_of(place->projections,
+                            [](const auto &part) {
+                              return part.kind == MirProjectionKind::Field;
+                            }) &&
+        plan->movedField(place->type);
+    if (!receiver && !element && !field && !member && !local)
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
         .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,

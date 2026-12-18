@@ -2348,12 +2348,10 @@ struct RequestStorage {
       // access >> 1: the accessed byte size (0: a member access checks its
       // own bytes, Storage::CheckMoved). A read overlapping a moved part
       // fails, a write only inside one, before the value's path is charged.
-      // A cleanup's resolve in a heap object fails on none: as in the
-      // evaluator, the cleanup charges a moved member and skips it
-      // (Storage::CheckWhole).
+      // A cleanup's resolve fails on none: as in the evaluator, the cleanup
+      // charges a moved part and skips it (Storage::CheckWhole).
       auto &root = *rootFor(it->second);
-      const bool heap = root.slot || (!root.token && !root.depth);
-      if ((access >> 1) && !(operation == S::ResolveCleanup && heap) &&
+      if ((access >> 1) && operation != S::ResolveCleanup &&
           movedOver(root, at, access >> 1, operation == S::ResolveWrite))
         return fail(F::NonConstantReference);
       // An address formed below a payload node selects its variant: the
