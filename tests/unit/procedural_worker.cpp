@@ -3,6 +3,7 @@
 #include "gti/frontend.h"
 #include "gti/lexer.h"
 #include "unit_test.h"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <signal.h>
@@ -416,6 +417,43 @@ GTI_UNIT_TEST(procedural_worker) {
   require(snapshot.read(*pkg, "absent.txt", &pending).status == missing.status);
   snapshot.commit(std::move(pending));
   require(snapshot.hostInputs().size() == 2);
+  // A failed host check or an unavailable host is a hard error of the
+  // request: analysis neither retries the macro in the interpreter nor in
+  // the AST driver. (Without a forced executor no native host runs.)
+  static unsigned executed = 0;
+  static bool unavailable = false;
+  // Installable once per process: this case runs last in its own process.
+  installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
+                               MirProceduralRequest &, size_t, size_t,
+                               std::uint64_t) {
+    ++executed;
+    MirProceduralEvaluation failed;
+    failed.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    if (unavailable) {
+      failed.hostUnavailable = "procedural worker timed out";
+      failed.execution.detail =
+          "native macro host unavailable: procedural worker timed out";
+    } else
+      failed.execution.detail =
+          "Forced AOT macro execution failed: invalid procedural host "
+          "response: witness";
+    return failed;
+  });
+  for (bool hostDown : {false, true}) {
+    executed = 0;
+    unavailable = hostDown;
+    auto refused = Frontend(options).analyze(
+        root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
+        {stdlib / "prelude.gti"}, {}, {stdlib});
+    const auto expected = hostDown ? "native macro host unavailable: "
+                                     "procedural worker timed out"
+                                   : "invalid procedural host response: "
+                                     "witness";
+    require(!refused.semanticValid && executed >= 1 &&
+            std::ranges::any_of(refused.diagnostics, [&](const auto &d) {
+              return d.message.find(expected) != std::string::npos;
+            }));
+  }
   return 0;
 }
 } // namespace
