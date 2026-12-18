@@ -1,0 +1,1 @@
+When a constant evaluation, including a procedural macro, runs out of steps while destroying an object, or while checking the object a method is called on, the error now says the evaluation limit was exceeded. Before, it said "Constant destruction requires an available source body." or "The constant receiver does not retain an exact live value."
