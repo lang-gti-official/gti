@@ -309,7 +309,8 @@ public:
   bool hasOwners() const { return owners_; }
   // Whether a reference into a payload enum's variant can outlive that
   // variant: the unit borrows a variant's field and accesses memory through
-  // a pointer, the only way to replace an enum a reference still borrows.
+  // a pointer, the only way to replace an enum a reference still borrows,
+  // or forms an address through a pointer, which may outlive the borrow.
   // Each access through a reference then checks the variants on its path.
   bool checksVariants() const { return payloadBorrows_ && rawAccess_; }
   // Whether the unit forms a payload node (a borrow of a variant's field),

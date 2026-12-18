@@ -1260,7 +1260,16 @@ ProceduralLowering::ProceduralLowering(
         if (op.operation == MirOperation::PayloadExtract &&
             op.payloadExtractionKind == PayloadExtractionKind::BorrowValue)
           payloadBorrows_ = true;
-        if (op.rawMemoryAccess)
+        // Forming the address of a part of a pointer's referent depends on
+        // the variants its path selects as well (Storage::ArrayElement): a
+        // pointer outlives the borrow it was formed from, so the enum can be
+        // replaced by a plain assignment before the address is formed.
+        if (op.rawMemoryAccess ||
+            (op.operation == MirOperation::AddressOf &&
+             op.operands.size() == 1 && op.operands.front().place &&
+             procedural::derivedAddress(
+                 *findMirBody(mir(), address)
+                      ->findPlace(op.operands.front().place))))
           rawAccess_ = true;
         if (macro)
           for (const auto &arg : op.operands) {
