@@ -205,6 +205,8 @@ private:
   llvm::Value *payloadHeld = nullptr;
   // The parts a write below a pointer's referent locates (path()).
   llvm::Value *designatorMembers = nullptr;
+  // Whether a write's member index below the referent is negative.
+  llvm::Value *designatorNegative = nullptr;
   void readThrough(const MirInstruction &);
   void writeThrough(const MirInstruction &);
 };
