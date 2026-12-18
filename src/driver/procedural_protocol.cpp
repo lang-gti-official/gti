@@ -9,6 +9,7 @@
 #include <deque>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <tuple>
 #include <variant>
@@ -545,6 +546,48 @@ struct RequestStorage {
   // nested mutable loans share all common prefixes within this request.
   std::map<std::pair<Word, Word>, Word> indexes;
   std::vector<std::pair<Word, Word>> paths{{0, 0}};
+  // A payload node a borrow formed (Storage::Project with aux): the
+  // node's path length and, by address, the byte size of each enum whose
+  // variant a borrow selected there. Two live enums under one node never
+  // overlap, so a borrow drops the entries its enum overlaps.
+  struct PayloadNode {
+    Word length = 0;
+    std::map<Word, Word> enums;
+  };
+  std::map<Word, PayloadNode> payloadNodes;
+  Word payloadEntries = 0;
+  // An address formed below a payload node selects that variant: the
+  // evaluator's path checks it wherever the address is used, after
+  // projecting down to the node (MirConstantEvaluator::project).
+  struct Guard {
+    Word tag, variant, length;
+    bool operator==(const Guard &) const = default;
+  };
+  std::map<Word, std::vector<Guard>> guards;
+  // The variants an address formed with this path at this address
+  // selects, outermost first; nullopt when a payload node's enum is not
+  // known to hold the address.
+  std::optional<std::vector<Guard>> guardsFor(Word path, Word address) {
+    std::vector<Guard> found;
+    if (payloadNodes.empty())
+      return found;
+    for (auto node = path / stride; node; node = paths.at(node).first) {
+      const auto it = payloadNodes.find(node);
+      if (it == payloadNodes.end())
+        continue;
+      auto e = it->second.enums.upper_bound(address);
+      if (e == it->second.enums.begin())
+        return std::nullopt;
+      --e;
+      if (address - e->first >= e->second)
+        return std::nullopt;
+      const Word selector = paths.at(node).second >> 32;
+      found.push_back(
+          {e->first, ((selector - 1) >> 16) - 1, it->second.length});
+    }
+    std::ranges::sort(found, {}, &Guard::length);
+    return found;
+  }
   // Each borrowed reference carries the generation of its referent.
   // Projection paths retain this node when the reference crosses a helper.
   std::map<Word, Borrowed> borrowedPaths;
@@ -806,8 +849,11 @@ struct RequestStorage {
     if (added) {
       require(slotRootSerial < limit &&
               slotRootIds + slotRootSerial + 1 < stride);
-      auto &object = *region(slot)->slots[offset(slot)];
-      Root root{0, 0, object.address(), slotBytes(object), true, ++stamp};
+      // A vacant slot's root has no object: it is not live, and names the
+      // slot itself, until a construction fills the slot (follow()).
+      auto &object = region(slot)->slots[offset(slot)];
+      Root root{0,     0,      object ? object->address() : slot,
+                object ? slotBytes(*object) : 0, bool(object), ++stamp};
       root.slot = slot;
       root.epoch = region(slot)->epochs[offset(slot)];
       roots.emplace(slotRootIds + ++slotRootSerial, std::move(root));
@@ -1017,6 +1063,28 @@ struct RequestStorage {
         paths.push_back(key);
       }
       p[Answer] = it->second * stride + offset(value) + 1;
+      // aux: a payload node's enum, as two words (address, byte size).
+      if (aux) {
+        require((type >> 32) > 0x10000);
+        Word words[2];
+        std::memcpy(words, reinterpret_cast<const void *>(aux), sizeof words);
+        const auto [address, size] = std::pair{words[0], words[1]};
+        require(address && size && address + size > address &&
+                payloadEntries < p[StepLimit]);
+        auto &node = payloadNodes[it->second];
+        require(!node.length || node.length == offset(p[Answer]));
+        node.length = offset(p[Answer]);
+        auto &enums = node.enums;
+        auto first = enums.upper_bound(address);
+        if (first != enums.begin() &&
+            std::prev(first)->first + std::prev(first)->second > address)
+          --first;
+        auto last = enums.lower_bound(address + size);
+        payloadEntries -= std::distance(first, last);
+        enums.erase(first, last);
+        enums.emplace(address, size);
+        ++payloadEntries;
+      }
       return Success;
     }
     case S::Rebuild:
@@ -1176,17 +1244,39 @@ struct RequestStorage {
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
-      // An array whose object's lifetime ended (a stale designator): the
-      // evaluator does not project it (MirConstantEvaluator, AddressOf), so
-      // the address is a plain subobject address, not an element pointer,
-      // and charges no selection above the element.
-      if (!held(cells.at(value))) {
+      // The evaluator projects the array only from current storage, and
+      // stops at a payload node whose enum now holds another variant, after
+      // charging the path down to it. Without the array the address is a
+      // plain subobject address, not an element pointer (MirConstantEvaluator,
+      // AddressOf): through a stale or vacant root it charges nothing. Only
+      // a held root's tag is read: its bytes are live.
+      std::optional<Word> plain;
+      const auto selected = guards.find(value);
+      if (!held(cells.at(value)))
+        plain = 0;
+      else if (selected != guards.end())
+        for (const auto &guard : selected->second) {
+          std::uint32_t tag;
+          std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
+                      sizeof tag);
+          if (tag != guard.variant) {
+            plain = guard.length;
+            break;
+          }
+        }
+      if (plain) {
+        if (!charge(*plain)) {
+          p[Steps] = p[StepLimit];
+          return fail(F::ResourceLimit, AddressBudget);
+        }
         require(serial < p[StepLimit] && serial + 1 < stride);
         auto cell = cells.at(value);
         cell.address += type * width;
         cell.interior = true;
         cell.count = cell.width = 0;
         cells.emplace(++serial, cell);
+        if (selected != guards.end())
+          guards.emplace(serial, selected->second);
         p[Answer] = serial;
         return Success;
       }
@@ -1228,12 +1318,16 @@ struct RequestStorage {
       } else {
         // A region slot's object is its own root.
         auto *r = region(referent->path);
-        require(r && offset(referent->path) < r->slots.size() &&
-                r->slots[offset(referent->path)]);
+        require(r && offset(referent->path) < r->slots.size());
         root = slotRoot(referent->path, p[StepLimit]);
         generation = roots.at(root).generation;
         origin = roots.at(root).base;
       }
+      // The variants the part's path selects, above the referent and below
+      // it, checked wherever the address is used (guardsFor, as Local's).
+      auto selected = guardsFor(aux, value);
+      if (!selected)
+        return fail(F::UnsupportedExpression, UnrootedAddress);
       // A designator of a current object is the same pointer value however
       // it was formed, as Storage::Local's; one formed through a stale
       // pointer is itself stale.
@@ -1246,7 +1340,12 @@ struct RequestStorage {
                                          serial + 1);
       if (!stale && !added)
         if (auto cell = cells.find(it->second);
-            cell == cells.end() || !chargesAlike(cell->second.length, aux)) {
+            cell == cells.end() || !chargesAlike(cell->second.length, aux) ||
+            [&] {
+              const auto held = guards.find(it->second);
+              return held == guards.end() ? !selected->empty()
+                                          : held->second != *selected;
+            }()) {
           it->second = serial + 1;
           added = true;
         }
@@ -1257,6 +1356,8 @@ struct RequestStorage {
       require(serial < p[StepLimit] && serial + 1 < stride);
       cells.emplace(++serial, Cell{frame, root, value, kind, aux, immutable, 0,
                                    0, generation, true, origin});
+      if (!selected->empty())
+        guards.emplace(serial, std::move(*selected));
       p[Answer] = serial;
       return Success;
     }
@@ -1322,14 +1423,14 @@ struct RequestStorage {
              delta >= int64_t(cell->second.count) - int64_t(e->index) +
                           ((mode & 4) ? 0 : 1)))
           return failed(F::InvalidOperands);
-        // The whole locate is charged first. Forming an address checks
-        // no lifetime: the element is answered below.
-        if (!forming) {
-          if (charges && !charge(members)) {
-            p[Steps] = p[StepLimit];
-            return fail(F::ResourceLimit, ValueBudget);
-          }
-          return fail(F::NonConstantReference);
+        // A plain address in a live frame moves nowhere: the evaluator
+        // fails at the index before it checks the object's generation.
+        if (delta && cell != cells.end() && !element(value))
+          return failed(F::InvalidOperands);
+        // The whole locate is charged first.
+        if (charges && !charge(members)) {
+          p[Steps] = p[StepLimit];
+          return fail(F::ResourceLimit, ValueBudget);
         }
       }
       if (auto *e = element(value)) {
@@ -1670,6 +1771,8 @@ struct RequestStorage {
       // that caller's root and inherits the reference's generation: an
       // address formed through a stale reference is itself stale.
       require(aux / stride < paths.size());
+      // The variants the address selects below payload nodes on its path.
+      auto selected = guardsFor(aux, value);
       const Captured *origin = nullptr;
       if (operation == S::Local)
         for (auto node = aux / stride; node; node = paths.at(node).first)
@@ -1691,9 +1794,13 @@ struct RequestStorage {
                                         (size && size != originRoot->size)));
         if (!originRoot || origin->generation != originRoot->generation) {
           require(serial < p[StepLimit] && serial + 1 < stride);
+          if (!selected)
+            return fail(F::UnsupportedExpression, UnrootedAddress);
           cells.emplace(++serial, Cell{originRoot ? originRoot->depth : frame,
                                        origin->root, value, kind, aux, false, 0,
                                        0, origin->generation, interior});
+          if (!selected->empty())
+            guards.emplace(serial, std::move(*selected));
           p[Answer] = serial;
           return Success;
         }
@@ -1778,14 +1885,20 @@ struct RequestStorage {
                                     p[StepLimit]);
               return Success;
             }
+      if (!selected)
+        return fail(F::UnsupportedExpression, UnrootedAddress);
       auto [it, added] =
           identities.try_emplace(std::tuple{root, value, kind}, serial + 1);
-      // The same bytes reached by a path that charges differently hold
-      // another object, such as a field of another payload variant: as in
-      // the evaluator, its designator is charged by its own path.
+      // The same bytes reached by a path that charges differently, or
+      // through another payload variant, hold another object: as in the
+      // evaluator, its designator is charged and checked by its own path.
       if (auto cell = cells.find(it->second);
           !added && cell != cells.end() &&
-          !chargesAlike(cell->second.length, aux)) {
+          (!chargesAlike(cell->second.length, aux) || [&] {
+            const auto held = guards.find(it->second);
+            return held == guards.end() ? !selected->empty()
+                                        : held->second != *selected;
+          }())) {
         it->second = serial + 1;
         added = true;
       }
@@ -1794,6 +1907,8 @@ struct RequestStorage {
         cells.emplace(++serial, Cell{roots.at(root).depth, root, value, kind,
                                      aux, operation == S::Static, 0, 0,
                                      roots.at(root).generation, interior});
+        if (!selected->empty())
+          guards.emplace(serial, std::move(*selected));
         if (roots.at(root).slot)
           cells.at(serial).origin = roots.at(root).base;
       }
@@ -1832,6 +1947,36 @@ struct RequestStorage {
                 r->epochs[offset(id)] != captured->second.epoch)
               return fail(F::NonConstantReference);
           }
+        }
+      }
+      // type: the referent's address. Each payload enum on the path must
+      // still hold the variant the path selects, as the evaluator finds
+      // when it projects the path (the enum's bytes are live: the path's
+      // roots were checked above). The guards come shallowest first.
+      // Without the address (or through an erased handle) the variants of
+      // a path through a payload node cannot be checked: refuse it rather
+      // than read a variant the enum may no longer hold.
+      if (!payloadNodes.empty() && (!type || (value & erasedTag))) {
+        for (auto node = selected / stride; node; node = paths.at(node).first)
+          if (payloadNodes.contains(node))
+            return fail(F::UnsupportedExpression, UncheckedVariant);
+      } else if (!payloadNodes.empty()) {
+        auto selectedGuards = guardsFor(selected, type);
+        if (!selectedGuards)
+          return fail(F::UnsupportedExpression, UnrootedAddress);
+        for (const auto &guard : *selectedGuards) {
+          std::uint32_t tag;
+          std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
+                      sizeof tag);
+          if (tag == guard.variant)
+            continue;
+          // The read projects the path down to the first node whose enum
+          // holds another variant, charging each node it reaches.
+          if (!charge(guard.length)) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          return fail(F::InvalidOperands);
         }
       }
       return Success;
@@ -1879,13 +2024,23 @@ struct RequestStorage {
           root->moved.push_back({value, value + std::max<Word>(size, 1)});
       }
       return Success;
-    case S::CheckMoved:
+    case S::CheckMoved: {
+      const bool write = type & macro_abi::movedWrite;
+      const bool array = type & macro_abi::enclosingArray;
+      require(write || !array);
+      const Word size =
+          type & ~(macro_abi::movedWrite | macro_abi::enclosingArray);
       if (base(aux) < stride)
         if (auto it = cells.find(base(aux)); it != cells.end())
-          if (auto *root = rootFor(it->second);
-              root && movedOver(*root, value, type))
-            return fail(F::NonConstantReference);
+          if (auto *root = rootFor(it->second)) {
+            if (array ? coveredBy(*root, value, size)
+                      : movedOver(*root, value, size, write))
+              return fail(F::NonConstantReference);
+            if (write && !array)
+              restore(*root, value, size);
+          }
       return Success;
+    }
     case S::CheckWrite:
       if (auto *root = named(depth, token)) {
         // An index past its array: the array's range, which fails under a
@@ -1992,14 +2147,18 @@ struct RequestStorage {
                                          ~(macro_abi::resolveForming |
                                            macro_abi::resolveDesignator | 1))));
       require(!charges || (operation == S::Resolve && !designates));
-      // An access size comes only from a whole-referent access, which sends
-      // it alone: no flag, member count or bit 0 beside it. A size that
+      // An access size comes only from a whole referent: alone, or with a
+      // designation (1 | resolveDesignator, a payload read through *p);
+      // never beside charges, forming or a member count. A size that
       // reached a flag bit is refused here (resolveSizeLimit).
       const Word flags = macro_abi::resolveDesignator |
                          macro_abi::resolveCharges | macro_abi::resolveForming |
                          1;
       const Word sizeBits = aux & UINT32_MAX & ~flags;
-      require(!sizeBits || !(aux & (flags | ~Word{UINT32_MAX})));
+      require(!sizeBits ||
+              (!(aux & (macro_abi::resolveCharges | macro_abi::resolveForming |
+                        ~Word{UINT32_MAX})) &&
+               !(aux & 1) == !designates));
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
       const auto selectMembers = [&] {
@@ -2044,9 +2203,13 @@ struct RequestStorage {
           p[TextSize] = 0; // a slot object is its own root
           return Success;
         }
-        if (!slot)
+        // Forming an address through a pointer to a vacant slot checks no
+        // lifetime, as for any other ended object: it answers the slot's
+        // designator, whose object every use then finds missing
+        // (Storage::Derive gives it a slot root that is not live).
+        if (!slot && !forming)
           return fail(F::NonConstantReference);
-        p[Answer] = slot->address();
+        p[Answer] = slot ? slot->address() : value;
         if (designates)
           p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
         return Success;
@@ -2093,6 +2256,27 @@ struct RequestStorage {
       if ((access >> 1) &&
           movedOver(root, at, access >> 1, operation == S::ResolveWrite))
         return fail(F::NonConstantReference);
+      // An address formed below a payload node selects its variant: the
+      // evaluator projects down to the node, then fails on another one.
+      // Forming an address through the pointer checks no variant (and no
+      // lifetime, so the tag may belong to an ended object): the guards
+      // move to the derived address (Storage::Derive) and run where it is
+      // used, and an element of a mismatched array is a plain address
+      // (Storage::ArrayElement).
+      if (operation != S::ResolveCleanup && !forming)
+        if (const auto held = guards.find(base(value)); held != guards.end())
+          for (const auto &guard : held->second) {
+            std::uint32_t tag;
+            std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
+                        sizeof tag);
+            if (tag == guard.variant)
+              continue;
+            if (!(access & 1) && !charge(guard.length)) {
+              p[Steps] = p[StepLimit];
+              return fail(F::ResourceLimit, ValueBudget);
+            }
+            return fail(F::InvalidOperands);
+          }
       // The evaluator projects a replaced object's path when its cleanup
       // reads the tag, which fails for an ended object (Storage::CheckTag):
       // the cleanup charges that path, not the resolve.
@@ -2106,8 +2290,8 @@ struct RequestStorage {
       // The referent's designator: the path its address was formed with,
       // checked against the object's generation wherever it is used.
       if (designates)
-        p[TextSize] = rememberBorrow(it->first, it->second.generation,
-                                     it->second.length);
+        p[TextSize] =
+            rememberBorrow(it->first, it->second.generation, it->second.length);
       if (operation == S::ResolveCleanup) {
         ended = lapsed ? Ended{at, std::max<Word>(1, access >> 1)} : Ended{};
         // The cleanup's path is the pointer's designator: the evaluator's
@@ -2156,6 +2340,7 @@ struct RequestStorage {
           elementIds.erase(elementIds.lower_bound({it->first, 0}),
                            elementIds.lower_bound({it->first + 1, 0}));
           adopted.erase(it->first);
+          guards.erase(it->first);
           it = cells.erase(it);
         } else
           ++it;

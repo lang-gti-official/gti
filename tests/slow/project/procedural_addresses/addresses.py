@@ -177,3 +177,7 @@ original = original.replace("constexpr int* stale", "class Oe { public: mut int 
 compare("operator-element-same", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; return p->e == p->e; }", 209)
 compare("operator-element-two", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; mut Oa* q=&k[0]; return p->e == q->e; }", 216)
 compare("operator-element-part", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[0]; return p->e - p->f[1] == 0; }", 227)
+# One member operand through an element pointer: the call designates its
+# receiver, so its access charges the element's path once (not at both or
+# neither of the member's resolve and the receiver's address).
+compare("operator-element-one", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; return p->e == k[0].e; }", 213)

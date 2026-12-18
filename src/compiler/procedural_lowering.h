@@ -73,6 +73,7 @@ enum class Storage : uint64_t {
   CheckWrite,
   // A member read through a record designator (aux): the member's address
   // and byte size (type word) must not overlap a moved part of the root.
+  // With movedWrite, a member write (see movedWrite).
   CheckMoved,
   // A destructor's receiver inside a registered local (aux: its byte size):
   // as in the evaluator, a receiver whose lifetime ended has no source body
@@ -123,6 +124,11 @@ inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
 // address and size are the array's, and only a moved part that encloses
 // the whole array fails, as a moved path prefix does in the evaluator.
 inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
+// CheckMoved's size word for a write below a pointer's referent: only a
+// moved part strictly enclosing the written place fails (with
+// enclosingArray: one enclosing or equal to the array whose index is past
+// its end), and the write restores the moved parts it covers.
+inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
 // Resolve's access word for a borrow of a pointer's referent: check the
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.
@@ -253,7 +259,10 @@ enum Limit : std::uint64_t {
   UnpublishedPath,
   // An address with no registered root, capture origin or owner that the
   // emitter did not mark as receiver-rooted.
-  UnrootedAddress
+  UnrootedAddress,
+  // Storage::CheckPath: a path through a payload node checked with no
+  // referent address, so its variants cannot be (fails closed).
+  UncheckedVariant
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -305,6 +314,15 @@ public:
   bool refusesCall(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
+  // Whether a reference into a payload enum's variant can outlive that
+  // variant: the unit borrows a variant's field and accesses memory through
+  // a pointer, the only way to replace an enum a reference still borrows,
+  // or forms an address through a pointer, which may outlive the borrow.
+  // Each access through a reference then checks the variants on its path.
+  bool checksVariants() const { return payloadBorrows_ && rawAccess_; }
+  // Whether the unit forms a payload node (a borrow of a variant's field),
+  // the only source of a variant check's failure.
+  bool borrowsPayloads() const { return payloadBorrows_; }
   // Whether a value of this type can contain an object whose address is
   // taken somewhere in the unit, so take, construct or destroy can change
   // its generation. References formed from such a local are captured.
@@ -358,6 +376,8 @@ private:
   std::set<SymbolId> referenceFields_;
   bool macro_;
   bool owners_ = false;
+  bool payloadBorrows_ = false;
+  bool rawAccess_ = false;
   std::set<SemanticType::Kind> cellTypes_;
   std::vector<SemanticType> referents_;
   std::vector<SemanticType> movedWhole_;

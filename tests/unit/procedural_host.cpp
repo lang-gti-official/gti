@@ -432,6 +432,125 @@ constexpr int h() { mut int x = 1; w(x); return x; }
       if (row.kind == MirInstructionKind::Assign)
         refused(flat, packet(flat, id, bb.id, row.id, 12, 12),
                 "a rebuild where no path node exists");
+  // A variant check's failure: at a terminator reading a pointer's referent
+  // (a switch on *p), or at an access through a reference, and only in a
+  // unit that borrows a variant's field, the one source of a payload node.
+  const auto failing = [&](const ProceduralLowering &variants,
+                           HirFunctionInstanceId target, MirBlockId at,
+                           MirInstructionId row, Failure failure) {
+    auto req = packet(variants, target, at, row, 10, 100);
+    req[macro_abi::Failure] = uint64_t(failure);
+    req[macro_abi::Detail] = 0;
+    return req;
+  };
+  // A terminator reading a designator (a switch on a reference).
+  const auto designating = [](const Unit &unit, HirFunctionInstanceId target) {
+    const auto &body = unit->program().findFunctionInstance(target)->body;
+    for (const auto &bb : body.blocks)
+      if (bb.terminator.value &&
+          procedural::readsDesignator(body, *bb.terminator.value))
+        return bb.id;
+    throw std::runtime_error("missing terminator");
+  };
+  // A refusal where native code could not check a path's variants.
+  const auto unchecked = [&](const ProceduralLowering &variants,
+                             HirFunctionInstanceId target, MirBlockId at,
+                             MirInstructionId row) {
+    auto req =
+        failing(variants, target, at, row, Failure::UnsupportedExpression);
+    req[macro_abi::Detail] = macro_abi::UncheckedVariant;
+    return req;
+  };
+  const auto terminal = [](const Unit &unit, HirFunctionInstanceId target,
+                           bool reads) {
+    const auto &body = unit->program().findFunctionInstance(target)->body;
+    for (const auto &bb : body.blocks)
+      if (procedural::terminalRawRead(body, bb) == reads)
+        return bb.id;
+    throw std::runtime_error("missing terminator");
+  };
+  const auto borrowed = macroUnit(R"(
+export enum E { none, one(int a) };
+constexpr int t(const E* p) { unsafe { switch (*p) { case E::one(auto& a): return a; default: return 0; } } }
+constexpr void w(mut int& z) { z = 2; }
+constexpr int n(E& z) { switch (z) { case E::one(auto& a): return a; default: return 0; } }
+constexpr int h() { mut E e = E::one(3); switch (e) { case E::one(mut auto& a): { w(a); break; } default: { break; } } return t(&e) + n(e); }
+)");
+  const auto checked = ProceduralLowering::macro(borrowed);
+  require(checked.borrowsPayloads() && checked.checksVariants(),
+          "missing variant checks");
+  const auto reader = find(borrowed, "t");
+  for (auto failure :
+       {Failure::InvalidOperands, Failure::NonConstantReference}) {
+    const auto decoded = driver::decodeProceduralFailure(
+        checked,
+        failing(checked, reader, terminal(borrowed, reader, true), 0, failure));
+    require(decoded.failure == failure && decoded.steps == 10 &&
+                decoded.instruction == 0,
+            "refused a failure at a terminator reading a pointer's referent");
+  }
+  refused(checked,
+          failing(checked, reader, terminal(borrowed, reader, false), 0,
+                  Failure::InvalidOperands),
+          "a variant failure at a terminator reading no pointer");
+  const auto [writer, wblock, wop] = store(borrowed, "w");
+  require(driver::decodeProceduralFailure(
+              checked,
+              failing(checked, writer, wblock, wop, Failure::InvalidOperands))
+                  .failure == Failure::InvalidOperands,
+          "refused a variant failure at a write through a reference");
+  const auto switcher = find(borrowed, "n");
+  const auto switched = designating(borrowed, switcher);
+  require(driver::decodeProceduralFailure(
+              checked,
+              failing(checked, switcher, switched, 0, Failure::InvalidOperands))
+                  .failure == Failure::InvalidOperands,
+          "refused a variant failure at a terminator reading a reference");
+  for (const auto &req : {unchecked(checked, writer, wblock, wop),
+                          unchecked(checked, switcher, switched, 0)}) {
+    const auto decoded = driver::decodeProceduralFailure(checked, req);
+    require(decoded.failure == Failure::UnsupportedExpression &&
+                decoded.detail == procedural::outsideProfile,
+            "refused an unchecked variant at an access through a reference");
+  }
+  refused(checked,
+          unchecked(checked, reader, terminal(borrowed, reader, false), 0),
+          "an unchecked variant at a terminator reading no reference");
+  // The same shapes without a payload borrow (a by-value binding).
+  const auto copied = macroUnit(R"(
+export enum E { none, one(int a) };
+constexpr int t(const E* p) { unsafe { switch (*p) { case E::one(a): return a; default: return 0; } } }
+constexpr void w(mut int& z) { z = 2; }
+constexpr int n(E& z) { switch (z) { case E::one(a): return a; default: return 0; } }
+constexpr int h() { mut int x = 1; w(x); E e = E::one(3); return t(&e) + x + n(e); }
+)");
+  const auto plain = ProceduralLowering::macro(copied);
+  require(!plain.borrowsPayloads() && !plain.checksVariants(),
+          "variant checks without a payload borrow");
+  const auto copyReader = find(copied, "t");
+  const auto copyTerminal = terminal(copied, copyReader, true);
+  refused(plain,
+          failing(plain, copyReader, copyTerminal, 0, Failure::InvalidOperands),
+          "a variant failure in a unit without a payload borrow");
+  require(driver::decodeProceduralFailure(
+              plain, failing(plain, copyReader, copyTerminal, 0,
+                             Failure::NonConstantReference))
+                  .failure == Failure::NonConstantReference,
+          "refused an ended referent at a terminator");
+  const auto [copyWriter, cblock, cop] = store(copied, "w");
+  refused(plain,
+          failing(plain, copyWriter, cblock, cop, Failure::InvalidOperands),
+          "a variant failure at a write in a unit without variant checks");
+  const auto copySwitcher = find(copied, "n");
+  const auto copySwitched = designating(copied, copySwitcher);
+  refused(
+      plain,
+      failing(plain, copySwitcher, copySwitched, 0, Failure::InvalidOperands),
+      "a variant failure at a terminator without variant checks");
+  refused(plain, unchecked(plain, copyWriter, cblock, cop),
+          "an unchecked variant in a unit without variant checks");
+  refused(plain, unchecked(plain, copySwitcher, copySwitched, 0),
+          "an unchecked variant at a terminator without variant checks");
   // Forming the address of a part of a pointer's referent resolves the
   // pointer, which may name no live object (Storage::Derive), through p[i]
   // as through *p; an addition resolves nothing.

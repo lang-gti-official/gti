@@ -378,8 +378,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.rawMemoryAccess && !localAccess && !rawLoan) ||
       (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
        !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
-       !rawLoan &&
-       !direct && !storage && !pointerArithmetic &&
+       !rawLoan && !direct && !storage && !pointerArithmetic &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
@@ -547,6 +546,21 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   case MirOperation::ShiftLeft:
   case MirOperation::ShiftRight:
     if (!plan.isMacro())
+      reject("unsupported scalar operation");
+    break;
+  // A compound assignment through a pointer (a named place's is a load and
+  // an operation): its operation fails as the separate one does.
+  case MirOperation::AddAssign:
+  case MirOperation::SubtractAssign:
+  case MirOperation::MultiplyAssign:
+  case MirOperation::DivideAssign:
+  case MirOperation::RemainderAssign:
+  case MirOperation::BitwiseAndAssign:
+  case MirOperation::BitwiseOrAssign:
+  case MirOperation::BitwiseXorAssign:
+  case MirOperation::ShiftLeftAssign:
+  case MirOperation::ShiftRightAssign:
+    if (!plan.isMacro() || !plan.localAccess(op))
       reject("unsupported scalar operation");
     break;
   case MirOperation::Identity:
@@ -1082,21 +1096,33 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   return false;
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
-  // A member read through a record pointer is admitted; a member write
-  // is not yet (its rebuild charges follow the designator's path).
+  // A read or a write (plain or compound) of a pointer's referent or of a
+  // member below it. A member write rebuilds along the referent's
+  // designator extended by the member's path (ProceduralWork::before).
+  const bool assign = op.kind == MirInstructionKind::Assign &&
+                      (op.operation == MirOperation::Assign ||
+                       (op.operation >= MirOperation::AddAssign &&
+                        op.operation <= MirOperation::ShiftRightAssign));
   return op.rawMemoryAccess &&
          (((op.unsafeOperation == UnsafeOperationKind::RawDereference ||
-            op.unsafeOperation == UnsafeOperationKind::RawIndex) &&
-           (op.kind == MirInstructionKind::Load ||
-            (op.kind == MirInstructionKind::Assign &&
-             op.operation == MirOperation::Assign))) ||
+            op.unsafeOperation == UnsafeOperationKind::RawIndex ||
+            op.unsafeOperation == UnsafeOperationKind::RawMember) &&
+           (op.kind == MirInstructionKind::Load || assign)) ||
           // The replaced value of a whole object assigned through a pointer.
           op.kind == MirInstructionKind::CleanupBeforeAssign ||
-          (op.unsafeOperation == UnsafeOperationKind::RawMember &&
-           op.kind == MirInstructionKind::Load) ||
           // A reference to a pointer's referent, or to a part of it.
           op.kind == MirInstructionKind::Borrow ||
           op.kind == MirInstructionKind::CallInput ||
+          // A text view's length read through a pointer: the receiver is
+          // read as a load of the referent is.
+          (op.kind == MirInstructionKind::Call && op.receiver &&
+           op.operands.empty() &&
+           (op.intrinsic == IntrinsicKind::StringViewSize ||
+            op.intrinsic == IntrinsicKind::StringViewEmpty)) ||
+          // A payload enum's variant field read through a pointer.
+          (op.kind == MirInstructionKind::Compute &&
+           op.operation == MirOperation::PayloadExtract &&
+           op.operands.size() == 1) ||
           // A method or operator called on the referent, or on a member of
           // it: the receiver is a borrow of the place, formed as a call
           // input's is (admission refuses one reached through an index).
@@ -1231,6 +1257,20 @@ ProceduralLowering::ProceduralLowering(
       for (const auto &op : block.instructions) {
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
           owners_ = true;
+        if (op.operation == MirOperation::PayloadExtract &&
+            op.payloadExtractionKind == PayloadExtractionKind::BorrowValue)
+          payloadBorrows_ = true;
+        // Forming the address of a part of a pointer's referent depends on
+        // the variants its path selects as well (Storage::ArrayElement): a
+        // pointer outlives the borrow it was formed from, so the enum can be
+        // replaced by a plain assignment before the address is formed.
+        if (op.rawMemoryAccess ||
+            (op.operation == MirOperation::AddressOf &&
+             op.operands.size() == 1 && op.operands.front().place &&
+             procedural::derivedAddress(
+                 *findMirBody(mir(), address)
+                      ->findPlace(op.operands.front().place))))
+          rawAccess_ = true;
         if (macro)
           for (const auto &arg : op.operands) {
             const auto *place =

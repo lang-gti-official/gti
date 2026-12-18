@@ -454,10 +454,19 @@ private:
     vacatePlace(row, *input.findPlace(*row.destination));
   }
   // Vacate's type word: the place's byte size, marked when the place is a
-  // field, which stays a part even where it spans its whole record.
-  uint64_t vacated(const MirPlace &place) {
+  // field, which stays a part even where it spans its whole record. The
+  // value an assignment replaces is vacated as a part too: the evaluator
+  // keeps the object's generation (CleanupBeforeAssign preserves the
+  // shell), so addresses formed before the assignment designate the new
+  // value, and the assignment restores it (Storage::ResetValue). An
+  // address into a payload variant checks the variant it selects
+  // (Storage::Project).
+  uint64_t vacated(const MirPlace &place, const MirInstruction &row) {
     return session.layouts().get(place.type).size |
-           (place.projections.empty() ? 0 : macro_abi::vacatedPart);
+           (place.projections.empty() &&
+                    row.kind != MirInstructionKind::CleanupBeforeAssign
+                ? 0
+                : macro_abi::vacatedPart);
   }
   void vacatePlace(const MirInstruction &row, const MirPlace &place) {
     if (place.root != MirPlaceRootKind::Binding ||
@@ -470,7 +479,7 @@ private:
                     session.procedural()->frame(address))
         .root(rootWords(session, ir, memory, place))
         .storage(macro_abi::Storage::Vacate, current->id, row.id,
-                 memory.address(place.id), vacated(place));
+                 memory.address(place.id), vacated(place, row));
   }
   void vacateMoved(const MirInstruction &row) {
     if (addressTaken.empty() || !session.procedural() ||
@@ -490,7 +499,7 @@ private:
                       session.procedural()->frame(address))
           .root(rootWords(session, ir, memory, *place))
           .storage(macro_abi::Storage::Vacate, current->id, row.id,
-                   memory.address(place->id), vacated(*place));
+                   memory.address(place->id), vacated(*place, row));
     }
   }
   void trackMovedFields(const MirInstruction &row) {
@@ -516,6 +525,8 @@ private:
   bool formsAddress = false;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
+  // While a block's terminator, not its last row, is emitted.
+  bool terminating = false;
   llvm::Value *cleanupToken = nullptr;
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
   llvm::AllocaInst *unwindState = nullptr;
@@ -2485,8 +2496,8 @@ private:
                                  ir.CreatePtrToInt(storage, ir.getInt64Ty()),
                                  ir.getInt64(0)};
           ProceduralFrame(ir, failureDestination, plan->frame(this->address))
-              .service(0, args, ir.getInt64(macro_abi::replacedObject),
-                       nullptr, current->id, instruction.id);
+              .service(0, args, ir.getInt64(macro_abi::replacedObject), nullptr,
+                       current->id, instruction.id);
         }
         frame.debit(current->id, instruction.id,
                     ir.CreateAnd(path, ir.getInt64(UINT32_MAX)),
@@ -2892,11 +2903,14 @@ private:
                                     .findPayloadEnum(type)
                                     ->variants.at(*instruction.enumVariant)
                                     .payloadTypes.at(*instruction.payloadIndex);
-        auto *field = payloadFieldAddress(
-            ir, layout,
-            source.place ? memory.address(source.place) : operand(source),
-            instruction.enumVariant.value(), instruction.payloadIndex.value());
+        auto *enumAddress =
+            source.place ? memory.address(source.place) : operand(source);
+        auto *field = payloadFieldAddress(ir, layout, enumAddress,
+                                          instruction.enumVariant.value(),
+                                          instruction.payloadIndex.value());
         const auto kind = instruction.payloadExtractionKind.value();
+        if (work && kind == PayloadExtractionKind::BorrowValue)
+          work->borrowPayload(enumAddress, session.layouts().get(type).size);
         result = kind == PayloadExtractionKind::BorrowValue
                      ? field
                      : load(field, fieldType);
@@ -3329,6 +3343,8 @@ private:
         if (!value)
           throw BackendUnsupportedError(
               "LLVM hierarchy replacement requires a value or checked view");
+        if (work)
+          work->beforeDestination();
         auto *target = memory.address(place.id);
         if (value->info.category == ValueCategory::Place)
           lifetimes.generatedCopy(ir, target, operand(source), place.type);
@@ -3391,6 +3407,8 @@ private:
       if (place.type.kind != SemanticType::Reference)
         result = scalars.convert(result, instruction.operands[0].type,
                                  place.type, false);
+      if (work)
+        work->beforeDestination();
       auto *target = memory.address(place.id);
       if (work) {
         work->beforeStore();
@@ -4735,21 +4753,29 @@ private:
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
         // A raw access, a nested index's guard below a pointer's referent,
-        // or the address of a part of the referent (Storage::Derive).
-        if (!stage ||
-            !(session.procedural()->localAccess(*stage) ||
-              (session.procedural()->isMacro() &&
-               (procedural::indexGuard(input, *stage) ||
-                (procedural::registersStorage(input, *stage) &&
-                 procedural::derivedAddress(
-                     *input.findPlace(stage->operands.at(0).place)))))))
+        // or a macro terminator's read of a pointer's referent (a switch on
+        // *p): the terminator's own step resolves it (finish), or the address
+        // of a part of the referent (Storage::Derive).
+        const bool terminal = terminating && session.procedural()->isMacro() &&
+                              procedural::terminalRawRead(input, *current);
+        if (!terminal &&
+            (!stage ||
+             !(session.procedural()->localAccess(*stage) ||
+               (session.procedural()->isMacro() &&
+                (procedural::indexGuard(input, *stage) ||
+                 (procedural::registersStorage(input, *stage) &&
+                  procedural::derivedAddress(
+                      *input.findPlace(stage->operands.at(0).place))))))))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
+        const MirInstruction *row = terminal ? nullptr : stage;
+        const MirInstructionId site = row ? row->id : 0;
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
         // Forming the address of a part of the referent checks no lifetime.
         // An index guard reads its place: only an address that registers
         // storage is formed.
-        const bool forming = procedural::registersStorage(input, *stage);
+        const bool forming =
+            row && procedural::registersStorage(input, *row);
         if (offset) {
           llvm::Value *args[] = {
               ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
@@ -4759,15 +4785,15 @@ private:
                             ir.getInt64((forming ? macro_abi::advanceForming
                                                  : 0) |
                                         (4 + 2 * isSigned)),
-                            nullptr, current->id, stage->id),
+                            nullptr, current->id, site),
               ir.getPtrTy());
         }
         // Only a destination reached through the pointer is written; a
         // reference bound to the referent reads its place.
         const bool writesThrough =
-            stage->destination &&
+            row && row->destination &&
             std::ranges::any_of(
-                input.findPlace(*stage->destination)->projections,
+                input.findPlace(*row->destination)->projections,
                 [](const auto &part) {
                   return part.kind == MirProjectionKind::RawDereference ||
                          part.kind == MirProjectionKind::RawIndex;
@@ -4775,16 +4801,22 @@ private:
         // A member access already resolved and charged its pointer path
         // where the evaluator does (ProceduralWork::path).
         const bool cleanup =
-            stage->kind == MirInstructionKind::CleanupBeforeAssign &&
-            stage->replacementCleanup &&
-            stage->replacementCleanup->requiresActiveCleanup;
+            row && row->kind == MirInstructionKind::CleanupBeforeAssign &&
+            row->replacementCleanup &&
+            row->replacementCleanup->requiresActiveCleanup;
+        // A member read's probe, or an access before() already resolved
+        // and charged, writes nothing: only the store's own unresolved
+        // access is the write (ProceduralWork::writeThrough).
+        const bool charged = work && work->resolvedPointer();
+        const bool write =
+            writesThrough && !charged && !(work && work->readsDestination);
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(
                 cleanup ? macro_abi::Storage::ResolveCleanup
-                : stage->kind == MirInstructionKind::CleanupBeforeAssign
+                : row && row->kind == MirInstructionKind::CleanupBeforeAssign
                     ? macro_abi::Storage::Resolve
-                : writesThrough ? macro_abi::Storage::ResolveWrite
-                                : macro_abi::Storage::Resolve)),
+                : write ? macro_abi::Storage::ResolveWrite
+                        : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
         if (!forming &&
@@ -4795,21 +4827,20 @@ private:
         // address of a part of the referent checks no lifetime.
         auto *resolved = frame.service(
             0, args,
-            work && work->resolvedPointer()
-                ? ir.getInt64(forming ? 1 | macro_abi::resolveForming : 1)
+            charged ? ir.getInt64(forming ? 1 | macro_abi::resolveForming : 1)
             : forming
                 ? throw std::logic_error("unresolved procedural address")
                 : ir.CreateSelect(
-                      work ? work->negativeRaw(*stage) : ir.getFalse(),
+                      work && row ? work->negativeRaw(*row) : ir.getFalse(),
                       ir.getInt64(1),
                       ir.getInt64(session.layouts().get(type).size << 1)),
-            nullptr, current->id, stage->id);
+            nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is
         // replaced through a pointer (procedural admission).
         if (cleanup) {
-          if (stage->destination &&
-              input.findPlace(*stage->destination)->projections.size() != 1)
+          if (row->destination &&
+              input.findPlace(*row->destination)->projections.size() != 1)
             throw BackendUnsupportedError(
                 "procedural replacement below a pointer's referent");
           frame.setReplacementPath(frame.textAnswer());
@@ -4907,9 +4938,12 @@ private:
       if (session.procedural() && !current->activeFailure &&
           (ir.GetInsertBlock()->empty() ||
            !ir.GetInsertBlock()->back().isTerminator())) {
+        terminating = true;
         work->finish(*current);
       }
+      terminating = true;
       terminator(*current);
+      terminating = false;
     }
     for (const auto &block : input.blocks)
       if (!visited.contains(block.id)) {
