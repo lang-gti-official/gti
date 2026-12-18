@@ -1,0 +1,76 @@
+// Assignment through a pointer to a live element, and construct_at into a
+// slot that take_at or destroy_at vacated, still evaluate.
+//@ run-pass
+import std.vector;
+import std.memory;
+class S {
+public:
+  mut int a = 1;
+  constexpr S() {}
+  constexpr S(int k) : a(k) {}
+};
+class D {
+public:
+  mut int a = 1;
+  constexpr D() {}
+  constexpr D(int k) : a(k) {}
+  ~D() {}
+};
+constexpr int assign_live() {
+  mut std::vector<S> t{};
+  t.push_back(S(4));
+  unsafe {
+    S* p = &t[0u64];
+    *p = S(6);
+    p->a = p->a + 1;
+  }
+  return t[0u64].a;
+}
+constexpr int assign_live_with_destructor() {
+  mut std::vector<D> t{};
+  t.push_back(D(4));
+  unsafe {
+    D* p = &t[0u64];
+    *p = D(9);
+  }
+  return t[0u64].a;
+}
+constexpr int construct_after_take() {
+  mut std::vector<S> t{};
+  t.push_back(S(4));
+  unsafe {
+    S* p = &t[0u64];
+    S x = std::take_at(p);
+    std::construct_at(p, S(6));
+    return t[0u64].a + x.a;
+  }
+}
+constexpr int construct_after_destroy() {
+  mut std::vector<S> t{};
+  t.push_back(S(4));
+  unsafe {
+    S* p = &t[0u64];
+    std::destroy_at(p);
+    std::construct_at(p, S(8));
+  }
+  return t[0u64].a;
+}
+constexpr int reassign_moved_local() {
+  mut S k = S(3);
+  S m = std::move(k);
+  k = S(5);
+  return k.a + m.a;
+}
+constexpr int a = assign_live();
+constexpr int b = assign_live_with_destructor();
+constexpr int c = construct_after_take();
+constexpr int d = construct_after_destroy();
+constexpr int e = reassign_moved_local();
+int main() {
+  if (a != 7) return 1;
+  if (b != 9) return 2;
+  if (c != 10) return 3;
+  if (d != 8) return 4;
+  if (e != 8) return 5;
+  return 0;
+}
