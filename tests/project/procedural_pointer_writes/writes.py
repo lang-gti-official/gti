@@ -67,3 +67,9 @@ compare("index", "mut Box[3] a={Box(), Box(), Box()}; int k=id(2); unsafe { Box*
 compare("index-negative", "mut Box[3] a={Box(), Box(), Box()}; int k=id(-1); unsafe { Box* p=&a[0]; p[k].v[1]+=1; } return true;", 125, 5)
 compare("index-null", "int k=id(1); unsafe { Box* p=nullptr; p[k].z=42; } return true;", 29, 3)
 compare("index-plain", "mut Box b{}; int k=id(1); unsafe { Box* p=&b; p[k].z=42; } return true;", 60, 5)
+
+# The address of a part of a pointer's referent in a vacant slot: forming it
+# checks no lifetime, and a use then finds the object missing.
+vacant = "mut std::vector<Box> w{}; w.push_back(Box()); w.push_back(Box()); unsafe { Box* p=&w[std::size_t(1)]; w.pop_back(); "
+compare("vacant-form", vacant + "int* q=&p->v[1]; int* r=&p->z; return q!=nullptr && r!=nullptr; }", 6284)
+compare("vacant-use", vacant + "int* q=&p->z; return *q==7; }", 5843, 3)
