@@ -265,6 +265,20 @@ projections share one canonical root cell; writes replace the immutable array
 along the selected path, preserving independent copies. Array materialization,
 projection traversal, and backing-vector copies consume the shared step budget
 before allocation. Index bounds fail at the executing MIR instruction.
+`GTI_TRACE_MACRO_STEPS=1` writes each step-charging evaluation's record to
+stderr: a `macro-step-begin` line with its step limit, one `macro-step` line
+per charge, and a `macro-step-end` line with the (steps, failure, message,
+function, block, instruction) tuple the evaluation reported. `message=` names
+the failure's detail text from one table in the evaluator; a procedural macro
+prints that text as its diagnostic, and other constant contexts print their
+bounded-limit text. Each charge line carries the tuple the evaluation would
+report if that charge were the first to overrun, so the outcome at every
+smaller limit k is the first line with `before + amount > k`, or the end tuple
+when none overruns. Where a caller sets a failed charge aside, the charge that
+then reports the limit adds nothing and overruns at the same count, so the
+set-aside charge carries that report's failure and message. The record is
+observational: it charges nothing and changes no result, and a traced
+procedural request runs whole rather than replaying a staged prefix.
 Passive structural records also admit by-value parameters, local copies,
 field/index projection composition, field mutation, and returned values. Their
 exact class instance supplies field-symbol/type identity; external constant
@@ -4639,8 +4653,12 @@ semantic loan places.
 
 A reference bound to an enum payload borrows the extracted field. Through a
 reference carrier it reborrows the carrier's loan and keeps that loan's stored
-dependency; from a local enum it has no parent, and through a reference
-result it keeps that result's stored dependency. A stored-reference extraction
+dependency, never naming that loan as both parent and dependency. An object's
+reference field is such a carrier when the object's Stored group names that
+field; under a group with no field path (a plain read-only group keeps its
+bare shape) the payload borrows the object's storage with no parent and
+depends on the group. From a local enum it has no parent, and through a
+reference result it keeps that result's stored dependency. A stored-reference extraction
 instead records a reference selection from its MIR instruction: the payload's
 path and type in the carrier's instantiated enum, guarded by the extracted
 alternative, transferring the carrier value's group when the extraction

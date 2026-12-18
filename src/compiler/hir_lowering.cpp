@@ -879,6 +879,14 @@ private:
          .ownedPointeeProjection = declaration.ownedPointeeProjection,
          .instantiationSite = std::move(site),
          .staticMember = declaration.staticMember,
+         .receiverMutability =
+             declaration.declaration
+                 ? declaration.declaration->receiverMutability()
+                 : ReceiverMutability::ReadOnly,
+         .overloadedOperator =
+             declaration.declaration && declaration.declaration->operatorName()
+                 ? std::optional{declaration.declaration->operatorName()->kind}
+                 : std::nullopt,
          .internalLinkage = declaration.internalLinkage,
          .constexprFunction = declaration.constexprFunction,
          .proceduralFunction = declaration.declaration &&
@@ -7778,6 +7786,16 @@ private:
                    .enumValue = enumValue,
                    .enumVariant = enumVariant,
                    .payloadIndex = payloadIndex};
+    // A member assignment operator (`p->n += k`) selects its receiver field
+    // through the synthesized member access, which carries the raw member
+    // selection. The operator call itself is an ordinary method call on
+    // that field, not a `pointer->method()` call on the pointee.
+    if (kind == HirValueKind::Call && exprAs<Set>(raw) != nullptr &&
+        value.unsafeOperation == UnsafeOperationKind::RawMember && receiver)
+      if (const HirValue *target = body.findValue(*receiver);
+          target != nullptr && target->kind == HirValueKind::MemberAccess &&
+          target->unsafeOperation == UnsafeOperationKind::RawMember)
+        value.unsafeOperation = UnsafeOperationKind::None;
     if (const auto *complete = model.findBorrowDependencySet(*raw)) {
       value.borrowDependencies = *complete;
       value.borrowDependencies->dependencies.clear();

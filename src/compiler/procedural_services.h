@@ -217,6 +217,13 @@ struct Services {
   std::function<bool(std::size_t)> charge;
   std::optional<Diagnostic> &syntaxDiagnostic;
   MacroInputAccess *inputs;
+  // Charges for work that fails as a plain resource limit rather than as
+  // the procedural step limit; the evaluator traces the two differently.
+  // Unset, it is the same as charge.
+  std::function<bool(std::size_t)> plainCharge = nullptr;
+  bool chargePlain(std::size_t work) {
+    return plainCharge ? plainCharge(work) : charge(work);
+  }
   template <class T> static T syntaxHandle(const Argument &value) {
     if (auto handle = std::get_if<T>(&value.handle))
       return *handle;
@@ -362,7 +369,7 @@ struct Services {
       return integer(arena.size(tokens(0)));
     case IntrinsicKind::SyntaxText: {
       auto value = arena.text(tokens(0));
-      if (!charge(value.size()))
+      if (!chargePlain(value.size()))
         return {.failure = ConstantEvaluationFailure::ResourceLimit};
       return {.value = std::move(value)};
     }
@@ -427,7 +434,7 @@ struct Services {
                   syntaxValue(arena.readStringLiteral(tokens(0), index(1)))};
     case IntrinsicKind::SyntaxStringValue: {
       auto value = arena.stringValue(decodedString(0));
-      if (!charge(value.size()))
+      if (!chargePlain(value.size()))
         return {.failure = ConstantEvaluationFailure::ResourceLimit};
       return {.value = std::string(value)};
     }

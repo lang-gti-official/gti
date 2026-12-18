@@ -1,0 +1,40 @@
+export module library;
+import std.syntax;
+
+export class Inner {
+public:
+  mut int v = 1;
+  constexpr Inner() {}
+  // Not constexpr: a call that reaches it at compile time must fail there,
+  // and the mutable receiver it takes must still stage.
+  void bump(mut Inner& other) mut { this.v = this.v + other.v; }
+  // Operators with a mutable receiver take the same path through staging.
+  mut int& operator[](int i) mut { return this.v; }
+  void operator+=(int k) mut { this.v = this.v + k; }
+};
+export class Outer {
+public:
+  mut Inner data{};
+  constexpr Outer() {}
+  constexpr void bump(mut Outer& other) mut { this.data.bump(other.data); }
+};
+constexpr int held(bool go) {
+  mut Outer a{};
+  mut Outer b{};
+  if (go) {
+    a.bump(b);
+    a.data[0] = 3;
+    a.data += 2;
+  }
+  return a.data.v;
+}
+export #macro(proc) std::syntax::expr unreached(std::syntax::tokens input) {
+  if (held(false) == 1)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}
+export #macro(proc) std::syntax::expr reached(std::syntax::tokens input) {
+  if (held(true) == 2)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

@@ -1,0 +1,1 @@
+A `switch` over an enum reached through an object's stored reference field can bind a payload by reference again. A mutating call through that object while the binding is still in use is now refused with GTI-S2017 instead of crashing the compiler.

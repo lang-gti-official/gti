@@ -1,0 +1,23 @@
+// A payload reference bound through a read-only stored reference field keeps
+// the referenced enum borrowed: assigning the enum directly conflicts.
+enum class Item { none, count(int n) };
+
+class Viewer {
+public:
+  Item& item;
+  Viewer(Item& item) : item(item) {}
+};
+
+int count_after_write() {
+  mut Item item = Item::count(7);
+  Viewer viewer{item};
+  switch (viewer.item) {
+  case Item::count(auto& n): {
+    item = Item::none; //~ ERROR GTI-S2017
+    return n;
+  }
+  default: return 0;
+  }
+}
+
+int main() { return count_after_write(); }

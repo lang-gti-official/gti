@@ -1,0 +1,30 @@
+// A payload reference bound through an object's stored reference field keeps
+// the referenced enum borrowed: a mutating call through the object conflicts.
+class Shape {
+public:
+  int side;
+  constexpr Shape(int side) : side(side) {}
+};
+
+enum class Item { none, count(int n), shape(Shape s) };
+
+class Editor {
+public:
+  mut Item& item;
+  constexpr Editor(mut Item& item) : item(item) {}
+  constexpr void reset() mut { this.item = Item::count(1); }
+};
+
+int side_after_reset() {
+  mut Item item = Item::shape(Shape(3));
+  mut Editor editor{item};
+  switch (editor.item) {
+  case Item::shape(auto& s): {
+    editor.reset(); //~ ERROR GTI-S2017
+    return s.side;
+  }
+  default: return 0;
+  }
+}
+
+int main() { return side_after_reset(); }

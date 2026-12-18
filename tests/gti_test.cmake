@@ -124,10 +124,12 @@ add_test(NAME gti_test_slow
 set_tests_properties(gti_test_slow PROPERTIES PROCESSORS ${gti_test_workers} TIMEOUT 1800
   ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale};GTI_TEST_LAST_RUN=${CMAKE_CURRENT_BINARY_DIR}/gti-test-slow.last-run")
 # - gti_unit_tests_slow: the RFC 0003 retained-storage unit cases over about
-#   2 s each (forged and structural MIR checks over std-importing programs);
-#   gti_unit_tests skips them unless GTI_UNIT_SLOW=1.
+#   2 s each (forged and structural MIR checks over std-importing programs)
+#   and the every-budget GTI_TRACE_MACRO_STEPS replay; gti_unit_tests skips
+#   them unless GTI_UNIT_SLOW=1.
 add_test(NAME gti_unit_tests_slow
-  COMMAND gti_unit_tests
+  COMMAND gti_unit_tests --timeout 900
+    --test macro_step_trace_every_budget
     --test ownerless_failure_snapshot_retention
     --test ownerless_generic_array_element_return_proof
     --test ownerless_inline_array_call_supplier_set
