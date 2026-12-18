@@ -485,6 +485,17 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       invalid();
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
+             plan.refusesPackBinding(result.body)) {
+    // The evaluator found no storage for a pack of references when it bound
+    // the body's parameters, at its entry.
+    if (req[Depth] >= req[DepthLimit] || !result.steps ||
+        result.steps > req[StepLimit] || req[Site] || req[Detail] ||
+        req[Instruction] ||
+        req[Block] != findMirBody(plan.mir(), result.body)->entry)
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::RuntimeOnlyCall)) {
     if (!origin || !plan.refusesCall(*origin) || req[Site] || req[Detail] ||
         !result.steps || result.steps > req[StepLimit] ||

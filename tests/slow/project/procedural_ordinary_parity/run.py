@@ -682,17 +682,23 @@ DIVERGENT = {
 }
 
 import os
+import resource
 from concurrent.futures import ThreadPoolExecutor
+import time
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 gti = sys.argv[1]
-# "k/n": this transcript runs every n-th case from the k-th, so each slow
-# test stays within its time limit; the first part also checks DIVERGENT.
+# "k/n": this transcript runs the k-th of n parts, so each slow test stays
+# within its time limit. The sw_ cases' budget sweeps cost far more than the
+# other cases, so the last SWEEP_PARTS parts take every SWEEP_PARTS-th sw_
+# case and the parts before them every (n - SWEEP_PARTS)-th other case; the
+# last part also checks DIVERGENT. "1/1" runs everything.
+SWEEP_PARTS = 4
 part, parts = map(int, (sys.argv[2] if len(sys.argv) > 2 else "1/1").split("/"))
-assert 1 <= part <= parts
+assert 1 <= part <= parts and (parts == 1 or parts > SWEEP_PARTS)
 template = Path("library.gti").read_text()
 marker = "constexpr int helper() {\n  return 42;\n}"
 assert template.count(marker) == 1 and template.count("// prelude\n") == 1
@@ -771,9 +777,7 @@ LARGE = 1000000
 
 # Ordinary code runs at a full budget: a growing container reserves its
 # charge before it spends it, so a tight budget can stop it earlier.
-for index, (name, (_, expected)) in enumerate(CASES.items()):
-    if index % parts != part - 1:
-        continue
+def check_case(name, expected):
     select(name)
     trace, request = parity_request(name, LARGE)
     assert trace == expected, (name, trace, expected)
@@ -818,9 +822,40 @@ for index, (name, (_, expected)) in enumerate(CASES.items()):
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(check, limits))
 
+
+def compiler_seconds():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+# One flushed line per finished case, with its wall time and the compilers'
+# CPU time, so a long run shows its progress, a stopped one leaves what it
+# finished, and the parts can be kept within the slow time limit.
+def share(names, count, index):
+    return [name for at, name in enumerate(names) if at % count == index]
+
+
+if parts == 1:
+    mine = list(CASES)
+elif part > parts - SWEEP_PARTS:
+    mine = share([name for name in CASES if name.startswith("sw_")],
+                 SWEEP_PARTS, part - (parts - SWEEP_PARTS) - 1)
+else:
+    mine = share([name for name in CASES if not name.startswith("sw_")],
+                 parts - SWEEP_PARTS, part - 1)
+for done, name in enumerate(mine, 1):
+    began, spent = time.monotonic(), compiler_seconds()
+    outcome = "FAIL"
+    try:
+        check_case(name, CASES[name][1])
+        outcome = "ok"
+    finally:
+        print(f"case {name} {outcome} {time.monotonic() - began:.1f}s "
+              f"cpu={compiler_seconds() - spent:.1f}s {done}/{len(mine)}", flush=True)
+
 # Each listed divergence must keep both recorded answers until the evaluator
 # accepts the program; then it moves to CASES.
-for name, (source, interpreter, native) in DIVERGENT.items() if part == 1 else ():
+for name, (source, interpreter, native) in DIVERGENT.items() if part == parts else ():
     CASES[name] = (source, None)
     select(name)
     assert run("interpreter", LARGE)[0] == interpreter, name

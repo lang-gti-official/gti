@@ -97,7 +97,10 @@ void verifyImage(std::string_view bytes, std::string_view symbol) {
     using namespace llvm::ELF;
     auto *elf = llvm::dyn_cast<ELF64LEObjectFile>(file.get());
     require(elf && elf->getELFFile().getHeader().e_type == ET_DYN);
-    for (auto &d : checked(elf->getELFFile().dynamicEntries()))
+    // Name the entries: g++ 14 reports a range-for over a returned view as a
+    // dangling reference (-Werror=dangling-reference).
+    const auto entries = checked(elf->getELFFile().dynamicEntries());
+    for (const auto &d : entries)
       switch (d.getTag()) {
       case DT_NULL:
       case DT_HASH:

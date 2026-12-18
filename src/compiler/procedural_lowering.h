@@ -323,6 +323,10 @@ public:
   static bool localAccess(const MirInstruction &);
   bool refusesCall(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
+  // Whether the body binds a parameter pack with a reference element. The
+  // evaluator keeps no storage for one: entering the body fails at its
+  // entry, after the arguments are checked and before the pack is bound.
+  bool refusesPackBinding(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
   // Whether a reference into a payload enum's variant can outlive that
   // variant: the unit borrows a variant's field and accesses memory through

@@ -525,7 +525,8 @@ private:
   bool formsAddress = false;
   const MirBlock *current = nullptr;
   const MirInstruction *stage = nullptr;
-  // While a block's terminator, not its last row, is emitted.
+  // Set while a block's terminator is emitted, when `stage` still names the
+  // block's last instruction (or an earlier block's), not the terminator.
   bool terminating = false;
   llvm::Value *cleanupToken = nullptr;
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
@@ -4751,13 +4752,13 @@ private:
       });
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
-        // A raw access, a nested index's guard below a pointer's referent,
-        // or a macro terminator's read of a pointer's referent (a switch on
-        // *p): the terminator's own step resolves it (finish), or the address
-        // of a part of the referent (Storage::Derive).
-        const bool terminal = terminating && session.procedural()->isMacro() &&
-                              procedural::terminalRawRead(input, *current);
-        if (!terminal &&
+        // A raw access, a nested index's guard below a pointer's referent, or
+        // the address of a part of the referent (Storage::Derive). During a
+        // terminator `stage` still names an earlier row: a terminator only
+        // reads its operand, at its own position (row 0), as the evaluator
+        // does once it leaves the block's instructions.
+        const MirInstruction *row = terminating ? nullptr : stage;
+        if (!terminating &&
             (!stage ||
              !(session.procedural()->localAccess(*stage) ||
                (session.procedural()->isMacro() &&
@@ -4766,7 +4767,6 @@ private:
                   procedural::derivedAddress(
                       *input.findPlace(stage->operands.at(0).place))))))))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
-        const MirInstruction *row = terminal ? nullptr : stage;
         const MirInstructionId site = row ? row->id : 0;
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
@@ -4943,13 +4943,12 @@ private:
       }
       // The evaluator stops at the originating checked instruction.
       // Its propagation-only continuation never consumes another step.
+      terminating = true;
       if (session.procedural() && !current->activeFailure &&
           (ir.GetInsertBlock()->empty() ||
            !ir.GetInsertBlock()->back().isTerminator())) {
-        terminating = true;
         work->finish(*current);
       }
-      terminating = true;
       terminator(*current);
       terminating = false;
     }

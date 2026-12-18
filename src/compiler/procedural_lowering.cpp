@@ -1143,6 +1143,17 @@ bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
          !procedural::constructorSchedule(ctor, owner,
                                           [](auto, auto, const auto &) {});
 }
+bool ProceduralLowering::refusesPackBinding(MirBodyAddress address) const {
+  const auto *body = isMacro() ? findMirBody(mir(), address) : nullptr;
+  return body && std::ranges::any_of(body->places, [](const MirPlace &place) {
+           return place.root == MirPlaceRootKind::Binding &&
+                  place.projections.empty() &&
+                  place.type.kind == SemanticType::TypePack &&
+                  std::ranges::any_of(place.type.arguments, [](auto &element) {
+                    return element.kind == SemanticType::Reference;
+                  });
+         });
+}
 bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
   if (!isMacro() || !op.functionTarget || op.kind != MirInstructionKind::Call ||
       op.intrinsic != IntrinsicKind::None ||

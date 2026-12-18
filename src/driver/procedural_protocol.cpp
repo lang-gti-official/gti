@@ -1878,8 +1878,14 @@ struct RequestStorage {
       // owner's object or its region slot. A referent the host cannot place
       // (a local the frame never lent) keeps the reference's own
       // registration, where addresses formed through it are adopted.
+      // The emitter sends rootBorrowed with no token only for a place rooted
+      // at a loan, and a loan's referent is always one of the above: a
+      // caller's captured local, an owner's object or a region slot. A
+      // referent the frame can name otherwise has its own binding token.
+      // So this is a compiler defect, refused as one, never a macro's
+      // failure (procedural_worker covers it).
       if (borrowedRoot && !origin && !owned && !holder && !slot && !token)
-        return fail(F::UnsupportedExpression);
+        return fail(F::UnsupportedExpression, UnrootedAddress);
       const Word root =
           origin   ? origin->root
           : owned  ? rootId(0, 0, value, size, p[StepLimit])

@@ -353,6 +353,12 @@ void ProceduralWork::enter(const FunctionAbi &abi,
     units = ir.CreateAdd(units, exact(lane.type, fn->getArg(i)));
   }
   budget.debit(body.entry, 0, units, ArgumentBudget);
+  if (plan.refusesPackBinding(address)) {
+    budget.refuseCall(body.entry, 0,
+                      ConstantEvaluationFailure::UnsupportedType);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(
+        ir.getContext(), "pack.unreachable", ir.GetInsertBlock()->getParent()));
+  }
   // The ABI expands each lane. The abstract machine then binds the
   // concrete trailing pack once under its original declaration.
   auto count = std::ranges::count_if(
