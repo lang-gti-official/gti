@@ -4262,7 +4262,8 @@ public:
     };
     // A by-value argument copied from a field read through the pointer is the
     // same read a Load of that field performs, published into the argument's
-    // prepared slot.
+    // prepared slot. Only a copyable field type reaches this stage; a
+    // generated hierarchy copy is lowered by the call-input copy path.
     if (stage.kind == MirInstructionKind::CallInput &&
         stage.callInputKind == HirCallInputKind::CopyValue) {
       const auto *to =

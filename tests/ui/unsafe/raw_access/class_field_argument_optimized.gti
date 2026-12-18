@@ -1,10 +1,15 @@
-// Raw access: a class field passed by value from a member read through a raw pointer, optimized.
+// Raw access: a class field passed by value from a member read through a raw pointer, including a generated hierarchy copy, optimized.
 //@ run-pass
 //@ opt: O3
 //@ reason: optimization must keep the read through the raw pointer
 class Part { public: int k; constexpr Part(int a) : k(a) {} };
 class Whole { public: Part part; int w; constexpr Whole(int a, int b) : part(Part(a)), w(b) {} };
+class Base { public: int k; Base(int a) : k(a) {} virtual int get() { return k; } };
+class Twice : public Base { public: Twice(int a) : Base(a) {} int get() override { return k * 2; } };
+class Dispatching { public: Twice t; Dispatching(int a) : t(Twice(a)) {} };
 int one(Part s) { return s.k; }
+int doubled(Twice v) { return v.get(); }
+int dispatching(const Dispatching* p) { unsafe { return doubled(p->t); } }
 int two(Part a, Part b) { return a.k * b.k; }
 int whole(const Whole* p) { unsafe { return one(p->part) + p->w; } }
 int pair(const Whole* p) { unsafe { return two(p->part, p[1].part); } }
@@ -12,5 +17,8 @@ int main() {
   Whole[2] ws = {Whole(40, 2), Whole(3, 0)};
   if (whole(&ws[0]) != 42) { return 1; }
   if (pair(&ws[0]) != 120) { return 2; }
+  Dispatching d = Dispatching(21);
+  if (dispatching(&d) != 42) { return 3; }
+  if (d.t.get() != 42) { return 4; }
   return 0;
 }
