@@ -1454,10 +1454,15 @@ struct RequestStorage {
           }
           return fail(F::InvalidOperands);
         }
-        // The whole locate is charged first.
-        if (charges && !charge(members)) {
-          p[Steps] = p[StepLimit];
-          return fail(F::ResourceLimit, ValueBudget);
+        // The whole locate is charged first, then an access fails here.
+        // Forming an address checks no lifetime: the element is answered
+        // below.
+        if (!forming) {
+          if (charges && !charge(members)) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          return fail(F::NonConstantReference);
         }
       }
       if (auto *e = element(value)) {
