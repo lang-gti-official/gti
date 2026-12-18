@@ -5,6 +5,7 @@
 #include "gti/procedural_syntax.h"
 
 #include <array>
+#include <cstdint>
 
 namespace lang {
 
@@ -24,6 +25,9 @@ struct MirProceduralRequest {
   // A successful top-level dependency invocation may leave a reference to
   // its checked program. No invocation tokens or arena handles go into it.
   std::string programReference;
+  // The caller's trace identity for this request, printed on its
+  // GTI_TRACE_MACRO_STEPS lines; 0 when the caller assigns none.
+  std::uint64_t traceRequest = 0;
 };
 
 struct MirProceduralEvaluation {
