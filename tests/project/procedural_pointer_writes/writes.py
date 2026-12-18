@@ -59,3 +59,11 @@ compare("reassigned", "mut Text s{}; mut Text* p=nullptr; unsafe { p=&s; } s=Tex
 compare("released", "mut std::unique_ptr<Outer> h=std::make_unique<Outer>(); mut Outer* p=nullptr; unsafe { p=&(*h); } h=std::make_unique<Outer>(); unsafe { p->in.z=42; } return h->a==42;", 420, 3)
 compare("reallocated", "mut std::vector<Box> w{}; w.push_back(Box()); mut Box* p=nullptr; unsafe { p=&w[0u64]; } w.push_back(Box()); w.push_back(Box()); unsafe { p->z=42; } return w[0u64].z==42;", 8267, 3)
 library.write_text(original)
+
+# A write through an index below the referent: the index resolves the
+# pointer, then the parts below it are located. An index or pointer that
+# fails refunds the parts the write charged, as the pointer's own does.
+compare("index", "mut Box[3] a={Box(), Box(), Box()}; int k=id(2); unsafe { Box* p=&a[0]; p[k].z=40; p[k].v[1]+=21; p[1].z=2; } return a[2].z+a[1].z==42 && a[2].v[1]==42;", 248)
+compare("index-negative", "mut Box[3] a={Box(), Box(), Box()}; int k=id(-1); unsafe { Box* p=&a[0]; p[k].v[1]+=1; } return true;", 125, 5)
+compare("index-null", "int k=id(1); unsafe { Box* p=nullptr; p[k].z=42; } return true;", 29, 3)
+compare("index-plain", "mut Box b{}; int k=id(1); unsafe { Box* p=&b; p[k].z=42; } return true;", 60, 5)
