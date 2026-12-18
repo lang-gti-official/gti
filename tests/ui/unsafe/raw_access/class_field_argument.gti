@@ -1,0 +1,14 @@
+// Raw access: a class field passed by value from a member read through a raw pointer.
+//@ run-pass
+class Part { public: int k; constexpr Part(int a) : k(a) {} };
+class Whole { public: Part part; int w; constexpr Whole(int a, int b) : part(Part(a)), w(b) {} };
+int one(Part s) { return s.k; }
+int two(Part a, Part b) { return a.k * b.k; }
+int whole(const Whole* p) { unsafe { return one(p->part) + p->w; } }
+int pair(const Whole* p) { unsafe { return two(p->part, p[1].part); } }
+int main() {
+  Whole[2] ws = {Whole(40, 2), Whole(3, 0)};
+  if (whole(&ws[0]) != 42) { return 1; }
+  if (pair(&ws[0]) != 120) { return 2; }
+  return 0;
+}

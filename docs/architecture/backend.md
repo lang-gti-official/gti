@@ -6725,8 +6725,14 @@ pointee whose own storage is admitted as `NativePayloadStorage`. It covers
 pointer add/subtract by an exact integer offset, which strides by the sealed
 payload layout, its staged call argument, and checked `RawBorrow`/`RawBorrowMut`
 reference formation, which transports the unchanged address. Pointer difference
-and raw construction, extraction, relocation or cleanup through the pointer are
-not part of it, and the storage witness alone never grants raw access.
+and raw construction, relocation or cleanup through the pointer are not part of
+it, and the storage witness alone never grants raw access. Reading and matching
+the pointee (`switch (*p)`, `switch (p[i])`, payload extraction and borrowed
+bindings) is a place access through the pointer: the same native raw place
+proof that admits a class pointee's field reads admits it, under
+`NativeClassRawAccess`. That proof also admits a by-value argument copied from
+a field read through a raw class pointer (`f(p->field)`), the same read a load
+of the field performs.
 
 `PolymorphicStorage` now implements private construct, has-value, read/read-mut,
 reset and relocation operations using instructions owned by the sealed session.

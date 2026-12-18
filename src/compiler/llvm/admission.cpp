@@ -4033,12 +4033,17 @@ public:
     }
     return nativeClass(*leaf) && representedValue(type);
   }
+  // A place reached through a raw pointer to a native object: a class, an
+  // array of one, or a payload enum stored natively. The place is the same
+  // storage an ordinary place of that type names, so reading or matching it
+  // through the pointer is the access the type already lowers.
   bool nativeRawPlace(const MirBody &mir, const MirPlace &place) const {
     const auto *root = mir.findValue(place.value);
     if (place.root != MirPlaceRootKind::Value || !root ||
         root->info.type.kind != SemanticType::RawPointer ||
         root->info.type.arguments.size() != 1 ||
-        !nativeClassPointee(root->info.type.arguments[0]))
+        (!nativeClassPointee(root->info.type.arguments[0]) &&
+         !nativePayloadPointee(root->info.type.arguments[0])))
       return false;
     auto type = root->info.type;
     auto access = AccessMode::ReadOnly;
@@ -4151,10 +4156,10 @@ public:
                .has_value();
   }
   // An exact payload enum whose own storage is admitted as native payload
-  // storage. Raw access through it never reads the tag or a payload field:
-  // arithmetic strides by the payload layout and a raw reference transports
-  // the selected address unchanged. A separate stride-only check below
-  // handles hierarchy payloads without granting raw-reference formation.
+  // storage. Arithmetic strides by the payload layout and a raw reference
+  // transports the selected address unchanged; a read or match of the pointee
+  // goes through nativeRawPlace, as for a class. A separate stride-only check
+  // below handles hierarchy payloads without granting raw-reference formation.
   bool nativePayloadPointee(const SemanticType &type) const {
     return type.kind == SemanticType::Enum && types.payloadEnum(type) &&
            nativeValue(type) && classShape(type) == Shape::NativePayloadStorage;
@@ -4255,6 +4260,21 @@ public:
       }
       return false;
     };
+    // A by-value argument copied from a field read through the pointer is the
+    // same read a Load of that field performs, published into the argument's
+    // prepared slot.
+    if (stage.kind == MirInstructionKind::CallInput &&
+        stage.callInputKind == HirCallInputKind::CopyValue) {
+      const auto *to =
+          stage.destination ? mir.findPlace(*stage.destination) : nullptr;
+      return !stage.tombstone && stage.rawMemoryAccess && stage.result &&
+             stage.callSite && stage.hirValue &&
+             stage.callInputRole == MirCallInputRole::Argument &&
+             stage.operands.size() == 1 &&
+             stage.operands.front().kind == MirOperandKind::Copy &&
+             stage.operands.front().type == stage.info.type && to &&
+             to->type == stage.info.type && field(stage.operands.front().place);
+    }
     if (stage.kind == MirInstructionKind::CallInput) {
       const bool mutableBorrow =
           stage.callInputKind == HirCallInputKind::MutableBorrow;
