@@ -53,3 +53,12 @@ compare("operator-element-same", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p
 compare("operator-element-two", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; mut Oa* q=&k[0]; return p->e == q->e; }", 216)
 compare("operator-element-part", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[0]; return p->e - p->f[1] == 0; }", 227)
 compare("operator-element-one", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; return p->e == k[0].e; }", 213)
+
+# The receiver is an element of an array member below the referent (p->f[i]):
+# a constant index, a variable one, and indexes below and past the array,
+# which fail at the receiver's index check.
+compare("operator-index-lt", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; mut Oa* q=&k[0]; return p->f[0] - q->e == 0; }", 234)
+compare("operator-index-same", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[0]; return p->f[1] == p->e; }", 223)
+compare("operator-index-var", "mut Oa[2] k = {Oa(), Oa()}; mut int j = 1; unsafe { mut Oa* p=&k[1]; return p->f[j] == k[0].f[0]; }", 244)
+compare("operator-index-neg", "mut Oa[2] k = {Oa(), Oa()}; mut int j = -1; unsafe { mut Oa* p=&k[1]; return p->f[j] == p->e; }", 147, 5)
+compare("operator-index-past", "mut Oa[2] k = {Oa(), Oa()}; mut int j = 2; unsafe { mut Oa* p=&k[1]; return p->f[j] == p->e; }", 148, 5)

@@ -282,18 +282,6 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
-  // A receiver reached through an index waits for the receiver's own index
-  // check: an operator call on an array element does not yet check it.
-  if (localAccess && op.kind == MirInstructionKind::Call &&
-      op.functionTarget && op.receiver)
-    if (const auto *place = op.receiver->place
-                                ? body.findPlace(op.receiver->place)
-                                : nullptr;
-        place && std::ranges::any_of(place->projections, [](const auto &part) {
-          return part.kind == MirProjectionKind::Index ||
-                 part.kind == MirProjectionKind::RawIndex;
-        }))
-      reject("procedural receiver through an index");
   // A raw access only through a loan formed earlier (a reference bound to
   // a pointer's referent, a call on it): no place here is reached through
   // the pointer itself.
