@@ -730,16 +730,19 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
   llvm::Value *args[] = {
       ir.getInt64(static_cast<uint64_t>(Storage::Advance)), pointer,
       ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
-  // located: the parts below the referent a write already charged, which
-  // the index's failure refunds as the pointer's own does (Storage::Advance
-  // and Storage::Resolve share the high word).
+  // located: the parts below the referent a write locates, not yet
+  // charged (advanceCharges): the evaluator fails a null or released
+  // pointer at the index, before it selects them, and a dead local's after
+  // them; the designator's Storage::Resolve charges them once the pointer
+  // resolves (resolveCharges).
   llvm::Value *aux =
       ir.getInt64(members << 32 | (charges ? advanceCharges : 0) |
                   (forming ? advanceForming : 0) | (4 + 2 * isSigned));
   if (located) {
     if (members || charges || forming)
       throw std::logic_error("procedural index carries two member counts");
-    aux = ir.CreateOr(aux, ir.CreateShl(located, 32));
+    aux = ir.CreateOr(aux, ir.CreateOr(ir.CreateShl(located, 32),
+                                       ir.getInt64(advanceCharges)));
   }
   // A negative index below the element fails there, even when the
   // referent has ended (advanceNegative).

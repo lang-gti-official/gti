@@ -67,6 +67,10 @@ compare("index", "mut Box[3] a={Box(), Box(), Box()}; int k=id(2); unsafe { Box*
 compare("index-negative", "mut Box[3] a={Box(), Box(), Box()}; int k=id(-1); unsafe { Box* p=&a[0]; p[k].v[1]+=1; } return true;", 125, 5)
 compare("index-null", "int k=id(1); unsafe { Box* p=nullptr; p[k].z=42; } return true;", 29, 3)
 compare("index-plain", "mut Box b{}; int k=id(1); unsafe { Box* p=&b; p[k].z=42; } return true;", 60, 5)
+# The parts below an index are charged only once the pointer resolves:
+# a released allocation or a negative index charges none of them.
+compare("index-released", "mut std::vector<Box> w{}; w.push_back(Box()); int k=id(0); mut Box* p=nullptr; unsafe { p=&w[0u64]; } w.push_back(Box()); w.push_back(Box()); unsafe { p[k].z=42; } return true;", 8277, 3)
+compare("index-negative-nested", "mut Box[3] a={Box(), Box(), Box()}; int k=id(-1); unsafe { Box* p=&a[1]; p[k].v[k]=1; } return true;", 128, 5)
 
 # The address of a part of a pointer's referent in a vacant slot: forming it
 # checks no lifetime, and a use then finds the object missing.
