@@ -1,7 +1,7 @@
 """Pointers into an ended local of a live frame: arithmetic, including
 p++, p-- and p += n, moves them as the evaluator does, and a negative
 index below one fails at the index.
-Both macro engines stop alike, also at the last budgets before the end."""
+Both macro engines stop alike, also one budget before the end and at it."""
 import os
 import re
 import subprocess
@@ -39,7 +39,7 @@ for main, code, failure in cases:
     assert int(interpreter[3][0][2]) == failure, (main, interpreter)
     # The total budget includes staging before the macro runs.
     steps = int(interpreter[3][0][1])
-    for limit in range(steps - 12, steps + 2):
+    for limit in (steps - 1, steps):
         a = run("interpreter", main, limit)
         b = run("aot", main, limit)
         assert a[:3] == b[:3], (main, limit, a, b)

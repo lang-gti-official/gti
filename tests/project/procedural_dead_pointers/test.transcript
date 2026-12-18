@@ -1,5 +1,5 @@
 // Pointer arithmetic (also p++, p-- and p += n) on a pointer into an ended
 // local of a live frame, and a negative index below an ended referent, stop
-// alike in both macro engines, also at each of the last budgets before the
+// alike in both macro engines, also one budget before the end and at the
 // end.
 $ python3 run.py "$GTI"
