@@ -1345,11 +1345,16 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                               ? body.findPlace(row.operands.front().place)
                               : nullptr;
   // An admitted call's receiver below a pointer's referent is read by the
-  // call's own access, which charges the referent's path (resolveRaw).
+  // call's own access, which charges the referent's path (resolveRaw). A
+  // method or operator's borrowed receiver is not: it is formed as a call
+  // input is, through path()'s designator, which charges that path itself.
   designating =
       row.kind == MirInstructionKind::Borrow ||
       (row.kind == MirInstructionKind::Call && row.receiver &&
-       plan.localAccess(row)) ||
+       plan.localAccess(row) &&
+       !(row.functionTarget &&
+         (row.receiver->kind == MirOperandKind::BorrowRead ||
+          row.receiver->kind == MirOperandKind::BorrowWrite))) ||
       (extracted && plan.isMacro() && procedural::referentPart(*extracted));
   // An index guard reads its place (the evaluator's readPlace): it forms no
   // address, so its resolves check the referent's lifetime and variants.

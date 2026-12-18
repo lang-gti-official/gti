@@ -5,6 +5,8 @@ import std.string_view;
 import std.vector;
 
 class W { public: mut std::string_view t = "abcde"; mut int n = 1; mut int[3] v = {4, 5, 6}; constexpr W() {} constexpr void bump(int k) mut { this.n = this.n + k; this.v[2] = this.v[2] + k; } constexpr int get() { return this.n + int(this.t.size()); } };
+class Ev { public: mut int v = 1; constexpr Ev() {} constexpr bool operator==(Ev o) { return v == o.v; } };
+class Oa { public: mut Ev e{}; constexpr Oa() {} };
 constexpr int len(const std::string_view* p) { unsafe { return int((*p).size()) + ((*p).empty() ? 100 : 0); } }
 constexpr int wl(const W* p) { unsafe { return int(p->t.size()); } }
 constexpr int bump(mut W* p, int k) { unsafe { p->bump(k); return p->n + p->v[2]; } }
