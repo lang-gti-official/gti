@@ -163,3 +163,9 @@ compare("derive-index", "mut Pm[2] a={Pm(), Pm()}; unsafe { mut Pm* p=&a[0]; int
 compare("derive-dead", "mut Pm t{}; mut Pm* p=&t; if (t.s.a==1) { mut Pm o{}; unsafe { p=&o; } } unsafe { int* q=&p->e[1].b; return q!=nullptr; }", 252)
 compare("derive-dead-use", "mut Pm t{}; mut Pm* p=&t; if (t.s.a==1) { mut Pm o{}; unsafe { p=&o; } } unsafe { int* q=&p->e[1].b; return *q==42; }", 216, 3)
 compare("derive-null-index", "unsafe { mut Pm* p=nullptr; int* q=&p[1].s.b; return q!=nullptr; }", 19, 3)
+
+# An index guard on a part of p[j] reads that part: it forms no address of
+# its own, and an index out of range fails where the evaluator's does.
+compare("guard-in", "mut Pm[2] a={Pm(), Pm()}; int k=a[0].s.a; unsafe { mut Pm* p=&a[0]; return pass(p[1].e[k].b)==42; }", 284)
+compare("guard-past", "mut Pm[2] a={Pm(), Pm()}; int k=a[0].s.a+2; unsafe { mut Pm* p=&a[0]; return pass(p[1].e[k].b)==42; }", 213, 5)
+compare("guard-neg", "mut Pm m{}; int k=m.s.a-2; unsafe { mut Pm* p=&m; int j=k+1; return p[j].e[k].b==42; }", 124, 5)

@@ -4740,14 +4740,16 @@ private:
             !(session.procedural()->localAccess(*stage) ||
               (session.procedural()->isMacro() &&
                (procedural::indexGuard(input, *stage) ||
-                (stage->operation == MirOperation::AddressOf &&
+                (procedural::registersStorage(input, *stage) &&
                  procedural::derivedAddress(
                      *input.findPlace(stage->operands.at(0).place)))))))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
         // Forming the address of a part of the referent checks no lifetime.
-        const bool forming = stage->operation == MirOperation::AddressOf;
+        // An index guard reads its place: only an address that registers
+        // storage is formed.
+        const bool forming = procedural::registersStorage(input, *stage);
         if (offset) {
           llvm::Value *args[] = {
               ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),

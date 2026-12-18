@@ -309,7 +309,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     // (p[i] as well as *p): a null pointer, a released allocation or a
     // destroyed owned object fails there (Storage::Derive).
     const bool derived =
-        origin->operation == MirOperation::AddressOf &&
+        procedural::registersStorage(*findMirBody(plan.mir(), result.body),
+                                     *origin) &&
         origin->operands.size() == 1 && origin->operands.front().place &&
         procedural::derivedAddress(
             *findMirBody(plan.mir(), result.body)

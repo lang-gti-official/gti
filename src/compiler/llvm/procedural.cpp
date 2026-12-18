@@ -1012,7 +1012,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   block = id;
   op = row.id;
   designating = row.kind == MirInstructionKind::Borrow;
-  forming = row.operation == MirOperation::AddressOf &&
+  // An index guard is an address of its place too, but it reads the place
+  // (readPlace): only an address that registers storage is formed.
+  forming = procedural::registersStorage(body, row) &&
             row.operands.size() == 1 && row.operands.front().place &&
             procedural::derivedAddress(
                 *body.findPlace(row.operands.front().place));
