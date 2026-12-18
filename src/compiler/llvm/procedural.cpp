@@ -1403,7 +1403,13 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (row.kind == MirInstructionKind::CleanupBeforeAssign) {
     MirOperand dest{};
     dest.place = *row.destination;
-    auto *selected = path(dest, true, true);
+    // A part of a pointer's referent: its cleanup projects from the
+    // referent's designator, as the evaluator's location extends the
+    // pointer's. Locating it checks no lifetime (the cleanup does).
+    const bool part = belowReferent(*body.findPlace(dest.place));
+    const bool was = std::exchange(forming, forming || part);
+    auto *selected = path(dest, true, true, false, nullptr, part);
+    forming = was;
     ir.CreateStore(selected, slot(1));
     auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
     if (!row.replacementCleanup->requiresActiveCleanup)
