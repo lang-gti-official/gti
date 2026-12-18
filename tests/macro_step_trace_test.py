@@ -39,7 +39,7 @@ def message_table():
               "mir_constant_evaluator.cpp").read_text()
     body = source.split("kTraceMessages[] = {", 1)[1].split("};", 1)[0]
     table = {}
-    for m in re.finditer(r'\{"([a-z-]+)",\s*((?:"[^"]*"\s*)+)\}', body):
+    for m in re.finditer(r'\{(?:TraceMessage::\w+,\s*)?"([a-z-]+)",\s*((?:"[^"]*"\s*)+)\}', body):
         table[m[1]] = "".join(re.findall(r'"([^"]*)"', m[2]))
     assert {"bounded-limit", "mir-steps", "procedural-steps"} <= set(table)
     return table

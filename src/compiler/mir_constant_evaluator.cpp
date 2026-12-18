@@ -5105,6 +5105,7 @@ private:
     Unlisted,
   };
   struct TraceMessageText {
+    TraceMessage message;
     const char *id;
     const char *text;
   };
@@ -5112,20 +5113,24 @@ private:
   // "The procedural macro 'm' exceeded the compiler's bounded evaluation
   // limit."
   static constexpr TraceMessageText kTraceMessages[] = {
-      {"none", ""},
-      {"bounded-limit", ""},
-      {"mir-steps", "Constant MIR execution-step limit exceeded."},
-      {"procedural-steps", "Procedural constexpr-steps limit exceeded."},
-      {"argument-exact",
+      {TraceMessage::None, "none", ""},
+      {TraceMessage::BoundedLimit, "bounded-limit", ""},
+      {TraceMessage::MirSteps, "mir-steps",
+       "Constant MIR execution-step limit exceeded."},
+      {TraceMessage::ProceduralSteps, "procedural-steps",
+       "Procedural constexpr-steps limit exceeded."},
+      {TraceMessage::ArgumentExact, "argument-exact",
        "Constant argument does not have the exact parameter type."},
-      {"receiver-exact",
+      {TraceMessage::ReceiverExact, "receiver-exact",
        "The constant receiver does not retain an exact live value."},
-      {"intrinsic-argument", "Invalid procedural intrinsic argument type."},
-      {"persistent-input", "A constant request requires a persistent input."},
-      {"published-address",
+      {TraceMessage::IntrinsicArgument, "intrinsic-argument",
+       "Invalid procedural intrinsic argument type."},
+      {TraceMessage::PersistentInput, "persistent-input",
+       "A constant request requires a persistent input."},
+      {TraceMessage::PublishedAddress, "published-address",
        "A published constexpr address must refer to immutable constexpr "
        "program storage."},
-      {"unlisted", ""},
+      {TraceMessage::Unlisted, "unlisted", ""},
   };
   TraceMessage traceMessage = TraceMessage::BoundedLimit;
   struct TraceFailureScope {
@@ -5157,6 +5162,14 @@ private:
   }
 
   static const char *traceMessageId(const MirConstantEvaluation &result) {
+    // Lines index the table by TraceMessage, so its order must match.
+    static_assert([] {
+      for (std::size_t i = 0; i < std::size(kTraceMessages); ++i)
+        if (static_cast<std::size_t>(kTraceMessages[i].message) != i)
+          return false;
+      return std::size(kTraceMessages) ==
+             static_cast<std::size_t>(TraceMessage::Unlisted) + 1;
+    }());
     if (result.failure == ConstantEvaluationFailure::None)
       return kTraceMessages[0].id;
     if (result.detail.empty())
