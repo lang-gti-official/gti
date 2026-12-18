@@ -169,3 +169,11 @@ compare("derive-null-index", "unsafe { mut Pm* p=nullptr; int* q=&p[1].s.b; retu
 compare("guard-in", "mut Pm[2] a={Pm(), Pm()}; int k=a[0].s.a; unsafe { mut Pm* p=&a[0]; return pass(p[1].e[k].b)==42; }", 284)
 compare("guard-past", "mut Pm[2] a={Pm(), Pm()}; int k=a[0].s.a+2; unsafe { mut Pm* p=&a[0]; return pass(p[1].e[k].b)==42; }", 213, 5)
 compare("guard-neg", "mut Pm m{}; int k=m.s.a-2; unsafe { mut Pm* p=&m; int j=k+1; return p[j].e[k].b==42; }", 124, 5)
+
+# An operator whose receiver and argument are both members reached through
+# pointers into array elements: each forms its own address once, charging
+# its referent's path once.
+original = original.replace("constexpr int* stale", "class Oe { public: mut int v = 7; constexpr Oe() {} constexpr bool operator==(Oe& o) { return this.v == o.v; } constexpr int operator-(Oe& o) { return this.v - o.v; } };\nclass Oa { public: mut Oe e{}; mut Oe[2] f = {Oe(), Oe()}; constexpr Oa() {} };\nconstexpr int* stale")
+compare("operator-element-same", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; return p->e == p->e; }", 209)
+compare("operator-element-two", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; mut Oa* q=&k[0]; return p->e == q->e; }", 216)
+compare("operator-element-part", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[0]; return p->e - p->f[1] == 0; }", 227)

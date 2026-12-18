@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 #include <thread>
 #include <utility>
@@ -31,6 +32,10 @@ long long micros(Clock::time_point t) {
 }
 #if defined(__APPLE__) || defined(__linux__)
 constexpr int channel = 3, imageFile = 4;
+#endif
+// The worker's exit status when its own exchange deadline passed.
+constexpr int workerDeadlineExit = 3;
+#if defined(__APPLE__) || defined(__linux__)
 struct FD {
   int fd;
   explicit FD(int n) : fd(n) { require(fd >= 0); }
@@ -43,10 +48,13 @@ struct FD {
 };
 struct Pipe {
   int fd;
+  // Reports a worker that closed its end before answering by how it ended.
+  std::function<void()> closed;
   std::function<bool()> cancel;
-  Clock::time_point deadline = Clock::now() + 30s;
-  Pipe(int fd, std::function<bool()> cancel = {})
-      : fd(fd), cancel(std::move(cancel)) {
+  Clock::time_point deadline;
+  Pipe(int fd, std::function<bool()> cancel = {},
+       std::chrono::nanoseconds limit = 30s)
+      : fd(fd), cancel(std::move(cancel)), deadline(Clock::now() + limit) {
 #ifdef __APPLE__
     int yes = 1;
     require(!setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)));
@@ -55,8 +63,8 @@ struct Pipe {
   void check() {
     if (cancel && cancel())
       throw SyntaxError("Syntax request cancelled.");
-    if (Clock::now() > deadline)
-      throw std::runtime_error("procedural worker timed out");
+    if (Clock::now() >= deadline)
+      throw ProceduralHostUnavailable("procedural worker timed out");
   }
   void transfer(char *to, const char *from, size_t n) {
     while (n) {
@@ -74,8 +82,11 @@ struct Pipe {
       if (count < 0 &&
           (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
         continue;
-      if (count <= 0)
+      if (count <= 0) {
+        if (closed)
+          closed();
         throw std::runtime_error("procedural worker terminated during request");
+      }
       n -= count;
       if (to)
         to += count;
@@ -133,6 +144,26 @@ struct Child {
       }
     }
   }
+  // The worker closed its transport early: wait for it, then report how it
+  // ended. A clean exit without an answer is still a termination.
+  void ended(Pipe &pipe) {
+    for (;;) {
+      pipe.check();
+      int status = 0;
+      auto result = waitpid(pid, &status, WNOHANG);
+      if (result == pid) {
+        pid = -1;
+        requireWorkerExit(status);
+        throw std::runtime_error(
+            "procedural worker terminated during request (exit status 0)");
+      }
+      if (result < 0 && errno != EINTR) {
+        pid = -1;
+        throw ProceduralHostUnavailable("lost procedural worker");
+      }
+      std::this_thread::sleep_for(1ms);
+    }
+  }
   void finish(Pipe &pipe) {
     for (;;) {
       pipe.check();
@@ -140,14 +171,14 @@ struct Child {
       auto result = waitpid(pid, &status, WNOHANG);
       if (result == pid) {
         pid = -1;
-        require(WIFEXITED(status) && !WEXITSTATUS(status));
+        requireWorkerExit(status);
         char extra;
         require(recv(pipe.fd, &extra, 1, MSG_DONTWAIT) == 0);
         return;
       }
       if (result < 0 && errno != EINTR) {
         pid = -1;
-        throw std::runtime_error("lost procedural worker");
+        throw ProceduralHostUnavailable("lost procedural worker");
       }
       std::this_thread::sleep_for(1ms);
     }
@@ -191,8 +222,9 @@ void launch(Child &child, int socket, const std::filesystem::path &path) {
   char *argv[] = {exe.data(), mode, nullptr};
   char *env[] = {nullptr};
   pid_t pid = 0;
-  if (posix_spawn(&pid, exe.c_str(), &a.files, &a.attr, argv, env))
-    throw std::runtime_error("cannot start procedural worker");
+  if (int error = posix_spawn(&pid, exe.c_str(), &a.files, &a.attr, argv, env))
+    throw ProceduralHostUnavailable(
+        std::string("cannot start procedural worker: ") + std::strerror(error));
   child.pid = pid;
 }
 void serve() {
@@ -300,8 +332,11 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         int pair[2];
         require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
         FD parent(pair[0]), child(pair[1]);
-        Pipe pipe(parent.fd, r.cancelled);
+        Pipe pipe(parent.fd, r.cancelled,
+                  inspection ? inspection->deadline
+                             : std::chrono::nanoseconds(30s));
         Child proc;
+        pipe.closed = [&] { proc.ended(pipe); };
         pipe.check();
         auto startup = Clock::now();
         launch(proc, child.fd, path);
@@ -348,6 +383,9 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           inspection->request = q;
           inspection->response = response;
         }
+        // A host check that failed while serving the image is reported
+        // with the check it names; the worker itself exited normally.
+        requireServedHost(response);
         result = broker.finish(response);
         if (trace && queries)
           std::fprintf(stderr,
@@ -387,6 +425,14 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     (void)requestId;
     throw std::runtime_error("unsupported procedural worker host");
 #endif
+  } catch (const ProceduralHostUnavailable &e) {
+    // The request did not run: no step, failure point or result to report.
+    MirProceduralEvaluation result;
+    result.hostUnavailable = e.what();
+    result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.execution.detail =
+        std::string("native macro host unavailable: ") + e.what();
+    return result;
   } catch (const std::exception &e) {
     MirProceduralEvaluation result;
     result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
@@ -397,6 +443,31 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
 }
 } // namespace
 #if defined(__APPLE__) || defined(__linux__)
+void requireWorkerExit(int status) {
+  if (WIFEXITED(status) && !WEXITSTATUS(status))
+    return;
+  if (WIFEXITED(status) && WEXITSTATUS(status) == workerDeadlineExit)
+    throw ProceduralHostUnavailable("procedural worker timed out");
+  if (WIFSIGNALED(status)) {
+    const int signal = WTERMSIG(status);
+    static constexpr std::pair<int, const char *> names[] = {
+        {SIGKILL, "SIGKILL"}, {SIGTERM, "SIGTERM"}, {SIGSEGV, "SIGSEGV"},
+        {SIGBUS, "SIGBUS"},   {SIGILL, "SIGILL"},   {SIGABRT, "SIGABRT"},
+        {SIGFPE, "SIGFPE"},   {SIGTRAP, "SIGTRAP"}, {SIGPIPE, "SIGPIPE"}};
+    std::string name = "signal " + std::to_string(signal);
+    for (auto [number, spelling] : names)
+      if (number == signal)
+        name += std::string(" (") + spelling + ")";
+    // Only a kill from outside means the host could not run the request.
+    // A signal the image raised itself (a fault) stays a termination.
+    if (signal == SIGKILL || signal == SIGTERM)
+      throw ProceduralHostUnavailable("procedural worker killed by " + name);
+    throw std::runtime_error("procedural worker terminated by " + name);
+  }
+  throw std::runtime_error(
+      "procedural worker terminated during request (exit status " +
+      std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + ")");
+}
 MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit> unit,
                                 MirProceduralRequest &r, size_t steps,
                                 size_t depth, Inspection &inspection) {
@@ -408,6 +479,9 @@ int workerMain() {
   try {
     serve();
     return 0;
+  } catch (const ProceduralHostUnavailable &) {
+    // The worker's own deadline passed (the host stalled), not a fault.
+    return workerDeadlineExit;
   } catch (...) {
     return 1;
   }

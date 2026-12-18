@@ -2,6 +2,7 @@
 #include "../compiler/staged_dependency_results.h"
 #include "../compiler/verified_macro_unit.h"
 #include "procedural_library.h"
+#include <source_location>
 
 namespace lang {
 struct ProceduralTransport {
@@ -19,7 +20,12 @@ inline constexpr Word protocol = 5, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::vector<Word>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
-void require(bool);
+// A failed check throws an error naming it by its source position.
+void require(bool, std::source_location = std::source_location::current());
+// The message a worker's reply carries when one of the host's own checks
+// failed while serving the image (Response status Invalid).
+inline constexpr std::string_view invalidHostResponse =
+    "invalid procedural host response";
 std::string digest(std::string_view);
 struct Request {
   Word id, generation, depth;
@@ -49,12 +55,23 @@ struct Response {
   std::string encode(std::string_view binding) const;
   static Response decode(std::string_view, std::string_view binding);
 };
+// The compiler's side: a reply whose status is Invalid ends the request
+// with the failed check it names.
+void requireServedHost(const Response &);
 struct Inspection {
   std::string ir, object, library;
   Request request{};
   Response response;
   std::vector<std::string> queries;
+  // How long the worker exchange may take (a unit witness shortens it).
+  std::chrono::nanoseconds deadline = std::chrono::seconds(30);
 };
+// Classify how a worker that has not answered ended, from its wait status.
+// A clean exit returns. SIGKILL or SIGTERM (sent from outside, including the
+// deadline kill) throws ProceduralHostUnavailable. A nonzero exit or any
+// other signal is a fault of the image or the host and throws a termination
+// naming it.
+void requireWorkerExit(int waitStatus);
 MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit>,
                                 MirProceduralRequest &, size_t, size_t,
                                 Inspection &);

@@ -579,8 +579,13 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
         length = 0;
         // The access forming the reference's address resolves again
-        // without charging (read() may have marked it already).
-        if (!preResolved)
+        // without charging. read() marked a borrowed referent already; every
+        // other designation in the instruction (a receiver and an argument)
+        // forms its own address and needs its own mark.
+        if (auto marked = std::ranges::find(markedReferents, place->id);
+            marked != markedReferents.end())
+          markedReferents.erase(marked);
+        else
           ++preResolved;
         continue;
       }
@@ -944,6 +949,7 @@ void ProceduralWork::read(const MirOperand &arg) {
                    ir.getInt64(session.layouts().get(pointee).size << 1),
                    nullptr, block, op);
     ++preResolved;
+    markedReferents.push_back(place->id);
   }
   const bool referent = procedural::readsDesignator(body, arg);
   // The evaluator re-validates a designator when it locates the place,
@@ -1021,6 +1027,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
             procedural::derivedAddress(
                 *body.findPlace(row.operands.front().place));
   preResolved = 0;
+  markedReferents.clear();
   budget.charge(block, op);
   if (!plan.isMacro())
     return;

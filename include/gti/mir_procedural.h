@@ -34,6 +34,10 @@ struct MirProceduralEvaluation {
   std::optional<SealedSyntaxExpression> expression;
   std::optional<Diagnostic> diagnostic;
   bool nativeObjectLayout = false;
+  // Why a native host could not run the request (a deadline, a lost or
+  // externally killed worker, a failed spawn or link). Empty when it ran.
+  // Never a result of the macro: the request still fails, untranslated.
+  std::string hostUnavailable;
 };
 
 } // namespace lang

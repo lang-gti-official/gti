@@ -7,7 +7,9 @@
 #include <bit>
 #include <cstdlib>
 #include <fstream>
+#include <source_location>
 #include <stdexcept>
+#include <string>
 #if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #include <unistd.h>
@@ -17,8 +19,12 @@ namespace lang::driver {
 namespace {
 using namespace macro_abi;
 using Packet = std::array<uint64_t, Words>;
-[[noreturn]] void invalid() {
-  throw std::runtime_error("invalid procedural host response");
+// Names the decoder check that refused the response by its source line.
+[[noreturn]] void
+invalid(std::source_location at = std::source_location::current()) {
+  throw std::runtime_error(
+      "invalid procedural host response (driver/procedural_library.cpp:" +
+      std::to_string(at.line()) + ")");
 }
 
 const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
@@ -564,8 +570,10 @@ void linkProcedural(const ProceduralObject &object,
                               .timeout = std::chrono::seconds(30),
                               .captureLimit = 65536});
   if (!linked.succeeded())
-    throw std::runtime_error("procedural link failed: " +
-                             linked.driverDiagnostic.value_or(linked.output));
+    throw ProceduralHostUnavailable(
+        std::string(linked.timedOut ? "procedural link timed out: "
+                                    : "procedural link failed: ") +
+        linked.driverDiagnostic.value_or(linked.output));
   const auto finished = Clock::now();
   std::ifstream file(library, std::ios::binary | std::ios::ate);
   if (!file || file.tellg() <= 0 || file.tellg() > 32 * 1024 * 1024)
