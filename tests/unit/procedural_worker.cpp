@@ -5,6 +5,9 @@
 #include "unit_test.h"
 #include <fstream>
 #include <iostream>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 using namespace lang;
@@ -240,6 +243,68 @@ GTI_UNIT_TEST(procedural_worker) {
         return abi::Success;
       },
       "scratch word");
+  // A worker exchange past its deadline is a host that could not run the
+  // request, never a refusal by the image.
+  {
+    Caller late;
+    Inspection hurried;
+    hurried.deadline = std::chrono::nanoseconds(0);
+    try {
+      (void)inspect(unit, late.request, 130, 2, hurried);
+      throw std::logic_error("worker deadline not reported");
+    } catch (const lang::driver::ProceduralHostUnavailable &e) {
+      require(std::string_view(e.what()) == "procedural worker timed out");
+    }
+  }
+  // How a worker ended, from real wait statuses. Only a kill from outside
+  // (or the worker's own deadline) is host unavailability; a signal the
+  // image raises itself stays a termination naming it.
+  const auto ended = [](auto child, bool killFromOutside = false) {
+    const pid_t pid = fork();
+    require(pid >= 0);
+    if (pid == 0)
+      child();
+    if (killFromOutside)
+      require(!kill(pid, SIGKILL));
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+      require(errno == EINTR);
+    return status;
+  };
+  const auto classify = [](int status) -> std::pair<int, std::string> {
+    try {
+      requireWorkerExit(status);
+      return {0, ""};
+    } catch (const lang::driver::ProceduralHostUnavailable &e) {
+      return {1, e.what()};
+    } catch (const std::runtime_error &e) {
+      return {2, e.what()};
+    }
+  };
+  require(classify(ended([] { _exit(0); })).first == 0);
+  require(
+      classify(ended([] { _exit(1); })) ==
+      std::pair<int, std::string>(
+          2, "procedural worker terminated during request (exit status 1)"));
+  require(classify(ended([] { _exit(3); })) ==
+          std::pair<int, std::string>(1, "procedural worker timed out"));
+  require(classify(ended([] {
+            ::signal(SIGSEGV, SIG_DFL);
+            ::raise(SIGSEGV);
+            _exit(0);
+          })) ==
+          std::pair<int, std::string>(
+              2, "procedural worker terminated by signal " +
+                     std::to_string(SIGSEGV) + " (SIGSEGV)"));
+  require(classify(ended(
+              [] {
+                for (;;)
+                  ::pause();
+              },
+              true)) ==
+          std::pair<int, std::string>(1, "procedural worker killed by signal " +
+                                             std::to_string(SIGKILL) +
+                                             " (SIGKILL)"));
   // Only a served host failure is reported as one: a reply that claims
   // Invalid without naming a host check is a broken contract.
   auto forged = out;

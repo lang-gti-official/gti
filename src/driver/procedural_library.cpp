@@ -553,8 +553,10 @@ void linkProcedural(const ProceduralObject &object,
                               .timeout = std::chrono::seconds(30),
                               .captureLimit = 65536});
   if (!linked.succeeded())
-    throw std::runtime_error("procedural link failed: " +
-                             linked.driverDiagnostic.value_or(linked.output));
+    throw ProceduralHostUnavailable(
+        std::string(linked.timedOut ? "procedural link timed out: "
+                                    : "procedural link failed: ") +
+        linked.driverDiagnostic.value_or(linked.output));
   const auto finished = Clock::now();
   std::ifstream file(library, std::ios::binary | std::ios::ate);
   if (!file || file.tellg() <= 0 || file.tellg() > 32 * 1024 * 1024)

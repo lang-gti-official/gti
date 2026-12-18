@@ -3,8 +3,15 @@
 #include "gti/mir_constant_evaluator.h"
 #include <chrono>
 #include <filesystem>
+#include <stdexcept>
 
 namespace lang::driver {
+// A native host could not run a request: a deadline passed, a spawn or link
+// failed, or the worker was lost or killed from outside. Not a result of the
+// request, and never a fault of the image (a self-raised signal is one).
+struct ProceduralHostUnavailable : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 // One controlled load, never a path, manifest, or application link request.
 class ProceduralLibrary final {
 public:

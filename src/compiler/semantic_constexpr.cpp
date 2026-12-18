@@ -1941,6 +1941,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 context.procedural->programReference)
           : std::nullopt;
   const auto stageEnd = std::chrono::steady_clock::now();
+  // A native host that could not run a macro request is not a source result.
+  bool hostUnavailable = false;
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
     if (context.procedural) {
@@ -1980,7 +1982,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 .count());
       };
       nativeObjectLayout |= execution.nativeObjectLayout;
-      if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+      hostUnavailable = !execution.hostUnavailable.empty();
+      if (hostUnavailable && std::getenv("GTI_TRACE_MACRO_UNITS"))
+        std::fprintf(stderr, "macro-host-unavailable engine=aot reason=%s\n",
+                     execution.hostUnavailable.c_str());
+      else if (std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr,
                      "macro-execution engine=%s steps=%zu failure=%u "
                      "function=%u block=%u instruction=%u\n",
@@ -2063,8 +2069,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // existing statement, retain the legacy driver's admitted subset. Work
   // already executed still consumes the shared budget; arithmetic and resource
   // failures are authoritative and must never be retried in the AST driver.
-  if (result.failure == ConstantEvaluationFailure::UnsupportedExpression ||
-      result.failure == ConstantEvaluationFailure::UnsupportedType) {
+  if (!hostUnavailable &&
+      (result.failure == ConstantEvaluationFailure::UnsupportedExpression ||
+       result.failure == ConstantEvaluationFailure::UnsupportedType)) {
     if (!requiresMir)
       return std::nullopt;
     // The compatibility walker does not own reference or receiver mutation.

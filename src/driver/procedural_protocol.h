@@ -63,7 +63,15 @@ struct Inspection {
   Request request{};
   Response response;
   std::vector<std::string> queries;
+  // How long the worker exchange may take (a unit witness shortens it).
+  std::chrono::nanoseconds deadline = std::chrono::seconds(30);
 };
+// Classify how a worker that has not answered ended, from its wait status.
+// A clean exit returns. SIGKILL or SIGTERM (sent from outside, including the
+// deadline kill) throws ProceduralHostUnavailable. A nonzero exit or any
+// other signal is a fault of the image or the host and throws a termination
+// naming it.
+void requireWorkerExit(int waitStatus);
 MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit>,
                                 MirProceduralRequest &, size_t, size_t,
                                 Inspection &);
