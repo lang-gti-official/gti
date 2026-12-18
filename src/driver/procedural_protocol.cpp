@@ -1038,6 +1038,54 @@ struct RequestStorage {
       }
       return Success;
     };
+    // The evaluator's AddressOf for an element's address (an index below an
+    // array, or a pointer to an element formed again, &*p): it projects the
+    // array from the root, one step per selection above the element, which
+    // the array cell's path (the element's own) counts. It projects only from
+    // current storage, and stops at a payload node whose enum now holds
+    // another variant, after charging the path down to it; the address is
+    // then a plain subobject address, not an element pointer. Through a stale
+    // or vacant root it charges nothing. Only a held root's tag is read: its
+    // bytes are live. Answers nullopt for an element, else whether the plain
+    // address's charge fit (a projection that runs out leaves the address's
+    // own step to fail: Steps is then the limit).
+    auto projectArray = [&](Word array) -> std::optional<bool> {
+      const auto &cell = cells.at(array);
+      std::optional<Word> plain;
+      if (!held(cell))
+        plain = 0;
+      else if (const auto selected = guards.find(array);
+               selected != guards.end())
+        for (const auto &guard : selected->second) {
+          std::uint32_t tag;
+          std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
+                      sizeof tag);
+          if (tag != guard.variant) {
+            plain = guard.length;
+            break;
+          }
+        }
+      const Word above = offset(cell.length);
+      const Word steps = plain ? *plain : above > 1 ? above - 1 : 0;
+      if (!charge(steps)) {
+        p[Steps] = p[StepLimit];
+        return false;
+      }
+      return plain ? std::optional<bool>{true} : std::nullopt;
+    };
+    // A plain address at byte offset `at` in an array cell's object: its own
+    // cell, with the array's guards.
+    auto plainElement = [&](Word array, Word at) {
+      require(serial < p[StepLimit] && serial + 1 < stride);
+      auto cell = cells.at(array);
+      cell.address += at;
+      cell.interior = true;
+      cell.count = cell.width = 0;
+      cells.emplace(++serial, cell);
+      if (const auto selected = guards.find(array); selected != guards.end())
+        guards.emplace(serial, selected->second);
+      return serial;
+    };
     switch (operation) {
     case S::Erase: {
       require(value / stride < paths.size() && type && aux &&
@@ -1252,50 +1300,11 @@ struct RequestStorage {
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
         return fail(F::InvalidOperands);
-      // The evaluator projects the array only from current storage, and
-      // stops at a payload node whose enum now holds another variant, after
-      // charging the path down to it. Without the array the address is a
-      // plain subobject address, not an element pointer (MirConstantEvaluator,
-      // AddressOf): through a stale or vacant root it charges nothing. Only
-      // a held root's tag is read: its bytes are live.
-      std::optional<Word> plain;
-      const auto selected = guards.find(value);
-      if (!held(cells.at(value)))
-        plain = 0;
-      else if (selected != guards.end())
-        for (const auto &guard : selected->second) {
-          std::uint32_t tag;
-          std::memcpy(&tag, reinterpret_cast<const void *>(guard.tag),
-                      sizeof tag);
-          if (tag != guard.variant) {
-            plain = guard.length;
-            break;
-          }
-        }
-      if (plain) {
-        if (!charge(*plain)) {
-          p[Steps] = p[StepLimit];
+      if (const auto plain = projectArray(value)) {
+        if (!*plain)
           return fail(F::ResourceLimit, AddressBudget);
-        }
-        require(serial < p[StepLimit] && serial + 1 < stride);
-        auto cell = cells.at(value);
-        cell.address += type * width;
-        cell.interior = true;
-        cell.count = cell.width = 0;
-        cells.emplace(++serial, cell);
-        if (selected != guards.end())
-          guards.emplace(serial, selected->second);
-        p[Answer] = serial;
+        p[Answer] = plainElement(value, type * width);
         return Success;
-      }
-      // As in the evaluator, an element's address projects its array from
-      // the root: one step per selection above the element, which the
-      // array cell's path (the element's own) counts. A projection that
-      // runs out leaves the address's own step to fail.
-      if (const auto above = offset(cells.at(value).length);
-          above > 1 && !charge(above - 1)) {
-        p[Steps] = p[StepLimit];
-        return fail(F::ResourceLimit, AddressBudget);
       }
       shape(value, count, width);
       p[Answer] = designate(value, type, p[StepLimit]);
@@ -2180,11 +2189,16 @@ struct RequestStorage {
       const bool designates = aux & macro_abi::resolveDesignator;
       const bool charges = aux & macro_abi::resolveCharges;
       const bool forming = aux & macro_abi::resolveForming;
+      // Forming the referent itself (&*p, &p[i]): forming sends no size, so
+      // its bit is free there.
+      const bool whole = forming && (aux & macro_abi::resolveFormingWhole);
       require(!designates || (operation == S::Resolve && (aux & 1)));
       require(!forming || (operation == S::Resolve && (aux & 1) &&
                            !charges && !(aux & UINT32_MAX &
                                          ~(macro_abi::resolveForming |
-                                           macro_abi::resolveDesignator | 1))));
+                                           macro_abi::resolveDesignator |
+                                           macro_abi::resolveFormingWhole | 1))));
+      require(!whole || (!designates && !(aux >> 32)));
       require(!charges || operation == S::Resolve);
       // A negative index below the referent is never sent while an
       // address is formed (forming resolves an already charged path).
@@ -2198,7 +2212,8 @@ struct RequestStorage {
       const Word flags = macro_abi::resolveDesignator |
                          macro_abi::resolveCharges | macro_abi::resolveForming |
                          macro_abi::resolveNegative | 1;
-      const Word sizeBits = aux & UINT32_MAX & ~flags;
+      const Word sizeBits =
+          aux & UINT32_MAX & ~flags & ~(whole ? macro_abi::resolveFormingWhole : 0);
       require(!sizeBits ||
               (!(aux & (macro_abi::resolveCharges | macro_abi::resolveForming |
                         macro_abi::resolveNegative | ~Word{UINT32_MAX})) &&
@@ -2223,7 +2238,8 @@ struct RequestStorage {
       const Word size =
           (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
                   macro_abi::resolveCharges ^ macro_abi::resolveForming ^
-                  macro_abi::resolveNegative)) >>
+                  macro_abi::resolveNegative) &
+           ~(whole ? macro_abi::resolveFormingWhole : 0)) >>
           1;
       if (base(value) >= stride) {
         auto *r = region(value);
@@ -2261,15 +2277,19 @@ struct RequestStorage {
           return fail(F::InvalidOperands);
         if (!slot && !forming)
           return fail(F::NonConstantReference);
-        p[Answer] = slot ? slot->address() : value;
+        // The referent itself is the slot's pointer (a region slot is not an
+        // array element: its address re-projects nothing).
+        p[Answer] = whole ? value : slot ? slot->address() : value;
         if (designates)
           p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
         return Success;
       }
       const Word access =
-          aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                 macro_abi::resolveCharges ^ macro_abi::resolveForming ^
-                 macro_abi::resolveNegative);
+          aux &
+          (UINT32_MAX ^ macro_abi::resolveDesignator ^
+           macro_abi::resolveCharges ^ macro_abi::resolveForming ^
+           macro_abi::resolveNegative) &
+          ~(whole ? macro_abi::resolveFormingWhole : 0);
       auto it = cells.find(base(value));
       // A designator into an object its owner destroyed: the evaluator
       // finds the released allocation right after the dereference's own
@@ -2345,6 +2365,23 @@ struct RequestStorage {
           !charge(offset(it->second.length))) {
         p[Steps] = p[StepLimit];
         return fail(F::ResourceLimit, ValueBudget);
+      }
+      // The referent itself: the evaluator's AddressOf projects an element
+      // pointer's array again, from current storage, and the address is the
+      // element, or a plain address where that projection runs out. Any
+      // other pointer is its own address.
+      if (whole) {
+        if (!selected) {
+          p[Answer] = value;
+          return Success;
+        }
+        const auto plain = projectArray(selected->cell);
+        if (plain && !*plain)
+          return fail(F::ResourceLimit, AddressBudget);
+        p[Answer] = plain ? plainElement(selected->cell,
+                                         selected->index * it->second.width)
+                          : value;
+        return Success;
       }
       p[Answer] = at;
       // The referent's designator: the path its address was formed with,
