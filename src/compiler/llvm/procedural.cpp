@@ -569,7 +569,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         const auto &pointer = body.findValue(place->value)->info.type;
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
-            referentPointer(*place),
+            referentPointer(*place, 0, false, designatorMembers),
             ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
         // designatorMembers: the parts below the referent a write located
         // before the pointer resolved, refunded where the evaluator finds
@@ -707,7 +707,8 @@ bool ProceduralWork::rawFront(const MirPlace &place) {
 // The pointer a raw place's first projection reads: p, or for p[i] the
 // element pointer, formed as the access itself forms it (Storage::Advance).
 llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
-                                             uint64_t members, bool charges) {
+                                             uint64_t members, bool charges,
+                                             llvm::Value *located) {
   auto *pointer = ir.CreatePtrToInt(operands.at(place.value), ir.getInt64Ty());
   const auto &front = place.projections.front();
   if (front.kind != MirProjectionKind::RawIndex)
@@ -725,11 +726,18 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
   llvm::Value *args[] = {
       ir.getInt64(static_cast<uint64_t>(Storage::Advance)), pointer,
       ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
-  return budget.service(
-      0, args,
+  // located: the parts below the referent a write already charged, which
+  // the index's failure refunds as the pointer's own does (Storage::Advance
+  // and Storage::Resolve share the high word).
+  llvm::Value *aux =
       ir.getInt64(members << 32 | (charges ? advanceCharges : 0) |
-                  (forming ? advanceForming : 0) | (4 + 2 * isSigned)),
-      nullptr, block, op);
+                  (forming ? advanceForming : 0) | (4 + 2 * isSigned));
+  if (located) {
+    if (members || charges || forming)
+      throw std::logic_error("procedural index carries two member counts");
+    aux = ir.CreateOr(aux, ir.CreateShl(located, 32));
+  }
+  return budget.service(0, args, aux, nullptr, block, op);
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
 ProceduralWork::pastArrays(const MirPlace &place, bool belowPointer) {
@@ -1140,7 +1148,6 @@ void ProceduralWork::readThrough(const MirInstruction &row) {
   }
   if (belowReferent(target) &&
       (target.root != MirPlaceRootKind::Value ||
-       target.projections.front().kind != MirProjectionKind::RawDereference ||
        !std::all_of(target.projections.begin() + 1, target.projections.end(),
                     [](const auto &part) {
                       return part.kind == MirProjectionKind::Field ||

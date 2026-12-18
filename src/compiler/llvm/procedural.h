@@ -168,7 +168,8 @@ private:
   // dead local's pointer charges them before it fails, after the whole
   // locate.
   llvm::Value *referentPointer(const MirPlace &, uint64_t members = 0,
-                               bool charges = false);
+                               bool charges = false,
+                               llvm::Value *located = nullptr);
   // The fixed arrays a place indexes in the local itself (or a reference
   // parameter's referent), each with whether its index is past the end.
   std::vector<std::pair<llvm::Value *, const MirPlace *>>
