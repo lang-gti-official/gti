@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""GTI_TRACE_MACRO_STEPS replays every step budget from one traced run.
+
+For each program, one run at the default budget records every constant
+evaluation's step charges. At every --constexpr-steps budget from 1 until the
+program compiles, each evaluation that runs reports its own step limit L on
+its begin line (the request's budget less what semantics spent before it).
+The tuple derived from the record at L (the first charge with
+before + amount > L, or the record's end tuple when none overruns) must equal
+the tuple the evaluation really reports. Tracing must change no diagnostic,
+output or exit status at any budget, and charges no step itself.
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BEGIN = re.compile(r"^macro-step-begin eval=(\d+) name=(\S+) limit=(\d+)$")
+STEP = re.compile(
+    r"^macro-step eval=(\d+)(?: request=\d+)? before=(\d+) amount=(\d+) "
+    r"steps=(\d+) failure=(\d+) function=(\d+) block=(\d+) instruction=(\d+)$")
+END = re.compile(
+    r"^macro-step-end eval=(\d+) steps=(\d+) failure=(\d+) function=(\d+) "
+    r"block=(\d+) instruction=(\d+)$")
+
+# A nested call fails inside the callee at small budgets; a fixed array's
+# default value is one bulk charge of its length; a by-value record argument
+# and a method receiver are checked on entry to their calls.
+CONSTANT = """
+constexpr int inner(int n) {
+  mut int total = 0;
+  mut int i = 0;
+  while (i < n) {
+    total = total + i;
+    i = i + 1;
+  }
+  return total;
+}
+struct Pair {
+  int left;
+  int right;
+  constexpr Pair(int l, int r) : left(l), right(r) {}
+  constexpr int sum() { return left + right; }
+};
+constexpr int paired(Pair pair) { return pair.sum(); }
+constexpr int outer() {
+  mut int[24] cells = {};
+  cells[3] = inner(6);
+  cells[4] = paired(Pair(2, 4));
+  return cells[3] + inner(2) + cells[4] - 6;
+}
+static_assert(outer() == 16);
+int main() { return 0; }
+"""
+
+# A procedural request: helper calls, syntax operations that charge their
+# own work in bulk, and a sealed result.
+MACRO_MAIN = """import "library.gti";
+int main() { return pick!({1 + 2 + 3 + 4}) - 10; }
+"""
+MACRO_LIBRARY = """export module library;
+import std.syntax;
+constexpr std::syntax::tokens middle(std::syntax::tokens input) {
+  return std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+}
+constexpr bool nonempty(std::syntax::tokens body) {
+  return std::syntax::size(body) > 0u64;
+}
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {
+  auto body = middle(input);
+  if (!nonempty(body)) {
+    return std::syntax::fail(std::syntax::location(input, 0u64, 1u64),
+                             "empty input");
+  }
+  return std::syntax::parse(body);
+}
+"""
+
+
+def run(gti, entry, workdir, budget, trace):
+    env = dict(os.environ)
+    env.pop("GTI_TRACE_MACRO_STEPS", None)
+    if trace:
+        env["GTI_TRACE_MACRO_STEPS"] = "1"
+    command = [gti, "--color=never", "--progress", "never", str(entry), "-o",
+               str(workdir / "program")]
+    if budget is not None:
+        command += ["--constexpr-steps", str(budget)]
+    result = subprocess.run(command, cwd=workdir, env=env, capture_output=True,
+                            text=True, timeout=300)
+    return result
+
+
+def split(stderr):
+    """Returns the stderr without trace lines, and the evaluations traced."""
+    plain, evaluations, current = [], [], None
+    for line in stderr.splitlines():
+        if m := BEGIN.match(line):
+            current = {"name": m[2], "limit": int(m[3]), "steps": [],
+                       "end": None, "eval": int(m[1])}
+            evaluations.append(current)
+        elif m := STEP.match(line):
+            assert current is not None and int(m[1]) == current["eval"], line
+            current["steps"].append(tuple(int(x) for x in m.groups()[1:]))
+        elif m := END.match(line):
+            assert current is not None and int(m[1]) == current["eval"], line
+            current["end"] = tuple(int(x) for x in m.groups()[1:])
+            current = None
+        elif line.startswith("macro-step"):
+            raise AssertionError(f"malformed trace line: {line}")
+        else:
+            plain.append(line)
+    assert current is None, "an evaluation's trace has no end line"
+    return "\n".join(plain), evaluations
+
+
+def keyed(evaluations):
+    """Identifies each evaluation by its entry and its occurrence."""
+    seen, result = {}, {}
+    for evaluation in evaluations:
+        count = seen.get(evaluation["name"], 0)
+        seen[evaluation["name"]] = count + 1
+        result[(evaluation["name"], count)] = evaluation
+    return result
+
+
+def overrun(evaluation, budget):
+    for step in evaluation["steps"]:
+        if step[0] + step[1] > budget:
+            return step
+    return None
+
+
+def derive(evaluation, budget):
+    step = overrun(evaluation, budget)
+    return step[2:] if step else evaluation["end"]
+
+
+def check(gti, name, files, workdir, entry_name, shapes):
+    for path, text in files.items():
+        (workdir / path).write_text(text)
+    entry = workdir / entry_name
+    reference = run(gti, entry, workdir, None, True)
+    _, recorded = split(reference.stderr)
+    recorded = keyed(recorded)
+    assert recorded, f"{name}: no evaluation was traced"
+    for evaluation in recorded.values():
+        last = evaluation["steps"][-1]
+        assert evaluation["end"][0] <= evaluation["limit"], name
+        # Steps count from zero and every charge starts where the last ended.
+        assert evaluation["steps"][0][0] == 0, name
+        for previous, following in zip(evaluation["steps"],
+                                       evaluation["steps"][1:]):
+            assert following[0] == previous[0] + previous[1], (name, previous)
+        assert evaluation["end"][0] == last[0] + last[1] or \
+            evaluation["end"][1] != 0, name
+    failing, limits, seen = set(), set(), set()
+    budget, passed = 0, 0
+    # Past the first budget that compiles, a few more must agree as well.
+    while passed < 3:
+        budget += 1
+        assert budget < 100000, name
+        plain = run(gti, entry, workdir, budget, False)
+        traced = run(gti, entry, workdir, budget, True)
+        traced_plain, observed = split(traced.stderr)
+        assert plain.returncode == traced.returncode, (name, budget)
+        assert plain.stdout == traced.stdout, (name, budget)
+        assert plain.stderr.rstrip("\n") == traced_plain.rstrip("\n"), \
+            (name, budget, plain.stderr, traced_plain)
+        if traced.returncode == 0:
+            passed += 1
+        for key, evaluation in keyed(observed).items():
+            assert key in recorded, (name, budget, key)
+            limit = evaluation["limit"]
+            limits.add(limit)
+            expected = derive(recorded[key], limit)
+            actual = evaluation["end"]
+            assert actual == expected, (name, budget, key, expected, actual)
+            if actual[1] != 0:
+                failing.add(limit)
+                step = overrun(recorded[key], limit)
+                root = int(key[0].split(":")[1])
+                if step[1] > 1:
+                    seen.add("bulk")
+                if step[4] not in (0, root):
+                    seen.add("nested")
+                if step[3] != 4:
+                    seen.add("other failure")
+            # The charges made up to this limit's failure match the record.
+            prefix = [step for step in recorded[key]["steps"]
+                      if step[0] + step[1] <= limit]
+            prefix += [step for step in recorded[key]["steps"]
+                       if step[0] <= limit < step[0] + step[1]][:1]
+            assert evaluation["steps"] == prefix, (name, budget)
+    total = max(e["steps"][-1][0] + e["steps"][-1][1]
+                for e in recorded.values())
+    # Every limit up to the last step was replayed, and failed.
+    assert set(range(0, total)) <= failing, (name, total, sorted(failing))
+    assert any(limit >= total for limit in limits), name
+    assert shapes <= seen, (name, shapes, seen)
+    print(f"{name}: {budget} budgets, limits {min(limits)}..{max(limits)}, "
+          f"{len(failing)} failing, {len(recorded)} evaluations")
+
+
+def main():
+    gti = os.path.abspath(sys.argv[1])
+    with tempfile.TemporaryDirectory() as directory:
+        workdir = Path(directory) / "constant"
+        workdir.mkdir()
+        check(gti, "constant", {"main.gti": CONSTANT}, workdir, "main.gti",
+              {"bulk", "nested"})
+        workdir = Path(directory) / "macro"
+        workdir.mkdir()
+        check(gti, "macro", {"main.gti": MACRO_MAIN,
+                             "library.gti": MACRO_LIBRARY}, workdir,
+              "main.gti", {"nested", "other failure"})
+    print("macro step trace tests passed")
+
+
+if __name__ == "__main__":
+    main()

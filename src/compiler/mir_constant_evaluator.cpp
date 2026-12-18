@@ -18,11 +18,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <llvm/ADT/SmallVector.h>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -120,12 +124,21 @@ public:
 
   MirProceduralEvaluation runProcedural(HirFunctionInstanceId root) {
     MirProceduralEvaluation output;
+    traceRoot = {MirBodyKind::Function, root};
     struct WorkChargeScope {
       SyntaxArena &arena;
       std::function<void(std::size_t)> previous;
       ~WorkChargeScope() { arena.exchangeWorkCharge(std::move(previous)); }
     } account{procedural->arena,
               procedural->arena.exchangeWorkCharge([&](std::size_t work) {
+                // The thrown limit error is never reinterpreted. Outside a
+                // syntax operation it escapes every frame, and the request
+                // reports no position.
+                const TraceFailureScope traced(
+                    *this, ConstantEvaluationFailure::ResourceLimit,
+                    syntaxOperations
+                        ? tracePosition
+                        : std::optional<TracePosition>(TracePosition{}));
                 if (!charge(work))
                   throw SyntaxLimitError(
                       &CompileLimits::constexprSteps,
@@ -178,18 +191,26 @@ public:
       output.execution.steps = steps;
     }
     output.diagnostic = std::move(syntaxDiagnostic);
+    finishStepTrace(output.execution);
     return output;
   }
 
   MirConstantEvaluation run(MirBodyAddress root,
                             std::span<const ConstantValue> arguments,
                             const std::optional<ConstantValue> &receiver) {
-    try {
-      return runChecked(root, arguments, receiver);
-    } catch (StructureNestingExceeded &exceeded) {
-      exceeded.failure.steps = steps;
-      return std::move(exceeded.failure);
-    }
+    traceRoot = root;
+    auto result = [&] {
+      try {
+        return runChecked(root, arguments, receiver);
+      } catch (StructureNestingExceeded &exceeded) {
+        exceeded.failure.steps = steps;
+        return std::move(exceeded.failure);
+      }
+    }();
+    // A procedural request finishes its trace once its result is sealed.
+    if (!procedural)
+      finishStepTrace(result);
+    return result;
   }
 
   MirConstantEvaluation
@@ -1251,6 +1272,11 @@ private:
   }
 
   bool charge(std::size_t amount) {
+    // A failed bulk charge adds nothing, so the request reports the steps
+    // made before it, at the frame that is executing (none outside a body).
+    if (traceSteps && amount != 0)
+      traceStep(amount, steps,
+                activeFrames.empty() ? nullptr : activeFrames.back());
     if (amount > limits.steps - std::min(steps, limits.steps)) {
       stepLimitReached = true;
       return false;
@@ -3157,6 +3183,11 @@ private:
           return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
                       "Syntax operations require procedural execution.");
         try {
+          ++syntaxOperations;
+          struct Leave {
+            std::size_t &depth;
+            ~Leave() { --depth; }
+          } leave{syntaxOperations};
           evaluated = executeSyntax(instruction, arguments);
         } catch (const SyntaxLimitError &error) {
           auto result = fail(frame, ConstantEvaluationFailure::ResourceLimit,
@@ -3827,6 +3858,10 @@ private:
       if (!owner || !storageType(owner->type))
         return {.failure = ConstantEvaluationFailure::UnsupportedType,
                 .function = id};
+      // A receiver that is not exact fails at the callee's entry, before
+      // its frame exists.
+      const TraceFailureScope traced(*this, traceFailure,
+                                     TracePosition{.function = id});
       const auto exact = exactValue(*receiver, owner->type);
       if (!exact)
         return {
@@ -4256,6 +4291,8 @@ private:
       a.frame.instruction = instruction.id;
       if (e.procedural && e.procedural->cancelled && e.procedural->cancelled())
         throw SyntaxError("Syntax request cancelled.");
+      if (e.traceSteps)
+        e.traceStep(1, e.steps + 1, &a.frame);
       if (e.steps++ >= e.limits.steps) {
         a.result = e.stepLimitFailure(a.frame);
         return 0;
@@ -4366,6 +4403,8 @@ private:
                                   const SemanticType &returnType,
                                   std::optional<Location> *referenceResult) {
     frame.instruction = 0;
+    if (traceSteps)
+      traceStep(1, steps + 1, &frame);
     if (steps++ >= limits.steps)
       return stepLimitFailure(frame);
     const auto &terminator = block.terminator;
@@ -4848,10 +4887,16 @@ private:
         instruction.operands.size() != args.size() ||
         instruction.info.type != resultType)
       throw SyntaxError("Invalid procedural intrinsic signature.");
-    for (std::size_t i = 0; i < args.size(); ++i)
-      if (instruction.operands[i].type != parameters[i] ||
-          !exactValue(args[i], parameters[i]))
-        throw SyntaxError("Invalid procedural intrinsic argument type.");
+    {
+      // A step limit reached while checking an argument is reported as the
+      // invalid argument this check raises, so the trace records that.
+      const TraceFailureScope traced(
+          *this, ConstantEvaluationFailure::InvalidOperands);
+      for (std::size_t i = 0; i < args.size(); ++i)
+        if (instruction.operands[i].type != parameters[i] ||
+            !exactValue(args[i], parameters[i]))
+          throw SyntaxError("Invalid procedural intrinsic argument type.");
+    }
     const auto argument = [&](std::size_t i) -> const ConstantValue & {
       if (i >= args.size())
         throw SyntaxError("Missing syntax argument.");
@@ -5009,6 +5054,116 @@ private:
   std::optional<Diagnostic> syntaxDiagnostic;
   std::size_t steps = 0;
   bool stepLimitReached = false;
+  // GTI_TRACE_MACRO_STEPS=1 records every step charge with the
+  // (steps, failure, function, block, instruction) tuple the evaluation
+  // reports if that charge is the first to overrun the step limit. A run at
+  // budget k fails at the first charge whose before + amount exceeds k. The
+  // lines are buffered and written together, so each evaluation's record
+  // stays contiguous even when evaluations nest or run concurrently.
+  const bool traceSteps = stepTraceRequested();
+  bool traceBegun = false;
+  std::uint64_t traceEval = 0;
+  MirBodyAddress traceRoot{};
+  std::string stepTrace;
+  // The failure a charge reports where its caller turns an exhausted step
+  // limit into another failure, and the position it reports where that is
+  // not the executing frame's.
+  ConstantEvaluationFailure traceFailure =
+      ConstantEvaluationFailure::ResourceLimit;
+  struct TracePosition {
+    std::size_t function = 0;
+    MirBlockId block = 0;
+    MirInstructionId instruction = 0;
+  };
+  std::optional<TracePosition> tracePosition;
+  // Syntax operations executing; their limit errors fail at their frame.
+  std::size_t syntaxOperations = 0;
+  struct TraceFailureScope {
+    Evaluation &owner;
+    ConstantEvaluationFailure previous;
+    std::optional<TracePosition> previousPosition;
+    TraceFailureScope(Evaluation &owner, ConstantEvaluationFailure failure,
+                      std::optional<TracePosition> position = std::nullopt)
+        : owner(owner), previous(owner.traceFailure),
+          previousPosition(std::move(owner.tracePosition)) {
+      owner.traceFailure = failure;
+      owner.tracePosition = std::move(position);
+    }
+    ~TraceFailureScope() {
+      owner.traceFailure = previous;
+      owner.tracePosition = std::move(previousPosition);
+    }
+  };
+
+  static bool stepTraceRequested() {
+    static const bool requested = [] {
+      const char *value = std::getenv("GTI_TRACE_MACRO_STEPS");
+      return value != nullptr && std::strcmp(value, "1") == 0;
+    }();
+    return requested;
+  }
+
+  void traceStep(std::size_t amount, std::size_t reported, const Frame *frame) {
+    if (!traceBegun) {
+      static std::atomic<std::uint64_t> evaluations{0};
+      traceBegun = true;
+      traceEval = ++evaluations;
+      char line[160];
+      std::snprintf(line, sizeof line,
+                    "macro-step-begin eval=%llu name=%s:%llu limit=%zu\n",
+                    static_cast<unsigned long long>(traceEval),
+                    traceRoot.kind == MirBodyKind::Constructor ? "constructor"
+                                                               : "function",
+                    static_cast<unsigned long long>(traceRoot.owner),
+                    limits.steps);
+      stepTrace += line;
+    }
+    TracePosition at;
+    if (tracePosition)
+      at = *tracePosition;
+    else if (frame != nullptr)
+      at = {.function = frame->address.kind == MirBodyKind::Function
+                            ? frame->address.owner
+                            : 0,
+            .block = frame->block,
+            .instruction = frame->instruction};
+    char line[256];
+    char request[40] = "";
+    if (procedural)
+      std::snprintf(request, sizeof request, " request=%llu",
+                    static_cast<unsigned long long>(procedural->traceRequest));
+    std::snprintf(
+        line, sizeof line,
+        "macro-step eval=%llu%s before=%zu amount=%zu steps=%zu failure=%u "
+        "function=%llu block=%llu instruction=%llu\n",
+        static_cast<unsigned long long>(traceEval), request, steps, amount,
+        reported, static_cast<unsigned>(traceFailure),
+        static_cast<unsigned long long>(at.function),
+        static_cast<unsigned long long>(at.block),
+        static_cast<unsigned long long>(at.instruction));
+    stepTrace += line;
+  }
+
+  void finishStepTrace(const MirConstantEvaluation &result) {
+    if (!traceBegun)
+      return;
+    char line[200];
+    std::snprintf(line, sizeof line,
+                  "macro-step-end eval=%llu steps=%zu failure=%u "
+                  "function=%llu block=%llu instruction=%llu\n",
+                  static_cast<unsigned long long>(traceEval), result.steps,
+                  static_cast<unsigned>(result.failure),
+                  static_cast<unsigned long long>(result.function),
+                  static_cast<unsigned long long>(result.block),
+                  static_cast<unsigned long long>(result.instruction));
+    stepTrace += line;
+    static std::mutex output;
+    const std::lock_guard lock(output);
+    std::fwrite(stepTrace.data(), 1, stepTrace.size(), stderr);
+    std::fflush(stderr);
+    stepTrace.clear();
+    traceBegun = false;
+  }
   std::vector<std::unique_ptr<Allocation>> heap;
   std::vector<PointerBase> pointerBases;
   // Designators held by stored-reference fields (TransientReference).
@@ -5176,7 +5331,10 @@ private:
 bool StagedMirProgram::canReplayWithoutStaging() {
   // Fixed-dependency restoration lacks current failure metadata. Native
   // generation and validation both need the full prepareCached path.
-  return !loweredProgramSealValidation() && !macro_native::options.compile;
+  // A traced request always runs whole, so its steps count from zero.
+  const char *traced = std::getenv("GTI_TRACE_MACRO_STEPS");
+  return !loweredProgramSealValidation() && !macro_native::options.compile &&
+         !(traced != nullptr && std::strcmp(traced, "1") == 0);
 }
 
 std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(

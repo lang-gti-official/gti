@@ -265,6 +265,15 @@ projections share one canonical root cell; writes replace the immutable array
 along the selected path, preserving independent copies. Array materialization,
 projection traversal, and backing-vector copies consume the shared step budget
 before allocation. Index bounds fail at the executing MIR instruction.
+`GTI_TRACE_MACRO_STEPS=1` writes each step-charging evaluation's record to
+stderr: a `macro-step-begin` line with its step limit, one `macro-step` line
+per charge, and a `macro-step-end` line with the (steps, failure, function,
+block, instruction) tuple the evaluation reported. Each charge line carries
+the tuple the evaluation would report if that charge were the first to
+overrun, so the outcome at every smaller limit k is the first line with
+`before + amount > k`, or the end tuple when none overruns. The record is
+observational: it charges nothing and changes no result, and a traced
+procedural request runs whole rather than replaying a staged prefix.
 Passive structural records also admit by-value parameters, local copies,
 field/index projection composition, field mutation, and returned values. Their
 exact class instance supplies field-symbol/type identity; external constant
