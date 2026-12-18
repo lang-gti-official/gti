@@ -1302,6 +1302,14 @@ ProceduralLowering::ProceduralLowering(
                                   place->type.kind == SemanticType::Class
                               ? &movedWhole_
                               : nullptr;
+            // A field of the receiver moved out stays retired for the
+            // receiver's owner, whichever frame later cleans it up.
+            if (place->root == MirPlaceRootKind::This &&
+                !place->projections.empty() &&
+                std::ranges::all_of(place->projections, [](const auto &part) {
+                  return part.kind == MirProjectionKind::Field;
+                }))
+              moved = &movedFields_;
             if (procedural::elementPart(*place))
               moved = &movedElements_;
             if (moved && std::ranges::find(*moved, place->type) == moved->end())

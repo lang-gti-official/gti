@@ -355,6 +355,13 @@ public:
   bool movedElement(const SemanticType &type) const {
     return std::ranges::find(movedElements_, type) != movedElements_.end();
   }
+  // Whether a body of the unit moves a field of this type out of its
+  // receiver (Storage::RetireWhole): the evaluator retires the field's path
+  // in the frame that owns the receiver, so a cleanup in any later frame is
+  // charged once and skipped.
+  bool movedField(const SemanticType &type) const {
+    return std::ranges::find(movedFields_, type) != movedFields_.end();
+  }
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;
@@ -398,6 +405,7 @@ private:
   // Byte-value types in the order their keys were first formed.
   mutable std::vector<SemanticType> byteTypes_;
   std::vector<SemanticType> movedElements_;
+  std::vector<SemanticType> movedFields_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;
