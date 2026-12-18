@@ -80,6 +80,14 @@
   size: (identifier) @variable.parameter)
 (namespace_declaration
   name: (identifier) @module)
+(using_directive
+  target: (identifier) @module)
+(using_directive
+  target: (scoped_identifier name: (identifier) @module))
+(using_group
+  scope: (identifier) @module)
+(using_group
+  scope: (scoped_identifier name: (identifier) @module))
 (namespace_alias_declaration
   name: (identifier) @module)
 (type_alias_declaration

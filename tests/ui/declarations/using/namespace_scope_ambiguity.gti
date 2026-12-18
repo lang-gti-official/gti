@@ -1,0 +1,7 @@
+// Distinct namespace directives at the same file scope make an unqualified name ambiguous.
+namespace left { int measure() { return 1; } }
+namespace right { int measure() { return 2; } }
+using namespace left;
+using namespace right;
+
+int main() { return measure(); }  //~ ERROR GTI-S2006 ambiguous between using declarations

@@ -1,0 +1,4 @@
+// A file-scope namespace directive cannot re-export another namespace's members.
+export module app;
+namespace ui { int Button() { return 1; } }
+export using namespace ui;  //~ ERROR GTI-S2098 Only namespace-scope API declarations can be exported

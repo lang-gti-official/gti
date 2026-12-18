@@ -3,11 +3,65 @@
 #include "gti/lexer.h"
 #include "gti/parser.h"
 #include "gti/syntax_capture.h"
+#include "using_group.h"
+#include <map>
+#include <memory>
 #include <set>
+#include <tuple>
 
 namespace lang {
 namespace {
 using Names = std::set<std::string>;
+std::string parent(std::string scope);
+// A namespace can be available only under a configuration guard.
+using NamespacePaths = std::map<std::string, bool>;
+void addPaths(NamespacePaths &to, const NamespacePaths &from,
+              bool unconditional = true) {
+  for (const auto &[name, required] : from)
+    to[name] |= required && unconditional;
+}
+bool hasUnconditional(const NamespacePaths &paths) {
+  return std::any_of(paths.begin(), paths.end(),
+                     [](const auto &path) { return path.second; });
+}
+struct UsingReceiver {
+  std::string spelling;
+  NamespacePaths targets;
+};
+struct UsingPath {
+  std::shared_ptr<const UsingReceiver> receiver;
+  // A namespace directive has no selected member suffix.
+  std::string suffix;
+  bool guarded;
+};
+
+// Resolve a qualifier's head lexically, then look up each remaining component
+// directly in the selected namespaces. Bound the search to declared namespaces.
+template <class Direct, class Fallback>
+NamespacePaths resolveNamespace(const std::string &path,
+                                const std::string &scope, Direct direct,
+                                Fallback fallback) {
+  auto split = path.find("::");
+  const auto head = path.substr(0, split);
+  NamespacePaths result;
+  for (auto prefix = scope;; prefix = parent(prefix)) {
+    addPaths(result, direct(prefix + head));
+    if (hasUnconditional(result) || prefix.empty())
+      break;
+  }
+  if (!hasUnconditional(result))
+    fallback(head, result);
+  while (split != std::string::npos && !result.empty()) {
+    const auto begin = split + 2;
+    split = path.find("::", begin);
+    const auto member = path.substr(begin, split - begin);
+    NamespacePaths next;
+    for (const auto &[target, required] : result)
+      addPaths(next, direct(target + "::" + member), required);
+    result = std::move(next);
+  }
+  return result;
+}
 enum Mode : unsigned { Tokens = 1, Source = 2, Conflict = 3 };
 std::string qualified(const NamePath &path) {
   std::string name;
@@ -28,6 +82,7 @@ struct Binding {
   bool conditional;
   bool exported;
   Token name;
+  bool namespaceAlias = false;
 };
 struct Candidate {
   unsigned mode = 0;
@@ -43,6 +98,8 @@ struct Candidate {
 struct Surface {
   std::vector<Binding> macros;
   std::vector<Binding> opens;
+  NamespacePaths scopeNames;
+  NamespacePaths exportedScopes;
   std::unordered_map<std::string, Names> namespaces;
   std::unordered_map<std::string, std::vector<Binding>> aliases;
   std::unordered_map<std::string, unsigned> capabilities;
@@ -53,19 +110,32 @@ void collect(const StmtList &items, const std::string &scope, bool guarded,
              bool inherited, bool trusted, Surface &surface) {
   for (const auto &item : items) {
     bool exported = inherited || item->exportKeyword().has_value();
+    if (item->exportKeyword()) {
+      // Namespace qualifiers for exported members belong to the early surface.
+      // SourceGraph's export spans are built later.
+      for (auto prefix = scope; !prefix.empty(); prefix = parent(prefix)) {
+        auto name = prefix.substr(0, prefix.size() - 2);
+        if (surface.scopeNames.contains(name))
+          surface.exportedScopes[name] |= !guarded;
+      }
+    }
     if (auto *condition = stmtAs<ConditionalStmt>(item.get())) {
       for (auto &branch : condition->branches())
         collect(branch.statements, scope, true, exported, trusted, surface);
     } else if (auto *ns = stmtAs<NamespaceDecl>(item.get())) {
-      collect(ns->declarations(), scope + ns->name().lexeme + "::", guarded,
-              exported, trusted, surface);
+      auto name = scope + ns->name().lexeme;
+      surface.scopeNames[name] |= !guarded;
+      if (exported)
+        surface.exportedScopes[name] |= !guarded;
+      collect(ns->declarations(), name + "::", guarded, exported, trusted,
+              surface);
     } else if (auto *alias = stmtAs<NamespaceAliasDecl>(item.get())) {
       if (exported)
         surface.namespaces[scope + alias->name().lexeme].insert(
             qualified(alias->target()));
       surface.aliases[scope + alias->name().lexeme].push_back(
-          {qualified(alias->target()), scope, guarded, exported,
-           alias->name()});
+          {qualified(alias->target()), scope, guarded, exported, alias->name(),
+           true});
     } else if (auto *use = stmtAs<UsingDecl>(item.get())) {
       Binding binding{qualified(use->target()), scope, guarded, false,
                       use->keyword()};
@@ -156,17 +226,111 @@ struct ProceduralInputs::Impl {
           ids.push_back(edge.target);
     return ids;
   }
+  using NamespaceCache =
+      std::map<std::tuple<SourceUnitId, std::string, std::string, std::size_t>,
+               NamespacePaths>;
+  const NamespacePaths &offeredScopes(SourceUnitId id, const Surface &surface,
+                                      bool exportsOnly) const {
+    const auto *unit = graph.findUnit(id);
+    return exportsOnly && unit && unit->moduleDeclaration
+               ? surface.exportedScopes
+               : surface.scopeNames;
+  }
+  NamespacePaths namespaceTargets(SourceUnitId id, const std::string &scope,
+                                  const std::string &name, std::size_t offset,
+                                  NamespaceCache &cache, unsigned depth = 0) {
+    if (depth >= 64)
+      return {};
+    auto [entry, fresh] =
+        cache.try_emplace(std::tuple{id, scope, name, offset});
+    if (!fresh)
+      return entry->second;
+    const auto ids = visible(id, false);
+    const auto direct = [&](const std::string &path) {
+      NamespacePaths result;
+      for (auto unit : ids) {
+        inspect(unit);
+        const auto &surface = units[unit];
+        const bool exportsOnly = unit != id && !graph.sameModule(id, unit);
+        const auto &scopes = offeredScopes(unit, surface, exportsOnly);
+        if (auto found = scopes.find(path); found != scopes.end())
+          result[path] |= found->second;
+        if (auto found = surface.aliases.find(path);
+            found != surface.aliases.end())
+          for (const auto &alias : found->second)
+            if (alias.namespaceAlias &&
+                (unit != id ? !exportsOnly || alias.exported
+                            : alias.name.position < offset))
+              addPaths(result,
+                       namespaceTargets(unit, alias.scope, alias.target,
+                                        alias.name.position, cache, depth + 1),
+                       !alias.conditional);
+      }
+      return result;
+    };
+    const auto fallback = [&](const std::string &head, NamespacePaths &paths) {
+      auto &surface = units[id];
+      for (auto prefix = scope;; prefix = parent(prefix)) {
+        if (auto selected = surface.aliases.find(prefix + head);
+            selected != surface.aliases.end())
+          for (const auto &use : selected->second)
+            if (use.name.kind == TokenKind::USING && use.name.position < offset)
+              addPaths(paths,
+                       namespaceTargets(id, prefix, use.target,
+                                        use.name.position, cache, depth + 1),
+                       !use.conditional);
+        for (const auto &use : surface.opens) {
+          if (use.scope != prefix || use.name.position >= offset)
+            continue;
+          for (const auto &[target, required] : namespaceTargets(
+                   id, prefix, use.target, use.name.position, cache, depth + 1))
+            addPaths(paths, direct(target + "::" + head),
+                     required && !use.conditional);
+        }
+        if (hasUnconditional(paths) || prefix.empty())
+          break;
+      }
+    };
+    entry->second = resolveNamespace(name, scope, direct, fallback);
+    return entry->second;
+  }
   // Follow declaration-owned aliases across actual import/re-export edges.
   // Never infer a compiler capability from a user-written type name.
   unsigned resolve(SourceUnitId id, const std::string &scope,
                    const std::string &name, Names &visiting, std::size_t offset,
-                   unsigned depth = 0) {
-    const auto key = std::to_string(id) + ":" + scope + " " + name;
+                   NamespaceCache &cache, unsigned depth = 0,
+                   bool allowOpens = true) {
+    const auto key = std::to_string(id) + ":" + scope + " " + name +
+                     (allowOpens ? " open" : " direct");
     if (depth >= 64 ||
         !visiting.insert(key + ":" + std::to_string(offset)).second)
       return 0;
     unsigned mode = 0;
     const auto ids = visible(id, false);
+    const auto considerAliases = [&](SourceUnitId unit, const std::string &path,
+                                     bool fromUsing) {
+      bool unconditional = false;
+      const auto &aliases = units[unit].aliases;
+      for (auto end = path.size(); end != std::string::npos;
+           end = end == 0 ? std::string::npos : path.rfind("::", end - 1)) {
+        auto found = aliases.find(path.substr(0, end));
+        if (found == aliases.end())
+          continue;
+        for (const auto &alias : found->second) {
+          const bool usingAlias = alias.name.kind == TokenKind::USING;
+          if (usingAlias != fromUsing || (unit != id && !alias.exported) ||
+              (usingAlias && alias.name.position >= offset))
+            continue;
+          const auto resolved =
+              resolve(unit, alias.scope, alias.target + path.substr(end),
+                      visiting, alias.name.position, cache, depth + 1,
+                      allowOpens || end == path.size());
+          mode |= resolved;
+          unconditional |= resolved && !alias.conditional;
+        }
+      }
+      return unconditional;
+    };
     for (auto prefix = scope;; prefix = parent(prefix)) {
       const auto path = prefix + name;
       bool unconditional = false;
@@ -178,33 +342,32 @@ struct ProceduralInputs::Impl {
           mode |= found->second;
           unconditional = true;
         }
-        for (auto end = path.size(); end != std::string::npos;
-             end = end == 0 ? std::string::npos : path.rfind("::", end - 1)) {
-          auto found = surface.aliases.find(path.substr(0, end));
-          if (found == surface.aliases.end())
-            continue;
-          for (const auto &alias : found->second)
-            if ((unit == id || alias.exported) &&
-                (alias.name.kind != TokenKind::USING ||
-                 alias.name.position < offset)) {
-              const auto resolved =
-                  resolve(unit, alias.scope, alias.target + path.substr(end),
-                          visiting, alias.name.position, depth + 1);
-              mode |= resolved;
-              unconditional |= resolved && !alias.conditional;
-            }
-        }
+        unconditional |= considerAliases(unit, path, false);
       }
       if (unconditional || mode == Conflict)
         return mode;
       if (prefix.empty())
         break;
     }
-    if (name.find("::") == std::string::npos) {
-      for (const auto &use : units[id].opens)
-        if (scope.starts_with(use.scope) && use.name.position < offset)
-          mode |= resolve(id, use.scope, use.target + "::" + name, visiting,
-                          use.name.position, depth + 1);
+    for (auto prefix = scope;; prefix = parent(prefix)) {
+      bool unconditional = considerAliases(id, prefix + name, true);
+      if (allowOpens) {
+        // An opened namespace supplies a direct member of that namespace.
+        for (const auto &use : units[id].opens) {
+          if (prefix != use.scope || use.name.position >= offset)
+            continue;
+          for (const auto &[target, required] : namespaceTargets(
+                   id, use.scope, use.target, use.name.position, cache)) {
+            const auto resolved =
+                resolve(id, "", target + "::" + name, visiting,
+                        use.name.position, cache, depth + 1, false);
+            mode |= resolved;
+            unconditional |= resolved && required && !use.conditional;
+          }
+        }
+      }
+      if (unconditional || mode == Conflict || prefix.empty())
+        break;
     }
     return mode;
   }
@@ -237,10 +400,11 @@ void ProceduralInputs::registerUnit(SourceUnitId id) {
   if (surface.macros.empty())
     return;
 
+  Impl::NamespaceCache namespaceCache;
   for (auto &decl : surface.macros) {
     Names visiting;
     const auto mode = impl->resolve(id, decl.scope, decl.target, visiting,
-                                    decl.name.position);
+                                    decl.name.position, namespaceCache);
     if (!mode)
       continue;
     const auto name = decl.scope + decl.name.lexeme;
@@ -267,17 +431,14 @@ struct ProceduralPrefix::Impl {
   Import load;
   struct Frame {
     std::string scope;
-    struct Use {
-      std::string name;
-      bool open;
-      bool guarded;
-    };
-    std::vector<Use> usingNames;
+    std::vector<UsingPath> usingNames;
     bool namespaceScope = true;
   };
   std::vector<Frame> stack{Frame{}};
   std::unordered_map<std::string, Names> aliases;
-  std::unordered_map<std::string, std::vector<Frame::Use>> namespaceUses;
+  NamespacePaths scopeNames;
+  std::unordered_map<std::string, NamespacePaths> namespaceAliases;
+  std::unordered_map<std::string, std::vector<UsingPath>> namespaceUses;
   std::unordered_map<std::string, Candidate> imported;
   std::unordered_set<SourceUnitId> visited;
   SourceUnitId member = 0;
@@ -286,20 +447,93 @@ struct ProceduralPrefix::Impl {
   std::size_t cursor = 0;
   int conditional = 0, paren = 0, bracket = 0;
 
+  void includeNamespaces(SourceUnitId id, const Surface &surface,
+                         bool exported) {
+    addPaths(scopeNames, index.offeredScopes(id, surface, exported));
+    ProceduralInputs::Impl::NamespaceCache cache;
+    for (const auto &[path, bindings] : surface.aliases)
+      for (const auto &binding : bindings)
+        if (binding.namespaceAlias && (!exported || binding.exported))
+          addPaths(namespaceAliases[path],
+                   index.namespaceTargets(id, binding.scope, binding.target,
+                                          binding.name.position, cache),
+                   !binding.conditional);
+  }
+
   void include(SourceUnitId id) {
     if (!id)
       return;
     for (auto dep : index.visible(id, true)) {
       if (!visited.insert(dep).second)
         continue;
+      index.inspect(dep);
       const auto it = index.units.find(dep);
       if (it == index.units.end())
         continue;
+      includeNamespaces(dep, it->second, true);
       for (const auto &[name, candidate] : it->second.exports)
         imported[name].add(candidate);
       for (const auto &[name, targets] : it->second.namespaces)
         aliases[name].insert(targets.begin(), targets.end());
     }
+  }
+
+  template <class Visit> void visitUsingScopes(Visit visit) const {
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it)
+      if (visit(it->usingNames, it->scope))
+        return;
+    for (auto prefix = stack.back().scope;; prefix = parent(prefix)) {
+      if (auto it = namespaceUses.find(prefix);
+          it != namespaceUses.end() && visit(it->second, prefix))
+        return;
+      if (prefix.empty())
+        return;
+    }
+  }
+
+  NamespacePaths directNamespace(const std::string &path) const {
+    NamespacePaths result;
+    if (auto found = scopeNames.find(path); found != scopeNames.end())
+      result.emplace(path, found->second);
+    if (auto found = namespaceAliases.find(path);
+        found != namespaceAliases.end())
+      addPaths(result, found->second);
+    return result;
+  }
+
+  NamespacePaths namespaceTargets(const std::string &name,
+                                  bool includeUsings = true) const {
+    return resolveNamespace(
+        name, stack.back().scope,
+        [&](const auto &path) { return directNamespace(path); },
+        [&](const auto &head, auto &paths) {
+          if (!includeUsings)
+            return;
+          visitUsingScopes([&](const auto &uses, const auto &) {
+            for (const auto &use : uses) {
+              if (!use.suffix.empty() && use.suffix != "::" + head)
+                continue;
+              for (const auto &[target, required] : use.receiver->targets)
+                addPaths(paths, directNamespace(target + "::" + head),
+                         required && !use.guarded);
+            }
+            return hasUnconditional(paths);
+          });
+        });
+  }
+
+  std::shared_ptr<const UsingReceiver>
+  usingReceiver(const std::string &name) const {
+    return std::make_shared<UsingReceiver>(
+        UsingReceiver{name, namespaceTargets(name)});
+  }
+
+  void rememberUsing(std::shared_ptr<const UsingReceiver> receiver,
+                     std::string suffix = {}) {
+    auto &frame = stack.back();
+    auto &uses =
+        frame.namespaceScope ? namespaceUses[frame.scope] : frame.usingNames;
+    uses.push_back({std::move(receiver), std::move(suffix), conditional != 0});
   }
 
   // Advance only over the proven prefix. Braces in source text do not enter
@@ -336,9 +570,11 @@ struct ProceduralPrefix::Impl {
           kind == USING && j < stop && tokens[j].kind == NAMESPACE;
       if (opened)
         ++j;
+      std::size_t pathSegments = 0;
       const auto readPath = [&] {
         std::string text;
         while (j < stop && tokens[j].kind == IDENTIFIER) {
+          ++pathSegments;
           if (!text.empty())
             text += "::";
           text += tokens[j++].lexeme;
@@ -351,21 +587,58 @@ struct ProceduralPrefix::Impl {
       auto name = readPath();
       if (name.empty() || j >= stop)
         continue;
+      if (kind == USING && !opened && tokens[j - 1].kind == SCOPE &&
+          tokens[j].kind == LEFT_BRACE) {
+        // Grouped selection supplies the same bindings as separate usings.
+        const auto firstMember = ++j;
+        std::size_t memberCount = 0;
+        while (j < stop && (tokens[j].kind == IDENTIFIER ||
+                            isPathSegmentKeyword(tokens[j].kind))) {
+          ++memberCount;
+          ++j;
+          if (j >= stop || tokens[j].kind != COMMA)
+            break;
+          ++j;
+        }
+        if (memberCount != 0 && j + 1 < stop && tokens[j].kind == RIGHT_BRACE &&
+            tokens[j + 1].kind == SEMICOLON) {
+          if (usingGroupPrefixFits(name.size() + 2, pathSegments,
+                                   memberCount)) {
+            const auto receiver = usingReceiver(name);
+            for (auto member = firstMember; member < j; member += 2)
+              rememberUsing(receiver, "::" + tokens[member].lexeme);
+          }
+          cursor = j + 1;
+        }
+        continue;
+      }
       if (kind == NAMESPACE && tokens[j].kind == LEFT_BRACE) {
-        stack.push_back({stack.back().scope + name + "::"});
+        const auto &scope = stack.back().scope;
+        for (auto split = name.find("::");;
+             split = name.find("::", split + 2)) {
+          scopeNames[scope + name.substr(0, split)] |= conditional == 0;
+          if (split == std::string::npos)
+            break;
+        }
+        stack.push_back({scope + name + "::"});
         cursor = j;
       } else if (kind == NAMESPACE && tokens[j].kind == EQUAL) {
         ++j;
         const auto target = readPath();
         if (j < stop && tokens[j].kind == SEMICOLON && !target.empty()) {
-          aliases[stack.back().scope + name].insert(target);
+          const auto key = stack.back().scope + name;
+          addPaths(namespaceAliases[key], namespaceTargets(target),
+                   conditional == 0);
+          aliases[key].insert(target);
           cursor = j;
         }
       } else if (kind == USING && tokens[j].kind == SEMICOLON) {
-        auto &frame = stack.back();
-        auto &uses = frame.namespaceScope ? namespaceUses[frame.scope]
-                                          : frame.usingNames;
-        uses.push_back({name, opened, conditional != 0});
+        if (opened) {
+          rememberUsing(usingReceiver(name));
+        } else if (auto split = name.rfind("::"); split != std::string::npos) {
+          rememberUsing(usingReceiver(name.substr(0, split)),
+                        name.substr(split));
+        }
         cursor = j;
       }
     }
@@ -381,12 +654,22 @@ struct ProceduralPrefix::Impl {
         result.add(it->second);
       for (auto split = path.find("::"); split != std::string::npos;
            split = path.find("::", split + 2)) {
-        const auto it = aliases.find(prefix + path.substr(0, split));
+        const auto qualifier = prefix + path.substr(0, split);
+        const auto tail = path.substr(split);
+        if (auto known = namespaceAliases.find(qualifier);
+            known != namespaceAliases.end() && !known->second.empty()) {
+          for (const auto &[target, required] : known->second) {
+            auto candidate = lookup(target + tail, "", seen, depth + 1);
+            candidate.required &= required;
+            result.add(candidate);
+          }
+          continue;
+        }
+        const auto it = aliases.find(qualifier);
         if (it == aliases.end())
           continue;
         for (const auto &target : it->second)
-          result.add(
-              lookup(target + path.substr(split), prefix, seen, depth + 1));
+          result.add(lookup(target + tail, prefix, seen, depth + 1));
       }
       if (result.required || prefix.empty())
         break;
@@ -406,30 +689,34 @@ struct ProceduralPrefix::Impl {
   Candidate select(const std::string &path) const {
     Names seen;
     auto result = lookup(path, stack.back().scope, seen);
-    if (result.required || path.find("::") != std::string::npos)
+    if (result.required)
       return result;
-    const auto consider = [&](const auto &uses, const auto &scope) {
-      for (auto &[name, open, guarded] : uses) {
-        if (!open && !name.ends_with("::" + path))
+    const auto split = path.find("::");
+    if (split != std::string::npos &&
+        hasUnconditional(namespaceTargets(path.substr(0, split), false)))
+      return result;
+    const auto selected = "::" + path.substr(0, split);
+    const auto suffix =
+        split == std::string::npos ? std::string() : path.substr(split);
+    visitUsingScopes([&](const auto &uses, const auto &scope) {
+      for (const auto &[receiver, member, guarded] : uses) {
+        if (!member.empty() && member != selected)
           continue;
-        Names visited;
-        auto candidate =
-            lookup(open ? name + "::" + path : name, scope, visited);
-        candidate.required &= !guarded;
-        result.add(candidate);
+        const auto tail = member.empty() ? "::" + path : member + suffix;
+        const auto consider = [&](const auto &prefix, const auto &lookupScope,
+                                  bool required) {
+          Names visited;
+          auto candidate = lookup(prefix + tail, lookupScope, visited);
+          candidate.required &= required && !guarded;
+          result.add(candidate);
+        };
+        if (receiver->targets.empty())
+          consider(receiver->spelling, scope, true);
+        for (const auto &[target, required] : receiver->targets)
+          consider(target, std::string(), required);
       }
-    };
-    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
-      consider(it->usingNames, it->scope);
-      if (result.required)
-        return result;
-    }
-    for (auto prefix = stack.back().scope;; prefix = parent(prefix)) {
-      if (auto it = namespaceUses.find(prefix); it != namespaceUses.end())
-        consider(it->second, prefix);
-      if (result.required || prefix.empty())
-        break;
-    }
+      return result.required;
+    });
     return result;
   }
 };
@@ -481,10 +768,11 @@ void ProceduralPrefix::stageMember(SourceUnitId id,
   auto &surface = index.units[id];
   surface = {};
   collect(program.declarations(), "", false, false, false, surface);
+  ProceduralInputs::Impl::NamespaceCache namespaceCache;
   for (const auto &decl : surface.macros) {
     Names visiting;
     const auto mode = index.resolve(id, decl.scope, decl.target, visiting,
-                                    decl.name.position);
+                                    decl.name.position, namespaceCache);
     if (mode)
       surface.members[decl.scope + decl.name.lexeme].add(
           {mode, !decl.conditional, decl.name});
@@ -501,6 +789,7 @@ void ProceduralPrefix::includeMember(SourceUnitId id) {
   const auto found = impl->index.units.find(id);
   if (found == impl->index.units.end())
     return;
+  impl->includeNamespaces(id, found->second, false);
   for (const auto &[name, candidate] : found->second.members)
     impl->imported[name].add(candidate);
   for (const auto &[name, bindings] : found->second.aliases)

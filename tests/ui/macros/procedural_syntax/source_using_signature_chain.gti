@@ -1,0 +1,18 @@
+// Earlier namespace bindings can qualify the input type of a procedural macro through a second directive.
+// --- main.gti
+import "library.gti";
+int main() { return controls::widgets::view! { Café {42} } - 42; }
+// --- library.gti
+export module library;
+import std.syntax;
+using namespace std;
+using namespace syntax;
+export namespace controls {
+int padding() { return 42; }
+namespace widgets {
+#macro(proc) std::syntax::expr view(source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, 2u64));
+}
+}
+}

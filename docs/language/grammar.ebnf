@@ -129,6 +129,7 @@ declaration            = conditional-declaration
                        | namespace-declaration
                        | type-alias-declaration
                        | using-declaration
+                       | using-directive
                        | extern-c-declaration
                        | [ function-contract-attributes ] macro-declaration
                        | native-function-attributes function-declaration
@@ -240,10 +241,12 @@ namespace-body         = "{" { declaration } "}" ;
 
 namespace-alias        = "=" qualified-name ";" ;
 
-using-declaration      = "using" IDENTIFIER "::" qualified-name ";" ;
+using-declaration      = "using" qualified-name "::" ( IDENTIFIER | using-group ) ";" ;
+using-group            = "{" using-member { "," using-member } [ "," ] "}" ;
+using-member           = IDENTIFIER | "async" ;
 using-directive        = "using" "namespace" qualified-name ";" ;
-(* Selective declarations may appear in a namespace or compound block.
-   Namespace directives may appear only in a compound block. *)
+(* Both forms apply at source-unit, namespace and compound block scope.
+   The names in a group follow the same segment rules as a selected member. *)
 
 type-alias-declaration = "using" IDENTIFIER [ generic-parameter-clause ]
                          "=" [ "mut" ] type ";" ;

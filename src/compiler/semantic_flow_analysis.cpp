@@ -7277,11 +7277,13 @@ auto SemanticVisitor::Impl::usingQualifiedName(
 
   std::optional<std::string> found;
   bool conflict = false;
-  const auto consider = [&](const UsingBinding &binding) {
+  const auto consider = [&](const UsingBinding &binding,
+                            std::optional<std::size_t> definitionOffset = {}) {
     const auto &decl = *binding.declaration;
     const auto declarationEnd =
         decl.extent() ? decl.extent()->end : decl.target().last().position;
-    if (decl.keyword().source != use.source || use.position < declarationEnd ||
+    if ((!definitionOffset && decl.keyword().source != use.source) ||
+        definitionOffset.value_or(use.position) < declarationEnd ||
         (!decl.opensNamespace() && decl.target().last().lexeme != use.lexeme))
       return;
     const auto key = binding.targetNamespace + "::" + use.lexeme;
@@ -7311,12 +7313,18 @@ auto SemanticVisitor::Impl::usingQualifiedName(
     }
   }
   if (namespaceBindings != catalog.namespaceUsingDeclarations.end()) {
+    // Generated definition-owned names carry the caller's diagnostic span.
+    // Their using directives take effect at the definition's lexical point.
+    const auto definitionOffset =
+        macro && macro->definition && use.generated
+            ? std::optional<std::size_t>(macro->definitionOffset)
+            : std::nullopt;
     for (std::size_t depth = scope.size() + 1; depth > 0; --depth) {
       for (const auto &binding : namespaceBindings->second)
         if (binding.declarationScope.size() == depth - 1 &&
             std::equal(binding.declarationScope.begin(),
                        binding.declarationScope.end(), scope.begin()))
-          consider(binding);
+          consider(binding, definitionOffset);
       if (found)
         return result();
     }
