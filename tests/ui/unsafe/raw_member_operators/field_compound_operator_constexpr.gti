@@ -1,0 +1,35 @@
+// Constant evaluation applies a user compound-assignment operator to a field
+// reached through a raw pointer, as it does for `(*p).field`.
+//@ run-pass
+class Counter {
+public:
+  mut int value = 40;
+  constexpr Counter() {}
+  constexpr void operator+=(int k) mut { this.value = this.value + k; }
+};
+
+class Holder {
+public:
+  mut int z = 1;
+  mut Counter counter{};
+  constexpr Holder() {}
+};
+
+constexpr int bumped() {
+  mut Holder holder{};
+  unsafe {
+    mut Holder* p = &holder;
+    p->counter += 2;
+    return p->counter.value;
+  }
+}
+
+constexpr int folded = bumped();
+
+int main() {
+  if (folded != 42)
+    return 1;
+  if (bumped() != 42)
+    return 2;
+  return 0;
+}
