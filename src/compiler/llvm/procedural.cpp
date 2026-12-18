@@ -1516,6 +1516,12 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                          memory.address(target->id),
                          session.layouts().get(target->type).size);
           });
+    // A named write into a member of a unique owner's object restores the
+    // moved parts it covers (the host finds the object by address).
+    else if (procedural::heapMember(body, *target, true))
+      budget.storage(Storage::CheckWrite, block, op,
+                     memory.address(target->id),
+                     session.layouts().get(target->type).size);
     if (!llvm::isa<llvm::ConstantInt>(selected) ||
         !llvm::cast<llvm::ConstantInt>(selected)->isZero()) {
       auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));

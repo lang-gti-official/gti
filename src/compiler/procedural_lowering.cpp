@@ -1310,6 +1310,10 @@ ProceduralLowering::ProceduralLowering(
                   return part.kind == MirProjectionKind::Field;
                 }))
               moved = &movedFields_;
+            // So does a member moved out of a heap object, in the object's
+            // allocation, however its later cleanup reaches it.
+            if (procedural::heapMember(*findMirBody(mir(), address), *place))
+              moved = &movedFields_;
             if (procedural::elementPart(*place))
               moved = &movedElements_;
             if (moved && std::ranges::find(*moved, place->type) == moved->end())

@@ -1,0 +1,68 @@
+export module library;
+import std.syntax;
+import std.memory;
+
+export class U {
+public:
+  mut std::unique_ptr<int> p = std::make_unique<int>(4);
+  mut int n = 1;
+  constexpr U() {}
+};
+export class Q {
+public:
+  mut U u{};
+  mut int m = 2;
+  constexpr Q() {}
+};
+constexpr int eat(U u) { return u.n; }
+// Each case moves t->u out of the heap object, then reaches it through a
+// pointer formed before the move.
+constexpr int read_child() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    return p->u.n + k;
+  }
+}
+constexpr int write_child() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    p->u.n = 5;
+    return k;
+  }
+}
+constexpr int add_child() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    p->u.n += 5;
+    return k;
+  }
+}
+// Replacing the moved member through the pointer charges its old value's
+// cleanup once, skips it, and restores the member.
+constexpr int replaced() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    p->u = U();
+    return p->u.n + *p->u.p + k;
+  }
+}
+export #macro(proc) std::syntax::expr m_read_child(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, read_child() == 2 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_write_child(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, write_child() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_add_child(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, add_child() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_replaced(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, replaced() == 6 ? 2u64 : 1u64));
+}

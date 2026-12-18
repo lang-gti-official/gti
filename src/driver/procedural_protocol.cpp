@@ -926,6 +926,16 @@ struct RequestStorage {
     require(!token || (root.base == base && root.size == size));
     return it->second;
   }
+  // The root of the heap object holding an address: a unique owner's
+  // object or an occupied region slot, registered on first use as forming
+  // an address into it would register it. 0: no live heap object.
+  Word heapRoot(Word address, Word limit) {
+    if (const auto holder = ownerHolding(address))
+      return rootId(0, 0, holder->first, holder->second, limit);
+    if (const auto slot = slotHolding(address))
+      return slotRoot(*slot, limit);
+    return 0;
+  }
   // The registered root a local service names, if it has been registered.
   Root *named(Word depth, Word token) {
     if (!token)
@@ -2052,6 +2062,19 @@ struct RequestStorage {
       }
       return Success;
     case S::Vacate:
+      // No token: a part moved out of a heap object (vacatedPart), which
+      // the evaluator retires in the object's allocation as it does in a
+      // local's, so an access through a pointer into it fails. A local the
+      // host cannot register holds no heap object.
+      if (!token) {
+        if (const auto id = type & macro_abi::vacatedPart
+                                ? heapRoot(value, p[StepLimit])
+                                : 0) {
+          const Word size = type & ~macro_abi::vacatedPart;
+          roots.at(id).moved.push_back({value, value + std::max<Word>(size, 1)});
+        }
+        return Success;
+      }
       if (auto *root = named(depth, token)) {
         // A field stays a part of its record even where it spans all of it.
         const Word size = type & ~macro_abi::vacatedPart;
@@ -2081,6 +2104,19 @@ struct RequestStorage {
       return Success;
     }
     case S::CheckWrite:
+      // No token: a named write into a member of a heap object, which fails
+      // inside a moved part and restores the moved parts it covers.
+      if (!token) {
+        if (const auto id = type & macro_abi::enclosingArray
+                                ? 0
+                                : heapRoot(value, p[StepLimit])) {
+          auto &root = roots.at(id);
+          if (movedOver(root, value, type, true))
+            return fail(F::NonConstantReference);
+          restore(root, value, type);
+        }
+        return Success;
+      }
       if (auto *root = named(depth, token)) {
         // An index past its array: the array's range, which fails under a
         // moved part enclosing it or equal to it, and writes nothing.
@@ -2312,8 +2348,12 @@ struct RequestStorage {
       // access >> 1: the accessed byte size (0: a member access checks its
       // own bytes, Storage::CheckMoved). A read overlapping a moved part
       // fails, a write only inside one, before the value's path is charged.
+      // A cleanup's resolve in a heap object fails on none: as in the
+      // evaluator, the cleanup charges a moved member and skips it
+      // (Storage::CheckWhole).
       auto &root = *rootFor(it->second);
-      if ((access >> 1) &&
+      const bool heap = root.slot || (!root.token && !root.depth);
+      if ((access >> 1) && !(operation == S::ResolveCleanup && heap) &&
           movedOver(root, at, access >> 1, operation == S::ResolveWrite))
         return fail(F::NonConstantReference);
       // An address formed below a payload node selects its variant: the

@@ -482,13 +482,26 @@ private:
                  memory.address(place.id), vacated(place, row));
   }
   void vacateMoved(const MirInstruction &row) {
-    if (addressTaken.empty() || !session.procedural() ||
-        !session.procedural()->isMacro())
+    if (!session.procedural() || !session.procedural()->isMacro())
       return;
     for (const auto &operand : row.operands) {
       if (operand.kind != MirOperandKind::Move)
         continue;
       const auto *place = input.findPlace(operand.place);
+      // A member moved out of a unique owner's object: any pointer into the
+      // object may reach it, so the host records it in the object's root,
+      // which it finds by address (no token).
+      if (place && procedural::heapMember(input, *place)) {
+        ProceduralFrame(ir, failureDestination,
+                        session.procedural()->frame(address))
+            .storage(macro_abi::Storage::Vacate, current->id, row.id,
+                     memory.address(place->id),
+                     session.layouts().get(place->type).size |
+                         macro_abi::vacatedPart);
+        continue;
+      }
+      if (addressTaken.empty())
+        continue;
       if (!place || place->root != MirPlaceRootKind::Binding ||
           !addressTaken.contains(place->binding) ||
           !std::ranges::all_of(place->projections, [](const auto &part) {
@@ -2771,7 +2784,10 @@ private:
                                                     MirProjectionKind::Field;
                                            }) &&
                        plan->movedField(place->type);
-    if (!receiver && !element && !field)
+    // So is a member moved out of a heap object, in its allocation.
+    const bool member = procedural::heapMember(input, *place) &&
+                        plan->movedField(place->type);
+    if (!receiver && !element && !field && !member)
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
         .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,
