@@ -1318,7 +1318,8 @@ struct RequestStorage {
       // the index, before selecting them.
       const Word members = aux >> 32;
       const bool charges = aux & macro_abi::advanceCharges;
-      const Word mode = aux & UINT32_MAX & ~macro_abi::advanceCharges;
+      const Word mode = aux & UINT32_MAX & ~macro_abi::advanceCharges &
+                        ~macro_abi::advanceNegative;
       require(mode < 4 || mode == 4 || mode == 6);
       require(!members || mode >= 4);
       const auto failed = [&](F failure) {
@@ -1351,6 +1352,25 @@ struct RequestStorage {
         // fails at the index before it checks the object's generation.
         if (delta && cell != cells.end() && !element(value))
           return failed(F::InvalidOperands);
+        // Arithmetic (no access) on a pointer into an ended local of a live
+        // frame: the evaluator checks only the frame and the bounds, never
+        // the object's lifetime, so the pointer moves as a live one does.
+        if (mode < 4 && cell != cells.end()) {
+          if (const auto *e = element(value))
+            p[Answer] = designate(e->cell, e->index + delta, p[StepLimit]);
+          else
+            p[Answer] = value;
+          return Success;
+        }
+        // A negative index below the referent: the evaluator fails there,
+        // after the same locate, before it checks the object's lifetime.
+        if (aux & macro_abi::advanceNegative && cell != cells.end()) {
+          if (charges && !charge(members)) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          return fail(F::InvalidOperands);
+        }
         // The whole locate is charged first.
         if (charges && !charge(members)) {
           p[Steps] = p[StepLimit];
@@ -2084,7 +2104,8 @@ struct RequestStorage {
       // The accessed byte size (below): a replaced object's extent.
       const Word size =
           (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                  macro_abi::resolveCharges)) >> 1;
+                  macro_abi::resolveCharges ^
+                                 macro_abi::resolveNegative)) >> 1;
       if (base(value) >= stride) {
         auto *r = region(value);
         if (!r) {
@@ -2118,7 +2139,8 @@ struct RequestStorage {
         return Success;
       }
       const Word access = aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                                 macro_abi::resolveCharges);
+                                 macro_abi::resolveCharges ^
+                                 macro_abi::resolveNegative);
       auto it = cells.find(base(value));
       // A designator into an object its owner destroyed: the evaluator
       // finds the released allocation right after the dereference's own
@@ -2139,8 +2161,15 @@ struct RequestStorage {
           (operation == S::ResolveWrite && it->second.immutable) ||
           it->second.type != type ||
           (operation != S::ResolveCleanup && !held(it->second))) {
-        p[Failure] =
-            static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
+        // An ended referent in a live frame with a negative index below
+        // it: the evaluator fails at the index (macro_abi::resolveNegative).
+        const bool negative =
+            (aux & macro_abi::resolveNegative) && it != cells.end() &&
+            it->second.depth <= depth && it->second.type == type &&
+            !(operation == S::ResolveWrite && it->second.immutable);
+        p[Failure] = static_cast<Word>(
+            negative ? ConstantEvaluationFailure::InvalidOperands
+                     : ConstantEvaluationFailure::NonConstantReference);
         return Failed;
       }
       const auto *selected = element(value);

@@ -141,6 +141,12 @@ inline constexpr std::uint64_t resolveDesignator = std::uint64_t{1} << 31;
 inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
 // Advance's mode bit with the same meaning for an indexed referent's parts.
 inline constexpr std::uint64_t advanceCharges = 8;
+// Resolve's access word and Advance's mode bit: a signed index below the
+// pointer's referent is negative. The evaluator fails there with invalid
+// operands after locating the referent in a live frame, before it checks
+// the object's lifetime, so an ended referent fails the same way.
+inline constexpr std::uint64_t resolveNegative = std::uint64_t{1} << 29;
+inline constexpr std::uint64_t advanceNegative = 16;
 // Storage::CheckValue's aux without a root token: an owner's value inside
 // the object a replacement through a pointer cleans up, which fails if that
 // object had ended (Storage::ResolveCleanup).

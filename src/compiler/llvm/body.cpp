@@ -4801,7 +4801,7 @@ private:
                     : ir.CreateSelect(
                           work && stage ? work->negativeRaw(*stage)
                                         : ir.getFalse(),
-                          ir.getInt64(1),
+                          ir.getInt64(1 | macro_abi::resolveNegative),
                           ir.getInt64(session.layouts().get(type).size << 1)),
             nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's

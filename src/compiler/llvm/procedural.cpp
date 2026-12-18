@@ -664,7 +664,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         0, args,
         ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
                                 resolveCharges | uint64_t(designating)),
-                    ir.CreateZExt(negativeBelow(*place), ir.getInt64Ty())),
+                    ir.CreateSelect(negativeBelow(*place),
+                                    ir.getInt64(1 | resolveNegative),
+                                    ir.getInt64(0))),
         nullptr, block, op);
   }
   if (selected)
@@ -724,11 +726,16 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
   llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Advance)),
                          pointer,
                          ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
-  return budget.service(0, args,
-                        ir.getInt64(members << 32 |
-                                    (charges ? advanceCharges : 0) |
-                                    (4 + 2 * isSigned)),
-                        nullptr, block, op);
+  // A negative index below the element fails there, even when the
+  // referent has ended (advanceNegative).
+  return budget.service(
+      0, args,
+      ir.CreateOr(ir.getInt64(members << 32 | (charges ? advanceCharges : 0) |
+                              (4 + 2 * isSigned)),
+                  ir.CreateSelect(negativeBelow(place),
+                                  ir.getInt64(advanceNegative),
+                                  ir.getInt64(0))),
+      nullptr, block, op);
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
 ProceduralWork::pastArrays(const MirPlace &place, bool belowPointer) {
@@ -1035,7 +1042,9 @@ void ProceduralWork::read(const MirOperand &arg) {
           ir.getInt64(plan.elementKey(pointee))};
       budget.service(0, args,
                      ir.CreateOr(ir.getInt64(members << 32 | resolveCharges),
-                                 ir.CreateZExt(negative, ir.getInt64Ty())),
+                                 ir.CreateSelect(
+                                     negative, ir.getInt64(1 | resolveNegative),
+                                     ir.getInt64(0))),
                      nullptr, block, op);
     };
     // An index past its fixed array below the referent: the evaluator
