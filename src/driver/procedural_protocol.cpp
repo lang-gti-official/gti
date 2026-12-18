@@ -1415,11 +1415,9 @@ struct RequestStorage {
         // fails at the index before it checks the object's generation.
         if (delta && cell != cells.end() && !element(value))
           return failed(F::InvalidOperands);
-        // The whole locate is charged first.
-        if (charges && !charge(members)) {
-          p[Steps] = p[StepLimit];
-          return fail(F::ResourceLimit, ValueBudget);
-        }
+        // The members are charged once, by the access's own resolve
+        // (Storage::Resolve, resolveCharges), before it finds the object
+        // ended, as for *p.
       }
       if (auto *e = element(value)) {
         const auto count = cells.at(e->cell).count;

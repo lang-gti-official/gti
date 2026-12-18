@@ -13,6 +13,10 @@ enum class Wrap { none, box(Box b) };
 enum class Outer { none, in(Shape i, int t) };
 constexpr int pick(const Shape* p) { unsafe { switch (*p) { case Shape::pair(auto& x, auto& y): return x[2] + y; default: return 0; } } }
 constexpr int held(const Holder* p) { unsafe { switch (p->s) { case Shape::pair(auto& x, auto& y): return y + p->k; default: return p->k; } } }
+class Row { public: mut int k = 1; mut Shape[2] w = {Shape::none, Shape::pair({1, 2, 38}, 4)}; constexpr Row() {} };
+constexpr int pickAt(const Shape* p, int i) { unsafe { switch (p[i]) { case Shape::pair(auto& x, auto& y): return x[2] + y; default: return 0; } } }
+constexpr int heldAt(const Holder* p, int i) { unsafe { switch (p[i].s) { case Shape::pair(auto& x, auto& y): return y + p[i].k; default: return p[i].k; } } }
+constexpr int rowAt(const Row* p, int i, int k) { unsafe { switch (p[i].w[k]) { case Shape::pair(auto& x, auto& y): return x[2] + y; default: return 0; } } }
 constexpr bool probe() {
   Shape s = Shape::pair({1, 2, 38}, 4); return pick(&s) == 42;
 }

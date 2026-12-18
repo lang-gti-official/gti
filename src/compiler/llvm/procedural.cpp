@@ -1350,16 +1350,11 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       row.kind == MirInstructionKind::Borrow ||
       (row.kind == MirInstructionKind::Call && row.receiver &&
        plan.localAccess(row)) ||
-      (extracted && plan.isMacro() &&
-       extracted->root == MirPlaceRootKind::Value &&
-       !extracted->projections.empty() &&
-       extracted->projections.front().kind ==
-           MirProjectionKind::RawDereference &&
-       std::all_of(extracted->projections.begin() + 1,
-                   extracted->projections.end(), [](const auto &part) {
-                     return part.kind == MirProjectionKind::Field;
-                   }));
+      (extracted && plan.isMacro() && procedural::referentPart(*extracted));
+  // An index guard reads its place (the evaluator's readPlace): it forms no
+  // address, so its resolves check the referent's lifetime and variants.
   forming = row.operation == MirOperation::AddressOf &&
+            !procedural::indexGuard(body, row) &&
             row.operands.size() == 1 && row.operands.front().place &&
             procedural::derivedAddress(
                 *body.findPlace(row.operands.front().place));
@@ -1491,25 +1486,19 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (row.operation == MirOperation::PayloadExtract) {
     auto &arg = row.operands.front();
     const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
-    // A pointer's referent, or a member of it: the extraction projects the
-    // referent's path again below the pointer the operand read resolved.
-    // The host answers the referent's designator, whose path extends the
-    // enum's (Storage::Resolve), and checks a whole referent; a member's
-    // parts are checked where path() resolves them.
+    // A pointer's referent (*p or p[i]), or a member of it: the extraction
+    // projects the referent's path again below the pointer the operand read
+    // resolved. The host answers the referent's designator, whose path
+    // extends the enum's (Storage::Resolve), and checks a whole referent; a
+    // member's parts are checked where path() resolves them.
     llvm::Value *referent = nullptr;
     const bool whole = place && place->projections.size() == 1;
-    if (place && plan.isMacro() && place->root == MirPlaceRootKind::Value &&
-        !place->projections.empty() &&
-        place->projections.front().kind == MirProjectionKind::RawDereference &&
-        std::all_of(place->projections.begin() + 1, place->projections.end(),
-                    [](const auto &part) {
-                      return part.kind == MirProjectionKind::Field;
-                    })) {
+    if (place && plan.isMacro() && procedural::referentPart(*place)) {
       const auto &pointee =
           body.findValue(place->value)->info.type.arguments.at(0);
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
-          ir.CreatePtrToInt(operands.at(place->value), ir.getInt64Ty()),
+          referentPointer(*place, 0, false),
           ir.getInt64(plan.elementKey(pointee))};
       budget.service(
           0, args,

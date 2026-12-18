@@ -172,20 +172,26 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
-// A terminator that reads a pointer's referent or a member of it, as a
-// switch on *p or p->e does: the pointer resolves at the terminator's own
-// step.
+// A pointer's referent or a part of it: *p or p[i], then members and
+// elements below it.
+inline bool referentPart(const MirPlace &place) {
+  return place.root == MirPlaceRootKind::Value && !place.projections.empty() &&
+         (place.projections.front().kind == MirProjectionKind::RawDereference ||
+          place.projections.front().kind == MirProjectionKind::RawIndex) &&
+         std::all_of(place.projections.begin() + 1, place.projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field ||
+                              part.kind == MirProjectionKind::Index;
+                     });
+}
+// A terminator that reads a pointer's referent or a part of it, as a
+// switch on *p, p[i], p->e or p->w[k] does: the pointer resolves at the
+// terminator's own step.
 inline bool terminalRawRead(const MirBody &body, const MirBlock &block) {
   const auto &value = block.terminator.value;
   const auto *place =
       value && value->place ? body.findPlace(value->place) : nullptr;
-  return place && place->root == MirPlaceRootKind::Value &&
-         !place->projections.empty() &&
-         place->projections.front().kind == MirProjectionKind::RawDereference &&
-         std::all_of(place->projections.begin() + 1, place->projections.end(),
-                     [](const auto &part) {
-                       return part.kind == MirProjectionKind::Field;
-                     });
+  return place && referentPart(*place);
 }
 // Marks a Storage::Local formed by a source address-of, whose path operand
 // is the designator it was formed through.

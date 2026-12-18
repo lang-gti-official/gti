@@ -4771,8 +4771,10 @@ private:
         const MirInstructionId site = row ? row->id : 0;
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
-        // Forming the address of a part of the referent checks no lifetime.
-        const bool forming = row && row->operation == MirOperation::AddressOf;
+        // Forming the address of a part of the referent checks no lifetime;
+        // an index guard reads its place (the evaluator's readPlace).
+        const bool forming = row && row->operation == MirOperation::AddressOf &&
+                             !procedural::indexGuard(input, *row);
         if (offset) {
           llvm::Value *args[] = {
               ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
