@@ -152,3 +152,11 @@ compare("operator-assign", "mut Op o{}; unsafe { mut Op* p=&o; *p += 2; } return
 compare("operator-member", "mut Oh h{}; unsafe { mut Oh* p=&h; p->o[1] += 40; return p->o[1]==42; }", 222)
 compare("operator-member-add", "mut Oh h{}; unsafe { mut Oh* p=&h; return p->o + 2==42; }", 136)
 compare("operator-null", "unsafe { mut Op* p=nullptr; *p += 2; } return true;", 19, 3)
+
+# An operator whose receiver and argument are both members reached through
+# pointers into array elements: each forms its own address once, charging
+# its referent's path once.
+original = original.replace("constexpr int* stale", "class Oe { public: mut int v = 7; constexpr Oe() {} constexpr bool operator==(Oe& o) { return this.v == o.v; } constexpr int operator-(Oe& o) { return this.v - o.v; } };\nclass Oa { public: mut Oe e{}; mut Oe[2] f = {Oe(), Oe()}; constexpr Oa() {} };\nconstexpr int* stale")
+compare("operator-element-same", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; return p->e == p->e; }", 209)
+compare("operator-element-two", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[1]; mut Oa* q=&k[0]; return p->e == q->e; }", 216)
+compare("operator-element-part", "mut Oa[2] k = {Oa(), Oa()}; unsafe { mut Oa* p=&k[0]; return p->e - p->f[1] == 0; }", 227)

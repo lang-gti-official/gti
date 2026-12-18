@@ -99,6 +99,9 @@ public:
 
 private:
   size_t preResolved = 0;
+  // Borrowed referents read() already marked: designating one of them in
+  // the same instruction adds no second mark.
+  std::vector<MirPlaceId> markedReferents;
   // The instruction being charged is a borrow, whose designation charges
   // its referent's own path (after()).
   bool designating = false;
