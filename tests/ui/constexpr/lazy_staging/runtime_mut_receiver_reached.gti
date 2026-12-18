@@ -1,0 +1,22 @@
+// A reached call to a runtime-only method with a mutable receiver fails, naming the callee at its call.
+//@ snapshot: diagnostics
+class Inner {
+public:
+  mut int v = 1;
+  constexpr Inner() {}
+  void bump(mut Inner& other) mut { this.v = this.v + other.v; }
+};
+class Outer {
+public:
+  mut Inner data{};
+  constexpr Outer() {}
+  constexpr void bump(mut Outer& other) mut { this.data.bump(other.data); }  //~ ERROR GTI-S2057
+};
+constexpr int held(bool go) {
+  mut Outer a{};
+  mut Outer b{};
+  if (go) { a.bump(b); }
+  return a.data.v;
+}
+constexpr int k = held(true);
+int main() { return k; }

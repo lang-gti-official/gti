@@ -9387,7 +9387,8 @@
       ],
       "evidence": [
         "tests/ui/stdlib/containers/swap/values.gti",
-        "tests/ui/stdlib/containers/swap"
+        "tests/ui/stdlib/containers/swap",
+        "tests/ui/stdlib/string/constexpr_swap.gti"
       ]
     },
     {

@@ -1,0 +1,13 @@
+main.gti:13:72: error[GTI-S2057]: The initializer for constexpr binding 'k' reached a call that cannot run during compilation. 'Inner::bump' is not constexpr.
+ 13 |   constexpr void bump(mut Outer& other) mut { this.data.bump(other.data); }  //~ ERROR GTI-S2057
+    |                                                                        ^
+main.gti:21:1: note: constexpr binding declared here.
+ 21 | constexpr int k = held(true);
+    | ^~~~~~~~~
+main.gti:21:28: note: Constant evaluation requested here.
+ 21 | constexpr int k = held(true);
+    |                            ^
+main.gti:18:21: note: Constant evaluation requested here.
+ 18 |   if (go) { a.bump(b); }
+    |                     ^
+help: Only operations that execute during compilation must be constexpr. Declare the callee constexpr, or keep this call off the path that compile-time evaluation takes.

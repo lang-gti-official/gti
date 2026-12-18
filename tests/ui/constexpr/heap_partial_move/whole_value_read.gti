@@ -1,0 +1,36 @@
+// Copying the whole object, or passing it by value, through a raw pointer
+// after a member was moved out fails at that read: constant evaluation does
+// not copy the moved member's old contents.
+import std.memory;
+class U {
+public:
+  mut int n = 1;
+  constexpr U() {}
+};
+class Q {
+public:
+  mut U u{};
+  mut int m = 2;
+  constexpr Q() {}
+};
+constexpr int eat(U u) { return u.n; }
+constexpr int byval(Q q) { return q.m; }
+constexpr int copy_whole() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    Q c = *p; //~ ERROR GTI-S2057 reads a binding that is not constexpr
+    return c.m + k;
+  }
+}
+constexpr int pass_whole() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    return byval(*p) + k; //~ ERROR GTI-S2057 reads a binding that is not constexpr
+  }
+}
+constexpr int a = copy_whole();
+constexpr int b = pass_whole();
