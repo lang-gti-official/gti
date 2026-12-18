@@ -96,3 +96,14 @@ compare("index-switch-dead", dead + "return rowAt(p, 1, k) == 42;", 260, 3)
 compare("index-read-dead", dead + "unsafe { return p[1].k == 1; }", 248, 3)
 compare("derive-referent", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { Part* z = &*q; return z != nullptr; }", 156)
 compare("derive-referent-use", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { Part* z = &*q; return z->k == 1; }", 125, 5)
+# Forming the referent itself (&*p, &p[i]) through a pointer to an array
+# element projects the array again from the root, as any element's address
+# does: the variant above it is checked there, and a variant changed since
+# leaves a plain address that pointer arithmetic cannot move.
+reform = "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { case Shape::part(mut auto& r): { p = at(r.arr[0]); break; } default: { break; } } mut int* q = nullptr; "
+compare("reform-live", reform + "unsafe { q = &p[2]; return *q == 42; }", 170)
+compare("reform-other", reform + "unsafe { q = &*p; } s = Shape::none; unsafe { return *q == 42; }", 136, 5)
+compare("reform-plain", reform + "s = Shape::none; unsafe { q = &*p; q = q + 2; } return true;", 134, 5)
+# A plain address whose variant comes back is that element again once it
+# is formed again: pointer arithmetic moves it within the array.
+compare("reform-back", reform + "s = Shape::none; unsafe { q = &*p; } s = Shape::part(Part()); mut int* r = nullptr; unsafe { r = &*q; r = r + 2; return *r == 42; }", 228)

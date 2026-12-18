@@ -290,6 +290,23 @@ GTI_UNIT_TEST(procedural_worker) {
     auto reply = execute(q, entry);
     require(reply.status == abi::Failed && reply.error.empty());
   }
+  // Forming the referent itself (resolveFormingWhole) goes only with bit 0
+  // and resolveForming: never with a designation or a member count, and
+  // without forming the bit is a size beside bit 0.
+  constexpr std::uint64_t whole =
+      1 | abi::resolveForming | abi::resolveFormingWhole;
+  served(storageRequest<abi::Storage::Resolve, whole | abi::resolveDesignator>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(storageRequest<abi::Storage::Resolve, whole | std::uint64_t{1} << 32>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(storageRequest<abi::Storage::Resolve, 1 | abi::resolveFormingWhole>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(storageRequest<abi::Storage::ResolveWrite, whole>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  {
+    auto reply = execute(q, storageRequest<abi::Storage::Resolve, whole>);
+    require(reply.status == abi::Failed && reply.error.empty());
+  }
   // A worker exchange past its deadline is a host that could not run the
   // request, never a refusal by the image.
   {

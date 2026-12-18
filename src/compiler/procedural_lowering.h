@@ -164,6 +164,13 @@ inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
 // fails) but checks no lifetime, which only an access through the address
 // does (Storage::Derive). It leaves the access size 0.
 inline constexpr std::uint64_t resolveForming = std::uint64_t{1} << 29;
+// With resolveForming only (forming carries no size): the address formed is
+// the referent itself (&*p, &p[i]). The evaluator's AddressOf then projects
+// an element pointer's array from its root again, as for any element's
+// address (Storage::ArrayElement), and the host answers the designator the
+// address is: the element, or a plain address where that projection runs
+// out.
+inline constexpr std::uint64_t resolveFormingWhole = 2;
 // Advance's mode bit with the same meaning for an indexed referent's parts.
 inline constexpr std::uint64_t advanceCharges = 8;
 // Advance's mode bit (with mode 4 or 6) while an address of a part of the

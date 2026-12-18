@@ -4815,6 +4815,13 @@ private:
         // storage is formed.
         const bool forming =
             row && procedural::registersStorage(input, *row);
+        // The address of the referent itself (&*p, &p[i]): the evaluator's
+        // resolvePointer answers it, and its AddressOf projects an element
+        // pointer's array again (macro_abi::resolveFormingWhole).
+        const bool whole =
+            forming && row->operands.size() == 1 &&
+            input.findPlace(row->operands.front().place)->projections.size() ==
+                1;
         if (offset) {
           llvm::Value *args[] = {
               ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
@@ -4868,7 +4875,9 @@ private:
         // checks find ended, however its path was charged.
         auto *access =
             charged ? ir.getInt64(
-                          forming ? 1 | macro_abi::resolveForming
+                          forming ? 1 | macro_abi::resolveForming |
+                                        (whole ? macro_abi::resolveFormingWhole
+                                               : 0)
                           : cleanup
                               ? 1 | session.layouts().get(type).size << 1
                               : 1)
@@ -4886,13 +4895,9 @@ private:
         if (cleanup && row->destination &&
             input.findPlace(*row->destination)->projections.size() == 1)
           frame.setReplacementPath(frame.textAnswer());
-        // The address of the referent itself (&*p, &p[i]) is the pointer the
-        // access resolved, as the evaluator's resolvePointer answers it: an
-        // element pointer stays one of its array.
-        if (forming && row->operands.size() == 1 &&
-            input.findPlace(row->operands.front().place)->projections.size() ==
-                1)
-          return pointer;
+        // The address of the referent itself (&*p, &p[i]) is the designator
+        // the host answers: the pointer the access resolved, or for an
+        // element whose array no longer projects, a plain address.
         return ir.CreateIntToPtr(resolved, ir.getPtrTy());
       };
       work.emplace(session, ir, failureDestination, address, input, memory,
