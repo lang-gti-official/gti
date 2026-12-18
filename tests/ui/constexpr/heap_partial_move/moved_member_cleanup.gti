@@ -1,0 +1,39 @@
+// When the unique_ptr destroys an object whose member was moved out, only
+// the members it still holds are destroyed: the moved member's destructor
+// ran once, where its new owner ended, and does not run again.
+//@ run-pass
+import std.memory;
+class C {
+public:
+  mut int* count = nullptr;
+  mut int weight = 1;
+  constexpr C(int* c, int w) : count(c), weight(w) {}
+  ~C() {
+    unsafe {
+      *this.count = *this.count * 10 + this.weight;
+    }
+  }
+};
+class Q {
+public:
+  mut C moved;
+  mut C kept;
+  constexpr Q(int* c) : moved(C(c, 1)), kept(C(c, 2)) {}
+};
+constexpr int eat(C c) { return c.weight; }
+constexpr int destroy_rest() {
+  mut int count = 0;
+  {
+    mut std::unique_ptr<Q> t = std::make_unique<Q>(&count);
+    int k = eat(std::move(t->moved));
+    count = count * 10 + k;
+  }
+  return count;
+}
+constexpr int value = destroy_rest();
+int main() {
+  // eat's parameter is destroyed first (1), then k is recorded (1), then
+  // the owner destroys only `kept` (2).
+  if (value != 112 || destroy_rest() != value) return 1;
+  return 0;
+}
