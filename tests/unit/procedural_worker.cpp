@@ -196,6 +196,63 @@ GTI_UNIT_TEST(procedural_worker) {
   auto restored =
       validate(plan, clean.request, q, Response::decode(reply, binding));
   require(restored.expression && restored.expression->syntax->text == "v");
+  // A host check that fails while serving the image answers the compiler
+  // with the failed check through the protocol; the worker does not exit.
+  const auto served = [&](abi::Entry entry, std::string_view check) {
+    auto reply = execute(q, entry);
+    require(reply.status == abi::Invalid && reply.edges.empty() &&
+            reply.error.starts_with(invalidHostResponse) &&
+            reply.error.find(check) != std::string::npos);
+    auto echoed = Response::decode(reply.encode(binding), binding);
+    require(echoed.error == reply.error);
+    try {
+      requireServedHost(echoed);
+      throw std::logic_error("unreported procedural host failure");
+    } catch (const std::runtime_error &e) {
+      require(std::string_view(e.what()) == reply.error);
+    }
+    Caller fresh;
+    refuses([&] { validate(plan, fresh.request, q, echoed); });
+    const auto &b = q.input.storage;
+    require(fresh.budget->nodes == b.nodes && fresh.budget->bytes == b.bytes &&
+            fresh.budget->tokens == b.tokens);
+  };
+  // A service request under the wrong wire version fails the host's
+  // packet check, which the message names by its source position.
+  served(
+      [](std::uint64_t *p, std::uint64_t) -> std::uint32_t {
+        auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+        ++p[abi::Version];
+        auto status = service(p, abi::SyntaxWords);
+        --p[abi::Version];
+        return status;
+      },
+      "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(
+      [](std::uint64_t *p, std::uint64_t) -> std::uint32_t {
+        auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+        return service(p, abi::SyntaxWords - 1);
+      },
+      "named another packet");
+  served(
+      [](std::uint64_t *p, std::uint64_t) -> std::uint32_t {
+        p[abi::Scratch] = 1;
+        return abi::Success;
+      },
+      "scratch word");
+  // Only a served host failure is reported as one: a reply that claims
+  // Invalid without naming a host check is a broken contract.
+  auto forged = out;
+  forged.status = abi::Invalid;
+  forged.edges.clear();
+  forged.error = "injected";
+  try {
+    requireServedHost(Response::decode(forged.encode(binding), binding));
+    throw std::logic_error("unchecked procedural host failure");
+  } catch (const std::runtime_error &e) {
+    require(std::string_view(e.what()).starts_with(
+        "invalid procedural worker contract"));
+  }
   Caller limit;
   Inspection failure;
   auto stopped = inspect(unit, limit.request, 129, 2, failure);

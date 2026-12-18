@@ -348,6 +348,9 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           inspection->request = q;
           inspection->response = response;
         }
+        // A host check that failed while serving the image is reported
+        // with the check it names; the worker itself exited normally.
+        requireServedHost(response);
         result = broker.finish(response);
         if (trace && queries)
           std::fprintf(stderr,

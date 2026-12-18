@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <tuple>
@@ -38,9 +39,20 @@ void ProceduralTransport::publish(MirProceduralRequest &r,
 } // namespace lang
 namespace lang::driver::worker {
 using namespace macro_abi;
-void require(bool ok) {
+void require(bool ok, std::source_location at) {
   if (!ok)
-    throw std::runtime_error("invalid procedural worker contract");
+    throw std::runtime_error(
+        "invalid procedural worker contract (" +
+        (std::filesystem::path(at.file_name()).parent_path().filename() /
+         std::filesystem::path(at.file_name()).filename())
+            .generic_string() +
+        ":" + std::to_string(at.line()) + ")");
+}
+void requireServedHost(const Response &out) {
+  if (out.status != Invalid)
+    return;
+  require(out.error.starts_with(invalidHostResponse) && out.edges.empty());
+  throw std::runtime_error(out.error);
 }
 std::string digest(std::string_view bytes) {
   Sha256 hash;
@@ -2075,6 +2087,8 @@ struct Invocation {
   bool invalid = false;
   RequestStorage locals{};
   Word transferred = 0;
+  // The host check that failed while serving the image, if any.
+  std::string failedCheck;
   Edge query(Edge e) {
     require(exchange && e.before > graph.steps &&
             e.before <= graph.q.input.steps &&
@@ -2146,8 +2160,13 @@ struct Invocation {
   static thread_local Invocation *active;
   static uint32_t dispatch(uint64_t *p, uint64_t size) noexcept {
     auto *s = active;
-    if (!s || s->out.packet.data() != p || size != SyntaxWords)
+    if (!s)
       return Invalid;
+    if (s->out.packet.data() != p || size != SyntaxWords) {
+      s->invalid = true;
+      s->failedCheck = "a service call named another packet";
+      return Invalid;
+    }
     try {
       auto &g = s->graph;
       auto &edges = s->out.edges;
@@ -2196,34 +2215,21 @@ struct Invocation {
         p[TextSize] = answer.size();
       }
       return Success;
+    } catch (const std::exception &e) {
+      s->invalid = true;
+      s->failedCheck = e.what();
+      return Invalid;
     } catch (...) {
       s->invalid = true;
+      s->failedCheck = "unknown host failure";
       return Invalid;
     }
   }
 };
 thread_local Invocation *Invocation::active = nullptr;
-} // namespace
-Response execute(const Request &q, Entry entry, const Exchange &exchange) {
-  Graph graph(q);
-  Response out;
+// A served request's own checks once the image returned.
+Response finishServed(Graph &graph, Response &out, Invocation &ctx) {
   auto &p = out.packet;
-  require(q.depth <= maxSyntaxDepth());
-  p.resize(syntaxWords(q.depth));
-  p[Version] = macro_abi::syntaxVersion;
-  p[Input] = graph.input;
-  p[StepLimit] = q.input.steps;
-  p[DepthLimit] = q.depth;
-  p[RequestIdentity] = q.id;
-  p[Generation] = q.generation;
-  p[Callback] =
-      reinterpret_cast<uintptr_t>(static_cast<Service>(&Invocation::dispatch));
-  Invocation ctx{graph, out, exchange, 0, {}};
-  require(!Invocation::active && entry);
-  Invocation::active = &ctx;
-  out.status = entry(p.data(), p.size());
-  Invocation::active = nullptr;
-  require(!ctx.invalid && !p[Scratch]);
   if (out.status == Success) {
     require(ctx.locals.cells.empty() && ctx.locals.identities.empty() &&
             ctx.locals.arrays.empty());
@@ -2242,6 +2248,47 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   }
   out.storage = *graph.used;
   return out;
+}
+} // namespace
+Response execute(const Request &q, Entry entry, const Exchange &exchange) {
+  Graph graph(q);
+  Response out;
+  auto &p = out.packet;
+  require(q.depth <= maxSyntaxDepth());
+  p.resize(syntaxWords(q.depth));
+  p[Version] = macro_abi::syntaxVersion;
+  p[Input] = graph.input;
+  p[StepLimit] = q.input.steps;
+  p[DepthLimit] = q.depth;
+  p[RequestIdentity] = q.id;
+  p[Generation] = q.generation;
+  p[Callback] =
+      reinterpret_cast<uintptr_t>(static_cast<Service>(&Invocation::dispatch));
+  Invocation ctx{graph, out, exchange, 0, {}};
+  require(!Invocation::active && entry);
+  const auto initial = p;
+  Invocation::active = &ctx;
+  out.status = entry(p.data(), p.size());
+  Invocation::active = nullptr;
+  // A failed host check answers the compiler with that check through the
+  // protocol: the worker does not exit. Only the request's own packet, no
+  // edges or storage, goes back with it.
+  const auto served = [&](std::string check) {
+    Response invalid;
+    invalid.packet = initial;
+    invalid.status = Invalid;
+    invalid.error = std::string(invalidHostResponse) + ": " + check;
+    return invalid;
+  };
+  if (ctx.invalid)
+    return served(ctx.failedCheck);
+  if (p[Scratch])
+    return served("the image left its scratch word set");
+  try {
+    return finishServed(graph, out, ctx);
+  } catch (const std::exception &e) {
+    return served(e.what());
+  }
 }
 MirProceduralEvaluation validate(const ProceduralLowering &plan,
                                  MirProceduralRequest &r, const Request &q,
