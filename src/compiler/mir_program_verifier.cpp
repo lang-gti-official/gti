@@ -11919,7 +11919,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
 [[nodiscard]] MirVerificationResult verifyMirDropTargets(
     const MirProgram &program, const MirBody &body, std::size_t owner,
     const std::function<std::optional<bool>(const SemanticType &)>
-        &typeRequiresActiveCleanup) {
+        &typeRequiresActiveCleanup,
+    MirCleanupRecipes &recipes) {
   for (const MirDropObligation &obligation : body.dropObligations) {
     std::optional<bool> exactActiveCleanup;
     if (obligation.dropType.type.kind == SemanticType::Lambda &&
@@ -11944,10 +11945,11 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
           "drop obligation " + std::to_string(obligation.id) +
               " does not name its exact active-cleanup descriptor");
     }
-    const auto uniqueCleanup =
+    static const std::optional<MirDropType> noCleanup;
+    const auto &uniqueCleanup =
         obligation.kind == MirDropObligationKind::ObjectAllocation
-            ? std::nullopt
-            : mirUniqueCleanupType(program, obligation.dropType.type);
+            ? noCleanup
+            : recipes(obligation.dropType.type);
     if (uniqueCleanup) {
       if (obligation.dropType != *uniqueCleanup) {
         return verificationFailure(
@@ -26929,36 +26931,41 @@ verifyMirProgramContracts(const MirProgram &program,
                        &completeBorrowSummaries.flowFor(function.body,
                                                         function.id));
           }));
-  appendVerification(result, verifyMirDropTargets(program, program.module(), 0,
-                                                  exactActiveCleanup));
+  // Drop obligations across all bodies name few distinct types.
+  MirCleanupRecipes dropRecipes(program);
+  appendVerification(result,
+                     verifyMirDropTargets(program, program.module(), 0,
+                                          exactActiveCleanup, dropRecipes));
   for (const MirClassInstance &instance : program.classInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.fieldInitializers,
-                                            instance.id, exactActiveCleanup));
+                                            instance.id, exactActiveCleanup,
+                                            dropRecipes));
     appendVerification(
-        result, verifyMirDropTargets(program, instance.staticFieldInitializers,
-                                     instance.id, exactActiveCleanup));
+        result,
+        verifyMirDropTargets(program, instance.staticFieldInitializers,
+                             instance.id, exactActiveCleanup, dropRecipes));
   }
   for (const MirFunctionInstance &instance : program.functionInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirConstructorInstance &instance :
        program.constructorInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirDestructorInstance &instance : program.destructorInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirLambdaInstance &instance : program.lambdaInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
     // A lambda's reference result carries the same owner-dependent return
     // contract as a free function's: verify it through that summary over a
     // static shell naming the lambda's parameters, type and body.
@@ -26986,7 +26993,7 @@ verifyMirProgramContracts(const MirProgram &program,
     appendVerification(result,
                        verifyMirDropTargets(program, *hosted,
                                             program.hostedStartupPlan()->entry,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   return result;
 }

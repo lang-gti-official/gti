@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <optional>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace lang {
@@ -170,6 +171,28 @@ mirTypeMoveRelocationKind(const MirProgram &program, const SemanticType &type);
 // have no descriptor.
 [[nodiscard]] std::optional<MirDropType>
 mirUniqueCleanupType(const MirProgram &program, const SemanticType &type);
+// mirUniqueCleanupType for one program, derived once per type. The program
+// must not change while the table is used; one owner (a lowering schedule,
+// a verification pass, an LLVM session) holds one table at a time on one
+// thread. Under GTI_COMPILER_VALIDATION every repeated answer is derived
+// again and compared.
+class MirCleanupRecipes final {
+public:
+  explicit MirCleanupRecipes(const MirProgram &program) : program_(&program) {}
+  [[nodiscard]] const std::optional<MirDropType> &
+  operator()(const SemanticType &type);
+  [[nodiscard]] bool boundTo(const MirProgram &program) const {
+    return program_ == &program;
+  }
+
+private:
+  struct TypeHash {
+    std::size_t operator()(const SemanticType &type) const;
+  };
+  const MirProgram *program_;
+  std::unordered_map<SemanticType, std::optional<MirDropType>, TypeHash>
+      recipes_;
+};
 // A complete, exact recipe that retires native state without source code,
 // allocation release, borrowed dependencies or a defined-failure channel.
 [[nodiscard]] bool mirDropIsNativeRetirement(const MirProgram &program,
