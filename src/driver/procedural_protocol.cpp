@@ -739,6 +739,14 @@ struct RequestStorage {
   // Addresses formed through a reference before the array's elements were
   // designated, adopted as those elements once they are (adopt).
   std::map<Word, Element> adopted;
+  // A plain address at an array's element (the array did not project when
+  // it was formed): the array cell, the index and the array's shape, so
+  // forming it again (&*q) projects that array as the evaluator's AddressOf
+  // does, and an element whose array projects again is that element.
+  struct PlainElement {
+    Word array, index, count, width;
+  };
+  std::map<Word, PlainElement> plainElements;
   void shape(Word value, Word count, Word width) {
     auto &cell = cells.at(value);
     require(width &&
@@ -1073,17 +1081,18 @@ struct RequestStorage {
       }
       return plain ? std::optional<bool>{true} : std::nullopt;
     };
-    // A plain address at byte offset `at` in an array cell's object: its own
-    // cell, with the array's guards.
-    auto plainElement = [&](Word array, Word at) {
+    // A plain address at an element of an array cell's object: its own
+    // cell, with the array's guards, which remembers the element.
+    auto plainElement = [&](Word array, Word index, Word count, Word width) {
       require(serial < p[StepLimit] && serial + 1 < stride);
       auto cell = cells.at(array);
-      cell.address += at;
+      cell.address += index * width;
       cell.interior = true;
       cell.count = cell.width = 0;
       cells.emplace(++serial, cell);
       if (const auto selected = guards.find(array); selected != guards.end())
         guards.emplace(serial, selected->second);
+      plainElements.emplace(serial, PlainElement{array, index, count, width});
       return serial;
     };
     switch (operation) {
@@ -1303,7 +1312,7 @@ struct RequestStorage {
       if (const auto plain = projectArray(value)) {
         if (!*plain)
           return fail(F::ResourceLimit, AddressBudget);
-        p[Answer] = plainElement(value, type * width);
+        p[Answer] = plainElement(value, type, count, width);
         return Success;
       }
       shape(value, count, width);
@@ -2371,16 +2380,27 @@ struct RequestStorage {
       // element, or a plain address where that projection runs out. Any
       // other pointer is its own address.
       if (whole) {
-        if (!selected) {
+        // A plain address at an element: its array, as when it was formed.
+        const auto formed = plainElements.find(value);
+        if (!selected && (formed == plainElements.end() ||
+                          !cells.contains(formed->second.array))) {
           p[Answer] = value;
           return Success;
         }
-        const auto plain = projectArray(selected->cell);
+        const auto e = selected ? PlainElement{selected->cell, selected->index,
+                                               it->second.count,
+                                               it->second.width}
+                                : formed->second;
+        const auto plain = projectArray(e.array);
         if (plain && !*plain)
           return fail(F::ResourceLimit, AddressBudget);
-        p[Answer] = plain ? plainElement(selected->cell,
-                                         selected->index * it->second.width)
-                          : value;
+        if (plain) {
+          p[Answer] = selected ? plainElement(e.array, e.index, e.count, e.width)
+                               : value;
+          return Success;
+        }
+        shape(e.array, e.count, e.width);
+        p[Answer] = designate(e.array, e.index, p[StepLimit]);
         return Success;
       }
       p[Answer] = at;
@@ -2439,6 +2459,7 @@ struct RequestStorage {
           elementIds.erase(elementIds.lower_bound({it->first, 0}),
                            elementIds.lower_bound({it->first + 1, 0}));
           adopted.erase(it->first);
+          plainElements.erase(it->first);
           guards.erase(it->first);
           it = cells.erase(it);
         } else

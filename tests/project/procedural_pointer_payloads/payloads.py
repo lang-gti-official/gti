@@ -104,3 +104,6 @@ reform = "mut Shape s = Shape::part(Part()); mut int* p = nullptr; switch (s) { 
 compare("reform-live", reform + "unsafe { q = &p[2]; return *q == 42; }", 170)
 compare("reform-other", reform + "unsafe { q = &*p; } s = Shape::none; unsafe { return *q == 42; }", 136, 5)
 compare("reform-plain", reform + "s = Shape::none; unsafe { q = &*p; q = q + 2; } return true;", 134, 5)
+# A plain address whose variant comes back is that element again once it
+# is formed again: pointer arithmetic moves it within the array.
+compare("reform-back", reform + "s = Shape::none; unsafe { q = &*p; } s = Shape::part(Part()); mut int* r = nullptr; unsafe { r = &*q; r = r + 2; return *r == 42; }", 228)
