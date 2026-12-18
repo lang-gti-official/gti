@@ -4821,8 +4821,8 @@ private:
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
         // A negative index below the referent: the evaluator fails while
-        // locating, so the access charges no path (aux 1). Forming the
-        // address of a part of the referent checks no lifetime.
+        // locating, so the access charges no path (1 | resolveNegative).
+        // Forming the address of a part of the referent checks no lifetime.
         // A cleanup's resolve keeps the replaced object's extent, which its
         // checks find ended, however its path was charged.
         auto *access =
@@ -4834,8 +4834,9 @@ private:
             : forming
                 ? throw std::logic_error("unresolved procedural address")
                 : ir.CreateSelect(
-                      work && row ? work->negativeRaw(*row) : ir.getFalse(),
-                      ir.getInt64(1),
+                      work && stage ? work->negativeRaw(*stage)
+                                    : ir.getFalse(),
+                      ir.getInt64(1 | macro_abi::resolveNegative),
                       ir.getInt64(session.layouts().get(type).size << 1));
         auto *resolved =
             frame.service(0, args, access, nullptr, current->id, site);

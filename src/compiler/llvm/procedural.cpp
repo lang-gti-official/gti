@@ -571,9 +571,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
             ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
             referentPointer(*place, 0, false, designatorMembers),
             ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
-        // designatorMembers: the parts below the referent a write located
-        // before the pointer resolved, refunded where the evaluator finds
-        // the allocation released (Storage::Resolve).
+        // designatorMembers: the parts below the referent a write locates,
+        // which the host charges once the pointer's allocation resolves
+        // (resolveCharges), where the evaluator selects them.
         // The high word has one meaning, the members below the referent
         // (Storage::Resolve). This Resolve is separate from rawPart's and
         // read()'s, which fill it themselves; here only designatorMembers
@@ -585,7 +585,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
               "procedural designator resolve already carries members");
         llvm::Value *access = ir.getInt64(word);
         if (designatorMembers)
-          access = ir.CreateOr(access, ir.CreateShl(designatorMembers, 32));
+          access = ir.CreateOr(
+              access, ir.CreateOr(ir.CreateShl(designatorMembers, 32),
+                                  ir.getInt64(resolveCharges)));
         budget.service(0, args, access, nullptr, block, op);
         base = budget.textAnswer();
         count = ir.CreateAnd(base, ir.getInt64(UINT32_MAX));
@@ -665,7 +667,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         0, args,
         ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
                                 resolveCharges | uint64_t(designating)),
-                    ir.CreateZExt(negativeBelow(*place), ir.getInt64Ty())),
+                    ir.CreateSelect(negativeBelow(*place),
+                                    ir.getInt64(1 | resolveNegative),
+                                    ir.getInt64(0))),
         nullptr, block, op);
   }
   if (selected)
@@ -737,6 +741,11 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
       throw std::logic_error("procedural index carries two member counts");
     aux = ir.CreateOr(aux, ir.CreateShl(located, 32));
   }
+  // A negative index below the element fails there, even when the
+  // referent has ended (advanceNegative).
+  aux = ir.CreateOr(aux, ir.CreateSelect(negativeBelow(place),
+                                         ir.getInt64(advanceNegative),
+                                         ir.getInt64(0)));
   return budget.service(0, args, aux, nullptr, block, op);
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
@@ -1044,7 +1053,9 @@ void ProceduralWork::read(const MirOperand &arg) {
           ir.getInt64(plan.elementKey(pointee))};
       budget.service(0, args,
                      ir.CreateOr(ir.getInt64(members << 32 | resolveCharges),
-                                 ir.CreateZExt(negative, ir.getInt64Ty())),
+                                 ir.CreateSelect(
+                                     negative, ir.getInt64(1 | resolveNegative),
+                                     ir.getInt64(0))),
                      nullptr, block, op);
     };
     // An index past its fixed array below the referent: the evaluator
@@ -1229,8 +1240,10 @@ void ProceduralWork::writeThrough(const MirInstruction &row) {
   dest.type = target.type;
   // Locate: the dereference's step and one for each part below it. The
   // evaluator resolves the pointer between them, and fails a released
-  // allocation after the dereference's step only (the host refunds the
-  // parts); an ended or moved local it finds only when it writes.
+  // allocation after the dereference's step only: the host charges the
+  // parts after that check (resolveCharges), so a budget that ends at the
+  // dereference stops where the evaluator's does; an ended or moved local
+  // it finds only when it writes.
   // A negative index fails while it is located: only the parts up to it.
   const uint64_t parts = target.projections.size() - 1;
   llvm::Value *located = ir.getInt64(parts);
@@ -1242,7 +1255,7 @@ void ProceduralWork::writeThrough(const MirInstruction &row) {
           domain && domain->signedValue)
         located = ir.CreateSelect(ir.CreateIsNeg(operands.at(part.index)),
                                   ir.getInt64(i), located);
-  budget.debit(block, op, ir.CreateAdd(located, ir.getInt64(1)), ValueBudget);
+  budget.debit(block, op, 1, ValueBudget);
   designatorMembers = located;
   auto *selected = path(dest, false, true, false, nullptr, true);
   designatorMembers = nullptr;

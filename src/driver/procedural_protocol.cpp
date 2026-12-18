@@ -656,6 +656,9 @@ struct RequestStorage {
     Word slot = 0, epoch = 0;
   };
   std::map<Word, Root> roots;
+  // Roots of owned objects their owner destroyed: kept only so pointers
+  // into them still compare by allocation. Never accessed, never scanned.
+  std::set<Word> retired;
   // Each region slot's root, by slot designator.
   std::map<Word, Word> slotRoots;
   // Whether [address, address + size) overlaps a moved part of the root,
@@ -763,7 +766,8 @@ struct RequestStorage {
   std::optional<std::tuple<Word, Word, Word>> place(Word id) const {
     const auto *e = element(id);
     auto it = cells.find(e ? e->cell : id);
-    if (it == cells.end() || !roots.contains(it->second.root))
+    if (it == cells.end() || (!roots.contains(it->second.root) &&
+                              !retired.contains(it->second.root)))
       return std::nullopt;
     const auto &cell = it->second;
     return std::tuple{
@@ -1160,6 +1164,9 @@ struct RequestStorage {
       if (auto it = rootIds.find(rootKey(0, 0, value)); it != rootIds.end()) {
         forget(it->second);
         roots.erase(it->second);
+        // Its designators still name this allocation for comparison, as
+        // the evaluator's heap pointers do; a new object gets a new root.
+        retired.insert(it->second);
         rootIds.erase(it);
       }
       return Success;
@@ -1381,7 +1388,8 @@ struct RequestStorage {
       const bool charges = aux & macro_abi::advanceCharges;
       const bool forming = aux & macro_abi::advanceForming;
       const Word mode = aux & UINT32_MAX &
-                        ~(macro_abi::advanceCharges | macro_abi::advanceForming);
+                        ~(macro_abi::advanceCharges | macro_abi::advanceForming |
+                          macro_abi::advanceNegative);
       require(mode < 4 || mode == 4 || mode == 6);
       require(!forming || (mode >= 4 && !charges && !members));
       require(!members || mode >= 4);
@@ -1415,9 +1423,35 @@ struct RequestStorage {
         // fails at the index before it checks the object's generation.
         if (delta && cell != cells.end() && !element(value))
           return failed(F::InvalidOperands);
-        // The members are charged once, by the access's own resolve
-        // (Storage::Resolve, resolveCharges), before it finds the object
-        // ended, as for *p.
+        // Arithmetic (no access) on a pointer into an ended local of a live
+        // frame: the evaluator checks only the frame and the bounds, never
+        // the object's lifetime, so the pointer moves as a live one does.
+        if (mode < 4 && cell != cells.end()) {
+          if (const auto *e = element(value))
+            p[Answer] = designate(e->cell, e->index + delta, p[StepLimit]);
+          else
+            p[Answer] = value;
+          return Success;
+        }
+        // Forming an address checks no lifetime: the element is answered
+        // below.
+        if (!forming) {
+          // A negative index below the referent: the evaluator fails there,
+          // after the same locate, before it checks the object's lifetime.
+          if (aux & macro_abi::advanceNegative && cell != cells.end()) {
+            if (charges && !charge(members)) {
+              p[Steps] = p[StepLimit];
+              return fail(F::ResourceLimit, ValueBudget);
+            }
+            return fail(F::InvalidOperands);
+          }
+          // The whole locate is charged first.
+          if (charges && !charge(members)) {
+            p[Steps] = p[StepLimit];
+            return fail(F::ResourceLimit, ValueBudget);
+          }
+          return fail(F::NonConstantReference);
+        }
       }
       if (auto *e = element(value)) {
         const auto count = cells.at(e->cell).count;
@@ -2132,7 +2166,7 @@ struct RequestStorage {
                            !charges && !(aux & UINT32_MAX &
                                          ~(macro_abi::resolveForming |
                                            macro_abi::resolveDesignator | 1))));
-      require(!charges || (operation == S::Resolve && !designates));
+      require(!charges || operation == S::Resolve);
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
       const auto selectMembers = [&] {
@@ -2150,7 +2184,8 @@ struct RequestStorage {
       // The accessed byte size (below): a replaced object's extent.
       const Word size =
           (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                  macro_abi::resolveCharges ^ macro_abi::resolveForming)) >>
+                  macro_abi::resolveCharges ^ macro_abi::resolveForming ^
+                  macro_abi::resolveNegative)) >>
           1;
       if (base(value) >= stride) {
         auto *r = region(value);
@@ -2190,7 +2225,8 @@ struct RequestStorage {
       }
       const Word access =
           aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                 macro_abi::resolveCharges ^ macro_abi::resolveForming);
+                 macro_abi::resolveCharges ^ macro_abi::resolveForming ^
+                 macro_abi::resolveNegative);
       auto it = cells.find(base(value));
       // A designator into an object its owner destroyed: the evaluator
       // finds the released allocation right after the dereference's own
@@ -2212,8 +2248,15 @@ struct RequestStorage {
           it->second.type != type ||
           (operation != S::ResolveCleanup && !forming &&
            !held(it->second))) {
-        p[Failure] =
-            static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
+        // An ended referent in a live frame with a negative index below
+        // it: the evaluator fails at the index (macro_abi::resolveNegative).
+        const bool negative =
+            (aux & macro_abi::resolveNegative) && it != cells.end() &&
+            it->second.depth <= depth && it->second.type == type &&
+            !(operation == S::ResolveWrite && it->second.immutable);
+        p[Failure] = static_cast<Word>(
+            negative ? ConstantEvaluationFailure::InvalidOperands
+                     : ConstantEvaluationFailure::NonConstantReference);
         return Failed;
       }
       const auto *selected = element(value);
@@ -2300,8 +2343,10 @@ struct RequestStorage {
           it = roots.erase(it);
         } else
           ++it;
-      if (!depth)
+      if (!depth) {
         slotRoots.clear();
+        retired.clear();
+      }
       for (auto it = rootIds.begin(); it != rootIds.end();)
         if (!roots.contains(it->second))
           it = rootIds.erase(it);
