@@ -1,0 +1,43 @@
+"""Pointers into an ended local of a live frame: arithmetic moves them as
+the evaluator does, and a negative index below one fails at the index.
+Both macro engines stop alike, also at the last budgets before the end."""
+import os
+import re
+import subprocess
+import sys
+
+row = re.compile(r"^macro-execution engine=\S+ (steps=(\d+) failure=(\d+) "
+                 r"function=\d+ block=\d+ instruction=\d+)$", re.M)
+
+
+def run(engine, main, steps=None):
+    env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
+               GTI_MACRO_DISABLE_REPLAY="1")
+    args = [sys.argv[1], main, "--emit-mir", "-o", os.devnull]
+    if steps:
+        args += ["--constexpr-steps", str(steps)]
+    result = subprocess.run(args, capture_output=True, text=True, env=env,
+                            timeout=60)
+    assert result.returncode != 64, (engine, main, steps, result.stderr)
+    rows = row.findall(result.stderr)
+    assert len(rows) <= 1 and (rows or steps), (engine, main, result.stderr)
+    notes = [re.sub(r"^\S*/", "", line) for line in result.stderr.splitlines()
+             if ": error[" in line or ": note:" in line]
+    return result.returncode, [r[0] for r in rows], notes, rows
+
+
+# (main, exit code, the macro's failure: 0 completes, 3 non-constant
+# reference, 5 invalid operands)
+cases = [("moved.gti", 0, 0), ("past.gti", 65, 5), ("used.gti", 65, 3),
+         ("negative.gti", 65, 5), ("indexed.gti", 65, 5)]
+for main, code, failure in cases:
+    interpreter, native = run("interpreter", main), run("aot", main)
+    assert interpreter[:3] == native[:3], (main, interpreter, native)
+    assert interpreter[0] == code, (main, interpreter)
+    assert int(interpreter[3][0][2]) == failure, (main, interpreter)
+    # The total budget includes staging before the macro runs.
+    steps = int(interpreter[3][0][1])
+    for limit in range(steps - 12, steps + 2):
+        a = run("interpreter", main, limit)
+        b = run("aot", main, limit)
+        assert a[:3] == b[:3], (main, limit, a, b)
