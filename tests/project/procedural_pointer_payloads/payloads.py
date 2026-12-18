@@ -73,3 +73,14 @@ compare("element-address", "mut Shape s = Shape::pair({1, 2, 3}, 42); mut Shape*
 compare("element-address-restored", "mut Shape s = Shape::pair({1, 2, 3}, 42); mut Shape* q = &s; mut int k = 1; switch (s) { case Shape::pair(auto& x, auto& y): { unsafe { *q = Shape::none; const int* z = &x[0]; *q = Shape::pair({1, 2, 3}, 42); return z[k] == 2; } } default: return false; }", 101, 5)
 compare("element-address-same", "mut Shape s = Shape::pair({1, 2, 3}, 42); mut int k = 1; switch (s) { case Shape::pair(auto& x, auto& y): { unsafe { const int* z = &x[0]; return z[k] == 2 && y == 42; } } default: return false; }", 118)
 library.write_text(original)
+
+# The address of a part of a pointer's referent, formed inside a variant:
+# forming it checks no variant (the address carries the check to its use),
+# and an element of an array in a variant the enum no longer holds is a
+# plain address, charged down to the payload node. The enum is replaced by a
+# plain assignment, after the borrow the pointer came from has ended.
+derive = "mut int k = 1; mut Part* q = nullptr; mut Shape s = Shape::part(Part()); switch (s) { case Shape::part(mut auto& r): { q = pat(r); break; } default: { break; } } "
+compare("derive-other", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { int* z = &q->arr[k]; return z != nullptr; }", 162)
+compare("derive-other-use", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { int* z = &q->arr[k]; return *z == 7; }", 129, 5)
+compare("derive-restored", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { int* z = &q->arr[k]; s = Shape::part(Part()); return *z == 7; }", 206)
+compare("derive-same", derive + "s = Shape::part(Part()); unsafe { int* z = &q->arr[k]; return *z == 7; }", 189)
