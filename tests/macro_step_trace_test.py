@@ -30,6 +30,9 @@ END = re.compile(
     r"message=([a-z-]+) function=(\d+) block=(\d+) instruction=(\d+)$")
 ERROR = re.compile(r"error\[GTI-[A-Z]\d+\]: (.*)$")
 BOUNDED = "exceeded the compiler's bounded evaluation limit."
+GENERIC = "could not be evaluated during compilation."
+PROFILE = "This constexpr call requires the verified MIR execution profile. "
+UNSUPPORTED = (1, 2)
 RESOURCE_LIMIT = 4
 
 
@@ -82,7 +85,9 @@ int main() { return 0; }
 """
 
 # A procedural request: helper calls, syntax operations that charge their
-# own work in bulk, and a sealed result.
+# own work in bulk, raw-pointer formation and arithmetic, whose charges the
+# executing instruction reports as its own step limit, destruction of a
+# payload that owns cleanup, and a sealed result.
 MACRO_MAIN = """import "library.gti";
 int main() { return pick!({1 + 2 + 3 + 4}) - 10; }
 """
@@ -94,13 +99,98 @@ constexpr std::syntax::tokens middle(std::syntax::tokens input) {
 constexpr bool nonempty(std::syntax::tokens body) {
   return std::syntax::size(body) > 0u64;
 }
+class Tidy {
+public:
+  mut int x = 1;
+  constexpr Tidy() {}
+  ~Tidy() { this.x = 0; }
+};
+enum Kept { none, pair(Tidy first, Tidy second) };
+constexpr int tidy() {
+  Kept kept = Kept::pair(Tidy(), Tidy());
+  return 1;
+}
+class Row {
+public:
+  mut int[3] values = {1, 2, 3};
+  constexpr Row() {}
+};
+constexpr int second() {
+  unsafe {
+    mut int[3] values = {1, 2, 3};
+    mut int* at = &values[0];
+    at = at + 1;
+    mut Row row{};
+    int* field = &row.values[1];
+    return *at + *field - 2;
+  }
+}
 export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {
   auto body = middle(input);
-  if (!nonempty(body)) {
+  if (!nonempty(body) || second() != 2 || tidy() != 1) {
     return std::syntax::fail(std::syntax::location(input, 0u64, 1u64),
                              "empty input");
   }
   return std::syntax::parse(body);
+}
+"""
+
+# A request that always fails: a write through a pointer into a released
+# allocation is outside the procedural profile, and the address of an element
+# of a field array taken in a scope that has ended is read after it.
+RELEASED_MAIN = """import "library.gti";
+int main() { return released!({0}); }
+"""
+ENDED_MAIN = """import "library.gti";
+int main() { return ended!({0}); }
+"""
+RELEASED_LIBRARY = """export module library;
+import std.syntax;
+import std.memory;
+class Cell {
+public:
+  mut int a = 1;
+  mut int z = 2;
+  constexpr Cell() {}
+};
+class Item {
+public:
+  mut int b = 2;
+  constexpr Item() {}
+};
+class Shelf {
+public:
+  mut int h = 1;
+  mut Item[3] items = {Item(), Item(), Item()};
+  constexpr Shelf() {}
+};
+constexpr int read_ended() {
+  unsafe {
+    mut Item kept{};
+    mut Item* p = &kept;
+    if (kept.b == 2) {
+      mut Shelf shelf{};
+      p = &shelf.items[1];
+    }
+    return p[0].b;
+  }
+}
+constexpr int write_released() {
+  mut std::unique_ptr<Cell> owner = std::make_unique<Cell>();
+  mut Cell* p = &*owner;
+  owner.reset();
+  unsafe {
+    p->z = 9;
+    return p->z;
+  }
+}
+export #macro(proc) std::syntax::expr ended(std::syntax::tokens input) {
+  auto value = read_ended();
+  return std::syntax::parse(input);
+}
+export #macro(proc) std::syntax::expr released(std::syntax::tokens input) {
+  auto value = write_released();
+  return std::syntax::parse(input);
 }
 """
 
@@ -174,11 +264,17 @@ def check_text(name, budget, procedural, stderr, end):
     primary, message = errors[0], end[2]
     text = MESSAGES[message]
     if procedural and text:
-        # A procedural macro prints the evaluator's detail as its message.
+        # A procedural macro prints the evaluator's detail as its message,
+        # after the profile requirement for an unsupported operation.
+        if end[1] in UNSUPPORTED:
+            text = PROFILE + text
         assert primary == text, (name, budget, message, primary)
+    elif procedural and end[1] != RESOURCE_LIMIT:
+        # A macro failure with no detail names its failure generically.
+        assert primary.endswith(GENERIC), (name, budget, message, primary)
     else:
-        # Other constant contexts, and a failure with no detail, print their
-        # own bounded-limit text for every step-limit failure.
+        # Other constant contexts, and a macro's step-limit failure with no
+        # detail, print their own bounded-limit text.
         assert end[1] == RESOURCE_LIMIT, (name, budget, end)
         assert BOUNDED in primary, (name, budget, message, primary)
 
@@ -201,10 +297,13 @@ def check(gti, name, files, workdir, entry_name, shapes, messages):
             assert following[0] == previous[0] + previous[1], (name, previous)
         assert evaluation["end"][0] == last[0] + last[1] or \
             evaluation["end"][1] != 0, name
+    total = max(e["steps"][-1][0] + e["steps"][-1][1]
+                for e in recorded.values())
     failing, limits, seen, said = set(), set(), set(), set()
-    budget, passed = 0, 0
-    # Past the first budget that compiles, a few more must agree as well.
-    while passed < 3:
+    budget, passed, beyond = 0, 0, 0
+    # Past the first budget that compiles, or that leaves every evaluation
+    # more steps than it takes, a few more must agree as well.
+    while passed < 3 and beyond < 3:
         budget += 1
         assert budget < 100000, name
         plain = run(gti, entry, workdir, budget, False)
@@ -216,6 +315,8 @@ def check(gti, name, files, workdir, entry_name, shapes, messages):
             (name, budget, plain.stderr, traced_plain)
         if traced.returncode == 0:
             passed += 1
+        elif observed and all(e["limit"] > total for e in observed):
+            beyond += 1
         for key, evaluation in keyed(observed).items():
             assert key in recorded, (name, budget, key)
             limit = evaluation["limit"]
@@ -223,10 +324,14 @@ def check(gti, name, files, workdir, entry_name, shapes, messages):
             expected = derive(recorded[key], limit)
             actual = evaluation["end"]
             assert actual == expected, (name, budget, key, expected, actual)
-            check_text(name, budget, name == "macro", traced_plain, actual)
+            check_text(name, budget, name != "constant", traced_plain, actual)
             if actual[1] != 0:
                 failing.add(limit)
                 step = overrun(recorded[key], limit)
+                if step is None:
+                    # The evaluation fails on its own, past its last charge.
+                    said.add(actual[2])
+                    continue
                 root = int(key[0].split(":")[1])
                 if step[1] > 1:
                     seen.add("bulk")
@@ -240,9 +345,13 @@ def check(gti, name, files, workdir, entry_name, shapes, messages):
                       if step[0] + step[1] <= limit]
             prefix += [step for step in recorded[key]["steps"]
                        if step[0] <= limit < step[0] + step[1]][:1]
-            assert evaluation["steps"] == prefix, (name, budget)
-    total = max(e["steps"][-1][0] + e["steps"][-1][1]
-                for e in recorded.values())
+            traced = evaluation["steps"]
+            assert traced[:len(prefix)] == prefix, (name, budget)
+            # A caller may set a failed charge aside; the charge that then
+            # reports the limit also adds nothing and overruns it again.
+            for step in traced[len(prefix):]:
+                assert prefix and step[0] == prefix[-1][0], (name, budget)
+                assert step[0] + step[1] > limit, (name, budget)
     # Every limit up to the last step was replayed, and failed.
     assert set(range(0, total)) <= failing, (name, total, sorted(failing))
     assert any(limit >= total for limit in limits), name
@@ -268,7 +377,17 @@ def main():
                              "library.gti": MACRO_LIBRARY}, workdir,
               "main.gti", {"nested", "other failure"},
               {"mir-steps", "procedural-steps", "argument-exact",
-               "intrinsic-argument"})
+               "intrinsic-argument", "destruction-body"})
+        workdir = Path(directory) / "released"
+        workdir.mkdir()
+        check(gti, "released", {"main.gti": RELEASED_MAIN,
+                                "library.gti": RELEASED_LIBRARY}, workdir,
+              "main.gti", set(), {"mir-steps", "outside-profile"})
+        workdir = Path(directory) / "ended"
+        workdir.mkdir()
+        check(gti, "ended", {"main.gti": ENDED_MAIN,
+                             "library.gti": RELEASED_LIBRARY}, workdir,
+              "main.gti", set(), {"mir-steps", "outside-profile"})
     print("macro step trace tests passed")
 
 

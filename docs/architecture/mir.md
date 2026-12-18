@@ -272,8 +272,11 @@ function, block, instruction) tuple the evaluation reported. `message=` names
 the failure's detail text from one table in the evaluator; a procedural macro
 prints that text as its diagnostic, and other constant contexts print their
 bounded-limit text. Each charge line carries the tuple the evaluation would
-report if that charge were the first to overrun, so the outcome at every smaller limit k is the first line with
-`before + amount > k`, or the end tuple when none overruns. The record is
+report if that charge were the first to overrun, so the outcome at every
+smaller limit k is the first line with `before + amount > k`, or the end tuple
+when none overruns. Where a caller sets a failed charge aside, the charge that
+then reports the limit adds nothing and overruns at the same count, so the
+set-aside charge carries that report's failure and message. The record is
 observational: it charges nothing and changes no result, and a traced
 procedural request runs whole rather than replaying a staged prefix.
 Passive structural records also admit by-value parameters, local copies,

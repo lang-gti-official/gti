@@ -2588,7 +2588,14 @@ private:
     if (recipe.destructor) {
       const auto *destructor =
           program.findDestructorInstance(*recipe.destructor);
-      const auto value = readLocation(location);
+      // A step limit reached while reading the object is reported as the
+      // missing body below.
+      const auto value = [&] {
+        const TraceFailureScope traced(
+            *this, ConstantEvaluationFailure::UnsupportedExpression,
+            tracePosition, TraceMessage::DestructionBody);
+        return readLocation(location);
+      }();
       if (!destructor ||
           destructor->definitionKind != MirDefinitionKind::Source || !value)
         return fail(caller, ConstantEvaluationFailure::UnsupportedExpression,
@@ -2819,6 +2826,10 @@ private:
           const auto *element = location.type;
           container.type = nullptr;
           const auto &backing = storage(container);
+          // A step limit reached here leaves an ordinary subobject address,
+          // whose own charge below then reports the limit.
+          const TraceFailureScope traced(*this, traceFailure, tracePosition,
+                                         TraceMessage::MirSteps);
           const auto array =
               backing && container.epoch == epoch(container)
                   ? project(*backing, container.path, *element, 0)
@@ -2840,7 +2851,7 @@ private:
         }
         pointerBases.push_back(std::move(base));
       }
-      if (!charge(1))
+      if (!chargeInFrame(1))
         return stepLimitFailure(frame);
       frame.values[*instruction.result] =
           pointerValue(instruction.info.type, pointerBases.size(), offset);
@@ -3463,7 +3474,7 @@ private:
             static_cast<std::size_t>(*first) > text->size() ||
             static_cast<std::size_t>(*count) > text->size() - *first)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        if (!charge(static_cast<std::size_t>(*count)))
+        if (!chargeInFrame(static_cast<std::size_t>(*count)))
           return stepLimitFailure(frame);
         for (std::int64_t index = 0; index < *count; ++index) {
           Location slot;
@@ -3487,7 +3498,7 @@ private:
         const auto count = signedOffset(arguments[1]);
         if (!count || *count < 0)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        if (!charge(static_cast<std::size_t>(*count)))
+        if (!chargeInFrame(static_cast<std::size_t>(*count)))
           return stepLimitFailure(frame);
         // A character has no destructor. End each lifetime exactly as for
         // ObjectDestroy, including invalidating references to the old slot.
@@ -3657,7 +3668,7 @@ private:
             return fail(frame, ConstantEvaluationFailure::InvalidOperands);
           count = *requested;
         }
-        if (!charge(static_cast<std::size_t>(count)))
+        if (!chargeInFrame(static_cast<std::size_t>(count)))
           return stepLimitFailure(frame);
         for (std::int64_t index = 0; index < count; ++index) {
           Location target, source;
@@ -3692,7 +3703,7 @@ private:
         const auto count = signedOffset(arguments[1]);
         if (!count || *count < 0)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        if (!charge(static_cast<std::size_t>(*count)))
+        if (!chargeInFrame(static_cast<std::size_t>(*count)))
           return stepLimitFailure(frame);
         std::string text;
         text.reserve(static_cast<std::size_t>(*count));
@@ -5090,7 +5101,9 @@ private:
   // Syntax operations executing; their limit errors fail at their frame.
   std::size_t syntaxOperations = 0;
   // The detail a step-limit failure carries, which a procedural macro
-  // prints as its diagnostic. Other constant contexts print their own
+  // prints as its diagnostic (after "This constexpr call requires the
+  // verified MIR execution profile. " for an unsupported expression or
+  // type). Other constant contexts print their own
   // bounded-limit text for every ResourceLimit failure.
   enum class TraceMessage : unsigned char {
     None,
@@ -5102,6 +5115,8 @@ private:
     IntrinsicArgument,
     PersistentInput,
     PublishedAddress,
+    OutsideProfile,
+    DestructionBody,
     Unlisted,
   };
   struct TraceMessageText {
@@ -5111,7 +5126,8 @@ private:
   };
   // BoundedLimit carries no detail: the context names its subject, as in
   // "The procedural macro 'm' exceeded the compiler's bounded evaluation
-  // limit."
+  // limit." for a step-limit failure, or "... could not be evaluated during
+  // compilation." for any other failure.
   static constexpr TraceMessageText kTraceMessages[] = {
       {TraceMessage::None, "none", ""},
       {TraceMessage::BoundedLimit, "bounded-limit", ""},
@@ -5130,6 +5146,11 @@ private:
       {TraceMessage::PublishedAddress, "published-address",
        "A published constexpr address must refer to immutable constexpr "
        "program storage."},
+      {TraceMessage::OutsideProfile, "outside-profile",
+       "This operation is outside the procedural constant-execution "
+       "profile."},
+      {TraceMessage::DestructionBody, "destruction-body",
+       "Constant destruction requires an available source body."},
       {TraceMessage::Unlisted, "unlisted", ""},
   };
   TraceMessage traceMessage = TraceMessage::BoundedLimit;
@@ -5154,6 +5175,14 @@ private:
       owner.traceMessage = previousMessage;
     }
   };
+
+  // A charge whose failure the executing instruction reports through
+  // stepLimitFailure, with the MIR execution-step detail.
+  bool chargeInFrame(std::size_t amount) {
+    const TraceFailureScope traced(*this, traceFailure, tracePosition,
+                                   TraceMessage::MirSteps);
+    return charge(amount);
+  }
 
   bool chargeProcedural(std::size_t amount) {
     const TraceFailureScope traced(*this, traceFailure, tracePosition,
