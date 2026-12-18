@@ -1,0 +1,27 @@
+// Writing through a raw pointer into the member moved out of a heap object
+// fails at that write; its siblings stay reachable.
+import std.memory;
+class U {
+public:
+  mut std::unique_ptr<int> p = std::make_unique<int>(4);
+  mut int n = 1;
+  constexpr U() {}
+};
+class Q {
+public:
+  mut U u{};
+  mut int m = 2;
+  constexpr Q() {}
+};
+constexpr int eat(U u) { return u.n; }
+constexpr int write_moved() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    p->m = 3;
+    p->u.n = 5; //~ ERROR GTI-S2057 reads a binding that is not constexpr
+    return k;
+  }
+}
+constexpr int value = write_moved();
