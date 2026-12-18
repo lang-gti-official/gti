@@ -3,6 +3,7 @@
 #include <functional>
 #include <llvm/IR/IRBuilder.h>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace lang::native_llvm {
@@ -29,8 +30,11 @@ public:
   void push(MirBlockId, MirInstructionId, bool macro);
   void beginCleanup(MirBlockId, MirInstructionId, size_t);
   void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
+  // aux: for a payload node, the address of two words naming the enum's
+  // address and byte size, so the host can check the variant an address
+  // formed below it selects (Storage::Project).
   llvm::Value *project(MirBlockId, MirInstructionId, llvm::Value *, size_t,
-                       size_t selector = 0);
+                       size_t selector = 0, llvm::Value *aux = nullptr);
   llvm::Value *replacementPath();
   // The path of an object replaced through a pointer: its designator's.
   void setReplacementPath(llvm::Value *path);
@@ -78,6 +82,14 @@ public:
   void enter(const FunctionAbi &, std::span<const ParameterLane>,
              const SemanticType *);
   void before(MirBlockId, const MirInstruction &);
+  // Right before an assignment through a pointer forms its destination's
+  // address: the write's own charges, after its operands, the compound
+  // read and the operation (writeThrough).
+  void beforeDestination();
+  // A payload field borrowed from the enum of this byte size at this
+  // address: its path node names the variant, which the host checks
+  // wherever an address formed below it is used.
+  void borrowPayload(llvm::Value *address, uint64_t size);
   void beforeStore();
   void ownerWrite(llvm::Value *, llvm::Value *, const SemanticType &);
   void after(MirBlockId, const MirInstruction &, llvm::Value *, llvm::Value *);
@@ -86,6 +98,9 @@ public:
   // and charged, in the evaluator's order (read()). Consumes the mark.
   // An index guard reads the element as a value would.
   bool guardRead = false;
+  // While before() reads a compound write's destination through a pointer:
+  // the raw access is a read (Storage::Resolve), not the write.
+  bool readsDestination = false;
   // Whether a signed index below the pointer of the raw place this row
   // resolves (an operand or its receiver) is negative: the evaluator then
   // fails while locating, before charging the referent's path.
@@ -165,5 +180,22 @@ private:
   void storeFieldPath(MirBlockId, MirInstructionId, SymbolId field,
                       llvm::Value *selected);
   void read(const MirOperand &);
+  // The address a reference's designator names, for the variant check of an
+  // access through a reference (ProceduralLowering::checksVariants), or
+  // null when the unit needs none or the place is not reached through one.
+  llvm::Value *variantAddress(const MirPlace *place, bool indexed = false);
+  std::optional<llvm::Value *> variantWithin(const MirPlace *place);
+  void checkVariant(llvm::Value *selected, const MirPlace *named,
+                    llvm::Value *fallback = nullptr);
+  // An assignment whose destination is reached through a raw pointer:
+  // before() reads a compound destination, beforeDestination() writes.
+  const MirInstruction *through = nullptr;
+  // A payload borrow's row and enum designator, until borrowPayload.
+  const MirInstruction *payloadBorrow = nullptr;
+  llvm::Value *payloadHeld = nullptr;
+  // The parts a write below a pointer's referent locates (path()).
+  llvm::Value *designatorMembers = nullptr;
+  void readThrough(const MirInstruction &);
+  void writeThrough(const MirInstruction &);
 };
 } // namespace lang::native_llvm

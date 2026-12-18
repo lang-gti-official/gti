@@ -172,6 +172,21 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
+// A terminator that reads a pointer's referent or a member of it, as a
+// switch on *p or p->e does: the pointer resolves at the terminator's own
+// step.
+inline bool terminalRawRead(const MirBody &body, const MirBlock &block) {
+  const auto &value = block.terminator.value;
+  const auto *place =
+      value && value->place ? body.findPlace(value->place) : nullptr;
+  return place && place->root == MirPlaceRootKind::Value &&
+         !place->projections.empty() &&
+         place->projections.front().kind == MirProjectionKind::RawDereference &&
+         std::all_of(place->projections.begin() + 1, place->projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field;
+                     });
+}
 // Marks a Storage::Local formed by a source address-of, whose path operand
 // is the designator it was formed through.
 inline constexpr std::uint64_t formedDesignator = std::uint64_t{1} << 62;
@@ -209,6 +224,23 @@ inline bool readsDesignator(const MirBody &body, const MirOperand &arg) {
            return part.kind == MirProjectionKind::Dereference ||
                   part.kind == MirProjectionKind::RawDereference;
          });
+}
+// A place rooted at a method's receiver reads the receiver's designator:
+// the evaluator projects the receiver's path to reach it.
+inline bool readsReceiver(const MirBody &body, const MirOperand &arg) {
+  const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+  return place && place->root == MirPlaceRootKind::This;
+}
+inline bool readsReceiver(const MirBody &body, const MirInstruction &op) {
+  auto rooted = [&](const MirOperand &arg) { return readsReceiver(body, arg); };
+  if (op.destination) {
+    MirOperand written{};
+    written.place = *op.destination;
+    if (rooted(written))
+      return true;
+  }
+  return (op.receiver && rooted(*op.receiver)) ||
+         std::ranges::any_of(op.operands, rooted);
 }
 // Forming a reference from a vacant local fails where it is formed.
 inline bool checksDesignator(const MirBody &body, const MirInstruction &op) {

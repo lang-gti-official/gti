@@ -103,6 +103,42 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   const bool storage = plan.isMacro() && origin && !req[Site] && result.steps &&
                        result.steps <= req[StepLimit] &&
                        req[Depth] < req[DepthLimit];
+  // A terminator reading a pointer's whole referent (a switch on *p): its
+  // resolve finds the referent ended, or outside the variant an address
+  // below a payload node selects (Storage::Resolve).
+  const auto *failedBlock =
+      plan.isMacro() && !origin && !receiver && !req[Instruction]
+          ? findMirBody(plan.mir(), result.body)->findBlock(req[Block])
+          : nullptr;
+  const bool terminal =
+      failedBlock && !req[Site] && result.steps &&
+      result.steps <= req[StepLimit] && req[Depth] < req[DepthLimit] &&
+      procedural::terminalRawRead(*findMirBody(plan.mir(), result.body),
+                                  *failedBlock);
+  // A terminator reading a designator, or a place below the receiver, in a
+  // unit whose accesses check variants (Storage::CheckPath).
+  const bool terminalVariant =
+      failedBlock && !req[Site] && result.steps &&
+      result.steps <= req[StepLimit] && req[Depth] < req[DepthLimit] &&
+      plan.checksVariants() && failedBlock->terminator.value &&
+      (procedural::readsDesignator(*findMirBody(plan.mir(), result.body),
+                                   *failedBlock->terminator.value) ||
+       procedural::readsReceiver(*findMirBody(plan.mir(), result.body),
+                                 *failedBlock->terminator.value));
+  // An access whose path may cross a payload node, in such a unit.
+  const auto variantAccess = [&] {
+    if (!storage || !plan.checksVariants())
+      return false;
+    const auto *checked = findMirBody(plan.mir(), result.body);
+    return procedural::checksDesignator(*checked, *origin) ||
+           procedural::readsReceiver(*checked, *origin) ||
+           (origin->kind == MirInstructionKind::Assign && origin->destination &&
+            [&] {
+              MirOperand written{};
+              written.place = *origin->destination;
+              return procedural::readsDesignator(*checked, written);
+            }());
+  };
   const bool cast = storage && origin->operation == MirOperation::Convert &&
                     origin->info.type.kind == SemanticType::RawPointer;
   const bool offset =
@@ -227,6 +263,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   } else if (req[Failure] ==
                  static_cast<unsigned>(
                      ConstantEvaluationFailure::UnsupportedExpression) &&
+             req[Detail] == UncheckedVariant) {
+    // A path through a payload node whose variants native code could not
+    // check: a refusal, never a value.
+    if (!terminalVariant && !variantAccess())
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.detail = procedural::outsideProfile;
+  } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
              req[Detail] == UnrootedAddress) {
     // Only a receiver-rooted address may lack a root; any other is a
     // compiler defect, never a property of the macro.
@@ -287,6 +333,25 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                                  ConstantEvaluationFailure::UnsupportedType) &&
              cast && !req[Detail]) {
     result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (terminal && !req[Detail] &&
+             (req[Failure] ==
+                  static_cast<unsigned>(
+                      ConstantEvaluationFailure::NonConstantReference) ||
+              // Another variant than an address below a payload node
+              // selects: only a unit that borrows a variant's field forms
+              // one.
+              (plan.borrowsPayloads() &&
+               req[Failure] ==
+                   static_cast<unsigned>(
+                       ConstantEvaluationFailure::InvalidOperands)))) {
+    result.failure = static_cast<ConstantEvaluationFailure>(req[Failure]);
+    if (result.failure == ConstantEvaluationFailure::NonConstantReference)
+      result.detail = procedural::outsideProfile;
+  } else if (terminalVariant && !req[Detail] &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::InvalidOperands)) {
+    // The variant a terminator's designator selects is no longer held.
+    result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(
@@ -364,7 +429,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
          origin->kind == MirInstructionKind::CleanupBeforeAssign) &&
         plan.cleanup(result.body, *origin) &&
         activePayloadEnum(*plan.cleanup(result.body, *origin));
-    if (!restore && !comparison && !offset && !region && !tag &&
+    // An access through a reference whose path selects a variant its enum
+    // no longer holds (Storage::CheckPath with the referent's address).
+    const bool variant = variantAccess();
+    if (!restore && !comparison && !offset && !region && !tag && !variant &&
         !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)
