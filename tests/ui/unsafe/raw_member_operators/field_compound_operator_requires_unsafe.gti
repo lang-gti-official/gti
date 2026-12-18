@@ -1,0 +1,20 @@
+// The field selection in `p->field += k` is still a raw pointer member access.
+class Counter {
+public:
+  mut int value = 1;
+  Counter() {}
+  void operator+=(int k) mut { this.value = this.value + k; }
+};
+
+class Holder {
+public:
+  mut Counter counter{};
+  Holder() {}
+};
+
+int main() {
+  mut Holder holder{};
+  mut Holder* p = &holder;
+  p->counter += 4; //~ ERROR GTI-S2055
+  return holder.counter.value;
+}
