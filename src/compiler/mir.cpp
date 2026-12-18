@@ -3846,7 +3846,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   };
   std::unordered_map<MirInstructionId, std::vector<StagedStorageInput>> staged;
   if (query != nullptr) {
-    std::unordered_map<MirValueId, MirInstructionId> inputConsumers;
+    struct InputConsumer {
+      MirInstructionId id = 0;
+      bool normal = false;
+    };
+    std::unordered_map<MirValueId, InputConsumer> inputConsumers;
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
         if (instruction.tombstone || !orderedInvocation(instruction))
@@ -3879,7 +3883,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           retainDirect(operand);
         const auto retain = [&](const MirOperand &operand) {
           if (operand.kind == MirOperandKind::Value)
-            inputConsumers.emplace(operand.value, instruction.id);
+            inputConsumers.emplace(
+                operand.value,
+                InputConsumer{instruction.id, block.activeFailure == 0});
         };
         if (instruction.receiver)
           retain(*instruction.receiver);
@@ -3914,10 +3920,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                         }))
           continue;
         const auto foundConsumer = inputConsumers.find(*input.result);
-        const MirInstructionId consumer =
-            foundConsumer == inputConsumers.end() ? 0 : foundConsumer->second;
-        // An interrupted invocation has no consumer; its already bound inputs
-        // remain protected until the verified terminal failure boundary.
+        const auto consumer = foundConsumer == inputConsumers.end()
+                                  ? InputConsumer{}
+                                  : foundConsumer->second;
         std::vector<std::pair<MirBlockId, std::size_t>> pending{
             {inputBlock.id, start + 1}};
         std::set<std::pair<MirBlockId, std::size_t>> visited;
@@ -3946,15 +3951,27 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                      input.callInputKind == HirCallInputKind::MutableBorrow
                          ? AccessMode::Mutable
                          : AccessMode::ReadOnly,
-                 .consumer = consumer});
-            if (instruction.id == consumer) {
+                 .consumer = consumer.id});
+            if (instruction.id == consumer.id) {
               consumed = true;
               break;
             }
           }
-          if (!consumed)
-            for (const auto successor : successors(current->terminator))
-              pending.emplace_back(successor, 0);
+          if (consumed)
+            continue;
+          // The failure edge of a later argument cannot return to a normal
+          // invocation. Its staged reference has no other use. Keep checking
+          // the producer itself, all ordinary loans and the cleanup of any
+          // prepared owners. Without a known normal consumer, stay
+          // conservative.
+          const auto &term = current->terminator;
+          if (consumer.normal && current->activeFailure == 0 &&
+              term.kind == MirTerminatorKind::Invoke) {
+            pending.emplace_back(term.target, 0);
+            continue;
+          }
+          for (const auto successor : successors(term))
+            pending.emplace_back(successor, 0);
         }
       }
     }
