@@ -236,6 +236,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.kind == MirInstructionKind::EndBorrow) &&
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::RawDereference ||
+       op.unsafeOperation == UnsafeOperationKind::RawIndex ||
        op.unsafeOperation == UnsafeOperationKind::ErasedReferenceRestore) &&
       op.loan;
   // Loading the checked referent of an unsafe call retains the marker
@@ -281,6 +282,33 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
+  // A raw access only through a loan formed earlier (a reference bound to
+  // a pointer's referent, a call on it): no place here is reached through
+  // the pointer itself.
+  const auto rawPlace = [&](const MirOperand &arg) {
+    // A loan's place names the referent the loan was formed from, located
+    // again as the borrow located it.
+    if (arg.kind == MirOperandKind::Loan && arg.loan)
+      return false;
+    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    return place && std::ranges::any_of(place->projections, [](auto &part) {
+             return part.kind == MirProjectionKind::RawDereference ||
+                    part.kind == MirProjectionKind::RawIndex;
+           });
+  };
+  const auto *rawDestination =
+      op.destination ? body.findPlace(*op.destination) : nullptr;
+  const bool rawLoan =
+      plan.isMacro() && op.rawMemoryAccess &&
+      (op.kind == MirInstructionKind::Initialize ||
+       op.kind == MirInstructionKind::Call) &&
+      std::ranges::none_of(op.operands, rawPlace) &&
+      !(op.receiver && rawPlace(*op.receiver)) &&
+      !(rawDestination &&
+        std::ranges::any_of(rawDestination->projections, [](auto &part) {
+          return part.kind == MirProjectionKind::RawDereference ||
+                 part.kind == MirProjectionKind::RawIndex;
+        }));
   const bool storage = plan.isMacro() && plan.storageCall(op);
   if (storage &&
       (op.intrinsic == IntrinsicKind::RawBorrow ||
@@ -331,14 +359,25 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
             : !constantIntegerDomain(op.operands[1].type)) ||
        !op.result))
     reject("unsupported pointer offset");
+  // p++, p--, p += n on a raw pointer local: MIR commits the computed
+  // pointer (Storage::Advance) with the arithmetic's unsafe kind.
+  const bool pointerCommit =
+      plan.isMacro() && op.kind == MirInstructionKind::Assign &&
+      op.unsafeOperation == UnsafeOperationKind::PointerArithmetic &&
+      op.operands.size() == 1 &&
+      op.operands.front().kind == MirOperandKind::Value &&
+      op.operands.front().type.kind == SemanticType::RawPointer &&
+      rawDestination && rawDestination->projections.empty() &&
+      rawDestination->type == op.operands.front().type;
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
       (op.tracksCaller && !plan.isMacro()) ||
-      (op.rawMemoryAccess && !localAccess) ||
+      (op.rawMemoryAccess && !localAccess && !rawLoan) ||
       (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
        !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
-       !direct && !storage && !pointerArithmetic &&
+       !rawLoan && !direct && !storage && !pointerArithmetic &&
+       !pointerCommit &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
@@ -470,34 +509,25 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
     if (!plan.isMacro() || !place || op.kind != MirInstructionKind::Compute ||
         !op.result || op.operands.front().kind != MirOperandKind::Address ||
         !plan.elementKey(place->type) ||
-        !((place->root == MirPlaceRootKind::Symbol &&
-           place->projections.empty() &&
-           place->access == AccessMode::ReadOnly) ||
-          (place->root == MirPlaceRootKind::Binding &&
-           place->projections.empty()) ||
-          (place->root == MirPlaceRootKind::Loan && place->loan &&
-           place->projections.empty()) ||
-          // Through a reference binding. A unique owner's object has a heap
-          // lifetime the native host does not track yet.
-          (place->root == MirPlaceRootKind::Binding &&
-           place->projections.size() == 1 &&
-           place->projections.front().kind == MirProjectionKind::Dereference &&
-           std::ranges::none_of(body.places,
-                                [&](const auto &root) {
-                                  return root.root ==
-                                             MirPlaceRootKind::Binding &&
-                                         root.binding == place->binding &&
-                                         root.projections.empty() &&
-                                         root.type.kind ==
-                                             SemanticType::UniqueOwner;
-                                })) ||
-          procedural::addressedArray(body, *place) ||
-          ((place->root == MirPlaceRootKind::This ||
-            place->root == MirPlaceRootKind::Binding) &&
-           !place->projections.empty() &&
-           std::ranges::all_of(
-               place->projections,
-               [](auto &p) { return p.kind == MirProjectionKind::Field; }))) ||
+        // Any place a borrow designates: the root and every selection up
+        // to the object, through references, owners and items alike. The
+        // host roots it where the reference's referent is rooted.
+        !(place->root == MirPlaceRootKind::Binding ||
+          place->root == MirPlaceRootKind::This ||
+          (place->root == MirPlaceRootKind::Loan && place->loan) ||
+          place->root == MirPlaceRootKind::Value ||
+          (place->root == MirPlaceRootKind::Symbol &&
+           place->access == AccessMode::ReadOnly)) ||
+        // A part of a pointer's referent: the pointer's own dereference or
+        // index, then the members the address selects in the referent
+        // (Storage::Derive). The referent itself is the pointer.
+        !(procedural::derivedAddress(*place) ||
+          std::ranges::all_of(place->projections,
+                              [](auto &p) {
+                                return p.kind == MirProjectionKind::Field ||
+                                       p.kind == MirProjectionKind::Index ||
+                                       p.kind == MirProjectionKind::Dereference;
+                              })) ||
         op.info.type.kind != SemanticType::RawPointer ||
         op.info.type.arguments.size() != 1 ||
         op.info.type.arguments.front() != place->type)
@@ -515,6 +545,21 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   case MirOperation::ShiftLeft:
   case MirOperation::ShiftRight:
     if (!plan.isMacro())
+      reject("unsupported scalar operation");
+    break;
+  // A compound assignment through a pointer (a named place's is a load and
+  // an operation): its operation fails as the separate one does.
+  case MirOperation::AddAssign:
+  case MirOperation::SubtractAssign:
+  case MirOperation::MultiplyAssign:
+  case MirOperation::DivideAssign:
+  case MirOperation::RemainderAssign:
+  case MirOperation::BitwiseAndAssign:
+  case MirOperation::BitwiseOrAssign:
+  case MirOperation::BitwiseXorAssign:
+  case MirOperation::ShiftLeftAssign:
+  case MirOperation::ShiftRightAssign:
+    if (!plan.isMacro() || !plan.localAccess(op))
       reject("unsupported scalar operation");
     break;
   case MirOperation::Identity:
@@ -694,15 +739,19 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
         reject("requires verified constant storage");
       continue;
     }
-    // A record reached through a raw pointer may be projected to its
-    // fields, as through a reference.
+    // A record reached through a raw pointer is named, and projected to
+    // its fields and their elements, as through a reference.
     if (plan.isMacro() && place.root == MirPlaceRootKind::Value &&
         !place.projections.empty() &&
-        place.projections.front().kind == MirProjectionKind::RawDereference &&
-        place.projections.size() > 1 &&
-        std::ranges::all_of(
-            place.projections | std::views::drop(1),
-            [](auto &p) { return p.kind == MirProjectionKind::Field; }) &&
+        (place.projections.front().kind == MirProjectionKind::RawDereference ||
+         place.projections.front().kind == MirProjectionKind::RawIndex) &&
+        (place.projections.size() > 1 ||
+         place.type.kind == SemanticType::Class) &&
+        std::ranges::all_of(place.projections | std::views::drop(1),
+                            [](auto &p) {
+                              return p.kind == MirProjectionKind::Field ||
+                                     p.kind == MirProjectionKind::Index;
+                            }) &&
         local(place.type) && !place.foreignStorage) {
       auto *source = body.findValue(place.value);
       if (!source || source->info.type.kind != SemanticType::RawPointer ||
@@ -1051,18 +1100,44 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
   return false;
 }
 bool ProceduralLowering::localAccess(const MirInstruction &op) {
-  // A member read through a record pointer is admitted; a member write
-  // is not yet (its rebuild charges follow the designator's path).
+  // A read or a write (plain or compound) of a pointer's referent or of a
+  // member below it. A member write rebuilds along the referent's
+  // designator extended by the member's path (ProceduralWork::before).
+  const bool assign = op.kind == MirInstructionKind::Assign &&
+                      (op.operation == MirOperation::Assign ||
+                       (op.operation >= MirOperation::AddAssign &&
+                        op.operation <= MirOperation::ShiftRightAssign));
   return op.rawMemoryAccess &&
          (((op.unsafeOperation == UnsafeOperationKind::RawDereference ||
-            op.unsafeOperation == UnsafeOperationKind::RawIndex) &&
-           (op.kind == MirInstructionKind::Load ||
-            (op.kind == MirInstructionKind::Assign &&
-             op.operation == MirOperation::Assign))) ||
+            op.unsafeOperation == UnsafeOperationKind::RawIndex ||
+            op.unsafeOperation == UnsafeOperationKind::RawMember) &&
+           (op.kind == MirInstructionKind::Load || assign)) ||
           // The replaced value of a whole object assigned through a pointer.
           op.kind == MirInstructionKind::CleanupBeforeAssign ||
-          (op.unsafeOperation == UnsafeOperationKind::RawMember &&
-           op.kind == MirInstructionKind::Load));
+          // A reference to a pointer's referent, or to a part of it.
+          op.kind == MirInstructionKind::Borrow ||
+          op.kind == MirInstructionKind::CallInput ||
+          // A text view's length read through a pointer: the receiver is
+          // read as a load of the referent is.
+          (op.kind == MirInstructionKind::Call && op.receiver &&
+           op.operands.empty() &&
+           (op.intrinsic == IntrinsicKind::StringViewSize ||
+            op.intrinsic == IntrinsicKind::StringViewEmpty)) ||
+          // A payload enum's variant field read through a pointer.
+          (op.kind == MirInstructionKind::Compute &&
+           op.operation == MirOperation::PayloadExtract &&
+           op.operands.size() == 1) ||
+          // A method or operator called on the referent, or on a member of
+          // it: the receiver is a borrow of the place, formed as a call
+          // input's is (admission refuses one reached through an index).
+          (op.kind == MirInstructionKind::Call && op.functionTarget &&
+           op.receiver &&
+           (op.receiver->kind == MirOperandKind::BorrowRead ||
+            op.receiver->kind == MirOperandKind::BorrowWrite)) ||
+          // A reference bound from such a loan locates its place again.
+          (op.kind == MirInstructionKind::Initialize &&
+           op.operands.size() == 1 &&
+           op.operands.front().kind == MirOperandKind::Loan));
 }
 bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
   if (!isMacro() || address.kind != MirBodyKind::Constructor)
@@ -1205,6 +1280,20 @@ ProceduralLowering::ProceduralLowering(
       for (const auto &op : block.instructions) {
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
           owners_ = true;
+        if (op.operation == MirOperation::PayloadExtract &&
+            op.payloadExtractionKind == PayloadExtractionKind::BorrowValue)
+          payloadBorrows_ = true;
+        // Forming the address of a part of a pointer's referent depends on
+        // the variants its path selects as well (Storage::ArrayElement): a
+        // pointer outlives the borrow it was formed from, so the enum can be
+        // replaced by a plain assignment before the address is formed.
+        if (op.rawMemoryAccess ||
+            (op.operation == MirOperation::AddressOf &&
+             op.operands.size() == 1 && op.operands.front().place &&
+             procedural::derivedAddress(
+                 *findMirBody(mir(), address)
+                      ->findPlace(op.operands.front().place))))
+          rawAccess_ = true;
         if (macro)
           for (const auto &arg : op.operands) {
             const auto *place =
@@ -1218,6 +1307,14 @@ ProceduralLowering::ProceduralLowering(
                                   place->type.kind == SemanticType::Class
                               ? &movedWhole_
                               : nullptr;
+            // A field of the receiver moved out stays retired for the
+            // receiver's owner, whichever frame later cleans it up.
+            if (place->root == MirPlaceRootKind::This &&
+                !place->projections.empty() &&
+                std::ranges::all_of(place->projections, [](const auto &part) {
+                  return part.kind == MirProjectionKind::Field;
+                }))
+              moved = &movedFields_;
             if (procedural::elementPart(*place))
               moved = &movedElements_;
             if (moved && std::ranges::find(*moved, place->type) == moved->end())

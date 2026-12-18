@@ -71,6 +71,9 @@ def invoke(case, engine, *flags, expected=None, error=None, interrupt=False):
         assert subprocess.run([str(output.absolute())], timeout=5).returncode == expected, log
     if interrupt:
         assert len(killed) == 1 and "macro-native request=" + killed[0] + " " not in log, log
+        # A kill from outside is a host that could not run the request,
+        # never a native refusal.
+        assert log.count("macro-host-unavailable engine=aot reason=") == 1, log
         assert len(worker.findall(log)) == 2 and log.count("macro-native ") == 1, log
         assert re.search(r"engine=aot steps=[1-9]\d+ failure=0", log), log
     return log
@@ -186,7 +189,8 @@ export #macro(proc) std::syntax::expr halt(std::syntax::tokens input) {
         "    if (std::syntax::size(input) != 3u64) rounds = 100000000;\n"
         "    if (shift(rounds)"))
     invoke("kill", "aot", "--constexpr-steps", "4000000000",
-           error="procedural worker terminated", interrupt=True)
+           error="native macro host unavailable: procedural worker killed by signal 9 (SIGKILL)",
+           interrupt=True)
     main.write_text(source)
     library.write_text(producer)
     compare("recovery", [142, 130], expected=20)

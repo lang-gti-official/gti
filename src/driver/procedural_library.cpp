@@ -7,7 +7,9 @@
 #include <bit>
 #include <cstdlib>
 #include <fstream>
+#include <source_location>
 #include <stdexcept>
+#include <string>
 #if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #include <unistd.h>
@@ -17,8 +19,12 @@ namespace lang::driver {
 namespace {
 using namespace macro_abi;
 using Packet = std::array<uint64_t, Words>;
-[[noreturn]] void invalid() {
-  throw std::runtime_error("invalid procedural host response");
+// Names the decoder check that refused the response by its source line.
+[[noreturn]] void
+invalid(std::source_location at = std::source_location::current()) {
+  throw std::runtime_error(
+      "invalid procedural host response (driver/procedural_library.cpp:" +
+      std::to_string(at.line()) + ")");
 }
 
 const MirInstruction *locate(const ProceduralLowering &plan, uint64_t owner,
@@ -103,6 +109,42 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   const bool storage = plan.isMacro() && origin && !req[Site] && result.steps &&
                        result.steps <= req[StepLimit] &&
                        req[Depth] < req[DepthLimit];
+  // A terminator reading a pointer's whole referent (a switch on *p): its
+  // resolve finds the referent ended, or outside the variant an address
+  // below a payload node selects (Storage::Resolve).
+  const auto *failedBlock =
+      plan.isMacro() && !origin && !receiver && !req[Instruction]
+          ? findMirBody(plan.mir(), result.body)->findBlock(req[Block])
+          : nullptr;
+  const bool terminal =
+      failedBlock && !req[Site] && result.steps &&
+      result.steps <= req[StepLimit] && req[Depth] < req[DepthLimit] &&
+      procedural::terminalRawRead(*findMirBody(plan.mir(), result.body),
+                                  *failedBlock);
+  // A terminator reading a designator, or a place below the receiver, in a
+  // unit whose accesses check variants (Storage::CheckPath).
+  const bool terminalVariant =
+      failedBlock && !req[Site] && result.steps &&
+      result.steps <= req[StepLimit] && req[Depth] < req[DepthLimit] &&
+      plan.checksVariants() && failedBlock->terminator.value &&
+      (procedural::readsDesignator(*findMirBody(plan.mir(), result.body),
+                                   *failedBlock->terminator.value) ||
+       procedural::readsReceiver(*findMirBody(plan.mir(), result.body),
+                                 *failedBlock->terminator.value));
+  // An access whose path may cross a payload node, in such a unit.
+  const auto variantAccess = [&] {
+    if (!storage || !plan.checksVariants())
+      return false;
+    const auto *checked = findMirBody(plan.mir(), result.body);
+    return procedural::checksDesignator(*checked, *origin) ||
+           procedural::readsReceiver(*checked, *origin) ||
+           (origin->kind == MirInstructionKind::Assign && origin->destination &&
+            [&] {
+              MirOperand written{};
+              written.place = *origin->destination;
+              return procedural::readsDesignator(*checked, written);
+            }());
+  };
   const bool cast = storage && origin->operation == MirOperation::Convert &&
                     origin->info.type.kind == SemanticType::RawPointer;
   const bool offset =
@@ -255,6 +297,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   } else if (req[Failure] ==
                  static_cast<unsigned>(
                      ConstantEvaluationFailure::UnsupportedExpression) &&
+             req[Detail] == UncheckedVariant) {
+    // A path through a payload node whose variants native code could not
+    // check: a refusal, never a value.
+    if (!terminalVariant && !variantAccess())
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    result.detail = procedural::outsideProfile;
+  } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::UnsupportedExpression) &&
              req[Detail] == UnrootedAddress) {
     // Only a receiver-rooted address may lack a root; any other is a
     // compiler defect, never a property of the macro.
@@ -310,6 +362,25 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                                  ConstantEvaluationFailure::UnsupportedType) &&
              cast && !req[Detail]) {
     result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (terminal && !req[Detail] &&
+             (req[Failure] ==
+                  static_cast<unsigned>(
+                      ConstantEvaluationFailure::NonConstantReference) ||
+              // Another variant than an address below a payload node
+              // selects: only a unit that borrows a variant's field forms
+              // one.
+              (plan.borrowsPayloads() &&
+               req[Failure] ==
+                   static_cast<unsigned>(
+                       ConstantEvaluationFailure::InvalidOperands)))) {
+    result.failure = static_cast<ConstantEvaluationFailure>(req[Failure]);
+    if (result.failure == ConstantEvaluationFailure::NonConstantReference)
+      result.detail = procedural::outsideProfile;
+  } else if (terminalVariant && !req[Detail] &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::InvalidOperands)) {
+    // The variant a terminator's designator selects is no longer held.
+    result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(
@@ -328,6 +399,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
             origin->operands.front().type.arguments.front().arguments.front());
     const bool designator = procedural::checksDesignator(
         *findMirBody(plan.mir(), result.body), *origin);
+    // The address of a part of a pointer's referent resolves the pointer
+    // (p[i] as well as *p): a null pointer, a released allocation or a
+    // destroyed owned object fails there (Storage::Derive).
+    const bool derived =
+        procedural::registersStorage(*findMirBody(plan.mir(), result.body),
+                                     *origin) &&
+        origin->operands.size() == 1 && origin->operands.front().place &&
+        procedural::derivedAddress(
+            *findMirBody(plan.mir(), result.body)
+                 ->findPlace(origin->operands.front().place));
     // A named field write into a registered local (Storage::CheckWrite).
     const auto *written =
         origin->kind == MirInstructionKind::Assign && origin->destination
@@ -356,7 +437,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                  plan.elementKey(operand.type);
         });
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
-        !fieldWrite && !ownerCleanup && !designator && !placeRead &&
+        !fieldWrite && !ownerCleanup && !designator && !derived &&
+        !placeRead &&
         !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
@@ -387,7 +469,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
          origin->kind == MirInstructionKind::CleanupBeforeAssign) &&
         plan.cleanup(result.body, *origin) &&
         activePayloadEnum(*plan.cleanup(result.body, *origin));
-    if (!restore && !comparison && !offset && !region && !tag &&
+    // An access through a reference whose path selects a variant its enum
+    // no longer holds (Storage::CheckPath with the referent's address).
+    const bool variant = variantAccess();
+    if (!restore && !comparison && !offset && !region && !tag && !variant &&
         !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)
@@ -591,8 +676,10 @@ void linkProcedural(const ProceduralObject &object,
                               .timeout = std::chrono::seconds(30),
                               .captureLimit = 65536});
   if (!linked.succeeded())
-    throw std::runtime_error("procedural link failed: " +
-                             linked.driverDiagnostic.value_or(linked.output));
+    throw ProceduralHostUnavailable(
+        std::string(linked.timedOut ? "procedural link timed out: "
+                                    : "procedural link failed: ") +
+        linked.driverDiagnostic.value_or(linked.output));
   const auto finished = Clock::now();
   std::ifstream file(library, std::ios::binary | std::ios::ate);
   if (!file || file.tellg() <= 0 || file.tellg() > 32 * 1024 * 1024)

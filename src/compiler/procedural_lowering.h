@@ -73,6 +73,7 @@ enum class Storage : uint64_t {
   CheckWrite,
   // A member read through a record designator (aux): the member's address
   // and byte size (type word) must not overlap a moved part of the root.
+  // With movedWrite, a member write (see movedWrite).
   CheckMoved,
   // A destructor's receiver inside a registered local (aux: its byte size):
   // as in the evaluator, a receiver whose lifetime ended has no source body
@@ -102,8 +103,13 @@ enum class Storage : uint64_t {
   // host fails with UnpublishedPath and the compiler reports an internal
   // error instead of charging the word.
   Unpublished,
-  // 47 is Derive on another line (phase4/protocol-bits.md); these two keep
-  // their registered values wherever that line lands.
+  // The address of a part of a pointer's referent (value: its native
+  // address; type word: as Local's; text size: its path, below the
+  // referent's designator, which a forming Resolve recorded). As in the
+  // evaluator, the address names the referent's root with the generation
+  // the pointer designated, and forming it checks no lifetime: only a later
+  // access does.
+  Derive = 47,
   // ConstantConstructText (value: the first destination character; type:
   // the first source code unit, whose interval the caller checked; text
   // size: the count). Charges the count before any slot is touched, then
@@ -114,6 +120,8 @@ enum class Storage : uint64_t {
   // the last to the first.
   DestroyChars = 49
 };
+static_assert(static_cast<uint64_t>(Storage::Unpublished) + 1 ==
+              static_cast<uint64_t>(Storage::Derive));
 // Written into every stored reference carrier's path word as its
 // constructor begins, before the field is published.
 inline constexpr std::uint64_t unpublishedPath = ~std::uint64_t{0};
@@ -127,6 +135,58 @@ inline constexpr std::uint64_t deferStale = std::uint64_t{1} << 63;
 // address and size are the array's, and only a moved part that encloses
 // the whole array fails, as a moved path prefix does in the evaluator.
 inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
+// CheckMoved's size word for a write below a pointer's referent: only a
+// moved part strictly enclosing the written place fails (with
+// enclosingArray: one enclosing or equal to the array whose index is past
+// its end), and the write restores the moved parts it covers.
+inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
+// Resolve's access word for a borrow of a pointer's referent: check the
+// referent as an access does, charge nothing, and answer (TextSize) the
+// designator of the object the pointer names, as a reference's.
+inline constexpr std::uint64_t resolveDesignator = std::uint64_t{1} << 31;
+// Resolve's aux >> 32 has one meaning for every caller: the number of
+// members the access selects below the pointer's referent. Encoders set it
+// to that count and never OR a second count into it. With resolveCharges the
+// host charges it once the pointer resolves; without, the caller charged it
+// already and the host refunds it where the evaluator fails before selecting
+// (a null pointer, a released allocation, a destroyed owned object, an
+// index past the array).
+// Resolve's access word for a part of a pointer's referent: the members
+// (aux >> 32) are not yet charged. The host charges them once the pointer
+// resolves (a released allocation, a destroyed owned object or an index past
+// the array fails first), before the checks the evaluator makes only after
+// the whole locate.
+inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
+// Resolve's access word (with bit 0) while an address of a part of the
+// referent is formed: the evaluator resolves the pointer (a null pointer, a
+// released allocation, a destroyed owned object or an index past the array
+// fails) but checks no lifetime, which only an access through the address
+// does (Storage::Derive). It leaves the access size 0.
+inline constexpr std::uint64_t resolveForming = std::uint64_t{1} << 29;
+// Advance's mode bit with the same meaning for an indexed referent's parts.
+inline constexpr std::uint64_t advanceCharges = 8;
+// Advance's mode bit (with mode 4 or 6) while an address of a part of the
+// indexed referent is formed: as resolveForming, an object whose lifetime
+// ended still answers its element.
+inline constexpr std::uint64_t advanceForming = 16;
+// Resolve's access word and Advance's mode bit: a signed index below the
+// pointer's referent is negative. The evaluator fails there with invalid
+// operands after locating the referent in a live frame, before it checks
+// the object's lifetime, so an ended referent fails the same way.
+inline constexpr std::uint64_t resolveNegative = std::uint64_t{1} << 28;
+inline constexpr std::uint64_t advanceNegative = 32;
+// Resolve's access word carries the accessed byte size shifted left by one,
+// below its lowest flag bit (resolveNegative); a larger access is not
+// lowered (every emitter that sends a size checks resolveSizeFits), never
+// truncated.
+inline constexpr std::uint64_t resolveSizeLimit = resolveNegative >> 1;
+inline constexpr bool resolveSizeFits(std::uint64_t size) {
+  return size < resolveSizeLimit;
+}
+// Storage::CheckValue's aux without a root token: an owner's value inside
+// the object a replacement through a pointer cleans up, which fails if that
+// object had ended (Storage::ResolveCleanup).
+inline constexpr std::uint64_t replacedObject = std::uint64_t{1} << 61;
 inline constexpr std::uint64_t rootSymbol = std::uint64_t{1} << 62;
 // On an address's root token: the root binding is a reference, whose own
 // storage is not the object the address names. The object's root is the
@@ -220,7 +280,10 @@ enum Limit : std::uint64_t {
   UnrootedAddress,
   // A cleanup could not reach its destructor's receiver: the path to it is
   // longer than the steps left. Site carries the cleanup level.
-  CleanupPathBudget
+  CleanupPathBudget,
+  // Storage::CheckPath: a path through a payload node checked with no
+  // referent address, so its variants cannot be (fails closed).
+  UncheckedVariant
 };
 enum Status : std::uint32_t { Invalid, Success, Failed };
 using Entry = std::uint32_t (*)(std::uint64_t *, std::uint64_t);
@@ -276,6 +339,15 @@ public:
   // entry, after the arguments are checked and before the pack is bound.
   bool refusesPackBinding(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
+  // Whether a reference into a payload enum's variant can outlive that
+  // variant: the unit borrows a variant's field and accesses memory through
+  // a pointer, the only way to replace an enum a reference still borrows,
+  // or forms an address through a pointer, which may outlive the borrow.
+  // Each access through a reference then checks the variants on its path.
+  bool checksVariants() const { return payloadBorrows_ && rawAccess_; }
+  // Whether the unit forms a payload node (a borrow of a variant's field),
+  // the only source of a variant check's failure.
+  bool borrowsPayloads() const { return payloadBorrows_; }
   // Whether a value of this type can contain an object whose address is
   // taken somewhere in the unit, so take, construct or destroy can change
   // its generation. References formed from such a local are captured.
@@ -293,6 +365,13 @@ public:
   // (Storage::RetireWhole): the evaluator retires the element's path.
   bool movedElement(const SemanticType &type) const {
     return std::ranges::find(movedElements_, type) != movedElements_.end();
+  }
+  // Whether a body of the unit moves a field of this type out of its
+  // receiver (Storage::RetireWhole): the evaluator retires the field's path
+  // in the frame that owns the receiver, so a cleanup in any later frame is
+  // charged once and skipped.
+  bool movedField(const SemanticType &type) const {
+    return std::ranges::find(movedFields_, type) != movedFields_.end();
   }
   struct LayoutFact {
     ObjectLayout object;
@@ -329,12 +408,15 @@ private:
   std::set<SymbolId> referenceFields_;
   bool macro_;
   bool owners_ = false;
+  bool payloadBorrows_ = false;
+  bool rawAccess_ = false;
   std::set<SemanticType::Kind> cellTypes_;
   std::vector<SemanticType> referents_;
   std::vector<SemanticType> movedWhole_;
   // Byte-value types in the order their keys were first formed.
   mutable std::vector<SemanticType> byteTypes_;
   std::vector<SemanticType> movedElements_;
+  std::vector<SemanticType> movedFields_;
   std::vector<ServiceSite> services_;
   std::vector<std::string> literals_;
   std::shared_ptr<const VerifiedMacroUnit> unit_;

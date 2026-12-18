@@ -3,13 +3,30 @@
 #include "gti/frontend.h"
 #include "gti/lexer.h"
 #include "unit_test.h"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
 using namespace lang;
 using namespace lang::driver::worker;
 namespace abi = lang::macro_abi;
+// An image entry that sends one storage request (Storage::Resolve and its
+// kin) for a null pointer with the given access word, and answers the
+// host's status.
+template <abi::Storage Operation, std::uint64_t Access>
+std::uint32_t storageRequest(std::uint64_t *p, std::uint64_t) {
+  auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+  p[abi::ServiceSite] = 0;
+  p[abi::First] = static_cast<std::uint64_t>(Operation);
+  p[abi::Second] = 0;
+  p[abi::Third] = 0;
+  p[abi::TextSize] = Access;
+  return service(p, abi::SyntaxWords);
+}
 
 template <class F> void refuses(F operation) {
   try {
@@ -212,6 +229,142 @@ GTI_UNIT_TEST(procedural_worker) {
   auto restored =
       validate(plan, clean.request, q, Response::decode(reply, binding));
   require(restored.expression && restored.expression->syntax->text == "v");
+  // A host check that fails while serving the image answers the compiler
+  // with the failed check through the protocol; the worker does not exit.
+  const auto served = [&](abi::Entry entry, std::string_view check) {
+    auto reply = execute(q, entry);
+    require(reply.status == abi::Invalid && reply.edges.empty() &&
+            reply.error.starts_with(invalidHostResponse) &&
+            reply.error.find(check) != std::string::npos);
+    auto echoed = Response::decode(reply.encode(binding), binding);
+    require(echoed.error == reply.error);
+    try {
+      requireServedHost(echoed);
+      throw std::logic_error("unreported procedural host failure");
+    } catch (const std::runtime_error &e) {
+      require(std::string_view(e.what()) == reply.error);
+    }
+    Caller fresh;
+    refuses([&] { validate(plan, fresh.request, q, echoed); });
+    const auto &b = q.input.storage;
+    require(fresh.budget->nodes == b.nodes && fresh.budget->bytes == b.bytes &&
+            fresh.budget->tokens == b.tokens);
+  };
+  // A service request under the wrong wire version fails the host's
+  // packet check, which the message names by its source position.
+  served(
+      [](std::uint64_t *p, std::uint64_t) -> std::uint32_t {
+        auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+        ++p[abi::Version];
+        auto status = service(p, abi::SyntaxWords);
+        --p[abi::Version];
+        return status;
+      },
+      "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(
+      [](std::uint64_t *p, std::uint64_t) -> std::uint32_t {
+        auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+        return service(p, abi::SyntaxWords - 1);
+      },
+      "named another packet");
+  served(
+      [](std::uint64_t *p, std::uint64_t) -> std::uint32_t {
+        p[abi::Scratch] = 1;
+        return abi::Success;
+      },
+      "scratch word");
+  // A resolve's access size goes alone, or for a cleanup also beside bit 0
+  // (1 | size << 1, the replaced object's extent after its path was
+  // charged); a plain or writing resolve with a charged path carries none.
+  // The host refuses that word before it inspects the pointer, which a
+  // null pointer otherwise fails with an ordinary failure.
+  constexpr std::uint64_t charged = 1 | std::uint64_t{8} << 1;
+  served(storageRequest<abi::Storage::Resolve, charged>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  served(storageRequest<abi::Storage::ResolveWrite, charged>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  for (const auto entry :
+       {storageRequest<abi::Storage::ResolveCleanup, charged>,
+        storageRequest<abi::Storage::ResolveCleanup, (std::uint64_t{8} << 1)>,
+        storageRequest<abi::Storage::Resolve, (std::uint64_t{8} << 1)>}) {
+    auto reply = execute(q, entry);
+    require(reply.status == abi::Failed && reply.error.empty());
+  }
+  // A worker exchange past its deadline is a host that could not run the
+  // request, never a refusal by the image.
+  {
+    Caller late;
+    Inspection hurried;
+    hurried.deadline = std::chrono::nanoseconds(0);
+    try {
+      (void)inspect(unit, late.request, 130, 2, hurried);
+      throw std::logic_error("worker deadline not reported");
+    } catch (const lang::driver::ProceduralHostUnavailable &e) {
+      require(std::string_view(e.what()) == "procedural worker timed out");
+    }
+  }
+  // How a worker ended, from real wait statuses. Only a kill from outside
+  // (or the worker's own deadline) is host unavailability; a signal the
+  // image raises itself stays a termination naming it.
+  const auto ended = [](auto child, bool killFromOutside = false) {
+    const pid_t pid = fork();
+    require(pid >= 0);
+    if (pid == 0)
+      child();
+    if (killFromOutside)
+      require(!kill(pid, SIGKILL));
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+      require(errno == EINTR);
+    return status;
+  };
+  const auto classify = [](int status) -> std::pair<int, std::string> {
+    try {
+      requireWorkerExit(status);
+      return {0, ""};
+    } catch (const lang::driver::ProceduralHostUnavailable &e) {
+      return {1, e.what()};
+    } catch (const std::runtime_error &e) {
+      return {2, e.what()};
+    }
+  };
+  require(classify(ended([] { _exit(0); })).first == 0);
+  require(
+      classify(ended([] { _exit(1); })) ==
+      std::pair<int, std::string>(
+          2, "procedural worker terminated during request (exit status 1)"));
+  require(classify(ended([] { _exit(3); })) ==
+          std::pair<int, std::string>(1, "procedural worker timed out"));
+  require(classify(ended([] {
+            ::signal(SIGSEGV, SIG_DFL);
+            ::raise(SIGSEGV);
+            _exit(0);
+          })) ==
+          std::pair<int, std::string>(
+              2, "procedural worker terminated by signal " +
+                     std::to_string(SIGSEGV) + " (SIGSEGV)"));
+  require(classify(ended(
+              [] {
+                for (;;)
+                  ::pause();
+              },
+              true)) ==
+          std::pair<int, std::string>(1, "procedural worker killed by signal " +
+                                             std::to_string(SIGKILL) +
+                                             " (SIGKILL)"));
+  // Only a served host failure is reported as one: a reply that claims
+  // Invalid without naming a host check is a broken contract.
+  auto forged = out;
+  forged.status = abi::Invalid;
+  forged.edges.clear();
+  forged.error = "injected";
+  try {
+    requireServedHost(Response::decode(forged.encode(binding), binding));
+    throw std::logic_error("unchecked procedural host failure");
+  } catch (const std::runtime_error &e) {
+    require(std::string_view(e.what()).starts_with(
+        "invalid procedural worker contract"));
+  }
   Caller limit;
   Inspection failure;
   auto stopped = inspect(unit, limit.request, 129, 2, failure);
@@ -310,7 +463,6 @@ GTI_UNIT_TEST(procedural_worker) {
   require(snapshot.read(*pkg, "absent.txt", &pending).status == missing.status);
   snapshot.commit(std::move(pending));
   require(snapshot.hostInputs().size() == 2);
-
   // An address through a loan the host cannot root is a compiler defect:
   // the host names it UnrootedAddress, which the decoder refuses as an
   // internal error, never reads as a macro's unsupported construct.
@@ -320,6 +472,44 @@ GTI_UNIT_TEST(procedural_worker) {
               static_cast<std::uint64_t>(
                   ConstantEvaluationFailure::UnsupportedExpression) &&
           unrooted.packet[abi::Detail] == abi::UnrootedAddress);
+
+  // A failed host check or an unavailable host is a hard error of the
+  // request: analysis neither retries the macro in the interpreter nor in
+  // the AST driver. (Without a forced executor no native host runs.)
+  static unsigned executed = 0;
+  static bool unavailable = false;
+  // Installable once per process: this case runs last in its own process.
+  installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
+                               MirProceduralRequest &, size_t, size_t,
+                               std::uint64_t) {
+    ++executed;
+    MirProceduralEvaluation failed;
+    failed.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
+    if (unavailable) {
+      failed.hostUnavailable = "procedural worker timed out";
+      failed.execution.detail =
+          "native macro host unavailable: procedural worker timed out";
+    } else
+      failed.execution.detail =
+          "Forced AOT macro execution failed: invalid procedural host "
+          "response: witness";
+    return failed;
+  });
+  for (bool hostDown : {false, true}) {
+    executed = 0;
+    unavailable = hostDown;
+    auto refused = Frontend(options).analyze(
+        root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
+        {stdlib / "prelude.gti"}, {}, {stdlib});
+    const auto expected = hostDown ? "native macro host unavailable: "
+                                     "procedural worker timed out"
+                                   : "invalid procedural host response: "
+                                     "witness";
+    require(!refused.semanticValid && executed >= 1 &&
+            std::ranges::any_of(refused.diagnostics, [&](const auto &d) {
+              return d.message.find(expected) != std::string::npos;
+            }));
+  }
   return 0;
 }
 } // namespace

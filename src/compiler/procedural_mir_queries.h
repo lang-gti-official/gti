@@ -168,18 +168,25 @@ inline bool directInvocation(const MirInstruction &op) {
          op.dispatch == CallDispatch::Static;
 }
 // Admission and lowering must agree on the exact array that an element
-// address designates. A symbol root must refer to read-only storage.
+// address designates: the place without its final index, wherever that
+// array is (a local, a field, an element, an owner's object or a loan's
+// referent). A symbol root must refer to read-only storage.
 inline const MirPlace *addressedArray(const MirBody &body,
                                       const MirPlace &place) {
-  if (place.projections.size() != 1 ||
-      place.projections.front().kind != MirProjectionKind::Index ||
-      (place.root != MirPlaceRootKind::Binding &&
-       !(place.root == MirPlaceRootKind::Symbol &&
-         place.access == AccessMode::ReadOnly)))
+  if (place.projections.empty() ||
+      place.projections.back().kind != MirProjectionKind::Index ||
+      (place.root == MirPlaceRootKind::Symbol &&
+       place.access != AccessMode::ReadOnly) ||
+      place.root == MirPlaceRootKind::Temporary)
     return nullptr;
+  const auto length = place.projections.size() - 1;
   auto base = std::ranges::find_if(body.places, [&](const auto &p) {
     return p.root == place.root && p.binding == place.binding &&
-           p.symbol == place.symbol && p.projections.empty() &&
+           p.symbol == place.symbol && p.loan == place.loan &&
+           p.value == place.value && p.temporary == place.temporary &&
+           p.projections.size() == length &&
+           std::equal(p.projections.begin(), p.projections.end(),
+                      place.projections.begin()) &&
            p.type.kind == SemanticType::Array && p.type.arguments.size() == 1 &&
            p.type.arguments.front() == place.type;
   });
@@ -208,6 +215,27 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
+// A pointer's referent or a part of it: *p or p[i], then members and
+// elements below it.
+inline bool referentPart(const MirPlace &place) {
+  return place.root == MirPlaceRootKind::Value && !place.projections.empty() &&
+         (place.projections.front().kind == MirProjectionKind::RawDereference ||
+          place.projections.front().kind == MirProjectionKind::RawIndex) &&
+         std::all_of(place.projections.begin() + 1, place.projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field ||
+                              part.kind == MirProjectionKind::Index;
+                     });
+}
+// A terminator that reads a pointer's referent or a part of it, as a
+// switch on *p, p[i], p->e or p->w[k] does: the pointer resolves at the
+// terminator's own step.
+inline bool terminalRawRead(const MirBody &body, const MirBlock &block) {
+  const auto &value = block.terminator.value;
+  const auto *place =
+      value && value->place ? body.findPlace(value->place) : nullptr;
+  return place && referentPart(*place);
+}
 // Marks a Storage::Local formed by a source address-of, whose path operand
 // is the designator it was formed through.
 inline constexpr std::uint64_t formedDesignator = std::uint64_t{1} << 62;
@@ -230,6 +258,19 @@ inline bool designatesSubobject(const MirBody &body, const MirOperand &arg) {
 // The only instructions that register a host storage cell (Storage::Local
 // or Static). A frame containing one releases its cells on return
 // (Storage::Leave), so a later frame never reuses a cell it registered.
+// The address of a part of a pointer's referent: the pointer's own
+// dereference or index, then the fields and elements it selects. The host
+// forms it from the referent's designator (Storage::Derive).
+inline bool derivedAddress(const MirPlace &place) {
+  return place.root == MirPlaceRootKind::Value && !place.projections.empty() &&
+         (place.projections.front().kind == MirProjectionKind::RawDereference ||
+          place.projections.front().kind == MirProjectionKind::RawIndex) &&
+         std::all_of(place.projections.begin() + 1, place.projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field ||
+                              part.kind == MirProjectionKind::Index;
+                     });
+}
 inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
   return op.operation == MirOperation::AddressOf && !indexGuard(body, op);
 }
@@ -245,6 +286,23 @@ inline bool readsDesignator(const MirBody &body, const MirOperand &arg) {
            return part.kind == MirProjectionKind::Dereference ||
                   part.kind == MirProjectionKind::RawDereference;
          });
+}
+// A place rooted at a method's receiver reads the receiver's designator:
+// the evaluator projects the receiver's path to reach it.
+inline bool readsReceiver(const MirBody &body, const MirOperand &arg) {
+  const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+  return place && place->root == MirPlaceRootKind::This;
+}
+inline bool readsReceiver(const MirBody &body, const MirInstruction &op) {
+  auto rooted = [&](const MirOperand &arg) { return readsReceiver(body, arg); };
+  if (op.destination) {
+    MirOperand written{};
+    written.place = *op.destination;
+    if (rooted(written))
+      return true;
+  }
+  return (op.receiver && rooted(*op.receiver)) ||
+         std::ranges::any_of(op.operands, rooted);
 }
 // Forming a reference from a vacant local fails where it is formed.
 inline bool checksDesignator(const MirBody &body, const MirInstruction &op) {
