@@ -4787,8 +4787,8 @@ private:
                                 : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
-        if (!forming && session.layouts().get(type).size >=
-                            macro_abi::resolveSizeLimit)
+        if (!forming &&
+            !macro_abi::resolveSizeFits(session.layouts().get(type).size))
           throw BackendUnsupportedError("procedural access too large");
         // A negative index below the referent: the evaluator fails while
         // locating, so the access charges no path (aux 1). Forming the

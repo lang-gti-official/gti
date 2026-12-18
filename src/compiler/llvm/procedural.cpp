@@ -935,6 +935,8 @@ void ProceduralWork::read(const MirOperand &arg) {
       place->projections.size() == 1 && rawFront(*place)) {
     const auto &pointee =
         body.findValue(place->value)->info.type.arguments.at(0);
+    if (!macro_abi::resolveSizeFits(session.layouts().get(pointee).size))
+      throw BackendUnsupportedError("procedural access too large");
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place), ir.getInt64(plan.elementKey(pointee))};

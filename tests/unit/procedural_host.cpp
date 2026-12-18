@@ -512,3 +512,37 @@ GTI_UNIT_TEST(procedural_host_admission) {
   return 0;
 }
 } // namespace
+namespace {
+// Resolve's access word carries a whole referent's byte size below its flag
+// bits: a referent of resolveSizeLimit bytes is refused where it is lowered
+// (a borrow of *p, procedural.cpp, and a whole read, body.cpp), one byte
+// smaller is lowered. Only emitted, never run. (A whole copy below the
+// limit is not emitted here: LLVM legalizes the aggregate bytewise.)
+GTI_UNIT_TEST(procedural_resolve_size) {
+  static_assert(macro_abi::resolveSizeFits(macro_abi::resolveSizeLimit - 1) &&
+                !macro_abi::resolveSizeFits(macro_abi::resolveSizeLimit));
+  const auto lowers = [](std::uint64_t size, std::string_view access) {
+    const auto unit = macroUnit(
+        "export class Big { public: mut uint8_t[" + std::to_string(size) +
+        "] a = {}; };\n"
+        "constexpr int rd(Big& b) { return 1; }\n"
+        "constexpr int h() { unsafe { Big* p = nullptr; " +
+        std::string(access) + " } }\n");
+    try {
+      (void)ProceduralObject::emit(ProceduralLowering::macro(unit));
+    } catch (const BackendUnsupportedError &e) {
+      require(std::string_view(e.what()) == "procedural access too large",
+              std::string("unexpected refusal: ") + e.what());
+      return false;
+    }
+    return true;
+  };
+  require(lowers(macro_abi::resolveSizeLimit - 1, "return rd(*p);"),
+          "borrow refused below the limit");
+  require(!lowers(macro_abi::resolveSizeLimit, "return rd(*p);"),
+          "borrow lowered at the limit");
+  require(!lowers(macro_abi::resolveSizeLimit, "Big b = *p; return 1;"),
+          "whole read lowered at the limit");
+  return 0;
+}
+} // namespace

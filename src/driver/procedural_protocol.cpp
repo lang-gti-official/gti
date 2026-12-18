@@ -1980,6 +1980,14 @@ struct RequestStorage {
                                          ~(macro_abi::resolveForming |
                                            macro_abi::resolveDesignator | 1))));
       require(!charges || (operation == S::Resolve && !designates));
+      // An access size comes only from a whole-referent access, which sends
+      // it alone: no flag, member count or bit 0 beside it. A size that
+      // reached a flag bit is refused here (resolveSizeLimit).
+      const Word flags = macro_abi::resolveDesignator |
+                         macro_abi::resolveCharges | macro_abi::resolveForming |
+                         1;
+      const Word sizeBits = aux & UINT32_MAX & ~flags;
+      require(!sizeBits || !(aux & (flags | ~Word{UINT32_MAX})));
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
       const auto selectMembers = [&] {
