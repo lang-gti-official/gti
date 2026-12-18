@@ -1281,6 +1281,72 @@ struct RequestStorage {
     case S::ArrayShape:
       shape(value, offset(aux), (aux / stride) & 0xffff);
       return Success;
+    case S::Derive: {
+      const Word kind = type & 0xffffffff;
+      require(value && kind && aux / stride < paths.size());
+      // The referent's designator, recorded where the pointer resolved.
+      const Borrowed *referent = nullptr;
+      for (auto node = aux / stride; node && !referent;
+           node = paths.at(node).first)
+        if (auto it = borrowedPaths.find(node); it != borrowedPaths.end())
+          referent = &it->second;
+      require(referent);
+      Word root, frame = 0, generation, origin = 0;
+      bool immutable = false;
+      if (referent->path < stride) {
+        const auto &cell = cells.at(referent->path);
+        root = cell.root;
+        frame = cell.depth;
+        immutable = cell.immutable;
+        generation = referent->epoch;
+        origin = cell.origin;
+      } else {
+        // A region slot's object is its own root.
+        auto *r = region(referent->path);
+        require(r && offset(referent->path) < r->slots.size() &&
+                r->slots[offset(referent->path)]);
+        root = slotRoot(referent->path, p[StepLimit]);
+        generation = roots.at(root).generation;
+        origin = roots.at(root).base;
+      }
+      // The variants the part's path selects, above the referent and below
+      // it, checked wherever the address is used (guardsFor, as Local's).
+      auto selected = guardsFor(aux, value);
+      if (!selected)
+        return fail(F::UnsupportedExpression, UnrootedAddress);
+      // A designator of a current object is the same pointer value however
+      // it was formed, as Storage::Local's; one formed through a stale
+      // pointer is itself stale.
+      const auto found = roots.find(root);
+      const bool stale =
+          found == roots.end() || found->second.generation != generation;
+      auto [it, added] =
+          stale ? std::pair{identities.end(), true}
+                : identities.try_emplace(std::tuple{root, value, kind},
+                                         serial + 1);
+      if (!stale && !added)
+        if (auto cell = cells.find(it->second);
+            cell == cells.end() || !chargesAlike(cell->second.length, aux) ||
+            [&] {
+              const auto held = guards.find(it->second);
+              return held == guards.end() ? !selected->empty()
+                                          : held->second != *selected;
+            }()) {
+          it->second = serial + 1;
+          added = true;
+        }
+      if (!added) {
+        p[Answer] = it->second;
+        return Success;
+      }
+      require(serial < p[StepLimit] && serial + 1 < stride);
+      cells.emplace(++serial, Cell{frame, root, value, kind, aux, immutable, 0,
+                                   0, generation, true, origin});
+      if (!selected->empty())
+        guards.emplace(serial, std::move(*selected));
+      p[Answer] = serial;
+      return Success;
+    }
     case S::Difference: {
       if (!value || !type)
         return fail(F::InvalidOperands);
@@ -1311,8 +1377,11 @@ struct RequestStorage {
       // the index, before selecting them.
       const Word members = aux >> 32;
       const bool charges = aux & macro_abi::advanceCharges;
-      const Word mode = aux & UINT32_MAX & ~macro_abi::advanceCharges;
+      const bool forming = aux & macro_abi::advanceForming;
+      const Word mode = aux & UINT32_MAX &
+                        ~(macro_abi::advanceCharges | macro_abi::advanceForming);
       require(mode < 4 || mode == 4 || mode == 6);
+      require(!forming || (mode >= 4 && !charges && !members));
       require(!members || mode >= 4);
       const auto failed = [&](F failure) {
         if (!charges)
@@ -1349,7 +1418,6 @@ struct RequestStorage {
           p[Steps] = p[StepLimit];
           return fail(F::ResourceLimit, ValueBudget);
         }
-        return fail(F::NonConstantReference);
       }
       if (auto *e = element(value)) {
         const auto count = cells.at(e->cell).count;
@@ -2050,13 +2118,20 @@ struct RequestStorage {
     case S::ResolveWrite:
     case S::ResolveCleanup:
     case macro_abi::Storage::Resolve: {
-      // aux >> 32: the members a raw member read selects below the
-      // referent. The evaluator selects them only after the pointer's
-      // allocation resolves; the read charged them already.
+      // aux >> 32: the members the access selects below the referent, one
+      // count for every caller (procedural_lowering.h, resolveCharges). The
+      // evaluator selects them only after the pointer's allocation
+      // resolves: charged here with resolveCharges, otherwise the caller
+      // charged them already and an early failure refunds them.
       const Word members = aux >> 32;
       const bool designates = aux & macro_abi::resolveDesignator;
       const bool charges = aux & macro_abi::resolveCharges;
+      const bool forming = aux & macro_abi::resolveForming;
       require(!designates || (operation == S::Resolve && (aux & 1)));
+      require(!forming || (operation == S::Resolve && (aux & 1) &&
+                           !charges && !(aux & UINT32_MAX &
+                                         ~(macro_abi::resolveForming |
+                                           macro_abi::resolveDesignator | 1))));
       require(!charges || (operation == S::Resolve && !designates));
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
@@ -2075,7 +2150,8 @@ struct RequestStorage {
       // The accessed byte size (below): a replaced object's extent.
       const Word size =
           (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                  macro_abi::resolveCharges)) >> 1;
+                  macro_abi::resolveCharges ^ macro_abi::resolveForming)) >>
+          1;
       if (base(value) >= stride) {
         auto *r = region(value);
         if (!r) {
@@ -2108,8 +2184,9 @@ struct RequestStorage {
           p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
         return Success;
       }
-      const Word access = aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                                 macro_abi::resolveCharges);
+      const Word access =
+          aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
+                 macro_abi::resolveCharges ^ macro_abi::resolveForming);
       auto it = cells.find(base(value));
       // A designator into an object its owner destroyed: the evaluator
       // finds the released allocation right after the dereference's own
@@ -2129,7 +2206,8 @@ struct RequestStorage {
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
           it->second.type != type ||
-          (operation != S::ResolveCleanup && !held(it->second))) {
+          (operation != S::ResolveCleanup && !forming &&
+           !held(it->second))) {
         p[Failure] =
             static_cast<Word>(ConstantEvaluationFailure::NonConstantReference);
         return Failed;

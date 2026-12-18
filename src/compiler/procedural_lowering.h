@@ -102,7 +102,14 @@ enum class Storage : uint64_t {
   // was read: its constructor never published the referent's path. The
   // host fails with UnpublishedPath and the compiler reports an internal
   // error instead of charging the word.
-  Unpublished
+  Unpublished,
+  // The address of a part of a pointer's referent (value: its native
+  // address; type word: as Local's; text size: its path, below the
+  // referent's designator, which a forming Resolve recorded). As in the
+  // evaluator, the address names the referent's root with the generation
+  // the pointer designated, and forming it checks no lifetime: only a later
+  // access does.
+  Derive
 };
 // Written into every stored reference carrier's path word as its
 // constructor begins, before the field is published.
@@ -126,14 +133,31 @@ inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.
 inline constexpr std::uint64_t resolveDesignator = std::uint64_t{1} << 31;
+// Resolve's aux >> 32 has one meaning for every caller: the number of
+// members the access selects below the pointer's referent. Encoders set it
+// to that count and never OR a second count into it. With resolveCharges the
+// host charges it once the pointer resolves; without, the caller charged it
+// already and the host refunds it where the evaluator fails before selecting
+// (a null pointer, a released allocation, a destroyed owned object, an
+// index past the array).
 // Resolve's access word for a part of a pointer's referent: the members
 // (aux >> 32) are not yet charged. The host charges them once the pointer
 // resolves (a released allocation, a destroyed owned object or an index past
 // the array fails first), before the checks the evaluator makes only after
 // the whole locate.
 inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
+// Resolve's access word (with bit 0) while an address of a part of the
+// referent is formed: the evaluator resolves the pointer (a null pointer, a
+// released allocation, a destroyed owned object or an index past the array
+// fails) but checks no lifetime, which only an access through the address
+// does (Storage::Derive). It leaves the access size 0.
+inline constexpr std::uint64_t resolveForming = std::uint64_t{1} << 29;
 // Advance's mode bit with the same meaning for an indexed referent's parts.
 inline constexpr std::uint64_t advanceCharges = 8;
+// Advance's mode bit (with mode 4 or 6) while an address of a part of the
+// indexed referent is formed: as resolveForming, an object whose lifetime
+// ended still answers its element.
+inline constexpr std::uint64_t advanceForming = 16;
 // Storage::CheckValue's aux without a root token: an owner's value inside
 // the object a replacement through a pointer cleans up, which fails if that
 // object had ended (Storage::ResolveCleanup).

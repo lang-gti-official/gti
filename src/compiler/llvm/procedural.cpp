@@ -578,7 +578,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         // (Storage::Resolve). This Resolve is separate from rawPart's and
         // read()'s, which fill it themselves; here only designatorMembers
         // does, so it never combines two counts.
-        const uint64_t word = 1 | resolveDesignator;
+        const uint64_t word =
+            1 | resolveDesignator | (forming ? resolveForming : 0);
         if (word >> 32)
           throw std::logic_error(
               "procedural designator resolve already carries members");
@@ -654,6 +655,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     // the referent's own path. A borrow instruction's designation charges
     // that path itself.
     const auto &pointer = body.findValue(place->value)->info.type;
+    // aux >> 32: the members below the referent, the single count the
+    // host charges (resolveCharges) or refunds (procedural_lowering.h).
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place, place->projections.size() - 1, true),
@@ -668,6 +671,19 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
   if (selected)
     *selected = base;
   return retain ? base : ir.CreateAdd(count, ir.getInt64(length));
+}
+llvm::Value *ProceduralWork::negativeRaw(const MirInstruction &row) {
+  llvm::Value *negative = ir.getFalse();
+  auto add = [&](const MirOperand &arg) {
+    if (const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+        place && place->root == MirPlaceRootKind::Value && rawFront(*place))
+      negative = ir.CreateOr(negative, negativeBelow(*place));
+  };
+  for (const auto &arg : row.operands)
+    add(arg);
+  if (row.receiver)
+    add(*row.receiver);
+  return negative;
 }
 // Whether a signed index below a raw place's pointer is negative.
 llvm::Value *ProceduralWork::negativeBelow(const MirPlace &place) {
@@ -706,14 +722,14 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
           ? constantIntegerDomain(body.findValue(front.index)->info.type)
           : std::nullopt;
   const bool isSigned = domain && domain->signedValue;
-  llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Advance)),
-                         pointer,
-                         ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
-  return budget.service(0, args,
-                        ir.getInt64(members << 32 |
-                                    (charges ? advanceCharges : 0) |
-                                    (4 + 2 * isSigned)),
-                        nullptr, block, op);
+  llvm::Value *args[] = {
+      ir.getInt64(static_cast<uint64_t>(Storage::Advance)), pointer,
+      ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
+  return budget.service(
+      0, args,
+      ir.getInt64(members << 32 | (charges ? advanceCharges : 0) |
+                  (forming ? advanceForming : 0) | (4 + 2 * isSigned)),
+      nullptr, block, op);
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
 ProceduralWork::pastArrays(const MirPlace &place, bool belowPointer) {
@@ -1007,6 +1023,8 @@ void ProceduralWork::read(const MirOperand &arg) {
       place->projections.size() > 1 && rawFront(*place)) {
     const auto &pointee =
         body.findValue(place->value)->info.type.arguments.at(0);
+    // aux >> 32: the members below the referent, the single count the
+    // host charges (resolveCharges) or refunds (procedural_lowering.h).
     const auto members = uint64_t(place->projections.size() - 1);
     // A negative index below the referent fails while locating, so the
     // read never charges the referent's path (aux 1).
@@ -1334,6 +1352,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                    extracted->projections.end(), [](const auto &part) {
                      return part.kind == MirProjectionKind::Field;
                    }));
+  forming = row.operation == MirOperation::AddressOf &&
+            row.operands.size() == 1 && row.operands.front().place &&
+            procedural::derivedAddress(
+                *body.findPlace(row.operands.front().place));
   preResolved = 0;
   budget.charge(block, op);
   if (!plan.isMacro())
@@ -1815,7 +1837,8 @@ llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                                : ir.getInt64(0),
                          ir.getInt64(type)};
   llvm::Value *length = nullptr;
-  if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static) {
+  if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static ||
+      kind == macro_abi::Storage::Derive) {
     auto *scratch =
         ir.CreateIntToPtr(Request{ir, request}.read(Scratch), ir.getPtrTy());
     length = ir.CreateLoad(ir.getInt64Ty(),

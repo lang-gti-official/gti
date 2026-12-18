@@ -282,6 +282,18 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall ||
        op.unsafeOperation == UnsafeOperationKind::ForeignPointerCall);
   const bool localAccess = plan.isMacro() && plan.localAccess(op);
+  // A receiver reached through an index waits for the receiver's own index
+  // check: an operator call on an array element does not yet check it.
+  if (localAccess && op.kind == MirInstructionKind::Call &&
+      op.functionTarget && op.receiver)
+    if (const auto *place = op.receiver->place
+                                ? body.findPlace(op.receiver->place)
+                                : nullptr;
+        place && std::ranges::any_of(place->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Index ||
+                 part.kind == MirProjectionKind::RawIndex;
+        }))
+      reject("procedural receiver through an index");
   // A raw access only through a loan formed earlier (a reference bound to
   // a pointer's referent, a call on it): no place here is reached through
   // the pointer itself.
@@ -507,12 +519,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
           place->root == MirPlaceRootKind::Value ||
           (place->root == MirPlaceRootKind::Symbol &&
            place->access == AccessMode::ReadOnly)) ||
-        !std::ranges::all_of(place->projections,
-                             [](auto &p) {
-                               return p.kind == MirProjectionKind::Field ||
-                                      p.kind == MirProjectionKind::Index ||
-                                      p.kind == MirProjectionKind::Dereference;
-                             }) ||
+        // A part of a pointer's referent: the pointer's own dereference or
+        // index, then the members the address selects in the referent
+        // (Storage::Derive). The referent itself is the pointer.
+        !(procedural::derivedAddress(*place) ||
+          std::ranges::all_of(place->projections,
+                              [](auto &p) {
+                                return p.kind == MirProjectionKind::Field ||
+                                       p.kind == MirProjectionKind::Index ||
+                                       p.kind == MirProjectionKind::Dereference;
+                              })) ||
         op.info.type.kind != SemanticType::RawPointer ||
         op.info.type.arguments.size() != 1 ||
         op.info.type.arguments.front() != place->type)
@@ -1107,6 +1123,13 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
           (op.kind == MirInstructionKind::Compute &&
            op.operation == MirOperation::PayloadExtract &&
            op.operands.size() == 1) ||
+          // A method or operator called on the referent, or on a member of
+          // it: the receiver is a borrow of the place, formed as a call
+          // input's is (admission refuses one reached through an index).
+          (op.kind == MirInstructionKind::Call && op.functionTarget &&
+           op.receiver &&
+           (op.receiver->kind == MirOperandKind::BorrowRead ||
+            op.receiver->kind == MirOperandKind::BorrowWrite)) ||
           // A reference bound from such a loan locates its place again.
           (op.kind == MirInstructionKind::Initialize &&
            op.operands.size() == 1 &&

@@ -2990,13 +2990,20 @@ private:
                   ->signedValue;
           auto frame =
               ProceduralFrame(ir, failureDestination, plan->frame(address));
-          auto *base = frame.root(addressRootWords(session, ir, memory, array))
-                           .storage(source->root == MirPlaceRootKind::Symbol
-                                        ? macro_abi::Storage::Static
-                                        : macro_abi::Storage::Local,
-                                    current->id, instruction.id,
-                                    memory.address(array.id),
-                                    plan->elementKey(source->type));
+          // An array in a pointer's referent is rooted where the referent
+          // is (Storage::Derive).
+          const bool derived = procedural::derivedAddress(*source);
+          auto *base =
+              (derived ? frame
+                       : frame.root(
+                             addressRootWords(session, ir, memory, array)))
+                  .storage(derived ? macro_abi::Storage::Derive
+                           : source->root == MirPlaceRootKind::Symbol
+                               ? macro_abi::Storage::Static
+                               : macro_abi::Storage::Local,
+                           current->id, instruction.id,
+                           memory.address(array.id),
+                           plan->elementKey(source->type));
           const auto width = session.layouts().get(source->type).size;
           if (array.type.arrayLength > UINT32_MAX || width > UINT16_MAX ||
               !width)
@@ -3019,15 +3026,20 @@ private:
         if (session.procedural() &&
             !procedural::registersStorage(input, instruction))
           break;
-        if (auto *plan = session.procedural())
+        if (auto *plan = session.procedural()) {
+          const auto &place =
+              *input.findPlace(instruction.operands.at(0).place);
+          // A part of a pointer's referent is rooted where the referent is
+          // (Storage::Derive).
+          const bool derived = procedural::derivedAddress(place);
+          ProceduralFrame frame(ir, failureDestination, plan->frame(address));
+          if (!derived)
+            frame.root(addressRootWords(session, ir, memory, place));
           result =
-              ProceduralFrame(ir, failureDestination, plan->frame(address))
-                  .root(addressRootWords(
-                      session, ir, memory,
-                      *input.findPlace(instruction.operands.at(0).place)))
+              frame
                   .storage(
-                      input.findPlace(instruction.operands.at(0).place)->root ==
-                              MirPlaceRootKind::Symbol
+                      derived ? macro_abi::Storage::Derive
+                      : place.root == MirPlaceRootKind::Symbol
                           ? macro_abi::Storage::Static
                           : macro_abi::Storage::Local,
                       current->id, instruction.id, result,
@@ -3044,6 +3056,7 @@ private:
                               input, instruction.operands.at(0)))
                               << 63 |
                           procedural::formedDesignator);
+        }
         break;
       }
       if (instruction.operation == MirOperation::PointerAdd ||
@@ -4741,25 +4754,35 @@ private:
                               llvm::Value *offset, bool isSigned) {
         // A raw access, a nested index's guard below a pointer's referent,
         // or a macro terminator's read of a pointer's referent (a switch on
-        // *p): the terminator's own step resolves it (finish).
+        // *p): the terminator's own step resolves it (finish), or the address
+        // of a part of the referent (Storage::Derive).
         const bool terminal = terminating && session.procedural()->isMacro() &&
                               procedural::terminalRawRead(input, *current);
         if (!terminal &&
-            (!stage || !(session.procedural()->localAccess(*stage) ||
-                         (session.procedural()->isMacro() &&
-                          procedural::indexGuard(input, *stage)))))
+            (!stage ||
+             !(session.procedural()->localAccess(*stage) ||
+               (session.procedural()->isMacro() &&
+                (procedural::indexGuard(input, *stage) ||
+                 (stage->operation == MirOperation::AddressOf &&
+                  procedural::derivedAddress(
+                      *input.findPlace(stage->operands.at(0).place))))))))
           throw BackendUnsupportedError("unadmitted procedural pointer use");
         const MirInstruction *row = terminal ? nullptr : stage;
         const MirInstructionId site = row ? row->id : 0;
         ProceduralFrame frame(ir, failureDestination,
                               session.procedural()->frame(address));
+        // Forming the address of a part of the referent checks no lifetime.
+        const bool forming = row && row->operation == MirOperation::AddressOf;
         if (offset) {
           llvm::Value *args[] = {
               ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Advance)),
               ir.CreatePtrToInt(pointer, ir.getInt64Ty()), offset};
           pointer = ir.CreateIntToPtr(
-              frame.service(0, args, ir.getInt64(4 + 2 * isSigned), nullptr,
-                            current->id, site),
+              frame.service(0, args,
+                            ir.getInt64((forming ? macro_abi::advanceForming
+                                                 : 0) |
+                                        (4 + 2 * isSigned)),
+                            nullptr, current->id, site),
               ir.getPtrTy());
         }
         // Only a destination reached through the pointer is written; a
@@ -4793,9 +4816,18 @@ private:
                         : macro_abi::Storage::Resolve)),
             ir.CreatePtrToInt(pointer, ir.getInt64Ty()),
             ir.getInt64(session.procedural()->elementKey(type))};
+        // A negative index below the referent: the evaluator fails while
+        // locating, so the access charges no path (aux 1). Forming the
+        // address of a part of the referent checks no lifetime.
         auto *resolved = frame.service(
             0, args,
-            ir.getInt64(charged ? 1 : session.layouts().get(type).size << 1),
+            charged ? ir.getInt64(forming ? 1 | macro_abi::resolveForming : 1)
+            : forming
+                ? throw std::logic_error("unresolved procedural address")
+                : ir.CreateSelect(
+                      work && row ? work->negativeRaw(*row) : ir.getFalse(),
+                      ir.getInt64(1),
+                      ir.getInt64(session.layouts().get(type).size << 1)),
             nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's
         // designator, as the evaluator's does. Only a whole pointee is

@@ -101,6 +101,10 @@ public:
   // While before() reads a compound write's destination through a pointer:
   // the raw access is a read (Storage::Resolve), not the write.
   bool readsDestination = false;
+  // Whether a signed index below the pointer of the raw place this row
+  // resolves (an operand or its receiver) is negative: the evaluator then
+  // fails while locating, before charging the referent's path.
+  llvm::Value *negativeRaw(const MirInstruction &);
   bool resolvedPointer() {
     if (!preResolved)
       return false;
@@ -113,6 +117,9 @@ private:
   // The instruction being charged is a borrow, whose designation charges
   // its referent's own path (after()).
   bool designating = false;
+  // The instruction forms the address of a part of a pointer's referent:
+  // the pointer resolves without a lifetime check (Storage::Derive).
+  bool forming = false;
   Session &session;
   llvm::IRBuilder<> &ir;
   const ProceduralLowering &plan;

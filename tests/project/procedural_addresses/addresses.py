@@ -139,3 +139,27 @@ compare("null-element-guard", "mut Box* p = nullptr; unsafe { return pass(p->v[1
 compare("dead-one-past", "mut Ps[2] k = {Ps(), Ps()}; mut Ps* p = &k[0]; if (k[0].b == 42) { mut Ps[2] d = {Ps(), Ps()}; unsafe { p = &d[0]; } } mut int j = 2; unsafe { return p[j].b == 42; }", 120, 5)
 compare("dead-past-address", "mut Ps[2] k = {Ps(), Ps()}; mut Ps* p = &k[0]; if (k[0].b == 42) { mut Ps[2] d = {Ps(), Ps()}; unsafe { p = &d[0]; } } mut int j = 3; unsafe { p = p + j; } return true;", 119, 5)
 compare("negative-below", "mut Pt t{}; int j = t.m.s.a - 2; unsafe { Pm* p = &t.m; return p->e[j].b == 42; }", 369, 5)
+# A reference bound to a part below the referent through a negative index:
+# the evaluator fails while locating, before charging the referent's path.
+compare("negative-borrow", "mut Pt t{}; int j = t.m.s.a - 2; unsafe { Pm* p = &t.m; Ps& r = p->e[j]; return r.b == 42; }", 369, 5)
+
+# An operator called on a pointer's referent, or on a member of it: the
+# receiver is borrowed through the pointer as a method's is.
+original = original.replace("constexpr int* stale", "class Op { public: mut int v = 40; mut int[3] a = {1,2,3}; constexpr Op() {} constexpr mut int& operator[](int i) mut { return this.a[i]; } constexpr void operator+=(int k) mut { this.v = this.v + k; } constexpr int operator+(int k) { return this.v + k; } };\nclass Oh { public: mut int z = 1; mut Op o{}; constexpr Oh() {} };\nconstexpr int* stale")
+compare("operator-index", "mut Op o{}; unsafe { mut Op* p=&o; (*p)[1] += 40; return (*p)[1]==42; }", 170)
+compare("operator-add", "mut Op o{}; unsafe { Op* p=&o; return *p + 2==42; }", 105)
+compare("operator-assign", "mut Op o{}; unsafe { mut Op* p=&o; *p += 2; } return o.v==42;", 114)
+compare("operator-member", "mut Oh h{}; unsafe { mut Oh* p=&h; p->o[1] += 40; return p->o[1]==42; }", 222)
+compare("operator-member-add", "mut Oh h{}; unsafe { mut Oh* p=&h; return p->o + 2==42; }", 136)
+compare("operator-null", "unsafe { mut Op* p=nullptr; *p += 2; } return true;", 19, 3)
+
+# The address of a part of a pointer's referent names the referent's root,
+# with the generation the pointer designated: an element of an array in it
+# is an element pointer, and forming it checks no lifetime (an access does).
+compare("derive-field", "mut Pm m{}; unsafe { mut Pm* p=&m; int* q=&p->s.b; return *q==42; }", 152)
+compare("derive-element", "mut Pm m{}; int k=m.s.a; unsafe { mut Pm* p=&m; Ps* q=&p->e[k]; return q->b==42 && q==&m.e[1] && q-&p->e[0]==1; }", 194)
+compare("derive-heap", "mut std::unique_ptr<Pm> h=std::make_unique<Pm>(); unsafe { mut Pm* p=&(*h); int* q=&p->e[1].b; return *q==42; }", 205)
+compare("derive-index", "mut Pm[2] a={Pm(), Pm()}; unsafe { mut Pm* p=&a[0]; int* q=&p[1].e[1].b; return *q==42; }", 247)
+compare("derive-dead", "mut Pm t{}; mut Pm* p=&t; if (t.s.a==1) { mut Pm o{}; unsafe { p=&o; } } unsafe { int* q=&p->e[1].b; return q!=nullptr; }", 252)
+compare("derive-dead-use", "mut Pm t{}; mut Pm* p=&t; if (t.s.a==1) { mut Pm o{}; unsafe { p=&o; } } unsafe { int* q=&p->e[1].b; return *q==42; }", 216, 3)
+compare("derive-null-index", "unsafe { mut Pm* p=nullptr; int* q=&p[1].s.b; return q!=nullptr; }", 19, 3)
