@@ -1631,11 +1631,11 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                      row.operands.front().place))
       values[*row.result] = designate(row.operands.front());
   }
+  if (plan.refusal(row))
+    return;
   if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
       !row.objectAllocation && row.operands.empty())
     budget.debit(block, op, 1, ValueBudget);
-  if (plan.refusesCall(row))
-    return;
   if (row.receiver && !row.functionTarget)
     read(*row.receiver);
   if (row.functionTarget || row.constructorTarget) {

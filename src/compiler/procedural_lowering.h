@@ -4,6 +4,7 @@
 #include "gti/object_layout.h"
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 
 namespace lang {
@@ -333,6 +334,13 @@ public:
   bool storageCall(const MirInstruction &) const;
   static bool localAccess(const MirInstruction &);
   bool refusesCall(const MirInstruction &) const;
+  // Refused when reached: the failure the evaluator gives at this
+  // instruction every time it reaches it, decided by the instruction's
+  // shape alone, after the same charges and before any effect. The unit is
+  // admitted; only the failing edge is emitted. Never an operation the
+  // evaluator can complete.
+  std::optional<ConstantEvaluationFailure>
+  refusal(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
   // Whether the body binds a parameter pack with a reference element. The
   // evaluator keeps no storage for one: entering the body fails at its

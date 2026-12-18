@@ -8,6 +8,8 @@
 #include "gti/frontend.h"
 #include "unit_test.h"
 #include <fstream>
+#include <tuple>
+#include <set>
 #include <iostream>
 
 namespace {
@@ -893,6 +895,65 @@ constexpr int h() { mut std::string s{"abc"}; s.append("de"); s.resize(1u64); re
             at(destroy, Failure::InvalidOperands, macro_abi::OccupiedSlot),
             "an occupied slot named at character destruction");
   }
+  return 0;
+}
+
+// ProceduralLowering::refusal() repeats, by instruction shape, the
+// evaluator's checks that always refuse an owner allocation (the
+// Construct/Call case and the AllocateUniqueOwner intrinsic in
+// mir_constant_evaluator.cpp). Both directions are held to the evaluator:
+// every allocation that refusal() names fails with UnsupportedExpression at
+// that instruction when reached, and every allocation it leaves alone runs.
+GTI_UNIT_TEST(procedural_refusal_matches_evaluator) {
+  const auto unit = macroUnit(R"(
+import std.memory;
+class Sp { public: mut int v = 0; constexpr Sp(int x) { v = x; } };
+class Pl { public: mut int v = 4; constexpr Pl() {} };
+constexpr int s_obj(int n) { if (n == 1) { std::unique_ptr<Sp> p = std::make_unique<Sp>(Sp(5)); return p->v; } return 0; }
+constexpr int s_ctor(int n) { if (n == 1) { std::unique_ptr<Sp> p = std::make_unique<Sp>(5); return p->v; } return 0; }
+constexpr int s_default(int n) { if (n == 1) { std::unique_ptr<Pl> p = std::make_unique<Pl>(); return p->v; } return 0; }
+constexpr int s_int(int n) { if (n == 1) { std::unique_ptr<int> p = std::make_unique<int>(7); return *p; } return 0; }
+constexpr int s_int0(int n) { if (n == 1) { std::unique_ptr<int> p = std::make_unique<int>(); return *p; } return 0; }
+constexpr int h() { return s_obj(0) + s_ctor(0) + s_default(0) + s_int(0) + s_int0(0); }
+)");
+  const auto plan = ProceduralLowering::macro(unit);
+  struct Site {
+    HirFunctionInstanceId fn;
+    MirBlockId block;
+    MirInstructionId op;
+    bool refused;
+  };
+  std::vector<Site> sites;
+  for (const auto &fn : unit->program().functionInstances())
+    for (const auto &block : fn.body.blocks)
+      for (const auto &op : block.instructions)
+        if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
+          sites.push_back({fn.id, block.id, op.id, plan.refusal(op) &&
+                                                       *plan.refusal(op) ==
+                                                           Failure::
+                                                               UnsupportedExpression});
+  unsigned refused = 0, ran = 0;
+  std::set<std::tuple<HirFunctionInstanceId, MirBlockId, MirInstructionId>>
+      failed;
+  for (const auto *name : {"s_obj", "s_ctor", "s_default", "s_int", "s_int0"}) {
+    const auto arg = integer(1);
+    const auto result = unit->evaluateHelper(find(unit, name), {&arg, 1});
+    if (!result)
+      require(result.failure == Failure::UnsupportedExpression,
+              std::string(name) + " failed for another reason");
+    if (!result)
+      failed.insert({result.function, result.block, result.instruction});
+  }
+  for (const auto &site : sites) {
+    const bool fails = failed.contains({site.fn, site.block, site.op});
+    require(site.refused == fails,
+            site.refused ? "refusal() names an allocation the evaluator runs"
+                         : "the evaluator refuses an allocation refusal() "
+                           "does not name");
+    (site.refused ? refused : ran) += 1;
+  }
+  require(refused == 1 && ran >= 3 && failed.size() == 1,
+          "expected one refused allocation and the rest run");
   return 0;
 }
 

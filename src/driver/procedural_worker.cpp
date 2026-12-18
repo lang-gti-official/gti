@@ -270,6 +270,18 @@ void serve() {
   auto entry =
       reinterpret_cast<macro_abi::Entry>(dlsym(handle, q.symbol.c_str()));
   require(entry);
+  // The entry must lie in the image just loaded, not in a library that image
+  // depends on or one already in the worker. dladdr names the image holding
+  // the address; reopening that image without loading anything must give
+  // back the handle this request owns.
+  Dl_info where{};
+  require(dladdr(reinterpret_cast<const void *>(entry), &where) &&
+          where.dli_fname != nullptr);
+  void *owner = dlopen(where.dli_fname, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+  const bool same = owner == handle;
+  if (owner)
+    require(!dlclose(owner));
+  require(same);
   io.write(std::to_string(micros(start)));
   start = Clock::now();
   auto response = execute(q, entry, [&](std::string_view query) {
