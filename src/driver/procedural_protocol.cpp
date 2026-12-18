@@ -2086,7 +2086,7 @@ struct RequestStorage {
       const bool designates = aux & macro_abi::resolveDesignator;
       const bool charges = aux & macro_abi::resolveCharges;
       require(!designates || (operation == S::Resolve && (aux & 1)));
-      require(!charges || (operation == S::Resolve && !designates));
+      require(!charges || operation == S::Resolve);
       // Members already charged, which an early failure returns.
       const Word refund = charges ? 0 : members;
       const auto selectMembers = [&] {
