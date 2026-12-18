@@ -1,0 +1,46 @@
+// Assigning to a binding whose value was moved out runs no cleanup for the
+// old value, as at run time, when the binding's type has a destructor.
+//@ run-pass
+import std.string;
+class D {
+public:
+  mut int a = 1;
+  constexpr D(int k) : a(k) {}
+  ~D() { this.a = 0; }
+};
+class H {
+public:
+  mut D d = D(3);
+  mut std::string t = std::string("ab");
+  mut int n = 5;
+  constexpr H() {}
+};
+constexpr int destructor() {
+  mut D t = D(4);
+  D o = std::move(t);
+  t = D(6);
+  return t.a * 10 + o.a;
+}
+constexpr int member_destructor() {
+  mut H t{};
+  H o = std::move(t);
+  t = H();
+  t.n = 3;
+  return t.n * 10 + o.n + int(t.t.size());
+}
+constexpr int twice() {
+  mut D t = D(1);
+  D o = std::move(t);
+  t = D(2);
+  t = D(7);
+  return t.a * 10 + o.a;
+}
+constexpr int a = destructor();
+constexpr int b = member_destructor();
+constexpr int c = twice();
+int main() {
+  if (a != 64 || destructor() != a) return 1;
+  if (b != 37 || member_destructor() != b) return 2;
+  if (c != 71 || twice() != c) return 3;
+  return 0;
+}
