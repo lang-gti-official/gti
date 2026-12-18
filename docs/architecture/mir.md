@@ -2867,6 +2867,12 @@ fallible carrier whose external owner matches the parameter. Matching types or
 carrier membership alone do not establish the address. Parameter publication
 of a referent cannot fall back to the weaker complete-carrier transfer rule;
 forwarding an entire carrier still preserves its existing runtime value.
+The initializer may receive that exact address through a chain of ordinary
+call-result loans, as in a recursive tree search. Verification walks every
+strictly older parent back to the same parameter authority. Each intermediate
+result must preserve its source, stored dependency and access, and cannot add a
+selection, condition, owner dependency, lifecycle obligation or two-phase
+reservation.
 Direct field addresses use the same proof, including fields reached through a
 previously initialized reference alias. Each alias initialization must dominate
 its consumer; its declared reference referent is checked separately from any
