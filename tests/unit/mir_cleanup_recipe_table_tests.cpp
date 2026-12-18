@@ -66,8 +66,10 @@ GTI_UNIT_TEST(mir_cleanup_recipe_table) {
     for (const auto &obligation : function.body.dropObligations)
       types.push_back(obligation.dropType.type);
   const auto distinct = types.size();
-  types.insert(types.end(), types.begin(), types.end());
-  types.insert(types.end(), types.rbegin(), types.rend());
+  // Inserting a vector's own range into it is undefined, so copy it first.
+  const auto once = types;
+  types.insert(types.end(), once.begin(), once.end());
+  types.insert(types.end(), once.rbegin(), once.rend());
   MirCleanupRecipes table(program);
   int failures = 0;
   if (!table.boundTo(program)) {
