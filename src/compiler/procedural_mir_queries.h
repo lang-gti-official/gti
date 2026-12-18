@@ -297,6 +297,17 @@ inline bool heapMember(const MirBody &body, const MirPlace &place,
            return part.kind == MirProjectionKind::Field;
          });
 }
+// A member of a pointer's referent by fields only (`p->u`): moved out, it
+// is retired in the object the pointer names, wherever that lives.
+inline bool rawMember(const MirPlace &place) {
+  return place.root == MirPlaceRootKind::Value &&
+         place.projections.size() > 1 &&
+         place.projections.front().kind == MirProjectionKind::RawDereference &&
+         std::all_of(place.projections.begin() + 1, place.projections.end(),
+                     [](const auto &part) {
+                       return part.kind == MirProjectionKind::Field;
+                     });
+}
 inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
   return op.operation == MirOperation::AddressOf && !indexGuard(body, op);
 }

@@ -129,6 +129,14 @@ inline constexpr std::uint64_t enclosingArray = std::uint64_t{1} << 63;
 // enclosingArray: one enclosing or equal to the array whose index is past
 // its end), and the write restores the moved parts it covers.
 inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
+// With enclosingArray as well, also a borrow or loan of a part of a
+// pointer's referent: the part fails only inside a moved part or as one,
+// as a passed reference's referent does in the evaluator.
+// CheckMoved's size word for a member read below a pointer's referent
+// whose resolve deferred the referent's own path (resolveDeferPath): once
+// the member is found outside every moved part, charge that path, as the
+// evaluator finds a retired part before it projects the value.
+inline constexpr std::uint64_t movedChargesPath = std::uint64_t{1} << 61;
 // Resolve's access word for a borrow of a pointer's referent: check the
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.
@@ -164,11 +172,15 @@ inline constexpr std::uint64_t advanceForming = 16;
 // the object's lifetime, so an ended referent fails the same way.
 inline constexpr std::uint64_t resolveNegative = std::uint64_t{1} << 28;
 inline constexpr std::uint64_t advanceNegative = 32;
+// Resolve's access word for a member read below the referent (with
+// resolveCharges): the referent's own path is not charged here but by the
+// Storage::CheckMoved that follows (movedChargesPath), after its check.
+inline constexpr std::uint64_t resolveDeferPath = std::uint64_t{1} << 27;
 // Resolve's access word carries the accessed byte size shifted left by one,
 // below its lowest flag bit (resolveNegative); a larger access is not
 // lowered (every emitter that sends a size checks resolveSizeFits), never
 // truncated.
-inline constexpr std::uint64_t resolveSizeLimit = resolveNegative >> 1;
+inline constexpr std::uint64_t resolveSizeLimit = resolveDeferPath >> 1;
 inline constexpr bool resolveSizeFits(std::uint64_t size) {
   return size < resolveSizeLimit;
 }

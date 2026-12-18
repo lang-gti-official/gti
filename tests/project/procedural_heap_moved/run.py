@@ -3,8 +3,11 @@ pointer formed before the move: a read, a write or a compound write of it
 fails there, and replacing it through the pointer charges its old value's
 cleanup once and skips it. A member moved out of a local and replaced
 through a pointer is restored the same way, and the local's cleanup then
-destroys the replacement. Both macro engines stop alike, also one budget
-before the end and at it."""
+destroys the replacement. A pointer to the moved member, a borrow of a part
+of it, a member of a moved inner object, a member moved out through the
+pointer itself, a text member and a vector element's member behave the
+same way. Both macro engines stop alike, also one budget before the end
+and at it."""
 import os
 import re
 import subprocess
@@ -49,7 +52,11 @@ def requested(main):
 # reference)
 cases = [("read_child.gti", 65, 3), ("write_child.gti", 65, 3),
          ("add_child.gti", 65, 3), ("replaced.gti", 0, 0),
-         ("local_replaced.gti", 0, 0), ("local_loop.gti", 0, 0)]
+         ("local_replaced.gti", 0, 0), ("local_loop.gti", 0, 0),
+         ("member_pointer.gti", 65, 3), ("borrowed_part.gti", 65, 3),
+         ("inner_whole.gti", 65, 3), ("pointer_move.gti", 0, 0),
+         ("pointer_move_local.gti", 0, 0), ("text_member.gti", 65, 3),
+         ("element_member.gti", 65, 3)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)

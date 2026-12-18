@@ -1132,7 +1132,11 @@ bool ProceduralLowering::localAccess(const MirInstruction &op) {
           // A reference bound from such a loan locates its place again.
           (op.kind == MirInstructionKind::Initialize &&
            op.operands.size() == 1 &&
-           op.operands.front().kind == MirOperandKind::Loan));
+           op.operands.front().kind == MirOperandKind::Loan) ||
+          // A member moved out through the pointer (std::move(p->u)): read
+          // as a load is, then retired in the referent's object.
+          (op.kind == MirInstructionKind::Move &&
+           op.intrinsic == IntrinsicKind::Move));
 }
 bool ProceduralLowering::refusesConstruction(MirBodyAddress address) const {
   if (!isMacro() || address.kind != MirBodyKind::Constructor)
@@ -1314,7 +1318,8 @@ ProceduralLowering::ProceduralLowering(
               moved = &movedFields_;
             // So does a member moved out of a heap object, in the object's
             // allocation, however its later cleanup reaches it.
-            if (procedural::heapMember(*findMirBody(mir(), address), *place))
+            if (procedural::heapMember(*findMirBody(mir(), address), *place) ||
+                procedural::rawMember(*place))
               moved = &movedFields_;
             // So does a field moved out of a local whose address is taken:
             // a pointer write may replace it, and the replaced value's
@@ -1332,6 +1337,26 @@ ProceduralLowering::ProceduralLowering(
               moved = &movedElements_;
             if (moved && std::ranges::find(*moved, place->type) == moved->end())
               moved->push_back(place->type);
+            // A member of a moved field is retired with it: its own cleanup
+            // (a pointer write replacing it) is charged and skipped too.
+            if (moved == &movedFields_) {
+              const auto members = [&](auto &self, const SemanticType &type,
+                                       size_t depth) -> void {
+                const auto *item = type.kind == SemanticType::Class
+                                       ? record(mir(), type)
+                                       : nullptr;
+                if (!item || depth > 16)
+                  return;
+                for (const auto &field : item->declaredFields)
+                  if (field.type.kind != SemanticType::Reference &&
+                      std::ranges::find(movedFields_, field.type) ==
+                          movedFields_.end()) {
+                    movedFields_.push_back(field.type);
+                    self(self, field.type, depth + 1);
+                  }
+              };
+              members(members, place->type, 0);
+            }
           }
         if ((op.intrinsic == IntrinsicKind::EraseReference ||
              op.intrinsic == IntrinsicKind::RestoreReference) &&

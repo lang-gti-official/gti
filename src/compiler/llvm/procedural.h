@@ -115,6 +115,9 @@ public:
 
 private:
   size_t preResolved = 0;
+  // A part of a pointer's referent that path() resolved for a borrow or a
+  // loan, and whether its resolve deferred the referent's path.
+  std::pair<const MirPlace *, bool> borrowedPart{};
   // Borrowed referents read() already marked: designating one of them in
   // the same instruction adds no second mark.
   std::vector<MirPlaceId> markedReferents;

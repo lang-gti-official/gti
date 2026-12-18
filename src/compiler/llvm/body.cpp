@@ -2819,7 +2819,17 @@ private:
                               return part.kind == MirProjectionKind::Field;
                             }) &&
         plan->movedField(place->type);
-    if (!receiver && !element && !field && !member && !local)
+    // A member moved out through a pointer: its range is retired in the
+    // object the pointer names, found by address (Storage::Vacate without a
+    // token), and its later cleanup is charged once and skipped.
+    const bool raw =
+        procedural::rawMember(*place) && plan->movedField(place->type);
+    if (raw)
+      ProceduralFrame(ir, failureDestination, plan->frame(address))
+          .storage(macro_abi::Storage::Vacate, current->id, stage->id, source,
+                   session.layouts().get(place->type).size |
+                       macro_abi::vacatedPart);
+    if (!receiver && !element && !field && !member && !local && !raw)
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
         .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,
