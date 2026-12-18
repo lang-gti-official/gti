@@ -837,8 +837,11 @@ struct RequestStorage {
     if (added) {
       require(slotRootSerial < limit &&
               slotRootIds + slotRootSerial + 1 < stride);
-      auto &object = *region(slot)->slots[offset(slot)];
-      Root root{0, 0, object.address(), slotBytes(object), true, ++stamp};
+      // A vacant slot's root has no object: it is not live, and names the
+      // slot itself, until a construction fills the slot (follow()).
+      auto &object = region(slot)->slots[offset(slot)];
+      Root root{0,     0,      object ? object->address() : slot,
+                object ? slotBytes(*object) : 0, bool(object), ++stamp};
       root.slot = slot;
       root.epoch = region(slot)->epochs[offset(slot)];
       roots.emplace(slotRootIds + ++slotRootSerial, std::move(root));
@@ -1303,8 +1306,7 @@ struct RequestStorage {
       } else {
         // A region slot's object is its own root.
         auto *r = region(referent->path);
-        require(r && offset(referent->path) < r->slots.size() &&
-                r->slots[offset(referent->path)]);
+        require(r && offset(referent->path) < r->slots.size());
         root = slotRoot(referent->path, p[StepLimit]);
         generation = roots.at(root).generation;
         origin = roots.at(root).base;
@@ -2177,9 +2179,13 @@ struct RequestStorage {
           p[TextSize] = 0; // a slot object is its own root
           return Success;
         }
-        if (!slot)
+        // Forming an address through a pointer to a vacant slot checks no
+        // lifetime, as for any other ended object: it answers the slot's
+        // designator, whose object every use then finds missing
+        // (Storage::Derive gives it a slot root that is not live).
+        if (!slot && !forming)
           return fail(F::NonConstantReference);
-        p[Answer] = slot->address();
+        p[Answer] = slot ? slot->address() : value;
         if (designates)
           p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
         return Success;
