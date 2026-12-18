@@ -16,6 +16,21 @@
 
 namespace lang {
 
+namespace {
+
+// An element bounds check: the only failure of selecting an array or text
+// view element.
+[[nodiscard]] bool indexBoundsOrigin(const DefinedFailureOrigin &origin) {
+  return !origin.outcomes.empty() &&
+         std::all_of(origin.outcomes.begin(), origin.outcomes.end(),
+                     [](const DefinedFailureOutcome &outcome) {
+                       return outcome.code ==
+                              DefinedFailureCode::IndexOutOfBounds;
+                     });
+}
+
+} // namespace
+
 class HirLowerer::Impl {
 public:
   explicit Impl(TargetInfo target, HirLoweringScope scope)
@@ -7154,6 +7169,9 @@ private:
     std::optional<TokenKind> operation;
     std::optional<Literal> literal;
     std::optional<HirValueId> receiver;
+    // An element assignment call whose synthesized receiver selection
+    // carries the element bounds check.
+    bool selectedElementReceiver = false;
     std::optional<HirLambdaId> lambdaTarget;
     std::optional<HirNativeCallbackAdapterId> nativeCallbackAdapter;
     std::optional<HirThreadTaskAdapterId> threadTaskAdapter;
@@ -7507,6 +7525,13 @@ private:
           if (const PlaceKey *place = model.findPlace(*raw)) {
             target.place = qualifyPlace(*place, body.placeDomain);
           }
+          // The receiver selection owns the store's element bounds check.
+          if (const DefinedFailureOperation *failure =
+                  model.findDefinedFailure(*raw))
+            for (const DefinedFailureOrigin &origin : failure->localOrigins)
+              if (indexBoundsOrigin(origin))
+                target.definedFailure.localOrigins.push_back(origin);
+          selectedElementReceiver = true;
           if (const ResolvedOperatorInfo *projection =
                   model.findProjectionOperator(*set)) {
             configureOperatorCall(target, *projection, body);
@@ -7785,6 +7810,8 @@ private:
     if (const DefinedFailureOperation *failure =
             model.findDefinedFailure(*raw)) {
       value.definedFailure = *failure;
+      if (selectedElementReceiver)
+        std::erase_if(value.definedFailure.localOrigins, indexBoundsOrigin);
     }
     if (const ExpressionInfo *info = model.findExpression(*raw)) {
       value.info = *info;
