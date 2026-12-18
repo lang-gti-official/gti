@@ -5801,7 +5801,7 @@ private:
             formal.arguments.size() == 1)
           formal = SemanticType(formal.arguments.front());
         physical = !(callee != nullptr && callee->receiverMutability ==
-                                               ReceiverMutability::Consuming);
+                                              ReceiverMutability::Consuming);
       }
       if (!argument)
         continue;

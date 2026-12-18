@@ -864,9 +864,10 @@ private:
          .ownedPointeeProjection = declaration.ownedPointeeProjection,
          .instantiationSite = std::move(site),
          .staticMember = declaration.staticMember,
-         .receiverMutability = declaration.declaration
-                                   ? declaration.declaration->receiverMutability()
-                                   : ReceiverMutability::ReadOnly,
+         .receiverMutability =
+             declaration.declaration
+                 ? declaration.declaration->receiverMutability()
+                 : ReceiverMutability::ReadOnly,
          .overloadedOperator =
              declaration.declaration && declaration.declaration->operatorName()
                  ? std::optional{declaration.declaration->operatorName()->kind}
