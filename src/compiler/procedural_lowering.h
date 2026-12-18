@@ -152,19 +152,26 @@ inline constexpr std::uint64_t resolveCharges = std::uint64_t{1} << 30;
 // fails) but checks no lifetime, which only an access through the address
 // does (Storage::Derive). It leaves the access size 0.
 inline constexpr std::uint64_t resolveForming = std::uint64_t{1} << 29;
-// Resolve's access word carries the accessed byte size shifted left by one,
-// below its lowest flag bit; a larger access is not lowered (every emitter
-// that sends a size checks resolveSizeFits), never truncated.
-inline constexpr std::uint64_t resolveSizeLimit = resolveForming >> 1;
-inline constexpr bool resolveSizeFits(std::uint64_t size) {
-  return size < resolveSizeLimit;
-}
 // Advance's mode bit with the same meaning for an indexed referent's parts.
 inline constexpr std::uint64_t advanceCharges = 8;
 // Advance's mode bit (with mode 4 or 6) while an address of a part of the
 // indexed referent is formed: as resolveForming, an object whose lifetime
 // ended still answers its element.
 inline constexpr std::uint64_t advanceForming = 16;
+// Resolve's access word and Advance's mode bit: a signed index below the
+// pointer's referent is negative. The evaluator fails there with invalid
+// operands after locating the referent in a live frame, before it checks
+// the object's lifetime, so an ended referent fails the same way.
+inline constexpr std::uint64_t resolveNegative = std::uint64_t{1} << 28;
+inline constexpr std::uint64_t advanceNegative = 32;
+// Resolve's access word carries the accessed byte size shifted left by one,
+// below its lowest flag bit (resolveNegative); a larger access is not
+// lowered (every emitter that sends a size checks resolveSizeFits), never
+// truncated.
+inline constexpr std::uint64_t resolveSizeLimit = resolveNegative >> 1;
+inline constexpr bool resolveSizeFits(std::uint64_t size) {
+  return size < resolveSizeLimit;
+}
 // Storage::CheckValue's aux without a root token: an owner's value inside
 // the object a replacement through a pointer cleans up, which fails if that
 // object had ended (Storage::ResolveCleanup).

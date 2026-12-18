@@ -670,7 +670,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         0, args,
         ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
                                 resolveCharges | uint64_t(designating)),
-                    ir.CreateZExt(negativeBelow(*place), ir.getInt64Ty())),
+                    ir.CreateSelect(negativeBelow(*place),
+                                    ir.getInt64(1 | resolveNegative),
+                                    ir.getInt64(0))),
         nullptr, block, op);
   }
   if (selected)
@@ -742,6 +744,11 @@ llvm::Value *ProceduralWork::referentPointer(const MirPlace &place,
       throw std::logic_error("procedural index carries two member counts");
     aux = ir.CreateOr(aux, ir.CreateShl(located, 32));
   }
+  // A negative index below the element fails there, even when the
+  // referent has ended (advanceNegative).
+  aux = ir.CreateOr(aux, ir.CreateSelect(negativeBelow(place),
+                                         ir.getInt64(advanceNegative),
+                                         ir.getInt64(0)));
   return budget.service(0, args, aux, nullptr, block, op);
 }
 std::vector<std::pair<llvm::Value *, const MirPlace *>>
@@ -1049,7 +1056,9 @@ void ProceduralWork::read(const MirOperand &arg) {
           ir.getInt64(plan.elementKey(pointee))};
       budget.service(0, args,
                      ir.CreateOr(ir.getInt64(members << 32 | resolveCharges),
-                                 ir.CreateZExt(negative, ir.getInt64Ty())),
+                                 ir.CreateSelect(
+                                     negative, ir.getInt64(1 | resolveNegative),
+                                     ir.getInt64(0))),
                      nullptr, block, op);
     };
     // An index past its fixed array below the referent: the evaluator

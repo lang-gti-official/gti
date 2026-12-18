@@ -4832,7 +4832,7 @@ private:
                 ? throw std::logic_error("unresolved procedural address")
                 : ir.CreateSelect(
                       work && row ? work->negativeRaw(*row) : ir.getFalse(),
-                      ir.getInt64(1),
+                      ir.getInt64(1 | macro_abi::resolveNegative),
                       ir.getInt64(session.layouts().get(type).size << 1)),
             nullptr, current->id, site);
         // The replaced object's cleanup projects from the pointer's

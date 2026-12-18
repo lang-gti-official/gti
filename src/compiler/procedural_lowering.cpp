@@ -371,6 +371,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
             : !constantIntegerDomain(op.operands[1].type)) ||
        !op.result))
     reject("unsupported pointer offset");
+  // p++, p--, p += n on a raw pointer local: MIR commits the computed
+  // pointer (Storage::Advance) with the arithmetic's unsafe kind.
+  const bool pointerCommit =
+      plan.isMacro() && op.kind == MirInstructionKind::Assign &&
+      op.unsafeOperation == UnsafeOperationKind::PointerArithmetic &&
+      op.operands.size() == 1 &&
+      op.operands.front().kind == MirOperandKind::Value &&
+      op.operands.front().type.kind == SemanticType::RawPointer &&
+      rawDestination && rawDestination->projections.empty() &&
+      rawDestination->type == op.operands.front().type;
   if (op.tombstone ||
       (op.literalProvenance.kind != MirLiteralProvenanceKind::None &&
        op.literalProvenance.kind != MirLiteralProvenanceKind::Source) ||
@@ -379,6 +389,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (!boundary && !retiredTemporary && !text && !readLoan && !forwarded &&
        !projectedLoan && !narrow && !erased && !refusal && !localAccess &&
        !rawLoan && !direct && !storage && !pointerArithmetic &&
+       !pointerCommit &&
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
