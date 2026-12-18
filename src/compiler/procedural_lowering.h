@@ -145,8 +145,8 @@ inline constexpr std::uint64_t advanceCharges = 8;
 // pointer's referent is negative. The evaluator fails there with invalid
 // operands after locating the referent in a live frame, before it checks
 // the object's lifetime, so an ended referent fails the same way.
-inline constexpr std::uint64_t resolveNegative = std::uint64_t{1} << 29;
-inline constexpr std::uint64_t advanceNegative = 16;
+inline constexpr std::uint64_t resolveNegative = std::uint64_t{1} << 28;
+inline constexpr std::uint64_t advanceNegative = 32;
 // Storage::CheckValue's aux without a root token: an owner's value inside
 // the object a replacement through a pointer cleans up, which fails if that
 // object had ended (Storage::ResolveCleanup).
