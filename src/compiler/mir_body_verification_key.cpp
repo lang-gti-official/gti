@@ -686,9 +686,7 @@ void VerificationSession::prepareFunctionIdentities(
     names->add(Space::FunctionInstance, fn.id,
                digest(Space::FunctionInstance, declared, receiver,
                       fn.typeArguments, fn.valueArguments, fn.parameterTypes,
-                      fn.returnType, fn.staticMember,
-                      fn.source ? fn.source->receiverMutability()
-                                : ReceiverMutability::ReadOnly,
+                      fn.returnType, fn.staticMember, fn.receiverMutability,
                       fn.requiresUnsafe, fn.neverReturns, fn.tracksCaller));
   }
   for (const auto &ctor : hir.constructorInstances()) {

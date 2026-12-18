@@ -1,0 +1,10 @@
+// std::string::swap runs during compile-time evaluation.
+import std.string;
+constexpr int swapped() {
+  mut std::string a = std::string("ab");
+  mut std::string b = std::string("cde");
+  a.swap(b);
+  return int(a.size()) * 10 + int(b.size());
+}
+static_assert(swapped() == 32);
+int main() { return 0; }
