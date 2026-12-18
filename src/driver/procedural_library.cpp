@@ -272,6 +272,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                            req[DepthLimit] - req[Depth])))) {
       result.exhaustedLimit = &CompileLimits::constexprDepth;
       result.detail = "The constexpr call depth exceeded the compiler limit.";
+      // As in the evaluator, a call refused at its own entry never entered
+      // its body: the failure is reported at the call, not inside the callee.
+      // A cleanup's depth failure happens inside its caller's body.
+      result.entered = req[Detail] != DepthBudget;
     } else
       invalid();
   } else if (req[Failure] ==
