@@ -4626,8 +4626,12 @@ semantic loan places.
 
 A reference bound to an enum payload borrows the extracted field. Through a
 reference carrier it reborrows the carrier's loan and keeps that loan's stored
-dependency; from a local enum it has no parent, and through a reference
-result it keeps that result's stored dependency. A stored-reference extraction
+dependency, never naming that loan as both parent and dependency. An object's
+reference field is such a carrier when the object's Stored group names that
+field; under a group with no field path (a plain read-only group keeps its
+bare shape) the payload borrows the object's storage with no parent and
+depends on the group. From a local enum it has no parent, and through a
+reference result it keeps that result's stored dependency. A stored-reference extraction
 instead records a reference selection from its MIR instruction: the payload's
 path and type in the carrier's instantiated enum, guarded by the extracted
 alternative, transferring the carrier value's group when the extraction

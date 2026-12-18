@@ -18652,9 +18652,31 @@ private:
                 found != bindingLoans.end())
               carrierLoan = output.findLoan(found->second.exact());
         }
+        // An object's Stored group that names the reference field the
+        // subject is read through holds the referent itself: the payload
+        // reborrows it. A group without that field path (a plain read-only
+        // group keeps its bare shape) protects only the object; the payload
+        // then borrows the object's storage and depends on the group.
+        MirLoanId shellDependency = 0;
         if (carrierPlace != nullptr && !carrierPlace->projections.empty() &&
-            carrierLoan != nullptr)
-          parent = carrierLoan->id;
+            carrierLoan != nullptr) {
+          const auto &fields = carrierLoan->designatedFields;
+          const auto &path = carrierPlace->projections;
+          const bool throughDesignatedField =
+              path.size() > fields.size() &&
+              std::equal(fields.begin(), fields.end(), path.begin(),
+                         [](SymbolId field, const MirPlaceProjection &step) {
+                           return step.kind == MirProjectionKind::Field &&
+                                  step.field == field;
+                         }) &&
+              path[fields.size()].kind == MirProjectionKind::Dereference;
+          if (carrierLoan->kind == MirLoanKind::Stored && !carrierLoan->entry &&
+              carrierPlace->root == MirPlaceRootKind::Binding &&
+              !throughDesignatedField)
+            shellDependency = carrierLoan->id;
+          else
+            parent = carrierLoan->id;
+        }
         const HirBinding *carrier = findBinding(binding);
         const AccessMode access =
             carrier != nullptr &&
@@ -18664,11 +18686,14 @@ private:
         loan = createLoan(MirLoanKind::Local, origin, access, valueId, binding,
                           0, parent);
         // createLoan may reallocate the loan table; read the parent anew.
+        // A carrier whose loan is itself a Stored group (a reference field
+        // of an object) is already this borrow's parent; the borrow keeps
+        // only what that group depends on, never the group a second time.
         if (parent != 0)
           output.loans[loan - 1].storedDependency =
-              output.loans[parent - 1].kind == MirLoanKind::Stored
-                  ? parent
-                  : output.loans[parent - 1].storedDependency;
+              output.loans[parent - 1].storedDependency;
+        else if (shellDependency != 0)
+          output.loans[loan - 1].storedDependency = shellDependency;
         else if (carrierPlace != nullptr &&
                  carrierPlace->root == MirPlaceRootKind::Loan)
           // A subject reached through a reference result keeps that
