@@ -191,7 +191,8 @@ auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
   if (auto *checked = checkedPackageTraits(type))
     return checked->containsBorrowedState;
-  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
+  if (catalog.typeFacts &&
+      (type.kind == SemanticType::Class || type.kind == SemanticType::Enum))
     return typeTraits(type).containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
@@ -289,6 +290,14 @@ auto SemanticVisitor::Impl::lambdaTraitsForCaptures(
     result.moveAssignable = false;
   }
   return result;
+}
+
+auto SemanticVisitor::Impl::requiresActiveCleanupFor(
+    const SemanticType &type) const -> bool {
+  return typeFact(type, &SemanticCatalog::TypeFacts::activeCleanup, [&] {
+    ActiveCleanupQuery query;
+    return requiresActiveCleanup(type, query);
+  });
 }
 
 auto SemanticVisitor::Impl::requiresActiveCleanup(
@@ -4195,8 +4204,8 @@ auto SemanticVisitor::Impl::noteDependentTextReturn(const ExprPtr &value)
       !dependencies.front().conditions.empty())
     return;
   const auto &dependency = dependencies.front();
-  // The owner is a read-only reference formal's referent, which outlives
-  // the call; a view of any local stays rejected.
+  // The owner is a caller-supplied text view or a read-only reference
+  // formal's referent. A view of body-local storage stays rejected.
   const auto &parameters = function->bodyDeclaration()->parameters();
   std::optional<std::size_t> formal;
   for (std::size_t index = 0;
@@ -4204,9 +4213,13 @@ auto SemanticVisitor::Impl::noteDependentTextReturn(const ExprPtr &value)
        ++index) {
     const SemanticType &parameter = function->parameterTypes[index];
     const Symbol *symbol = resolve(parameters[index].name);
-    if (parameter.kind == SemanticType::Reference &&
-        parameter.referenceAccess == AccessMode::ReadOnly && symbol &&
-        symbol->parameterDeclaration == &parameters[index] &&
+    // A by-value text view is itself a caller-supplied borrow. A read-only
+    // reference formal supplies its referent's text by the same contract.
+    if ((parameter.kind == SemanticType::StringView ||
+         parameter.kind == SemanticType::CString ||
+         (parameter.kind == SemanticType::Reference &&
+          parameter.referenceAccess == AccessMode::ReadOnly)) &&
+        symbol && symbol->parameterDeclaration == &parameters[index] &&
         toolingSymbolFor(*symbol) == dependency.place.root)
       formal = index;
   }
@@ -8386,6 +8399,10 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
       return IntrinsicKind::ConstantAllocate;
     if (name == "constant_release")
       return IntrinsicKind::ConstantRelease;
+    if (name == "constant_construct_text")
+      return IntrinsicKind::ConstantConstructText;
+    if (name == "constant_destroy_chars")
+      return IntrinsicKind::ConstantDestroyChars;
     if (name == "allocate_unique_owner") {
       return IntrinsicKind::AllocateUniqueOwner;
     }
@@ -13791,6 +13808,11 @@ auto SemanticVisitor::Impl::metaQueryConstant(
           subject.kind == SemanticType::Class ? classInfo(subject) : nullptr;
       return ConstantValue{owner && owner->polymorphic};
     }
+    case 24:
+      return ConstantValue{
+          subject.kind == SemanticType::Reference ||
+          containsBorrowedState(subject) ||
+          mayRetainText(subject, TextStorageCheck::StoredValue)};
     default:
       return std::nullopt;
     }
@@ -14538,8 +14560,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
       ConstexprInterpreter context = fallbackProbe->makeConstexprInterpreter();
       const auto constant = fallbackProbe->evaluateConstexprExpression(
           expr.arguments().back(), context);
-      const auto *text =
-          constant ? std::get_if<std::string>(&*constant.value) : nullptr;
+      const auto *text = constant ? constantText(*constant.value) : nullptr;
       if (fallbackType != SemanticType::StringView || !text) {
         report(expr.paren(),
                "An expression-text fallback must be compile-time "
@@ -15274,6 +15295,37 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
   }
   if (intrinsic == IntrinsicKind::StorageBoundsCheck) {
     analyzeStorageBoundsCheckCall(expr);
+    bindIntrinsicCallDeclaration(expr, declaration);
+    return;
+  }
+  if (intrinsic == IntrinsicKind::ConstantConstructText ||
+      intrinsic == IntrinsicKind::ConstantDestroyChars) {
+    std::vector<SemanticType> arguments;
+    for (const ExprPtr &argument : expr.arguments())
+      arguments.push_back(analyze(argument));
+    for (const TypeRef &argument : expr.typeArguments())
+      validateType(argument);
+    requireUnsafe(
+        expr, UnsafeOperationKind::ObjectLifetime, expr.paren(),
+        "Changing character lifetimes in constant-evaluation storage");
+    const bool construct = intrinsic == IntrinsicKind::ConstantConstructText;
+    if (!expr.typeArguments().empty() ||
+        !constantCharacterStorageParameters(intrinsic, arguments)) {
+      report(expr.paren(),
+             construct
+                 ? "Constant text construction requires a writable char "
+                   "pointer, a counted view and uint64_t offset and count."
+                 : "Constant character destruction requires a writable "
+                   "char pointer and uint64_t count.",
+             "GTI-S2019");
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    currentType = SemanticType::Void;
+    semanticModel.record(
+        expr, ResolvedCallInfo{.returnType = currentType,
+                               .parameterTypes = std::move(arguments),
+                               .intrinsic = intrinsic});
     bindIntrinsicCallDeclaration(expr, declaration);
     return;
   }

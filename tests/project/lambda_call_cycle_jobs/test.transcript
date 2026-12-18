@@ -1,0 +1,8 @@
+// One job and several give the same answer for a view stored through a
+// lambda in a recursive group: both refuse it.
+$ gti build --jobs 1
+? 65
+stderr: $DIR/src/main.gti:25:30: error[GTI-S2017]
+$ gti build --jobs 4
+? 65
+stderr: $DIR/src/main.gti:25:30: error[GTI-S2017]

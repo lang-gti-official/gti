@@ -101,7 +101,18 @@ enum class Storage : uint64_t {
   // was read: its constructor never published the referent's path. The
   // host fails with UnpublishedPath and the compiler reports an internal
   // error instead of charging the word.
-  Unpublished
+  Unpublished,
+  // 47 is Derive on another line (phase4/protocol-bits.md); these two keep
+  // their registered values wherever that line lands.
+  // ConstantConstructText (value: the first destination character; type:
+  // the first source code unit, whose interval the caller checked; text
+  // size: the count). Charges the count before any slot is touched, then
+  // constructs each character in a vacant slot, in order.
+  ConstructText = 48,
+  // ConstantDestroyChars (value: the first character; type: the count).
+  // Charges the count first, then ends each live character's lifetime from
+  // the last to the first.
+  DestroyChars = 49
 };
 // Written into every stored reference carrier's path word as its
 // constructor begins, before the field is published.

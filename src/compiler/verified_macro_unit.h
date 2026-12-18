@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <set>
+#include <tuple>
 
 namespace lang {
 struct StagedMirInput;
@@ -81,6 +82,22 @@ private:
     HirValueId value;
     Token token;
   };
+  // A statement's located values, per body (statement numbers are local
+  // to their HIR body): a terminator stop names its statement as the
+  // source-HIR path does.
+  struct StatementOrigin {
+    MirBodyKind kind;
+    std::size_t owner;
+    HirStatementId statement;
+    HirValueId condition = 0, value = 0;
+    auto operator<=>(const StatementOrigin &other) const {
+      return std::tie(kind, owner, statement) <=>
+             std::tie(other.kind, other.owner, other.statement);
+    }
+    bool operator==(const StatementOrigin &other) const {
+      return (*this <=> other) == 0;
+    }
+  };
   MirProgram mir;
   HirFunctionInstanceId root;
   SyntaxTypes types;
@@ -88,6 +105,7 @@ private:
   TargetInfo host = TargetInfo::host();
   std::vector<Layout> layouts;
   std::vector<Origin> origins;
+  std::vector<StatementOrigin> statements;
   std::vector<std::string> names;
   std::set<IntrinsicKind> services;
   std::set<Restriction> restrictions;

@@ -1,0 +1,9 @@
+mut int g = 0;
+int bump() { return 1; }
+int user() {
+  mut int& h = g;
+  int r = bump();
+  h = h + r;
+  return h;
+}
+int main() { return user(); }

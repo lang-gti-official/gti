@@ -1379,6 +1379,51 @@ struct RequestStorage {
       }
       return Success;
     }
+    case S::ConstructText:
+    case S::DestroyChars: {
+      // Main's constant text storage, as the evaluator runs it: the count is
+      // charged before any slot is touched, then each character slot is
+      // checked and changed in turn (construction forward into vacant slots,
+      // destruction backward from the last live one). The emitter checked
+      // the source interval before this call.
+      const bool construct = operation == S::ConstructText;
+      const Word count = construct ? aux : type;
+      if (!construct && count > INT64_MAX)
+        return fail(F::InvalidOperands);
+      if (!charge(count))
+        return fail(F::ResourceLimit, RangeBudget);
+      if (!count)
+        return Success;
+      // Only constant allocations hold character slots of their own; a
+      // local's characters live and end with their root.
+      if (base(value) < stride)
+        return cells.contains(base(value))
+                   ? fail(F::UnsupportedType, IndexedLifetime)
+                   : fail(F::NonConstantReference);
+      auto *r = region(value);
+      if (!r || r->element != Word(SemanticType::Char))
+        return fail(F::NonConstantReference);
+      for (Word i = 0; i < count; ++i) {
+        const Word at = construct ? i : count - 1 - i;
+        if (offset(value) + at >= r->slots.size())
+          return fail(F::InvalidOperands);
+        auto &slot = r->slots[offset(value) + at];
+        if (construct) {
+          if (slot)
+            return fail(F::InvalidOperands, OccupiedSlot);
+          slot.emplace().scalar =
+              reinterpret_cast<const unsigned char *>(type)[i];
+          filled(*r, value + at);
+        } else {
+          if (!slot)
+            return fail(F::InvalidOperands, VacantSlot);
+          vacated(*r, value + at);
+          nativeBytes -= slot->record.size() * sizeof(Word);
+          slot.reset();
+        }
+      }
+      return Success;
+    }
     case S::ConstructObject:
     case S::ConstructDefault:
     case S::BorrowObject:

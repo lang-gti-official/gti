@@ -135,6 +135,12 @@ name determines language meaning or bypasses deleted/private constructors.
 
 ## Representation
 
+HIR and MIR program catalogs own their derived class-type lookup indices.
+Copy or move assignment discards cached row positions so the replacement
+catalog retains first-match lookup semantics, including duplicate types.
+Readers share an index only while its catalog is stable. These derived indices
+are neither serialized nor part of staged-program identity.
+
 Bodyless generated default construction uses an explicit ordinary `Construct`
 with zero inputs and no constructor target. Whole-program verification requires
 the unique concrete owner's generated default policy and absence of an
@@ -399,6 +405,51 @@ semantic reanalysis. New checked-reference calls never retry through the legacy
 driver. Remaining construction schedules, mutable references,
 and returned-view loans remain migration work rather than new exclusions from
 the source language.
+
+### Native procedural execution
+
+The CLI, language server and test hosts can install an LLVM execution
+service at startup. The ordinary interpreter is the default.
+`GTI_NATIVE_MACROS=force` requires a native image for each procedural
+execution. `GTI_NATIVE_MACROS=prefer` permits interpretation if compilation
+fails before execution starts. Once a native body starts, failure propagates
+without a retry. Existing expansion hits still skip execution. To see which
+engine ran, set `GTI_NATIVE_MACRO_TRACE=1`. Each completed evaluation reports
+the engine, compiled body count, native entries, charged steps, native
+arithmetic count and separate compilation and execution times in microseconds.
+Those timings exclude staging, result sealing, caller checking and image
+teardown. Ordinary constant requests stay on their existing path.
+
+The native profile consumes the same verified, unoptimized MIR as the
+interpreter. A restored program needs current failure metadata and verification.
+The native path skips the fixed-dependency shortcut without that metadata.
+Normal staging can still rerun an authenticated dependency program after
+reverification. Only a restored program with the same input key and root
+counts as a replay. The application backend's admission rules
+are unchanged. This implements the execution part of
+[draft RFC 0019](https://github.com/lang-gti-official/rfcs/pull/21) with an
+invocation-local ORC JIT in the host process. It does not implement the
+proposed worker process, persistent images or image reuse. The image and its
+bound addresses die with the evaluation. Each fresh expansion pays the full
+cost of native generation, even for a repeated macro.
+
+LLVM emits a host function for each nonempty body, with direct control-flow
+edges, checked exits and calls to statically selected operation services.
+Calls, constructors, destruction and storage initialization enter the
+corresponding native functions through the same checked frame setup. Exact
+integer addition, subtraction and multiplication use LLVM overflow intrinsics
+at the GTI width. Other numeric and text operations use the existing constant
+kernels. Target layout queries, invocation-local syntax handles, ownership,
+memory, diagnostics, cancellation and work limits remain in the compiler
+services. A failed operation stops the generated frame before its next edge.
+Exceptions are captured at the service boundary and rethrown in the host.
+
+The generated module cannot name arbitrary symbols or receive GTI pointers
+as host pointers. Its only calls are to generated arithmetic and compiler
+operations bound at lowering. Process-symbol lookup is disabled. This keeps
+the language's operation restrictions in force but does not isolate the
+compiler from bugs in generated code or LLVM. The in-process engine is
+experimental and opt-in.
 
 ### Runtime representation
 
@@ -1636,7 +1687,11 @@ source verification. The reverse direction matters too. Bodies that mention
 an implementation with checked dependencies or its abstract view cannot
 hide that implementation from the client. The dependency follows callback
 and function pointer formation as well as calls, without counting the
-deferred target's storage effects as an immediate invocation.
+deferred target's storage effects as an immediate invocation. The closure is
+decided by strongly connected component, callees first. A body's own carrier
+flow is solved only when nothing it reaches already requires the inventory. An
+edit asks only about its edited bodies and what they reach. Every other summary
+row then says it requires the inventory.
 
 For an owned initialization, a proof that the exact completed source type
 cannot hold a borrow makes the stored dependency set empty, including in
@@ -2313,9 +2368,12 @@ Read-only structural range elements retain the exact iterator dereference
 a range reached through a borrowed-success carrier and reference accessor.
 Source-defined iterators can carry that exact owner through a separate
 `storedDependency` rather than a parent reborrow; both relations retain their
-independent identity and child-first endpoint checks. When the range is a
-reference formal's referent, the range loan is the formal's entry loan, which
-no local binding carries: the cursor keeps its `begin()` `Stored` loan directly
+independent identity and child-first endpoint checks. A structural traversal
+through a read-only formal with an opaque, single stored entry group gives
+the hidden range reference a loop-local reborrow below the formal. That
+loan names the selected range storage and keeps the external dependency
+separate, even when another accessor also uses the formal. When the range
+loan is the formal's entry loan, the cursor keeps its `begin()` `Stored` loan directly
 below the entry, and the staged element owner and element alias carry the
 element access `CallResult` whose `storedDependency` is that cursor. The
 program verifier
@@ -2809,6 +2867,12 @@ fallible carrier whose external owner matches the parameter. Matching types or
 carrier membership alone do not establish the address. Parameter publication
 of a referent cannot fall back to the weaker complete-carrier transfer rule;
 forwarding an entire carrier still preserves its existing runtime value.
+The initializer may receive that exact address through a chain of ordinary
+call-result loans, as in a recursive tree search. Verification walks every
+strictly older parent back to the same parameter authority. Each intermediate
+result must preserve its source, stored dependency and access, and cannot add a
+selection, condition, owner dependency, lifecycle obligation or two-phase
+reservation.
 Direct field addresses use the same proof, including fields reached through a
 previously initialized reference alias. Each alias initialization must dominate
 its consumer; its declared reference referent is checked separately from any
@@ -3611,9 +3675,13 @@ boundary. This closes effects only; dispatch, failure edges, cleanup and argumen
 scheduling stay unchanged, and a readonly receiver does not imply a pure callee.
 For an exact persistent-storage reference input, the independently verified
 `CallInput` checkpoint also starts protection before later inputs execute.
-Its unique consuming invocation (or an interrupted invocation's terminal
-boundary) ends that explicit scheduling interval. The verifier walks that
-interval through the existing CFG and uses the same canonical overlap rules,
+The interval includes the consuming invocation and the evaluation of every
+later input. If a later input fails, the verified failure edge cannot resume
+a normal invocation. The staged reference's only use is then unreachable,
+so its scheduling interval ends on that edge before cleanup. Without a
+known normal consumer the interval still extends to the terminal boundary.
+Independent loans and prepared owners keep their own cleanup obligations.
+The verifier walks this interval through the CFG using canonical overlap rules,
 including hidden callee effects; it does not infer another NLL lifetime or
 invent a temporary borrow that an otherwise legal returned reference would
 need to outlive. Already-loaned inputs retain their ordinary loan proof.
@@ -4621,8 +4689,12 @@ Carrier analysis may reuse converged helper-call summaries within one
 `MirCarrierAnalysis` session over an immutable program. Lowering uses a session
 for the previous immutable program snapshot across its body-construction and
 loan-end passes. The new output program is separate. Detached bodies are
-analysed afresh on every query, including partially lowered join prefixes;
-only the immutable snapshot's callee summaries are reused. Each newly reached
+analysed afresh on every query, including partially lowered join prefixes.
+During a prefix query the lowerer has exclusive access to the unfinished body.
+It temporarily seals open blocks as unreachable and rebuilds the use index
+for liveness, then restores the open blocks and the previous index on exit.
+This avoids copying the entire body for each join. Only the immutable
+snapshot's callee summaries are reused. Each newly reached
 helper graph reaches its fixed point before publication; cached unknown facts
 remain unknown. The session ends with its lowering or verification pass and must
 be rebuilt after any mutation to that immutable program snapshot. Standalone
@@ -6960,6 +7032,11 @@ For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
 hidden slot. The verifier reconstructs the possible shared groups from the
 initialization operands. This permits conditional join and cleanup only.
+An arm's view made through a transient reference (`r->view()`,
+`holder.get().view()`, a reference local) is a reborrow of that reference,
+which ends with the arm. Initializing the slot roots such a group at the
+storage the reference names, as a replacement store does (`rootGroup`), so
+it is a plain shared group the verifier proves from the initialization.
 A read-only call argument can borrow that exact slot through its matching
 copy load and full-expression drop. The argument aliases the slot, so carrier
 flow observes its current and expired contents again at invocation. The shell

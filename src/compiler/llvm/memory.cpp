@@ -563,9 +563,7 @@ bool nativeObjectConstructionShape(const MirProgram &program,
                       target->parameterTypes.begin());
   }
   if (type.kind == SemanticType::Class) {
-    const auto found = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &owner) { return owner.type == type; });
+    const auto found = program.findClassByType(type);
     if (found == program.classInstances().end())
       return false;
     if (instruction.constructorKind == ConstructorKind::Ordinary)
@@ -616,9 +614,7 @@ bool nativeUniqueConstructionShape(const MirProgram &program,
            instruction.operands.size() == instruction.parameterTypes.size() &&
            (instruction.operands.empty() ||
             instruction.parameterTypes[0] == type);
-  const auto found = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &owner) { return owner.type == type; });
+  const auto found = program.findClassByType(type);
   if (found == program.classInstances().end() || found->abstract ||
       found->kind == ClassKind::Interface)
     return false;
@@ -672,6 +668,8 @@ bool Memory::handles(IntrinsicKind intrinsic) {
   case IntrinsicKind::ObjectDestroy:
   case IntrinsicKind::ConstantEvaluation:
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease:
   case IntrinsicKind::ObjectRelocate:
   case IntrinsicKind::ObjectRelocateRange:
@@ -852,6 +850,8 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
     return {true, ir.getInt1(session.procedural() &&
                              session.procedural()->isMacro())};
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantDestroyChars:
+  case IntrinsicKind::ConstantConstructText:
   case IntrinsicKind::ConstantRelease: {
     // Evaluator-owned storage has no native representation. A guarded call
     // is unreachable; reaching one anyway traps. Later instructions of the
@@ -862,7 +862,7 @@ Memory::Result Memory::emit(const MirInstruction &instruction,
     ir.SetInsertPoint(llvm::BasicBlock::Create(
         session.context(), "constant.storage.unreachable",
         ir.GetInsertBlock()->getParent()));
-    if (instruction.intrinsic == IntrinsicKind::ConstantRelease)
+    if (instruction.intrinsic != IntrinsicKind::ConstantAllocate)
       return {true};
     return {true, llvm::ConstantPointerNull::get(session.layouts().pointer())};
   }

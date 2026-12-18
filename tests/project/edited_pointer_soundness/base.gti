@@ -1,0 +1,17 @@
+import std.functional;
+
+// No dynamic view, so the build records no class inventory.
+using Fn = std::function_ptr<int(int)>;
+mut int total = 0;
+int target(int value) { return value; }
+Fn make_target() { return Fn(target); }
+Fn make_lambda() {
+  return Fn([](int value) -> int { return value; });
+}
+int call(Fn fn) { return fn(1); }
+int main() {
+  mut int& held = total;
+  int result = call(make_target()) + call(make_lambda());
+  held = held + result;
+  return held;
+}

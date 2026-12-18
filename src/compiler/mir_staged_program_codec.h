@@ -27,10 +27,9 @@ struct StagedProgramCodec {
 
 private:
   // Decode must bind current failure metadata before this may escape.
-  static std::optional<MirProgram> restore(std::string_view,
-                                           const SemanticModel &,
-                                           const StagedLocals &,
-                                           std::uint64_t placeSnapshot);
+  static std::optional<MirProgram>
+  restore(std::string_view, const SemanticModel &, const StagedLocals &,
+          std::uint64_t placeSnapshot, std::size_t *decodedBytes = nullptr);
   template <class Program, class Archive>
   static void contents(Program &program, Archive &archive);
 };

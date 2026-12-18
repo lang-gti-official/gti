@@ -878,10 +878,12 @@ private:
     if (transfer.publishes == FreshHierarchyPublication::Receiver ||
         transfer.publishes == FreshHierarchyPublication::Replacement ||
         transfer.publishes == FreshHierarchyPublication::Task ||
+        transfer.publishes == FreshHierarchyPublication::ObjectConstruction ||
         transfer.publishes == FreshHierarchyPublication::Exchange) {
       // The moved object lives in this value's own storage, which the
       // consuming call receives, the replacing assignment relocates, the
-      // spawn relocates into its task box or the restoring exchange
+      // spawn relocates into its task box, object construction relocates
+      // into its designated address, or the restoring exchange
       // relocates into the place it vacates, and the value obligation
       // otherwise drops.
       if (target || transfer.source != instruction.operands.front())
@@ -1659,6 +1661,29 @@ private:
         return ir.CreateIntToPtr(invoke(S::Allocate, word(1)), ir.getPtrTy());
       if (instruction.intrinsic == ConstantRelease)
         invoke(S::Release, ir.getInt64(0));
+      else if (instruction.intrinsic == ConstantConstructText) {
+        // As in the evaluator, the source interval [first, first + count)
+        // is checked before the count is charged or any slot is touched.
+        auto *view = operand(instruction.operands.at(1));
+        auto *size = ir.CreateExtractValue(view, 1);
+        auto *first = word(2), *count = word(3);
+        auto *outside =
+            ir.CreateOr(ir.CreateICmpUGT(first, size),
+                        ir.CreateICmpUGT(count, ir.CreateSub(size, first)));
+        auto *bad = llvm::BasicBlock::Create(
+            session.context(), "text.construct.invalid", &function);
+        auto *ok = llvm::BasicBlock::Create(session.context(), "text.construct",
+                                            &function);
+        ir.CreateCondBr(outside, bad, ok);
+        ir.SetInsertPoint(bad);
+        frame.refuseCall(current->id, instruction.id,
+                         ConstantEvaluationFailure::InvalidOperands);
+        ir.SetInsertPoint(ok);
+        auto *data =
+            ir.CreatePtrToInt(ir.CreateExtractValue(view, 0), ir.getInt64Ty());
+        invoke(S::ConstructText, ir.CreateAdd(data, first), count);
+      } else if (instruction.intrinsic == ConstantDestroyChars)
+        invoke(S::DestroyChars, word(1));
       else if (instruction.intrinsic == ObjectRelocate)
         invoke(S::Relocate, word(1), ir.getInt64(1));
       else if (instruction.intrinsic == ObjectRelocateOwned)
@@ -1816,7 +1841,8 @@ private:
           // A moved owned argument relocates with its exact cleanup state; a
           // copy writes logical fields and installs its own dispatch state.
           auto *value = operand(instruction.operands[argumentOffset]);
-          if (instruction.constructorKind == ConstructorKind::Move)
+          if (instruction.constructorKind == ConstructorKind::Move ||
+              takesMovedPayload(session.program().mir(), input, instruction))
             ir.CreateCall(lifetimes.generatedRelocation(type),
                           {constructed, value});
           else

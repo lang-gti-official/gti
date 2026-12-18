@@ -9,21 +9,31 @@
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
+#include "mir_native_macro.h"
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_session.h"
 #include "mir_verification_support.h"
 #include "procedural_services.h"
 #include "staged_mir_program.h"
 #include "verified_macro_unit.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <limits>
+#include <llvm/ADT/SmallVector.h>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace lang {
+namespace macro_native {
+static Options options;
+void configure(Options value) { options = value; }
+} // namespace macro_native
 namespace {
 
 bool scalarType(const SemanticType &type) {
@@ -89,6 +99,15 @@ std::optional<TokenKind> operatorToken(MirOperation operation) {
     return std::nullopt;
   }
 }
+
+// Type and value structure is bounded separately from calls: constexpr-depth
+// counts nested calls only. A type or value nested deeper than this stops the
+// request with a resource-limit failure; it is fixed, not configurable, and
+// far beyond any type a program spells.
+constexpr std::size_t kStructureNestingLimit = 512;
+constexpr const char *kStructureNestingDetail =
+    "Constant MIR type or value nesting exceeded the fixed limit of 512 "
+    "levels.";
 
 class Evaluation {
 public:
@@ -173,6 +192,17 @@ public:
   MirConstantEvaluation run(MirBodyAddress root,
                             std::span<const ConstantValue> arguments,
                             const std::optional<ConstantValue> &receiver) {
+    try {
+      return runChecked(root, arguments, receiver);
+    } catch (StructureNestingExceeded &exceeded) {
+      exceeded.failure.steps = steps;
+      return std::move(exceeded.failure);
+    }
+  }
+
+  MirConstantEvaluation
+  runChecked(MirBodyAddress root, std::span<const ConstantValue> arguments,
+             const std::optional<ConstantValue> &receiver) {
     if (!verified) {
       const auto verification = verifyMirProgram(program);
       if (!verification.valid()) {
@@ -203,9 +233,45 @@ public:
         return {.failure = imported.failure, .body = root};
       importedReceiver = std::move(imported.value);
     }
+    // Both the public MIR API and staged source entry reach this point
+    // only after verification. Ordinary constexpr stays interpreter-only.
+    const auto options = macro_native::options;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start, ready;
+    const bool trace = procedural && options.trace;
+    if (trace)
+      start = ready = Clock::now();
+    if (procedural && options.compile) {
+      try {
+        const PhaseTimeScope timing("macro-native-compile");
+        native =
+            options.compile(program, {instructionService, terminatorService});
+      } catch (const std::exception &error) {
+        if (options.required)
+          return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
+                  .function = root.owner,
+                  .body = root,
+                  .detail = std::string("Native macro compilation failed: ") +
+                            error.what()};
+        if (options.trace)
+          std::fprintf(stderr, "native macro unavailable: %s\n", error.what());
+      }
+      if (trace)
+        ready = Clock::now();
+    }
     auto result = root.kind == MirBodyKind::Constructor
                       ? construct(root.owner, arguments, 0)
                       : invoke(root.owner, arguments, 0, importedReceiver);
+    if (trace) {
+      using Micros = std::chrono::duration<double, std::micro>;
+      std::fprintf(stderr,
+                   "%s macro: bodies=%zu entries=%zu steps=%zu arithmetic=%zu "
+                   "compile_us=%.0f execute_us=%.0f\n",
+                   native ? "native" : "interpreted",
+                   native ? native->bodies.size() : 0, nativeEntries, steps,
+                   nativeArithmetic, Micros(ready - start).count(),
+                   Micros(Clock::now() - ready).count());
+    }
     const auto *function = root.kind == MirBodyKind::Function
                                ? program.findFunctionInstance(root.owner)
                                : nullptr;
@@ -265,7 +331,8 @@ private:
     const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
     if (!aggregate)
       return {.value = value};
-    if (depth >= limits.callDepth || !charge(1))
+    requireStructureDepth(depth);
+    if (!charge(1))
       return {.failure = ConstantEvaluationFailure::ResourceLimit};
     if (!aggregate->value)
       return {.failure = ConstantEvaluationFailure::InvalidOperands};
@@ -321,7 +388,8 @@ private:
   }
 
   bool persistentType(const SemanticType &type, std::size_t depth = 0) const {
-    if (depth >= limits.callDepth || type.kind == SemanticType::UniqueOwner)
+    requireStructureDepth(depth);
+    if (type.kind == SemanticType::UniqueOwner)
       return false;
     if (type.kind == SemanticType::Reference ||
         type.kind == SemanticType::RawPointer)
@@ -449,6 +517,18 @@ private:
   }
 
   bool storageTypeUncached(const SemanticType &type, std::size_t depth) const {
+    // A type that contains itself (through an owner or a payload) has no
+    // finite constant representation here; refuse it as unsupported rather
+    // than walking it to the structure limit.
+    if (std::any_of(
+            storageTypesEntered.begin(), storageTypesEntered.end(),
+            [&](const SemanticType *entered) { return *entered == type; }))
+      return false;
+    storageTypesEntered.push_back(&type);
+    struct Leave {
+      std::vector<const SemanticType *> &entered;
+      ~Leave() { entered.pop_back(); }
+    } leave{storageTypesEntered};
     if (const auto *instance = record(type);
         instance && instance->syntaxKind != CompileTimeSyntaxKind::None)
       return syntaxType(type);
@@ -456,7 +536,8 @@ private:
       return true;
     if (type.kind == SemanticType::Enum) {
       if (const auto *payload = program.findPayloadEnum(type)) {
-        if (depth >= limits.callDepth || payload->traits.containsBorrowedState)
+        requireStructureDepth(depth);
+        if (payload->traits.containsBorrowedState)
           return false;
         for (const auto &variant : payload->variants)
           for (const auto &field : variant.payloadTypes)
@@ -468,8 +549,7 @@ private:
       return enumeration &&
              constantIntegerDomain(enumeration->underlyingType).has_value();
     }
-    if (depth >= limits.callDepth)
-      return false;
+    requireStructureDepth(depth);
     if (type.kind == SemanticType::UniqueOwner)
       return type.arguments.size() == 1 &&
              storageType(type.arguments[0], depth + 1);
@@ -604,9 +684,10 @@ private:
     std::size_t serial = 0;
   };
 
-  // A frame-local pointer base is usable only while its frame executes.
   // Set while locating the operand of a raw address-of.
   bool formingAddress = false;
+
+  // A frame-local pointer base is usable only while its frame executes.
   bool baseAlive(const PointerBase &base) const {
     return base.frameSerial == 0 || liveFrames.contains(base.frameSerial);
   }
@@ -636,6 +717,25 @@ private:
     return result;
   }
 
+  // Thrown where a type or value nests deeper than kStructureNestingLimit and
+  // caught by run(), which reports it at the innermost executing frame.
+  struct StructureNestingExceeded {
+    MirConstantEvaluation failure;
+  };
+  void requireStructureDepth(std::size_t depth) const {
+    if (depth < kStructureNestingLimit)
+      return;
+    MirConstantEvaluation failure{.failure =
+                                      ConstantEvaluationFailure::ResourceLimit,
+                                  .detail = kStructureNestingDetail};
+    if (!activeFrames.empty()) {
+      failure =
+          fail(*activeFrames.back(), ConstantEvaluationFailure::ResourceLimit,
+               kStructureNestingDetail);
+    }
+    throw StructureNestingExceeded{std::move(failure)};
+  }
+
   // limits.callDepth is what remains of the request's configured depth after
   // any enclosing staged evaluations; the caller names the configured value.
   MirConstantEvaluation depthLimitFailure(const Frame &frame) {
@@ -658,10 +758,11 @@ private:
     auto text = operand(frame, instruction.operands.front());
     if (!text)
       return fail(frame, text.failure);
-    const auto *bytes = std::get_if<std::string>(&*text.value);
+    const auto *bytes = constantText(*text.value);
     if (!bytes)
       return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-    return fail(frame, ConstantEvaluationFailure::Panicked, *bytes);
+    return fail(frame, ConstantEvaluationFailure::Panicked,
+                std::string(*bytes));
   }
 
   MirConstantEvaluation throughCall(MirConstantEvaluation result,
@@ -1463,8 +1564,7 @@ private:
 
   // A type whose objects end without running any cleanup.
   bool passiveType(const SemanticType &type, std::size_t depth = 0) const {
-    if (depth >= limits.callDepth)
-      return false;
+    requireStructureDepth(depth);
     if (scalarType(type) || type.kind == SemanticType::RawPointer)
       return true;
     if (type.kind == SemanticType::Array)
@@ -1681,10 +1781,11 @@ private:
     if (nativeStackNearlyExhausted())
       return onFreshNativeStack(
           [&] { return measureValue(value, units, depth); });
-    if (depth >= limits.callDepth || !charge(1) || units >= limits.heapUnits)
+    requireStructureDepth(depth);
+    if (!charge(1) || units >= limits.heapUnits)
       return ConstantEvaluationFailure::ResourceLimit;
     ++units;
-    if (const auto *text = std::get_if<std::string>(&value)) {
+    if (const auto *text = constantText(value)) {
       if (text->size() > limits.heapUnits - units)
         return ConstantEvaluationFailure::ResourceLimit;
       units += text->size();
@@ -1995,6 +2096,10 @@ private:
     if (location.epoch != epoch(location) ||
         (!location.path.empty() && !valueStorage))
       return {.failure = ConstantEvaluationFailure::NonConstantReference};
+    // A raw-region slot holds an object only from its construction until it
+    // is destroyed or transferred out; assignment needs that live object.
+    if (location.slot && !initializing && !valueStorage)
+      return {.failure = ConstantEvaluationFailure::NonConstantReference};
     // Replacing the moved place restores it; writing only a child of a moved
     // aggregate cannot resurrect the missing enclosing value.
     for (const auto &moved : retired(location))
@@ -2074,7 +2179,7 @@ private:
   }
 
   ConstantEvaluation arrayValue(const SemanticType &type,
-                                const std::vector<ConstantValue> &values) {
+                                std::span<const ConstantValue> values) {
     if (!storageType(type) || type.kind != SemanticType::Array)
       return {.failure = ConstantEvaluationFailure::UnsupportedType};
     if (values.size() > type.arrayLength)
@@ -2095,6 +2200,17 @@ private:
     return {.value = makeConstantAggregate(std::move(aggregate))};
   }
 
+  // These literals belong to immutable instructions or operands of this
+  // request's MIR program. Materialize their bytes once, even when the
+  // literal itself occurs inside a loop. A returned constant owns its bytes
+  // independently of the program and this request-local table.
+  ConstantEvaluation literalValue(const Literal &literal,
+                                  const SemanticType &type) {
+    if (const auto *bytes = std::get_if<std::string>(&literal))
+      return {.value = literalTexts.try_emplace(bytes, *bytes).first->second};
+    return evaluateConstantLiteral(literal, constantIntegerDomain(type));
+  }
+
   ConstantEvaluation operand(Frame &frame, const MirOperand &input) {
     if (input.kind == MirOperandKind::Loan && input.loan < frame.loans.size() &&
         frame.loans[input.loan]) {
@@ -2105,8 +2221,7 @@ private:
                  : located;
     }
     if (input.kind == MirOperandKind::Constant && input.literal) {
-      return evaluateConstantLiteral(*input.literal,
-                                     constantIntegerDomain(input.type));
+      return literalValue(*input.literal, input.type);
     }
     if (input.kind == MirOperandKind::Value && input.value != 0 &&
         input.value < frame.values.size() && frame.values[input.value]) {
@@ -2125,15 +2240,37 @@ private:
   }
 
   ConstantEvaluation compute(Frame &frame, const MirInstruction &instruction,
-                             const std::vector<ConstantValue> &values) {
+                             std::span<const ConstantValue> values,
+                             macro_native::Binary binary) {
     const auto &type = instruction.info.type;
+    // The LLVM arithmetic kernel is only valid for two exact operands.
+    // Mixed-domain operations use the same checked runtime as conversions.
+    if (binary && values.size() == 2) {
+      const auto *left = std::get_if<ConstantInteger>(&values[0]);
+      const auto *right = std::get_if<ConstantInteger>(&values[1]);
+      const auto domain = constantIntegerDomain(type);
+      if (left && right && domain && left->domain == *domain &&
+          right->domain == *domain) {
+        const auto bits = [](const ConstantInteger &v) {
+          return v.negative ? 0 - v.magnitude : v.magnitude;
+        };
+        std::uint64_t overflow = 0;
+        ++nativeArithmetic;
+        const auto raw = binary(bits(*left), bits(*right), &overflow);
+        if (overflow)
+          return {.failure = ConstantEvaluationFailure::IntegerOverflow};
+        const bool negative = domain->signedValue && (raw >> 63);
+        return {.value = makeConstantInteger(
+                    {negative, negative ? 0 - raw : raw}, *domain)};
+      }
+    }
     if (instruction.operation == MirOperation::PayloadConstruct &&
         instruction.enumVariant) {
       ConstantAggregate node{.kind = ConstantAggregateKind::PayloadEnum,
                              .identity = type.enumId,
                              .exactType =
                                  std::make_shared<const SemanticType>(type),
-                             .elements = values,
+                             .elements = {values.begin(), values.end()},
                              .variant = *instruction.enumVariant};
       const auto value = makeConstantAggregate(std::move(node));
       return exactValue(value, type);
@@ -2166,8 +2303,7 @@ private:
       return {.failure = ConstantEvaluationFailure::InvalidOperands};
     }
     if (instruction.operation == MirOperation::Literal && instruction.literal) {
-      return evaluateConstantLiteral(*instruction.literal,
-                                     constantIntegerDomain(type));
+      return literalValue(*instruction.literal, type);
     }
     if (instruction.operation == MirOperation::Identity && values.size() == 1) {
       return {.value = values.front()};
@@ -2278,13 +2414,18 @@ private:
     return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
   }
 
+  // `depth` is the call depth a destructor runs at; `nesting` counts the
+  // subobjects and owned objects entered below the destroyed object, which
+  // are data structure, not calls.
   MirConstantEvaluation destroy(const MirDropType &recipe, Location location,
-                                Frame &caller, std::size_t depth) {
+                                Frame &caller, std::size_t depth,
+                                std::size_t nesting = 0) {
     if (nativeStackNearlyExhausted())
       return onFreshNativeStack(
-          [&] { return destroy(recipe, location, caller, depth); });
+          [&] { return destroy(recipe, location, caller, depth, nesting); });
     if (!recipe.requiresActiveCleanup)
       return {};
+    requireStructureDepth(nesting);
     if (!charge(1))
       return fail(caller, ConstantEvaluationFailure::ResourceLimit);
     if (depth >= limits.callDepth)
@@ -2318,7 +2459,8 @@ private:
       if (!recipe.aggregate.empty()) {
         if (recipe.aggregate.size() != 1)
           return fail(caller, ConstantEvaluationFailure::InvalidOperands);
-        auto result = destroy(recipe.aggregate[0], object, caller, depth + 1);
+        auto result =
+            destroy(recipe.aggregate[0], object, caller, depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       } else if (recipe.destructor) {
@@ -2326,7 +2468,7 @@ private:
                                .classInstance = recipe.uniquePointeeClass,
                                .destructor = recipe.destructor,
                                .requiresActiveCleanup = true};
-        auto result = destroy(leaf, object, caller, depth + 1);
+        auto result = destroy(leaf, object, caller, depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       }
@@ -2345,8 +2487,8 @@ private:
         element.path.push_back(
             {.kind = MirProjectionKind::Index, .constantIndex = index - 1});
         element.type = &recipe.aggregate[0].type;
-        auto result =
-            destroy(recipe.aggregate[0], std::move(element), caller, depth + 1);
+        auto result = destroy(recipe.aggregate[0], std::move(element), caller,
+                              depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       }
@@ -2373,7 +2515,8 @@ private:
                               .constantIndex = *child.payloadField,
                               .selection = *child.payloadVariant});
         field.type = &child.type;
-        const auto result = destroy(child, std::move(field), caller, depth + 1);
+        const auto result =
+            destroy(child, std::move(field), caller, depth, nesting + 1);
         if (result.failure != ConstantEvaluationFailure::None)
           return result;
       }
@@ -2406,7 +2549,8 @@ private:
       field.path.push_back(
           {.kind = MirProjectionKind::Field, .field = child.uniqueOwnerField});
       field.type = &child.type;
-      auto result = destroy(child, std::move(field), caller, depth + 1);
+      auto result =
+          destroy(child, std::move(field), caller, depth, nesting + 1);
       if (result.failure != ConstantEvaluationFailure::None)
         return result;
     }
@@ -2445,11 +2589,13 @@ private:
     }
   }
 
-  MirConstantEvaluation execute(Frame &frame, const MirInstruction &instruction,
-                                std::size_t depth) {
+  template <MirInstructionKind Kind>
+  MirConstantEvaluation
+  operation(Frame &frame, const MirInstruction &instruction, std::size_t depth,
+            macro_native::Binary binary) {
     // The ordinary verifier owns loan conflicts and endpoints. Execution
     // retains their exact constant-cell origins rather than freezing copies.
-    if (instruction.kind == MirInstructionKind::EndBorrow && instruction.loan) {
+    if (Kind == MirInstructionKind::EndBorrow && instruction.loan) {
       auto &loan = frame.loans[*instruction.loan];
       if (loan) {
         if (frame.endedLoans.empty())
@@ -2459,8 +2605,7 @@ private:
       loan.reset();
       return {};
     }
-    if (instruction.kind == MirInstructionKind::ActivateBorrow &&
-        instruction.loan) {
+    if (Kind == MirInstructionKind::ActivateBorrow && instruction.loan) {
       auto &loan = frame.loans[*instruction.loan];
       if (!loan)
         return fail(frame, ConstantEvaluationFailure::NonConstantReference);
@@ -2475,15 +2620,15 @@ private:
     // Lifecycle events are applied by the block walker. Range-cursor parking
     // is a compile-time permission transition for the verifier; it neither
     // starts nor ends a lifetime, so constant execution has nothing to do.
-    if (instruction.kind == MirInstructionKind::Lifecycle ||
-        instruction.kind == MirInstructionKind::ParkRangeCursor ||
-        instruction.kind == MirInstructionKind::RestoreRangeCursor) {
+    if (Kind == MirInstructionKind::Lifecycle ||
+        Kind == MirInstructionKind::ParkRangeCursor ||
+        Kind == MirInstructionKind::RestoreRangeCursor) {
       return {};
     }
-    if (instruction.kind == MirInstructionKind::Call &&
+    if (Kind == MirInstructionKind::Call &&
         intrinsicTerminalFailureOutcome(instruction.intrinsic))
       return terminalFailure(frame, instruction);
-    if (instruction.kind == MirInstructionKind::AllocateObject) {
+    if (Kind == MirInstructionKind::AllocateObject) {
       if (!instruction.destination || !instruction.objectAllocation)
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
       const auto owner = allocate(instruction.info.type);
@@ -2493,7 +2638,7 @@ private:
           writePlace(frame, *instruction.destination, *owner.value, true);
       return stored ? MirConstantEvaluation{} : fail(frame, stored.failure);
     }
-    if (instruction.kind == MirInstructionKind::CleanupBeforeAssign) {
+    if (Kind == MirInstructionKind::CleanupBeforeAssign) {
       if (!instruction.destination || !instruction.replacementCleanup ||
           !storageType(instruction.replacementCleanup->type))
         return fail(frame, ConstantEvaluationFailure::UnsupportedType);
@@ -2511,7 +2656,7 @@ private:
       return destroy(*instruction.replacementCleanup, std::move(location),
                      frame, depth + 1);
     }
-    if (instruction.kind == MirInstructionKind::Drop) {
+    if (Kind == MirInstructionKind::Drop) {
       for (const auto &event : instruction.lifecycle) {
         if (event.kind != MirLifecycleEventKind::Drop || !event.source)
           continue;
@@ -2547,7 +2692,7 @@ private:
       const auto checked = readPlace(frame, place->id);
       return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
     }
-    if (instruction.kind == MirInstructionKind::Compute &&
+    if (Kind == MirInstructionKind::Compute &&
         instruction.operation == MirOperation::AddressOf &&
         instruction.result && instruction.operands.size() == 1 &&
         instruction.operands.front().kind == MirOperandKind::Address &&
@@ -2623,14 +2768,14 @@ private:
         !(instruction.info.category == ValueCategory::Place &&
           instruction.info.access == AccessMode::ReadOnly &&
           isErasedObject(instruction.info.type)) &&
-        !(instruction.kind == MirInstructionKind::Call &&
+        !(Kind == MirInstructionKind::Call &&
           instruction.info.type == SemanticType::Void)) {
       return fail(frame, ConstantEvaluationFailure::UnsupportedType);
     }
     // The positive magnitude/identity chain for a signed-minimum literal has
     // no standalone value in its final signed type. Retire that exact chain
     // and publish only the fused literal, just as native MIR emission does.
-    if (instruction.kind == MirInstructionKind::Compute) {
+    if (Kind == MirInstructionKind::Compute) {
       if (const auto *literal =
               mir_detail::fusedSignedMinimumLiteral(frame.body, instruction)) {
         const auto magnitude = std::get<std::uint64_t>(*literal->literal);
@@ -2646,7 +2791,10 @@ private:
         return {};
       }
     }
-    std::vector<ConstantValue> arguments;
+    // Inline the common unary and binary operand lists, including text
+    // indexing. The scratch space is local to this instruction across calls.
+    llvm::SmallVector<ConstantValue, 2> arguments;
+    arguments.reserve(instruction.operands.size());
     for (const auto &input : instruction.operands) {
       auto value = operand(frame, input);
       if (instruction.operation == MirOperation::PayloadExtract &&
@@ -2678,7 +2826,7 @@ private:
     ConstantEvaluation evaluated;
     std::optional<Location> reference;
     bool voidResult = false;
-    switch (instruction.kind) {
+    switch (Kind) {
     case MirInstructionKind::Borrow:
       if (instruction.loan && arguments.size() == 1) {
         Location location;
@@ -2722,7 +2870,7 @@ private:
       }
       break;
     case MirInstructionKind::Compute:
-      evaluated = compute(frame, instruction, arguments);
+      evaluated = compute(frame, instruction, arguments, binary);
       if (evaluated && instruction.operation == MirOperation::PayloadExtract &&
           instruction.payloadExtractionKind ==
               PayloadExtractionKind::BorrowValue) {
@@ -2749,7 +2897,7 @@ private:
     case MirInstructionKind::Move:
     case MirInstructionKind::CallInput:
       if (arguments.size() == 1) {
-        if (instruction.kind == MirInstructionKind::CallInput &&
+        if (Kind == MirInstructionKind::CallInput &&
             (instruction.callInputKind == HirCallInputKind::ReadBorrow ||
              instruction.callInputKind == HirCallInputKind::MutableBorrow ||
              instruction.callInputKind ==
@@ -2788,7 +2936,7 @@ private:
     case MirInstructionKind::Assign:
       if (arguments.size() == 1 && instruction.destination) {
         const auto *target = frame.body.findPlace(*instruction.destination);
-        if (instruction.kind == MirInstructionKind::Initialize && target &&
+        if (Kind == MirInstructionKind::Initialize && target &&
             target->type.kind == SemanticType::Reference &&
             target->projections.empty()) {
           Location location;
@@ -2809,7 +2957,7 @@ private:
         }
         // Binding a stored-reference field designates the operand's
         // referent; it never copies the referent into the carrier.
-        if (instruction.kind == MirInstructionKind::Initialize && target &&
+        if (Kind == MirInstructionKind::Initialize && target &&
             target->type.kind == SemanticType::Reference &&
             !target->projections.empty() &&
             target->projections.back().kind == MirProjectionKind::Field) {
@@ -2827,15 +2975,25 @@ private:
             evaluated.value = arguments.front();
           break;
         }
-        if (instruction.kind == MirInstructionKind::Assign &&
+        if (Kind == MirInstructionKind::Assign &&
             operatorToken(instruction.operation)) {
           const auto before = readPlace(frame, *instruction.destination);
           if (!before)
             return fail(frame, before.failure);
+          // A compound update computes in its arithmetic domain (the promoted
+          // type for a narrow integer) and converts back with a checked
+          // conversion, exactly as the separated load/compute/assign form.
+          const auto &domain = instruction.info.updateArithmeticType.type();
+          const SemanticType arithmetic = domain == SemanticType::Unknown
+                                              ? instruction.info.type
+                                              : observedType(domain);
           evaluated = evaluateConstantBinary(
               *operatorToken(instruction.operation), *before.value,
-              arguments.front(), constantIntegerDomain(instruction.info.type),
-              semanticFloatFormat(instruction.info.type));
+              arguments.front(), constantIntegerDomain(arithmetic),
+              semanticFloatFormat(arithmetic));
+          if (evaluated && arithmetic != instruction.info.type)
+            evaluated = convertConstantToType(
+                *evaluated.value, observedType(instruction.info.type));
         } else {
           evaluated = convertValue(arguments.front(),
                                    observedType(instruction.info.type));
@@ -2843,7 +3001,7 @@ private:
         if (evaluated)
           evaluated =
               writePlace(frame, *instruction.destination, *evaluated.value,
-                         instruction.kind == MirInstructionKind::Initialize);
+                         Kind == MirInstructionKind::Initialize);
       }
       break;
     case MirInstructionKind::Modify: {
@@ -2884,7 +3042,7 @@ private:
     }
     case MirInstructionKind::Construct:
     case MirInstructionKind::Call: {
-      if (instruction.kind == MirInstructionKind::Call &&
+      if (Kind == MirInstructionKind::Call &&
           !(instruction.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
             instruction.objectAllocation))
         break;
@@ -2941,8 +3099,7 @@ private:
       return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
                   "Instruction is outside the constant MIR profile.");
     }
-    if (instruction.kind == MirInstructionKind::Call &&
-        !instruction.objectAllocation) {
+    if (Kind == MirInstructionKind::Call && !instruction.objectAllocation) {
       if (syntaxIntrinsic(instruction.intrinsic)) {
         if (!procedural)
           return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
@@ -3006,9 +3163,9 @@ private:
           return fail(frame, r.failure);
         voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::TextViewNarrow) {
-        // A constant view holds its own bytes, so narrowing replaces them
-        // with the selected range. The caller's unsafe obligation
-        // (offset + count <= size) is checked here rather than trusted.
+        // The bounds are relative to the current view. Changing its range
+        // shares the immutable backing and neither copies nor traverses any
+        // bytes. The ordinary instruction charge still applies.
         if (arguments.size() != 3)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         Location view;
@@ -3020,18 +3177,16 @@ private:
         const auto current = readLocation(view);
         if (!current)
           return fail(frame, current.failure);
-        const auto *bytes = std::get_if<std::string>(&*current.value);
+        const auto *bytes = constantText(*current.value);
         const auto *offset = std::get_if<ConstantInteger>(&arguments[1]);
         const auto *count = std::get_if<ConstantInteger>(&arguments[2]);
         if (!bytes || !offset || !count || offset->negative ||
             count->negative || offset->magnitude > bytes->size() ||
             count->magnitude > bytes->size() - offset->magnitude)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        if (!charge(static_cast<std::size_t>(count->magnitude)))
-          return stepLimitFailure(frame);
+        const auto &text = std::get<ConstantText>(*current.value);
         const auto written = writeLocation(
-            view,
-            ConstantValue{bytes->substr(offset->magnitude, count->magnitude)});
+            view, text.substr(offset->magnitude, count->magnitude));
         if (!written)
           return fail(frame, written.failure);
         voidResult = true;
@@ -3096,10 +3251,12 @@ private:
           failed.runtimeCallee = callee->id;
           return failed;
         }
-        std::vector<std::optional<Location>> origins(arguments.size());
+        std::vector<std::optional<Location>> origins;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
           if (callee->parameterTypes[index].kind != SemanticType::Reference)
             continue;
+          if (origins.empty())
+            origins.resize(arguments.size());
           Location location;
           const auto located =
               locateOperand(frame, instruction.operands[index], location);
@@ -3201,6 +3358,61 @@ private:
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         evaluated = allocateRaw(bytes->magnitude, alignment->magnitude,
                                 instruction.info.type);
+      } else if (instruction.intrinsic ==
+                 IntrinsicKind::ConstantConstructText) {
+        // A constant view owns its bytes. Check the complete source interval
+        // and charge the traversal before touching evaluator-owned storage.
+        if (arguments.size() != 4)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto *text = constantText(arguments[1]);
+        const auto first = signedOffset(arguments[2]);
+        const auto count = signedOffset(arguments[3]);
+        if (!text || !first || !count || *first < 0 || *count < 0 ||
+            static_cast<std::size_t>(*first) > text->size() ||
+            static_cast<std::size_t>(*count) > text->size() - *first)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(*count)))
+          return stepLimitFailure(frame);
+        for (std::int64_t index = 0; index < *count; ++index) {
+          Location slot;
+          const auto resolved = resolvePointer(arguments[0], index, slot, true);
+          if (resolved.failure != ConstantEvaluationFailure::None)
+            return fail(frame, resolved.failure);
+          if (!slot.slot || *slot.type != SemanticType::Char ||
+              slot.access != AccessMode::Mutable || storage(slot))
+            return fail(frame, ConstantEvaluationFailure::InvalidOperands,
+                        "Text construction requires vacant character slots.");
+          const CharacterLiteral byte{
+              static_cast<std::uint8_t>((*text)[*first + index])};
+          const auto stored = writeLocation(slot, byte, true);
+          if (!stored)
+            return fail(frame, stored.failure);
+        }
+        voidResult = true;
+      } else if (instruction.intrinsic == IntrinsicKind::ConstantDestroyChars) {
+        if (arguments.size() != 2)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto count = signedOffset(arguments[1]);
+        if (!count || *count < 0)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(*count)))
+          return stepLimitFailure(frame);
+        // A character has no destructor. End each lifetime exactly as for
+        // ObjectDestroy, including invalidating references to the old slot.
+        for (std::int64_t end = *count; end > 0; --end) {
+          Location slot;
+          const auto resolved =
+              resolvePointer(arguments[0], end - 1, slot, true);
+          if (resolved.failure != ConstantEvaluationFailure::None)
+            return fail(frame, resolved.failure);
+          if (!slot.slot || *slot.type != SemanticType::Char ||
+              slot.access != AccessMode::Mutable || !storage(slot))
+            return fail(frame, ConstantEvaluationFailure::InvalidOperands,
+                        "Character destruction requires live character slots.");
+          storage(slot).reset();
+          ++epoch(slot);
+        }
+        voidResult = true;
       } else if (instruction.intrinsic == IntrinsicKind::ConstantRelease) {
         if (arguments.size() != 1)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
@@ -3467,15 +3679,15 @@ private:
         frame.valueReferences[*instruction.result] = reference;
     }
     if (instruction.result && evaluated.value && !reference &&
-        (instruction.kind == MirInstructionKind::Call ||
-         instruction.kind == MirInstructionKind::Construct)) {
+        (Kind == MirInstructionKind::Call ||
+         Kind == MirInstructionKind::Construct)) {
       if (const MirPlaceId slot = hiddenSlot(frame.body, instruction)) {
         const auto published = writePlace(frame, slot, *evaluated.value, true);
         if (!published)
           return fail(frame, published.failure);
       }
     }
-    if (instruction.loan && instruction.kind != MirInstructionKind::Borrow) {
+    if (instruction.loan && Kind != MirInstructionKind::Borrow) {
       const auto *loan = frame.body.findLoan(*instruction.loan);
       if (!loan)
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
@@ -3699,13 +3911,21 @@ private:
         .receiverAccess = receiverAccess,
         .serial = ++frameSerials};
     liveFrames.insert(frame.serial);
+    activeFrames.push_back(&frame);
     struct FrameExit {
       std::unordered_set<std::size_t> &live;
+      std::vector<const Frame *> &active;
       std::size_t serial;
-      ~FrameExit() { live.erase(serial); }
-    } frameExit{liveFrames, frame.serial};
-    if (depth >= limits.callDepth)
-      return depthLimitFailure(frame);
+      ~FrameExit() {
+        live.erase(serial);
+        active.pop_back();
+      }
+    } frameExit{liveFrames, activeFrames, frame.serial};
+    if (depth >= limits.callDepth) {
+      auto failure = depthLimitFailure(frame);
+      failure.entered = false;
+      return failure;
+    }
     for (const auto &obligation : body.dropObligations) {
       frame.liveDrops[obligation.id] = obligation.initiallyActive;
       if (!storageType(obligation.dropType.type)) {
@@ -3840,187 +4060,329 @@ private:
         return fail(frame, published.failure);
       frame.loans[loan.id] = Loan{std::move(location), true};
     }
-    while (const auto *block = body.findBlock(frame.block)) {
-      for (const auto &instruction : block->instructions) {
-        frame.instruction = instruction.id;
-        if (procedural && procedural->cancelled && procedural->cancelled())
-          throw SyntaxError("Syntax request cancelled.");
-        if (steps++ >= limits.steps)
-          return stepLimitFailure(frame);
-        auto result = execute(frame, instruction, depth);
-        if (result.failure != ConstantEvaluationFailure::None)
-          return result;
-        applyLifecycle(frame, instruction.lifecycle);
+    Activation activation{*this, frame, depth, returnType, referenceResult};
+    if (native) {
+      const auto found = native->bodies.find(&body);
+      if (found == native->bodies.end())
+        return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
+                    "Native macro image has no entry for this MIR body.");
+      ++nativeEntries;
+      found->second(&activation);
+    } else {
+      while (const auto *block = body.findBlock(frame.block)) {
+        for (const auto &instruction : block->instructions) {
+          if (!instructionService(instruction.kind)(&activation, &instruction,
+                                                    nullptr))
+            return activation.finish();
+        }
+        if (!terminatorService(block->terminator.kind)(&activation, block,
+                                                       nullptr))
+          return activation.finish();
       }
-      frame.instruction = 0;
-      if (steps++ >= limits.steps)
-        return stepLimitFailure(frame);
-      const auto &terminator = block->terminator;
-      switch (terminator.kind) {
-      case MirTerminatorKind::Goto:
-      case MirTerminatorKind::Invoke:
-        // A failed scalar operation already returned a located constant
-        // failure. Successful Invoke follows exactly the represented edge.
-        applyLifecycle(frame, terminator.successLifecycle);
-        frame.block = terminator.target;
-        break;
-      case MirTerminatorKind::Branch: {
-        const auto condition = terminator.value
-                                   ? operand(frame, *terminator.value)
-                                   : ConstantEvaluation{};
-        const auto *value =
-            condition ? std::get_if<bool>(&*condition.value) : nullptr;
-        if (value == nullptr)
-          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-        frame.block = *value ? terminator.target : terminator.elseTarget;
-        break;
+      return fail(frame, ConstantEvaluationFailure::UnsupportedExpression);
+    }
+    return activation.finish();
+  }
+
+  // Both engines use these specialized operations. The interpreter picks a
+  // service dynamically. LLVM fixes each service and its verified descriptor
+  // at lowering time and emits the actual control flow of each body.
+  struct Activation {
+    Evaluation &owner;
+    Frame &frame;
+    std::size_t depth;
+    const SemanticType &returnType;
+    std::optional<Location> *referenceResult;
+    MirConstantEvaluation result;
+    std::exception_ptr exception;
+
+    MirConstantEvaluation finish() {
+      if (exception)
+        std::rethrow_exception(exception);
+      return std::move(result);
+    }
+  };
+
+  template <MirInstructionKind Kind>
+  static std::size_t step(void *context, const void *node,
+                          macro_native::Binary binary) noexcept {
+    auto &a = *static_cast<Activation *>(context);
+    const auto &instruction = *static_cast<const MirInstruction *>(node);
+    auto &e = a.owner;
+    try {
+      a.frame.instruction = instruction.id;
+      if (e.procedural && e.procedural->cancelled && e.procedural->cancelled())
+        throw SyntaxError("Syntax request cancelled.");
+      if (e.steps++ >= e.limits.steps) {
+        a.result = e.stepLimitFailure(a.frame);
+        return 0;
       }
-      case MirTerminatorKind::Switch: {
-        const auto subject = terminator.value
+      auto result = e.operation<Kind>(a.frame, instruction, a.depth, binary);
+      if (result.failure != ConstantEvaluationFailure::None) {
+        a.result = std::move(result);
+        return 0;
+      }
+      e.applyLifecycle(a.frame, instruction.lifecycle);
+      return 1;
+    } catch (...) {
+      // Never unwind through generated code.
+      a.exception = std::current_exception();
+      return 0;
+    }
+  }
+
+  template <MirTerminatorKind Kind>
+  static std::size_t edge(void *context, const void *node,
+                          macro_native::Binary) noexcept {
+    auto &a = *static_cast<Activation *>(context);
+    try {
+      auto result =
+          a.owner.terminate<Kind>(a.frame, *static_cast<const MirBlock *>(node),
+                                  a.returnType, a.referenceResult);
+      if constexpr (Kind == MirTerminatorKind::Goto ||
+                    Kind == MirTerminatorKind::Invoke ||
+                    Kind == MirTerminatorKind::Branch ||
+                    Kind == MirTerminatorKind::Switch) {
+        if (result.failure == ConstantEvaluationFailure::None)
+          return a.frame.block;
+      }
+      a.result = std::move(result);
+    } catch (...) {
+      a.exception = std::current_exception();
+    }
+    return 0;
+  }
+
+  static macro_native::Operation instructionService(MirInstructionKind kind) {
+    using K = MirInstructionKind;
+    switch (kind) {
+    case K::Compute:
+      return step<K::Compute>;
+    case K::Load:
+      return step<K::Load>;
+    case K::Initialize:
+      return step<K::Initialize>;
+    case K::Assign:
+      return step<K::Assign>;
+    case K::Modify:
+      return step<K::Modify>;
+    case K::Move:
+      return step<K::Move>;
+    case K::Borrow:
+      return step<K::Borrow>;
+    case K::ActivateBorrow:
+      return step<K::ActivateBorrow>;
+    case K::CallInput:
+      return step<K::CallInput>;
+    case K::Call:
+      return step<K::Call>;
+    case K::Construct:
+      return step<K::Construct>;
+    case K::Drop:
+      return step<K::Drop>;
+    case K::EndBorrow:
+      return step<K::EndBorrow>;
+    case K::Lifecycle:
+      return step<K::Lifecycle>;
+    case K::AllocateObject:
+      return step<K::AllocateObject>;
+    case K::CleanupBeforeAssign:
+      return step<K::CleanupBeforeAssign>;
+    case K::ParkRangeCursor:
+      return step<K::ParkRangeCursor>;
+    case K::RestoreRangeCursor:
+      return step<K::RestoreRangeCursor>;
+    default:
+      return step<K::CallBody>;
+    }
+  }
+  static macro_native::Operation terminatorService(MirTerminatorKind kind) {
+    using K = MirTerminatorKind;
+    switch (kind) {
+    case K::None:
+      return edge<K::None>;
+    case K::Goto:
+      return edge<K::Goto>;
+    case K::Branch:
+      return edge<K::Branch>;
+    case K::Switch:
+      return edge<K::Switch>;
+    case K::Invoke:
+      return edge<K::Invoke>;
+    case K::Return:
+      return edge<K::Return>;
+    case K::Exit:
+      return edge<K::Exit>;
+    default:
+      return edge<K::Unreachable>;
+    }
+  }
+
+  template <MirTerminatorKind Kind>
+  MirConstantEvaluation terminate(Frame &frame, const MirBlock &block,
+                                  const SemanticType &returnType,
+                                  std::optional<Location> *referenceResult) {
+    frame.instruction = 0;
+    if (steps++ >= limits.steps)
+      return stepLimitFailure(frame);
+    const auto &terminator = block.terminator;
+    switch (Kind) {
+    case MirTerminatorKind::Goto:
+    case MirTerminatorKind::Invoke:
+      // A failed scalar operation already returned a located constant
+      // failure. Successful Invoke follows exactly the represented edge.
+      applyLifecycle(frame, terminator.successLifecycle);
+      frame.block = terminator.target;
+      return {};
+    case MirTerminatorKind::Branch: {
+      const auto condition = terminator.value
                                  ? operand(frame, *terminator.value)
                                  : ConstantEvaluation{};
-        if (!subject)
-          return fail(frame, subject.failure);
-        MirBlockId selected = terminator.target;
-        for (const auto &arm : terminator.switchTargets) {
-          if (!arm.value)
+      const auto *value =
+          condition ? std::get_if<bool>(&*condition.value) : nullptr;
+      if (value == nullptr)
+        return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+      frame.block = *value ? terminator.target : terminator.elseTarget;
+      return {};
+    }
+    case MirTerminatorKind::Switch: {
+      const auto subject = terminator.value ? operand(frame, *terminator.value)
+                                            : ConstantEvaluation{};
+      if (!subject)
+        return fail(frame, subject.failure);
+      MirBlockId selected = terminator.target;
+      for (const auto &arm : terminator.switchTargets) {
+        if (!arm.value)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto &label = *arm.value;
+        if (const auto *node =
+                std::get_if<ConstantAggregateValue>(&*subject.value);
+            node && node->value &&
+            node->value->kind == ConstantAggregateKind::PayloadEnum) {
+          if (label.kind != SwitchCaseKind::Enumerator ||
+              label.enumOwner != node->value->identity || label.value.negative)
             return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-          const auto &label = *arm.value;
-          if (const auto *node =
-                  std::get_if<ConstantAggregateValue>(&*subject.value);
-              node && node->value &&
-              node->value->kind == ConstantAggregateKind::PayloadEnum) {
-            if (label.kind != SwitchCaseKind::Enumerator ||
-                label.enumOwner != node->value->identity ||
-                label.value.negative)
-              return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-            if (node->value->variant == label.value.magnitude) {
-              selected = arm.target;
-              break;
-            }
-            continue;
-          }
-          ConstantValue value;
-          if (label.kind == SwitchCaseKind::Character) {
-            value = CharacterLiteral{
-                static_cast<std::uint8_t>(label.value.magnitude)};
-          } else if (label.kind == SwitchCaseKind::Integer) {
-            const auto domain = constantIntegerDomain(label.type);
-            if (!domain)
-              return fail(frame, ConstantEvaluationFailure::UnsupportedType);
-            value = makeConstantInteger({.negative = label.value.negative,
-                                         .magnitude = label.value.magnitude},
-                                        *domain);
-          } else if (label.kind == SwitchCaseKind::Enumerator &&
-                     label.type.kind == SemanticType::Enum &&
-                     label.type.enumId == label.enumOwner) {
-            const auto enumerator = enumValue(label.type, label.value);
-            if (!enumerator)
-              return fail(frame, enumerator.failure);
-            value = *enumerator.value;
-          } else {
-            return fail(frame, ConstantEvaluationFailure::UnsupportedType);
-          }
-          const auto equal = evaluateConstantBinary(TokenKind::EQUAL_EQUAL,
-                                                    *subject.value, value);
-          if (!equal)
-            return fail(frame, equal.failure);
-          if (std::get<bool>(*equal.value)) {
+          if (node->value->variant == label.value.magnitude) {
             selected = arm.target;
             break;
           }
+          continue;
         }
-        frame.block = selected;
-        break;
-      }
-      case MirTerminatorKind::Return: {
-        if (frame.address.kind == MirBodyKind::Constructor && frame.receiver) {
-          if (const auto pending = declarativeFields.find(&frame.body);
-              pending != declarativeFields.end()) {
-            const auto *aggregate =
-                std::get_if<ConstantAggregateValue>(&*frame.receiver);
-            if (!aggregate || !aggregate->value)
-              return fail(frame, ConstantEvaluationFailure::UnsupportedType);
-            auto updated = *aggregate->value;
-            for (const auto &entry : pending->second) {
-              const auto &value = frame.values[entry.value];
-              if (!value ||
-                  std::any_of(updated.fields.begin(), updated.fields.end(),
-                              [&](const ConstantAggregateField &item) {
-                                return item.symbol == entry.symbol;
-                              }))
-                return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-              const auto converted = exactValue(*value, entry.type);
-              if (!converted)
-                return fail(frame, converted.failure);
-              updated.fields.push_back({entry.symbol, *value});
-            }
-            // Keep the declaration order an Initialize schedule produces, so
-            // equal objects have one exact constant representation.
-            if (const auto *instance = record(returnType)) {
-              std::vector<ConstantAggregateField> ordered;
-              for (const auto &field : instance->declaredFields)
-                for (const auto &item : updated.fields)
-                  if (item.symbol == field.symbol)
-                    ordered.push_back(item);
-              if (ordered.size() == updated.fields.size())
-                updated.fields = std::move(ordered);
-            }
-            frame.receiver = makeConstantAggregate(std::move(updated));
-          }
-          const auto complete = exactValue(*frame.receiver, returnType);
-          return complete ? MirConstantEvaluation{.value = complete.value}
-                          : fail(frame, complete.failure);
+        ConstantValue value;
+        if (label.kind == SwitchCaseKind::Character) {
+          value = CharacterLiteral{
+              static_cast<std::uint8_t>(label.value.magnitude)};
+        } else if (label.kind == SwitchCaseKind::Integer) {
+          const auto domain = constantIntegerDomain(label.type);
+          if (!domain)
+            return fail(frame, ConstantEvaluationFailure::UnsupportedType);
+          value = makeConstantInteger({.negative = label.value.negative,
+                                       .magnitude = label.value.magnitude},
+                                      *domain);
+        } else if (label.kind == SwitchCaseKind::Enumerator &&
+                   label.type.kind == SemanticType::Enum &&
+                   label.type.enumId == label.enumOwner) {
+          const auto enumerator = enumValue(label.type, label.value);
+          if (!enumerator)
+            return fail(frame, enumerator.failure);
+          value = *enumerator.value;
+        } else {
+          return fail(frame, ConstantEvaluationFailure::UnsupportedType);
         }
-        if (returnType == SemanticType::Void)
-          return {.voidResult = true};
-        const auto result = terminator.value ? operand(frame, *terminator.value)
-                                             : ConstantEvaluation{};
-        if (!result)
-          return fail(frame,
-                      result.failure == ConstantEvaluationFailure::None
-                          ? ConstantEvaluationFailure::NonConstantReference
-                          : result.failure);
-        const SemanticType *expected = &observedType(returnType);
-        if (returnType.kind == SemanticType::Reference && referenceResult) {
-          Location location;
-          const auto located =
-              locateOperand(frame, *terminator.value, location);
-          if (located.failure != ConstantEvaluationFailure::None)
-            return fail(frame, located.failure);
-          if (location.frame == &frame ||
-              (returnType.referenceAccess == AccessMode::Mutable &&
-               location.access != AccessMode::Mutable))
-            return fail(frame, ConstantEvaluationFailure::NonConstantReference,
-                        "A constant reference result must retain its caller's "
-                        "live origin and access.");
-          location.access = returnType.referenceAccess;
-          if (location.erased != readOnlyErasedReference(returnType))
-            return fail(frame, ConstantEvaluationFailure::InvalidOperands);
-          if (location.erased)
-            expected = location.type;
-          *referenceResult = std::move(location);
+        const auto equal = evaluateConstantBinary(TokenKind::EQUAL_EQUAL,
+                                                  *subject.value, value);
+        if (!equal)
+          return fail(frame, equal.failure);
+        if (std::get<bool>(*equal.value)) {
+          selected = arm.target;
+          break;
         }
-        const auto converted = convertValue(*result.value, *expected);
-        return converted ? MirConstantEvaluation{.value = converted.value}
-                         : fail(frame, converted.failure);
       }
-      case MirTerminatorKind::None:
-      case MirTerminatorKind::Exit:
-        // A storage initializer body completes at its end or its exit.
-        if (frame.address.kind == MirBodyKind::Module ||
-            frame.address.kind == MirBodyKind::StaticFieldInitializers)
-          return {.voidResult = true};
-        return fail(
-            frame, ConstantEvaluationFailure::UnsupportedExpression,
-            "Terminator is outside the constant MIR execution profile.");
-      default:
-        return fail(
-            frame, ConstantEvaluationFailure::UnsupportedExpression,
-            "Terminator is outside the constant MIR execution profile.");
-      }
+      frame.block = selected;
+      return {};
     }
-    return fail(frame, ConstantEvaluationFailure::UnsupportedExpression);
+    case MirTerminatorKind::Return: {
+      if (frame.address.kind == MirBodyKind::Constructor && frame.receiver) {
+        if (const auto pending = declarativeFields.find(&frame.body);
+            pending != declarativeFields.end()) {
+          const auto *aggregate =
+              std::get_if<ConstantAggregateValue>(&*frame.receiver);
+          if (!aggregate || !aggregate->value)
+            return fail(frame, ConstantEvaluationFailure::UnsupportedType);
+          auto updated = *aggregate->value;
+          for (const auto &entry : pending->second) {
+            const auto &value = frame.values[entry.value];
+            if (!value ||
+                std::any_of(updated.fields.begin(), updated.fields.end(),
+                            [&](const ConstantAggregateField &item) {
+                              return item.symbol == entry.symbol;
+                            }))
+              return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+            const auto converted = exactValue(*value, entry.type);
+            if (!converted)
+              return fail(frame, converted.failure);
+            updated.fields.push_back({entry.symbol, *value});
+          }
+          // Keep the declaration order an Initialize schedule produces, so
+          // equal objects have one exact constant representation.
+          if (const auto *instance = record(returnType)) {
+            std::vector<ConstantAggregateField> ordered;
+            for (const auto &field : instance->declaredFields)
+              for (const auto &item : updated.fields)
+                if (item.symbol == field.symbol)
+                  ordered.push_back(item);
+            if (ordered.size() == updated.fields.size())
+              updated.fields = std::move(ordered);
+          }
+          frame.receiver = makeConstantAggregate(std::move(updated));
+        }
+        const auto complete = exactValue(*frame.receiver, returnType);
+        return complete ? MirConstantEvaluation{.value = complete.value}
+                        : fail(frame, complete.failure);
+      }
+      if (returnType == SemanticType::Void)
+        return {.voidResult = true};
+      const auto result = terminator.value ? operand(frame, *terminator.value)
+                                           : ConstantEvaluation{};
+      if (!result)
+        return fail(frame, result.failure == ConstantEvaluationFailure::None
+                               ? ConstantEvaluationFailure::NonConstantReference
+                               : result.failure);
+      const SemanticType *expected = &observedType(returnType);
+      if (returnType.kind == SemanticType::Reference && referenceResult) {
+        Location location;
+        const auto located = locateOperand(frame, *terminator.value, location);
+        if (located.failure != ConstantEvaluationFailure::None)
+          return fail(frame, located.failure);
+        if (location.frame == &frame ||
+            (returnType.referenceAccess == AccessMode::Mutable &&
+             location.access != AccessMode::Mutable))
+          return fail(frame, ConstantEvaluationFailure::NonConstantReference,
+                      "A constant reference result must retain its caller's "
+                      "live origin and access.");
+        location.access = returnType.referenceAccess;
+        if (location.erased != readOnlyErasedReference(returnType))
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (location.erased)
+          expected = location.type;
+        *referenceResult = std::move(location);
+      }
+      const auto converted = convertValue(*result.value, *expected);
+      return converted ? MirConstantEvaluation{.value = converted.value}
+                       : fail(frame, converted.failure);
+    }
+    case MirTerminatorKind::None:
+    case MirTerminatorKind::Exit:
+      // A storage initializer body completes at its end or its exit.
+      if (frame.address.kind == MirBodyKind::Module ||
+          frame.address.kind == MirBodyKind::StaticFieldInitializers)
+        return {.voidResult = true};
+      return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
+                  "Terminator is outside the constant MIR execution profile.");
+    default:
+      return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
+                  "Terminator is outside the constant MIR execution profile.");
+    }
   }
 
   // A temporary produced only inside a conditional arm or a `&&`/`||`
@@ -4084,7 +4446,7 @@ private:
     throw SyntaxError("Foreign or mistyped procedural capability value.");
   }
   ConstantEvaluation executeSyntax(const MirInstruction &instruction,
-                                   const std::vector<ConstantValue> &args) {
+                                   std::span<const ConstantValue> args) {
     const auto sig = procedural::signature(instruction.intrinsic);
     const auto &types = procedural->types;
     if (sig.arity() != args.size() ||
@@ -4092,6 +4454,9 @@ private:
         instruction.info.type != sig.type(sig.result, types))
       throw SyntaxError("Invalid procedural intrinsic signature.");
     std::array<procedural::Argument, 3> values{};
+    // Services read text through a stable string; a constant is a shared
+    // slice of its bytes.
+    std::array<std::string, 3> texts;
     for (std::size_t i = 0; i < args.size(); ++i) {
       auto slot = sig.parameters[i];
       auto type = sig.type(slot, types);
@@ -4099,9 +4464,11 @@ private:
         throw SyntaxError("Invalid procedural intrinsic argument type.");
       auto &v = values[i];
       if (slot == procedural::Slot::Text) {
-        v.text = std::get_if<std::string>(&args[i]);
-        if (!v.text)
+        const auto *bytes = constantText(args[i]);
+        if (!bytes)
           throw SyntaxError("Syntax spelling requires compile-time text.");
+        texts[i] = std::string(*bytes);
+        v.text = &texts[i];
       } else if (slot == procedural::Slot::Index) {
         const auto *index = std::get_if<ConstantInteger>(&args[i]);
         if (!index || index->negative)
@@ -4135,6 +4502,9 @@ private:
   const MirProgram &program;
   MirConstantLimits limits;
   bool verified = false;
+  std::unique_ptr<macro_native::Image> native;
+  std::size_t nativeEntries = 0;
+  std::size_t nativeArithmetic = 0;
   MirProceduralRequest *procedural = nullptr;
   mutable bool recordsIndexed = false;
   mutable std::unordered_map<std::uint64_t,
@@ -4145,6 +4515,7 @@ private:
       storageTypes;
   mutable std::unordered_map<const MirPlace *, bool> supportedPlaces;
   mutable std::unordered_map<const MirPlace *, MirPlaceId> canonicalCells;
+  std::unordered_map<const std::string *, ConstantText> literalTexts;
   std::unordered_map<const ConstantAggregate *, SyntaxValue> syntaxValues;
   std::vector<std::shared_ptr<const ConstantAggregate>> syntaxNodes;
   std::optional<Diagnostic> syntaxDiagnostic;
@@ -4155,6 +4526,11 @@ private:
   // Designators held by stored-reference fields (TransientReference).
   std::vector<PointerBase> referenceBases;
   std::unordered_set<std::size_t> liveFrames;
+  // The executing frames, innermost last, for failures raised outside a
+  // frame's own instruction (structure nesting).
+  std::vector<const Frame *> activeFrames;
+  // The types storageTypeUncached is inside, outermost first.
+  mutable std::vector<const SemanticType *> storageTypesEntered;
   std::size_t frameSerials = 0;
   std::unordered_map<SymbolId, std::size_t> programStorage;
   std::vector<const MirBody *> initializedStorageBodies;
@@ -4183,7 +4559,10 @@ StagedMirProgram::lower(const HirProgram &source,
   // This path performs every final borrow, cleanup and whole-program check.
   // The owned result itself witnesses the check, so no second snapshot is
   // needed.
-  auto result = MirLowerer(reuse).lowerForDiagnostics(source, metadata);
+  MirLowerer lowerer(reuse);
+  if (reuse)
+    lowerer.functionJobs = reuse->bodyJobs;
+  auto result = lowerer.lowerForDiagnostics(source, metadata);
   if (!result.valid()) {
     errors = std::move(result.errors);
     return nullptr;

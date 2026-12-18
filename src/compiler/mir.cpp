@@ -660,6 +660,26 @@ materializationAmong(const MirBody &body, const MirPlace &place,
     if (block == nullptr) {
       continue;
     }
+    // A hidden slot names no value, and one source value may define several
+    // MIR values (an update's read, operation and result). A Compute
+    // materializes the slot only when it initializes the slot's obligation:
+    // it writes the slot, or begins that obligation on its success edge.
+    const auto initializesSlot = [&](const MirInstruction &instruction) {
+      if (place.root != MirPlaceRootKind::Temporary ||
+          (instruction.destination && *instruction.destination == place.id))
+        return true;
+      return std::any_of(
+          body.dropObligations.begin(), body.dropObligations.end(),
+          [&](const MirDropObligation &obligation) {
+            return obligation.place == place.id &&
+                   (instruction.successResultDrop == obligation.id ||
+                    std::any_of(instruction.lifecycle.begin(),
+                                instruction.lifecycle.end(),
+                                [&](const MirLifecycleEvent &event) {
+                                  return event.target == obligation.id;
+                                }));
+          });
+    };
     const auto matches = [&](const MirInstruction &instruction) {
       return instruction.id == candidate.definition &&
              instruction.result == candidate.id &&
@@ -667,6 +687,7 @@ materializationAmong(const MirBody &body, const MirPlace &place,
              (instruction.kind == MirInstructionKind::Call ||
               instruction.kind == MirInstructionKind::Construct ||
               (instruction.kind == MirInstructionKind::Compute &&
+               initializesSlot(instruction) &&
                (isPassiveScalarValueType(instruction.info.type) ||
                 instruction.info.type.kind == SemanticType::Enum ||
                 (instruction.info.type.kind == SemanticType::StringView &&
@@ -1282,8 +1303,8 @@ programConstantLiteral(const ConstantValue &constant) {
   if (const auto *character = std::get_if<CharacterLiteral>(&constant)) {
     return Literal{*character};
   }
-  if (const auto *string = std::get_if<std::string>(&constant)) {
-    return Literal{*string};
+  if (const auto *string = constantText(constant)) {
+    return Literal{std::string(*string)};
   }
   if (const auto *boolean = std::get_if<bool>(&constant)) {
     return Literal{*boolean};
@@ -1315,7 +1336,7 @@ programConstantMatchesType(const ConstantValue &constant,
   if (std::holds_alternative<CharacterLiteral>(constant)) {
     return type == SemanticType::Char;
   }
-  if (std::holds_alternative<std::string>(constant)) {
+  if (constantText(constant) != nullptr) {
     return type == SemanticType::StringView;
   }
   if (std::holds_alternative<bool>(constant)) {
@@ -3825,7 +3846,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   };
   std::unordered_map<MirInstructionId, std::vector<StagedStorageInput>> staged;
   if (query != nullptr) {
-    std::unordered_map<MirValueId, MirInstructionId> inputConsumers;
+    struct InputConsumer {
+      MirInstructionId id = 0;
+      bool normal = false;
+    };
+    std::unordered_map<MirValueId, InputConsumer> inputConsumers;
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
         if (instruction.tombstone || !orderedInvocation(instruction))
@@ -3858,7 +3883,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           retainDirect(operand);
         const auto retain = [&](const MirOperand &operand) {
           if (operand.kind == MirOperandKind::Value)
-            inputConsumers.emplace(operand.value, instruction.id);
+            inputConsumers.emplace(
+                operand.value,
+                InputConsumer{instruction.id, block.activeFailure == 0});
         };
         if (instruction.receiver)
           retain(*instruction.receiver);
@@ -3893,10 +3920,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                         }))
           continue;
         const auto foundConsumer = inputConsumers.find(*input.result);
-        const MirInstructionId consumer =
-            foundConsumer == inputConsumers.end() ? 0 : foundConsumer->second;
-        // An interrupted invocation has no consumer; its already bound inputs
-        // remain protected until the verified terminal failure boundary.
+        const auto consumer = foundConsumer == inputConsumers.end()
+                                  ? InputConsumer{}
+                                  : foundConsumer->second;
         std::vector<std::pair<MirBlockId, std::size_t>> pending{
             {inputBlock.id, start + 1}};
         std::set<std::pair<MirBlockId, std::size_t>> visited;
@@ -3925,15 +3951,27 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                      input.callInputKind == HirCallInputKind::MutableBorrow
                          ? AccessMode::Mutable
                          : AccessMode::ReadOnly,
-                 .consumer = consumer});
-            if (instruction.id == consumer) {
+                 .consumer = consumer.id});
+            if (instruction.id == consumer.id) {
               consumed = true;
               break;
             }
           }
-          if (!consumed)
-            for (const auto successor : successors(current->terminator))
-              pending.emplace_back(successor, 0);
+          if (consumed)
+            continue;
+          // The failure edge of a later argument cannot return to a normal
+          // invocation. Its staged reference has no other use. Keep checking
+          // the producer itself, all ordinary loans and the cleanup of any
+          // prepared owners. Without a known normal consumer, stay
+          // conservative.
+          const auto &term = current->terminator;
+          if (consumer.normal && current->activeFailure == 0 &&
+              term.kind == MirTerminatorKind::Invoke) {
+            pending.emplace_back(term.target, 0);
+            continue;
+          }
+          for (const auto successor : successors(term))
+            pending.emplace_back(successor, 0);
         }
       }
     }
@@ -8262,7 +8300,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             !block.terminator.returnLoan &&
             body.returnType.kind == SemanticType::Class &&
             body.findLoan(loan) &&
-            mir_detail::callerOwnedSharedContents(body, *body.findLoan(loan)))
+            (mir_detail::callerOwnedSharedContents(body,
+                                                   *body.findLoan(loan)) ||
+             mir_detail::callerOwnedTextContents(body, *body.findLoan(loan))))
           continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
             !block.terminator.returnLoan &&
@@ -10236,11 +10276,7 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
       return true;
     if (value.info.type.kind != SemanticType::Class)
       return false;
-    const auto found = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const MirClassInstance &candidate) {
-                                      return candidate.type == value.info.type;
-                                    });
+    const auto found = program.findClassByType(value.info.type);
     return found != program.classInstances().end() &&
            !found->requiresActiveCleanup;
   };
@@ -10930,11 +10966,14 @@ bool requiresMirFailureControlFlow(const MirInstruction &instruction) {
   // Forming a checked reference evaluates its indexed place without loading
   // the referent. Failure must propagate before any reference is published;
   // it is not a terminal containment boundary merely because it is a Borrow.
+  // A reborrow through a reference (a Loan operand) selects its element the
+  // same way.
   if (instruction.kind == MirInstructionKind::Borrow && instruction.loan &&
       instruction.operands.size() == 1 && instruction.lifecycle.empty() &&
       !instruction.result && !instruction.destination &&
       (instruction.operands.front().kind == MirOperandKind::BorrowRead ||
-       instruction.operands.front().kind == MirOperandKind::BorrowWrite) &&
+       instruction.operands.front().kind == MirOperandKind::BorrowWrite ||
+       instruction.operands.front().kind == MirOperandKind::Loan) &&
       instruction.info.category == ValueCategory::Place &&
       instruction.definedFailure.propagation == FailurePropagationKind::None &&
       !instruction.definedFailure.localOrigins.empty() &&

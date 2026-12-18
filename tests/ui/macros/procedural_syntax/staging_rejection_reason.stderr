@@ -1,0 +1,9 @@
+main.gti:2:29: error[GTI-S2124]: Compile-time evaluation does not support lambda expressions in the functions it executes.
+ 2 | int main() { return seven!{1} == 7 ? 0 : 1; }  //~ ERROR GTI-S2124 Compile-time evaluation does not support lambda expressions in the functions it executes.
+   |                             ^
+library.gti:4:39: note: The procedural macro is declared here.
+ 4 | export #macro(proc) std::syntax::expr seven(std::syntax::tokens input) {
+   |                                       ^~~~~
+library.gti:5:15: note: Evaluation stopped here.
+ 5 |   auto next = [](int x) -> int { return x + 1; };
+   |               ^

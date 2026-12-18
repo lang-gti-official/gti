@@ -13,6 +13,7 @@
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
 #include "gti/source_loader.h"
+#include "gti/staged_dependency_cache.h"
 #include "sha256.h"
 #include <algorithm>
 #include <charconv>
@@ -26,6 +27,9 @@
 #include <sstream>
 #include <utility>
 namespace lang::driver {
+// A distinct row in the same bounded, authenticated package section as
+// staged MIR. Its decoded contents are scoped to the exact producer graph.
+static constexpr char expansionRow[] = "package-expansions-v1";
 using compiled_module::appendEmbeddedInputs;
 using compiled_module::encodePackage;
 using compiled_module::field;
@@ -428,15 +432,19 @@ toolchainPackage(const CompilationRequest &request,
   const auto &target = request.target();
   if (!request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
-      request.optimization() != OptimizationLevel::O0 || request.debugInfo() ||
+      (request.optimization() != OptimizationLevel::O0 &&
+       request.optimization() != OptimizationLevel::O3) ||
+      request.debugInfo() ||
       request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
       request.program().kind != ProgramKind::Executable ||
       request.program().testSuite ||
       target.executionProfile != ExecutionProfile::SingleThreaded ||
       !target.runtimeCapabilities.threads)
     return {};
+  const auto *profile =
+      request.optimization() == OptimizationLevel::O3 ? "release" : "dev";
   const auto relative = std::filesystem::path("precompiled-stdlib") /
-                        "packages" / targetTriple(target) / "dev" /
+                        "packages" / targetTriple(target) / profile /
                         "std.gtilib";
   // Beside the installed sources, or beside a compiler in its build tree.
   std::error_code error;
@@ -1142,6 +1150,21 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     options.packageCode = &code;
     auto closure =
         packageBodyContext(request, inputs, {inputs.sourceGraph.entryUnit()});
+    // The loader also checks registered public modules that are not
+    // imported by the root. Keep its exact digest (and native identity)
+    // separate from the per-unit evidence for these additional closures.
+    if (!closure.digest.empty() && profile == LibraryProfile::Project) {
+      std::vector<SourceUnitId> additional;
+      for (const auto &path : result.sourceFiles)
+        if (auto id = inputs.sourceGraph.sourceUnitForPath(path.string());
+            id && !closure.closure.contains(id))
+          additional.push_back(id);
+      if (!additional.empty()) {
+        auto extra = packageBodyContext(request, inputs, std::move(additional));
+        closure.units.merge(extra.units);
+        closure.closure.merge(extra.closure);
+      }
+    }
     auto nativeClosure = packageBodyContext(
         request, inputs, {inputs.sourceGraph.entryUnit()}, true);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>();
@@ -1152,6 +1175,16 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    std::shared_ptr<StagedDependencyCache> expansions;
+    if (!analysed && profile == LibraryProfile::Project &&
+        !closure.digest.empty()) {
+      expansions = std::make_shared<StagedDependencyCache>();
+      expansions->prepare(closure.digest, {}, {});
+      for (const auto &path : result.sourceFiles)
+        if (auto unit = inputs.sourceGraph.sourceUnitForPath(path.string());
+            unit && closure.closure.contains(unit))
+          reuse.mir->packageExpansions.emplace(unit, expansions);
+    }
     compiled_module::NativeEntryRows nativeRows;
     auto frontend = analysed ? std::move(*analysed)
                              : detail::analyzeForArtifact(
@@ -1167,6 +1200,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       if (profile == LibraryProfile::Project) {
         archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
         archive.hirExpressions = reuse.hirExpressions->snapshot();
+        if (expansions)
+          programs->write(expansionRow, expansions->snapshot());
         archive.stagedPrograms = programs->take();
       }
       compiled_module::collectCheckedFunctions(archive, frontend, *target,
@@ -2052,6 +2087,7 @@ CompiledLibraryInputs prepareScalarConsumer(
             graph.attachPackageEntries(id, entries);
         }
       };
+      compiled_module::PackageBodyRows unitRows;
       for (auto &record : coverage) {
         const auto root = graph.sourceUnitForPath(record.root.string());
         std::vector<SourceUnitId> roots;
@@ -2061,8 +2097,8 @@ CompiledLibraryInputs prepareScalarConsumer(
           for (const auto &path : record.sources)
             if (auto id = graph.sourceUnitForPath(path.string()))
               roots.push_back(id);
-        auto current =
-            packageBodyContext(request, inputs.compilation, std::move(roots));
+        auto current = packageBodyContext(request, inputs.compilation,
+                                          std::move(roots), false, &unitRows);
         if (current.digest.empty() ||
             current.closure.contains(graph.entryUnit()))
           continue;
@@ -2070,12 +2106,42 @@ CompiledLibraryInputs prepareScalarConsumer(
             (!record.units.empty() &&
              !std::ranges::includes(record.units, current.units)))
           continue;
+        // Importing the root does not imply it re-exports every sibling.
+        // As for direct submodule imports, require a matching row for every
+        // reachable unit and outgoing edge, including dependencies outside
+        // the package. A mismatch leaves these siblings on the source path.
+        if (root && !record.units.empty()) {
+          std::vector<SourceUnitId> additional;
+          for (const auto &path : record.sources)
+            if (auto id = graph.sourceUnitForPath(path.string());
+                id && !current.closure.contains(id))
+              additional.push_back(id);
+          if (!additional.empty()) {
+            auto extra = packageBodyContext(request, inputs.compilation,
+                                            std::move(additional));
+            if (!extra.digest.empty() &&
+                !extra.closure.contains(graph.entryUnit()) &&
+                std::ranges::includes(record.units, extra.units))
+              current.closure.merge(extra.closure);
+          }
+        }
         if (!record.verifiedBodies.empty())
           inputs.compilation.packageFunctionReceipts.push_back(
               std::move(record.verifiedBodies));
         if (!record.hirExpressions.empty())
           inputs.compilation.packageHirExpressions.push_back(
               std::move(record.hirExpressions));
+        // Keep each authenticated table scoped to its own proven sources.
+        // Do not pool expansion rows across packages or with project MIR.
+        if (auto row = record.stagedPrograms.extract(expansionRow);
+            !row.empty()) {
+          auto expansions = std::make_shared<StagedDependencyCache>();
+          expansions->prepare(record.digest, {}, row.mapped());
+          for (const auto &path : record.sources)
+            if (auto unit = graph.sourceUnitForPath(path.string());
+                unit && current.closure.contains(unit))
+              inputs.compilation.packageExpansions.emplace(unit, expansions);
+        }
         inputs.compilation.packageStagedPrograms.merge(record.stagedPrograms);
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
@@ -2272,7 +2338,8 @@ CompiledLibraryInputs loadExecutableInputs(
       if (!bound && inputs.compilation.succeeded())
         inputs.unusedToolchainPackage = unused =
             "it was not built from this standard library";
-      if (bound || toolchain == ToolchainPackageUse::Dependencies)
+      if (bound || (toolchain == ToolchainPackageUse::Dependencies &&
+                    inputs.compilation.succeeded()))
         return inputs;
       // The installed bundles do not depend on the sources beside them.
       fromSource = std::move(inputs);
@@ -2428,6 +2495,18 @@ CompiledLibraryInputs loadExecutableInputs(
     }
     inputs.compilation.standardLibraryBundleDigest = hash(receipts);
     validateModuleDependencies(inputs, root);
+  }
+  if (fromSource && fromSource->compilation.packageCode) {
+    // Source loading failed, for example in an installation with only
+    // module bundles. A project library can still call the toolchain's
+    // native entries. Keep those link inputs without authorizing direct
+    // bindings against a different declaration graph.
+    inputs.compilation.packageCode =
+        std::move(fromSource->compilation.packageCode);
+    std::ranges::move(fromSource->objects, std::back_inserter(inputs.objects));
+    inputs.compilation.standardLibraryBundleDigest =
+        hash(fromSource->compilation.standardLibraryBundleDigest +
+             inputs.compilation.standardLibraryBundleDigest);
   }
   inputs.unusedToolchainPackage = std::move(unused);
   return inputs;

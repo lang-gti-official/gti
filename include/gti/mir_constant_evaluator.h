@@ -38,7 +38,11 @@ struct MirConstantEvaluation {
   HirFunctionInstanceId function = 0;
   MirBodyAddress body;
   MirBlockId block = 0;
+  // Instruction 0 is the block's terminator, unless `entered` is false: a
+  // failure on entry to the body (its call-depth check) ran none of it and
+  // has no location inside it.
   MirInstructionId instruction = 0;
+  bool entered = true;
   std::size_t steps = 0;
   // The per-request limit a ResourceLimit failure exhausted, when it is one
   // of the configurable CompileLimits; null for internal storage bounds.

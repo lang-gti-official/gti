@@ -1,0 +1,1 @@
+The default constant-evaluation step limit (`constexpr-steps`) is now 33554432 (2^25), up from 1048576. A procedural macro that reads and parses package files in every invocation, such as a styling macro reading a theme, no longer needs `[limits]` in each consuming package. `--constexpr-steps` and the root package's `[limits]` table can still lower or raise it.

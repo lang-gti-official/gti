@@ -1,0 +1,52 @@
+// Nested macros reuse only verified programs, with fresh caller bindings and inputs.
+$ cd app
+$ gti run --verbose
+? 2
+!stderr: dependency macro program
+$ python3 ../edit.py many
+unset GTI_COMPILER_VALIDATION
+$ gti run --verbose
+? 9
+// The edited entry can force a second frontend pass. It too must execute
+// the dependency programs again. RFC 0020 keeps no unverified program
+// between calls: every use is decoded and verified against the current
+// analysis, so only a verified store hit followed by a run of the same
+// entry counts as a rerun (main's in-memory replay counted 5 here).
+stderr: reran 2 dependency macro programs
+!stderr: dependency macro expansion
+$ python3 ../edit.py again
+$ gti run --verbose
+? 16
+stderr: restored 2 compiled procedural macro programs
+stderr: reran 2 dependency macro programs
+!stderr: dependency macro expansion
+// A body edit that skips wrap must leave its program available for a later edit.
+$ python3 ../edit.py pause
+$ gti run --verbose
+? 6
+$ python3 ../edit.py resume
+$ gti run --verbose
+? 16
+stderr: restored 3 compiled procedural macro programs
+stderr: reran 3 dependency macro programs
+env GTI_COMPILER_VALIDATION=1
+$ gti run --no-cache
+? 16
+$ python3 ../edit.py missing
+unset GTI_COMPILER_VALIDATION
+$ gti build
+? 65
+stderr: $DIR/app/src/main.gti:5:17: error[GTI-S2001]: Undefined name 'local'.
+env GTI_COMPILER_VALIDATION=1
+$ gti build --no-cache
+? 65
+stderr: $DIR/app/src/main.gti:5:17: error[GTI-S2001]: Undefined name 'local'.
+// The final macro's program must survive even when earlier results fill the syntax cache.
+$ python3 ../edit.py fill
+$ gti run --verbose
+? 7
+$ python3 ../edit.py last
+unset GTI_COMPILER_VALIDATION
+$ gti run --verbose
+? 8
+stderr: reran 2 dependency macro programs

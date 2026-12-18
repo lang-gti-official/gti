@@ -1,5 +1,6 @@
 #include "gti/mir_effects.h"
 #include "gti/checked_integer.h"
+#include "gti/lowered_program.h"
 #include "gti/mir_verifier.h"
 #include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -579,6 +581,13 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     // Reads the thread's failure-cleanup context.
     MirEffectTraits{.readsUnknownMemory = true,
                     .invokesRuntime = true}, // AsyncFailureCleanupActive
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .initializesValue = true}, // ConstantConstructText
+    MirEffectTraits{.writesUnknownMemory = true,
+                    .mayTrap = true,
+                    .dropsValue = true}, // ConstantDestroyChars
 });
 
 constexpr auto synchronizationEffects = std::to_array<MirEffectTraits>({
@@ -961,6 +970,8 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "async-report-begin",
     "async-waker-report",
     "async-failure-cleanup-active",
+    "constant-construct-text",
+    "constant-destroy-chars",
 });
 
 constexpr auto synchronizationNames = std::to_array<std::string_view>({
@@ -2023,6 +2034,11 @@ void addressTakenTargets(const MirProgram &program,
     scan(instance.body);
   for (const auto &instance : program.lambdaInstances())
     scan(instance.body);
+  // Those whose address omitted code of an edited application takes.
+  for (const auto id : program.assumedPointerTargets().functions)
+    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Function,
+                                                    id}) == addresses.end())
+      addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
 }
 
 [[nodiscard]] ExactTargets exactTargets(const MirProgram &program,
@@ -2108,11 +2124,7 @@ void addressTakenTargets(const MirProgram &program,
   } else if (instruction.kind == MirInstructionKind::Construct ||
              instruction.kind == MirInstructionKind::InitializeBase) {
     if (mir_detail::generatedDefaultConstruction(instruction)) {
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) {
-            return candidate.type == instruction.info.type;
-          });
+      const auto owner = program.findClassByType(instruction.info.type);
       // Bodyless generated construction executes no source callable. A real
       // field/base schedule retains its separately selected constructor.
       if (owner != program.classInstances().end() &&
@@ -2248,16 +2260,42 @@ void mergeSummary(MirEffectSummary &left, const MirEffectSummary &right) {
 
 } // namespace
 
+std::size_t
+MirCleanupRecipes::TypeHash::operator()(const SemanticType &type) const {
+  std::size_t hash = static_cast<std::size_t>(type.kind);
+  const auto mix = [&](std::size_t value) {
+    hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+  };
+  mix(type.classId);
+  mix(type.enumId);
+  mix(type.lambdaId);
+  mix(type.arrayLength);
+  mix(type.arguments.size());
+  for (const auto &argument : type.arguments)
+    mix((*this)(argument));
+  return hash;
+}
+
+const std::optional<MirDropType> &
+MirCleanupRecipes::operator()(const SemanticType &type) {
+  auto found = recipes_.find(type);
+  if (found == recipes_.end())
+    return recipes_.emplace(type, mirUniqueCleanupType(*program_, type))
+        .first->second;
+  if (loweredProgramSealValidation() &&
+      mirUniqueCleanupType(*program_, type) != found->second)
+    throw std::logic_error(
+        "MIR cleanup recipe table answer changed for one program");
+  return found->second;
+}
+
 std::optional<MirDropType> mirUniqueCleanupType(const MirProgram &program,
                                                 const SemanticType &type) {
   std::unordered_set<HirClassInstanceId> visiting;
   const auto classFor =
       [&](const SemanticType &selected) -> const MirClassInstance * {
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type.classId == selected.classId &&
-          candidate.type == selected)
-        return &candidate;
-    return nullptr;
+    const auto found = program.findClassByType(selected);
+    return found == program.classInstances().end() ? nullptr : &*found;
   };
   const auto derive =
       [&](const auto &self,
@@ -3250,7 +3288,8 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
           capturingUnknownWrite |=
               instructionEffects.writesUnknownMemory &&
               !(targets.addresses.empty() && !targets.boundary &&
-                instruction.intrinsic == IntrinsicKind::ConstantRelease);
+                (instruction.intrinsic == IntrinsicKind::ConstantRelease ||
+                 mir_detail::constantCharacterStorage(program, instruction)));
           if (isInvocation(instruction) &&
               (targets.boundary ||
                (targets.addresses.empty() && !bodylessConstruction)) &&

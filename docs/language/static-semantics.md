@@ -386,12 +386,18 @@ namespace exports its nested declarations under the ordinary module rules.
 shorthand, qualification, and alias spelling.
 
 A selective declaration such as `using ui::button;` makes a visible direct
-namespace member available to unqualified lookup. It may appear at source-unit
-scope, in a namespace body, or in a compound block. `using namespace ui;` may
-appear only in a compound block, where it makes the target namespace's visible
-direct members available. The directives apply after their declaration, stay
-within the enclosing lexical scope and source unit, and cannot be exported.
-The target namespace and its members use the normal module visibility rules.
+namespace member available to unqualified lookup. A group such as
+`using ui::controls::{Button, Card};` selects each listed member as if named
+in a separate declaration with the same prefix. A group requires at least one
+direct member name and permits a trailing comma. `using namespace ui;` makes
+all visible direct members of the target namespace available.
+
+Both forms may appear at source-unit scope, in a namespace body, or in a
+compound block. They apply after the complete declaration, including in later
+openings of the same namespace in the same source unit. A block binding ends
+with the block. Neither form can be exported or makes names available in
+another source unit. The target namespace and its members use the normal
+module visibility rules.
 
 Ordinary declarations take precedence. When using lookup is needed, the
 innermost contributing scope wins. Multiple directives that name the same
@@ -2904,7 +2910,7 @@ allow more compiler work and can increase peak memory during expansion.
 
 | Limit | Bounds | Guaranteed minimum | Default | Largest setting |
 | --- | --- | ---: | ---: | ---: |
-| `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 1048576 | 4294967295 |
+| `constexpr-steps` | Constant-evaluation steps per request | 1048576 | 33554432 | 4294967295 |
 | `constexpr-depth` | Nested constant-evaluation calls per request, including staging | 512 | 512 | 16384 |
 | `generic-instances` | Distinct generic instances per discovery request | 16384 | 32768 | 65536 |
 | `macro-depth` | Nested macro invocations | 1024 | 1024 | 4096 |
@@ -2926,8 +2932,10 @@ shared `constexpr-steps` budget. Nested expansions and successful cache replay
 consume the same logical limits; a cache hit cannot make an over-budget program
 acceptable. No syntax capacity is refunded during an outer expansion.
 
-The defaults of the two constant-evaluation limits are Clang's
-`-fconstexpr-steps` and `-fconstexpr-depth` defaults. A step is one unit of
+The default depth is Clang's `-fconstexpr-depth` default. GTI's default of
+2^25 steps leaves room for procedural macros that read and parse package
+files, such as a theme, in every invocation. The guaranteed minimum remains
+2^20 steps. A step is one unit of
 evaluator work: one executed MIR instruction or terminator, or one expression
 or statement of the compatibility interpreter, with bulk charges for copying
 and traversing aggregate storage. The count is deterministic for a compiler

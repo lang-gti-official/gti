@@ -318,7 +318,15 @@ private:
           return true;
         if (!visiting.insert(owner->id).second)
           return false;
-        const bool valid = self(self, owner->type.arguments[0]);
+        const auto &payload = owner->type.arguments.front();
+        // A vacant slot needs only the payload representation. Hierarchy
+        // metadata proves that layout, just as for an allocation's pointee.
+        // This grants no construction, relocation or cleanup of the payload.
+        const bool valid =
+            self(self, payload) ||
+            (native_llvm::classifyHierarchyStorage(program, payload)
+                 .needsTransfer() &&
+             pointee(payload));
         visiting.erase(owner->id);
         return valid;
       }
@@ -735,8 +743,11 @@ public:
     if (type.kind == SemanticType::RawPointer && type.arguments.size() == 1 &&
         type.arguments.front().kind == SemanticType::Array)
       return metadata(type.arguments.front());
-    // A reference to a payload enum holding hierarchy storage is a view.
-    if (type.kind == SemanticType::Reference && type.arguments.size() == 1 &&
+    // References and raw addresses of hierarchy payloads name their
+    // storage. Neither grants permission for a raw access.
+    if ((type.kind == SemanticType::Reference ||
+         type.kind == SemanticType::RawPointer) &&
+        type.arguments.size() == 1 &&
         type.arguments.front().kind == SemanticType::Enum)
       return metadata(type.arguments.front())
                  ? std::optional(Shape::NativeBorrowedDispatchView)
@@ -2952,13 +2963,14 @@ private:
       const auto storage = freshStorage(address, body, placement, stage);
       // A fresh hierarchy aggregate publishes its elements' slots in place:
       // in its final storage or, for a replacing value, in its own storage.
-      // A closure may also publish into a by-value argument's prepared storage.
+      // Fresh closures and payloads can also occupy prepared arguments.
       if (native_llvm::isFreshHierarchyAggregate(program, stage) &&
           (storage == native_llvm::FreshObjectStorage::Local ||
            storage == native_llvm::FreshObjectStorage::Element ||
            storage == native_llvm::FreshObjectStorage::Temporary ||
            (storage == native_llvm::FreshObjectStorage::Argument &&
-            stage.operation == MirOperation::Closure)))
+            (stage.operation == MirOperation::Closure ||
+             stage.operation == MirOperation::PayloadConstruct))))
         return metadata(stage.info.type);
       if (stage.kind == MirInstructionKind::Construct && storage) {
         if (!metadata(stage.info.type))
@@ -3901,7 +3913,9 @@ public:
       if (stage.operands.size() != argumentOffset + 1 ||
           stage.operands[argumentOffset].kind != MirOperandKind::Value)
         return false;
-      if (stage.constructorKind == ConstructorKind::Move)
+      if (stage.constructorKind == ConstructorKind::Move ||
+          (currentBody &&
+           native_llvm::takesMovedPayload(program, *currentBody, stage)))
         return dispatchProofs.generatedRelocation(type);
       if (stage.constructorKind != ConstructorKind::Copy)
         return false;
@@ -3945,6 +3959,9 @@ public:
     }
     // In an application the query lowers to false and
     // evaluator-owned storage operations lower to a trap if ever reached.
+    if (stage.intrinsic == IntrinsicKind::ConstantConstructText ||
+        stage.intrinsic == IntrinsicKind::ConstantDestroyChars)
+      return mir_detail::constantCharacterStorage(program, stage);
     if (stage.intrinsic == IntrinsicKind::ConstantEvaluation ||
         stage.intrinsic == IntrinsicKind::ConstantAllocate ||
         stage.intrinsic == IntrinsicKind::ConstantRelease) {
@@ -4136,8 +4153,8 @@ public:
   // An exact payload enum whose own storage is admitted as native payload
   // storage. Raw access through it never reads the tag or a payload field:
   // arithmetic strides by the payload layout and a raw reference transports
-  // the selected address unchanged. Hierarchy-related and capability
-  // payloads fail the storage witness and stay closed.
+  // the selected address unchanged. A separate stride-only check below
+  // handles hierarchy payloads without granting raw-reference formation.
   bool nativePayloadPointee(const SemanticType &type) const {
     return type.kind == SemanticType::Enum && types.payloadEnum(type) &&
            nativeValue(type) && classShape(type) == Shape::NativePayloadStorage;
@@ -4154,7 +4171,14 @@ public:
     const auto &pointer = stage.operands[reversed ? 1 : 0].type;
     return pointer.kind == SemanticType::RawPointer &&
            pointer.arguments.size() == 1 &&
-           nativePayloadPointee(pointer.arguments[0]) &&
+           // Pointer arithmetic needs the element stride only. A proven
+           // hierarchy payload also has a sealed layout. This does not
+           // authorize dereference, initialization or relocation.
+           (nativePayloadPointee(pointer.arguments[0]) ||
+            (pointer.arguments[0].kind == SemanticType::Enum &&
+             types.payloadEnum(pointer.arguments[0]) &&
+             dispatchProofs.metadata(pointer.arguments[0]) ==
+                 Shape::NativeHierarchyPayload)) &&
            stage.info.type == pointer &&
            constantIntegerDomain(stage.operands[reversed ? 0 : 1].type)
                .has_value();

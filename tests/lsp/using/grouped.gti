@@ -1,0 +1,11 @@
+// Each member of a grouped declaration navigates to its original symbol.
+//@ definition @first: @button
+//@ definition @second: @card
+//@ definition @call: @card
+//@ references @card: @card @second @call
+namespace ui::controls {
+  int /*@button*/Button() { return 2; }
+  int /*@card*/Card() { return 40; }
+}
+using ui::controls::{/*@first*/Button, /*@second*/Card};
+int main() { return /*@call*/Card() + Button() - 42; }

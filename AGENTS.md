@@ -513,10 +513,6 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
 
 - Substantial compiler, language, runtime, or library work must name the
   user-facing program, API, or workflow it unlocks.
-- Prefer the smallest coherent vertical slice through the applicable compiler,
-  library, tooling, documentation, and test layers. Infrastructure-only work
-  may also establish the general optimization architecture needed for efficient
-  systems programs; a pre-existing benchmark regression is not a prerequisite.
 - Treat 1.0 as a soft, revisable goal meaning a full-featured language ready
   for systems programming, not as a horizon used to defer essential
   capabilities. Preserve GTI's accepted safety and phase-authority rules while

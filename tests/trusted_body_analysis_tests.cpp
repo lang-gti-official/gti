@@ -660,6 +660,87 @@ void checkConstantDemandParity(const std::filesystem::path &root) {
              "int main() { return 0; }\n",
              false);
 
+  // A staged closure is reused with other arguments, and holds a trusted
+  // constexpr callee its lowering found pending as a declaration only: the
+  // arrow operator, which analysing the application does not demand. An
+  // evaluation that reaches it completes its body, and must not execute the
+  // closure lowered without it again. Whether the callee is available must
+  // not depend on which evaluation ran first.
+  const std::string arrowLibrary =
+      "export class arrow_box<T> {\n"
+      "  bool engaged;\n"
+      "  mut T held;\n"
+      "public:\n"
+      "  constexpr arrow_box(T value) : engaged(true), held(value) {}\n"
+      "  constexpr arrow_box(bool engaged, T value) : engaged(engaged), "
+      "held(value) {}\n"
+      "  constexpr bool has_value() { return this.engaged; }\n"
+      "  constexpr T& operator->() { return this.held; }\n"
+      "};\n"
+      "export class arrow_entry {\n"
+      "public:\n"
+      "  int key;\n"
+      "  int value;\n"
+      "  constexpr arrow_entry(int key, int value) : key(key), value(value) "
+      "{}\n"
+      "};\n";
+  parityCase("a reused closure reaching a callee that was pending when it "
+             "was lowered",
+             arrowLibrary,
+             "constexpr int pick(int key) {\n"
+             "  arrow_box<arrow_entry> found = "
+             "arrow_box<arrow_entry>(arrow_entry(key, key * 10));\n"
+             "  if (key == 0) { return -1; }\n"
+             "  return found->value;\n"
+             "}\n"
+             "static_assert(pick(0) == -1);\n"
+             "static_assert(pick(2) == 20);\n"
+             "static_assert(pick(0) == -1);\n"
+             "int main() { return 0; }\n");
+  // The shape that exposed it: a generic loader with an early-return error
+  // path over a resolver, then a lookup that only some arguments take
+  // through the arrow operator, in either order.
+  const std::string loaderSource =
+      "class files {\n"
+      "public:\n"
+      "  constexpr files() {}\n"
+      "  constexpr arrow_box<arrow_entry> resolve(int name) {\n"
+      "    if (name == 7) { return arrow_box<arrow_entry>(false, "
+      "arrow_entry(0, 0)); }\n"
+      "    return arrow_box<arrow_entry>(arrow_entry(name, name * 10));\n"
+      "  }\n"
+      "};\n"
+      "concept resolver<R> = requires(R& r, int name) {\n"
+      "  { r.resolve(name) } -> arrow_box<arrow_entry>;\n"
+      "};\n"
+      "constexpr int load<resolver R>(R& source, int name) {\n"
+      "  arrow_box<arrow_entry> found = source.resolve(name);\n"
+      "  if (!found.has_value()) { return -name; }\n"
+      "  return name;\n"
+      "}\n"
+      "constexpr int lookup(int name, bool through) {\n"
+      "  files source = files();\n"
+      "  int loaded = load(source, name);\n"
+      "  if (loaded < 0) { return loaded; }\n"
+      "  arrow_box<arrow_entry> found = source.resolve(loaded);\n"
+      "  if (!through) { return 0; }\n"
+      "  return found->value;\n"
+      "}\n";
+  parityCase("a loader's error path, then lookups that reach a pending "
+             "callee last",
+             arrowLibrary,
+             loaderSource + "static_assert(lookup(7, true) == -7);\n"
+                            "static_assert(lookup(2, false) == 0);\n"
+                            "static_assert(lookup(2, true) == 20);\n"
+                            "int main() { return 0; }\n");
+  parityCase("lookups that reach a pending callee first, then a loader's "
+             "error path",
+             arrowLibrary,
+             loaderSource + "static_assert(lookup(2, true) == 20);\n"
+                            "static_assert(lookup(2, false) == 0);\n"
+                            "static_assert(lookup(7, true) == -7);\n"
+                            "int main() { return 0; }\n");
+
   // Cross-snapshot reuse (plan risk 1): a predicate over a preamble type is
   // evaluated first inside a concrete instance of one snapshot, then at
   // namespace scope in a second snapshot that adopts the same preamble. A

@@ -1,0 +1,27 @@
+// A tokenizer may return enum tokens borrowed from a live source.
+//@ run-pass
+import std.string;
+import std.vector;
+
+enum Tok { Word(std::string_view text), End };
+
+std::vector<Tok> lex(std::string_view source) {
+  mut std::vector<Tok> tokens{};
+  tokens.push_back(Tok::Word(source));
+  tokens.push_back(Tok::End);
+  return tokens;
+}
+
+void lex_into(std::string_view source, mut std::vector<Tok>& tokens) {
+  tokens.push_back(Tok::Word(source));
+}
+
+int main() {
+  std::vector<Tok> first = lex("abc");
+  mut std::vector<Tok> second{};
+  lex_into("abc", second);
+  std::string text = std::string("owner outlives the vector");
+  mut std::vector<Tok> third{};
+  third.push_back(Tok::Word(text.view()));
+  return first.size() + second.size() + third.size() == 4u64 ? 0 : 1;
+}

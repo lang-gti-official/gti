@@ -35,6 +35,8 @@ bool hasProceduralService(IntrinsicKind kind) {
   case IntrinsicKind::ArrayRangeBegin:
   case IntrinsicKind::ArraySize:
   case IntrinsicKind::ConstantAllocate:
+  case IntrinsicKind::ConstantConstructText:
+  case IntrinsicKind::ConstantDestroyChars:
   case IntrinsicKind::ConstantEvaluation:
   case IntrinsicKind::ConstantRelease:
   case IntrinsicKind::DefaultTypeParameterConstruction:
@@ -220,11 +222,20 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
       }
   }
 
-  auto capture = [&](const HirBody &body) {
+  auto capture = [&](const HirBody &body,
+                     MirBodyKind kind = MirBodyKind::Module,
+                     std::size_t owner = 0) {
     for (const auto &value : body.values)
       if (value.source)
         unit->origins.push_back(
             {value.id, expressionAnchorToken(*value.source)});
+    if (kind == MirBodyKind::Module)
+      return;
+    for (const auto &statement : body.statements)
+      if (statement.condition || statement.value)
+        unit->statements.push_back({kind, owner, statement.id,
+                                    statement.condition.value_or(0),
+                                    statement.value.value_or(0)});
   };
   capture(hir.module());
   for (const auto &record : hir.classInstances()) {
@@ -232,14 +243,15 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
     capture(record.staticFieldInitializers);
   }
   for (const auto &function : hir.functionInstances())
-    capture(function.body);
+    capture(function.body, MirBodyKind::Function, function.id);
   for (const auto &ctor : hir.constructorInstances())
-    capture(ctor.body);
+    capture(ctor.body, MirBodyKind::Constructor, ctor.id);
   for (const auto &dtor : hir.destructorInstances())
-    capture(dtor.body);
+    capture(dtor.body, MirBodyKind::Destructor, dtor.id);
   for (const auto &lambda : hir.lambdaInstances())
-    capture(lambda.body);
+    capture(lambda.body, MirBodyKind::Lambda, lambda.id);
   std::ranges::sort(unit->origins, {}, &Origin::value);
+  std::ranges::sort(unit->statements);
   unit->sealIdentity(hir, input.graph, model);
   if (std::getenv("GTI_TRACE_MACRO_INVENTORY")) {
     std::map<std::string_view, size_t> instructions, operations, intrinsics;
@@ -287,13 +299,42 @@ const Token *VerifiedMacroUnit::location(MirBodyAddress address,
   const auto *bb = body ? body->findBlock(block) : nullptr;
   if (!bb)
     return nullptr;
+  const auto located = [&](HirValueId value) -> const Token * {
+    if (!value)
+      return nullptr;
+    auto it = std::ranges::lower_bound(origins, value, {}, &Origin::value);
+    return it != origins.end() && it->value == value ? &it->token : nullptr;
+  };
+  const auto statementLocated = [&](HirStatementId id) -> const Token * {
+    const StatementOrigin key{address.kind, address.owner, id};
+    auto it = std::ranges::lower_bound(statements, key);
+    if (!id || it == statements.end() || !(*it == key))
+      return nullptr;
+    if (const auto *token = located(it->condition))
+      return token;
+    return located(it->value);
+  };
+  // Instruction 0 is the block's terminator, located exactly as the
+  // source-HIR path locates it (semantic_constexpr.cpp): its own value or
+  // statement, else the last located instruction of its block, else the
+  // statement of the block a jump continues to.
+  if (instruction == 0) {
+    if (const auto *token = located(bb->terminator.hirValue))
+      return token;
+    if (const auto *token = statementLocated(bb->terminator.hirStatement))
+      return token;
+    for (auto op = bb->instructions.rbegin(); op != bb->instructions.rend();
+         ++op)
+      if (const auto *token = located(op->hirValue))
+        return token;
+    if (bb->terminator.kind == MirTerminatorKind::Goto)
+      if (const auto *next = body->findBlock(bb->terminator.target))
+        return statementLocated(next->terminator.hirStatement);
+    return nullptr;
+  }
   for (const auto &op : bb->instructions)
-    if (op.id == instruction) {
-      auto it =
-          std::ranges::lower_bound(origins, op.hirValue, {}, &Origin::value);
-      return it != origins.end() && it->value == op.hirValue ? &it->token
-                                                             : nullptr;
-    }
+    if (op.id == instruction)
+      return located(op.hirValue);
   return nullptr;
 }
 
@@ -305,7 +346,8 @@ VerifiedMacroUnit::functionName(HirFunctionInstanceId id) const {
 
 std::size_t VerifiedMacroUnit::retainedBytes() const {
   auto size = sizeof(*this) + layouts.capacity() * sizeof(Layout) +
-              origins.capacity() * sizeof(Origin);
+              origins.capacity() * sizeof(Origin) +
+              statements.capacity() * sizeof(StatementOrigin);
   for (const auto &origin : origins)
     size += origin.token.lexeme.capacity();
   for (const auto &name : names)

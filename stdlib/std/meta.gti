@@ -249,6 +249,9 @@ public:
   constexpr bool has_active_cleanup() { return gti_internal::meta_type_trait<T, 22>(); }
   /// Whether the resolved class/interface has virtual dispatch.
   constexpr bool is_polymorphic() { return gti_internal::meta_type_trait<T, 23>(); }
+  /// Whether a value may retain checked text or reference dependencies.
+  /// Raw pointers keep their separate unsafe validity obligations.
+  constexpr bool may_hold_borrow() { return gti_internal::meta_type_trait<T, 24>(); }
   /// Exact type identity, not conversion compatibility.
   constexpr bool is_same<U>() { return gti_internal::meta_type_relation<T, U, 0>(); }
   /// Exact declared integral-enum representation, false for other types.
@@ -550,6 +553,10 @@ export constexpr bool is_borrow_free<T>() { return gti_internal::meta_type_trait
 export constexpr bool has_active_cleanup<T>() { return gti_internal::meta_type_trait<T, 22>(); }
 /// Whether the resolved class/interface participates in virtual dispatch.
 export constexpr bool is_polymorphic<T>() { return gti_internal::meta_type_trait<T, 23>(); }
+/// Whether T, including nested fields and enum payloads, may retain checked
+/// text or reference dependencies. This is a storage-policy query, not proof
+/// that a particular value holds a borrow.
+export constexpr bool may_hold_borrow<T>() { return gti_internal::meta_type_trait<T, 24>(); }
 /// Whether Base is a resolved public base of Derived (identity is false).
 /// No object access, conversion, or lifetime extension occurs in this query.
 export constexpr bool is_public_base_of<Base, Derived>() { return gti_internal::meta_type_relation<Derived, Base, 2>(); }

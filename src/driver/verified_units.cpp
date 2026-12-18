@@ -62,12 +62,20 @@ bool addDeclarations(IdentityBuilder &identity, std::string_view path,
 } // namespace
 
 void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
+  // A widened edit or fallback runs the frontend again. Only the original
+  // authenticated inputs survive. Even an early return must discard the
+  // previous attempt's eligibility and unpublished results.
+  current.clear();
+  reused = 0;
+  if (evaluations)
+    *evaluations = {};
   if (!parsed.sourceValid || !parsed.syntaxValid ||
       !parsed.diagnostics.empty() || inputs.materials.units.size() > maxEntries)
     return;
   const auto &graph = parsed.sourceGraph;
   const auto declarations = std::span(parsed.program.declarations());
   auto projection = inputs.materials;
+  std::vector<bool> whole(graph.sourceUnits().size() + 1);
   constexpr std::size_t digestSize = 64;
   std::string hashes;
   for (auto &record : projection.units) {
@@ -76,6 +84,7 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
         record.sha256.size() != digestSize)
       return;
     hashes += record.sha256;
+    whole[record.id] = !unit->entry;
     if (!inputs.localById[record.id] || unit->prelude ||
         unit->compiledScalarInterface || unit->compiledTemplate)
       continue;
@@ -94,6 +103,7 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
         !cursor)
       continue;
     identity.add("after-bodies", std::string_view(*source).substr(cursor));
+    whole[record.id] = false;
     record.sha256 = identity.finish();
     record.bytes = 0;
   }
@@ -114,25 +124,31 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
   // Keep every path back to editable application code out of the frozen
   // environment, including implementation peers and indirect imports.
   if (evaluations) {
+    // For programs only, an imported local module can also qualify when
+    // the outline includes all its bytes. Both proofs must exclude every
+    // transitive importer of an unproven unit, including implementation peers.
+    const auto closeImports = [&](std::vector<bool> &eligible) {
+      std::vector<SourceUnitId> work;
+      for (const auto &unit : graph.sourceUnits())
+        if (!eligible[unit.id])
+          work.push_back(unit.id);
+      while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        for (auto importer : importers[id])
+          if (eligible[importer]) {
+            eligible[importer] = false;
+            work.push_back(importer);
+          }
+      }
+    };
     std::vector<bool> fixed(importers.size());
-    std::vector<SourceUnitId> work;
-    for (const auto &record : inputs.materials.units) {
-      if (inputs.localById[record.id])
-        work.push_back(record.id);
-      else
-        fixed[record.id] = true;
-    }
-    while (!work.empty()) {
-      const auto id = work.back();
-      work.pop_back();
-      for (auto importer : importers[id])
-        if (fixed[importer]) {
-          fixed[importer] = false;
-          work.push_back(importer);
-        }
-    }
-    evaluations->prepare(outline, std::move(fixed), previousEvaluations);
-    previousEvaluations.clear();
+    for (const auto &record : inputs.materials.units)
+      fixed[record.id] = !inputs.localById[record.id];
+    closeImports(fixed);
+    closeImports(whole);
+    evaluations->prepare(outline, std::move(fixed), previousEvaluations,
+                         std::move(whole));
   }
   if (previous.size() != current.size() || !previous.starts_with(outline))
     return;

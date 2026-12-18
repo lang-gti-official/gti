@@ -1,0 +1,8 @@
+// A grouped selective declaration rejects nested member paths and groups.
+namespace ui {
+namespace child { int value() { return 0; } }
+}
+namespace app {
+using ui::{child::{value}};  //~ ERROR GTI-P0001 Expect ',' or '}'
+int recovered() { return 0; }
+}

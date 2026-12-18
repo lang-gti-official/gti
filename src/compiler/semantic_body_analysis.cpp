@@ -8,6 +8,14 @@
 
 namespace lang {
 
+bool validTestCaseLabel(std::string_view label) {
+  return !label.empty() && label.size() <= 256 &&
+         !source_text::firstInvalidUtf8(label) &&
+         std::none_of(label.begin(), label.end(), [](unsigned char c) {
+           return c < 32 || c == 127 || c == '/';
+         });
+}
+
 namespace {
 struct SyntaxTypeScope {
   bool &flag;
@@ -210,7 +218,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   lexicalLoanFlow = {};
   lexicalBodyFlow = {};
   heldDiagnostics.clear();
-  lexicallyReachableFunctions.clear();
+  lexicallyReachableFunctions.reset();
   semanticModel.clear();
   semanticModel.setExecutionProfile(target.executionProfile);
   semanticModel.setSourceDebugProfile(sourceDebugProfile);
@@ -253,6 +261,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
   requestSession.cThreadCallUses.clear();
@@ -495,7 +504,12 @@ auto SemanticVisitor::Impl::analyzeBodies(const StmtList &declarations,
   measureTopLevelStatements = workMetrics != nullptr;
   bodyPhaseActive = true;
   analyzeDeclarationAttributes();
-  indexLexicallyReachableFunctions(declarations);
+  // A resumed analysis adds to the prefix it started from.
+  auto reachable = std::make_shared<std::unordered_set<const FunctionDecl *>>();
+  if (lexicallyReachableFunctions)
+    *reachable = *lexicallyReachableFunctions;
+  indexLexicallyReachableFunctions(declarations, *reachable);
+  lexicallyReachableFunctions = std::move(reachable);
   {
     FunctionDemandScope demandScope(
         semanticModel, trustedBodies == TrustedBodyAnalysis::Reachable
@@ -583,12 +597,6 @@ auto SemanticVisitor::Impl::takeModel() -> SemanticModel {
 auto SemanticVisitor::Impl::traitsFor(const SemanticType &type) const
     -> SemanticTypeTraits {
   return typeTraits(type);
-}
-
-auto SemanticVisitor::Impl::requiresActiveCleanupFor(
-    const SemanticType &type) const -> bool {
-  ActiveCleanupQuery query;
-  return requiresActiveCleanup(type, query);
 }
 
 auto SemanticVisitor::Impl::containsOwningPayloadEnum(
@@ -2113,13 +2121,13 @@ auto SemanticVisitor::Impl::constantLiteralExpression(
   const auto builtinToken = [&]() -> std::optional<Token> {
     return isInteger(type) ? builtinTypeToken(type, anchor) : std::nullopt;
   };
-  if (const auto *text = std::get_if<std::string>(&value)) {
+  if (const auto *text = constantText(value)) {
     if (type.kind != SemanticType::StringView &&
         type.kind != SemanticType::CString) {
       return nullptr;
     }
-    return literal(TokenKind::STRING_LITERAL, "\"" + *text + "\"",
-                   Literal{*text});
+    return literal(TokenKind::STRING_LITERAL, "\"" + std::string(*text) + "\"",
+                   Literal{std::string(*text)});
   }
   if (const auto *flag = std::get_if<bool>(&value)) {
     if (type != SemanticType::Bool) {
@@ -3888,11 +3896,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     if (attribute.lexeme == "test") {
       if (contract.argument) {
         const auto &label = std::get<std::string>(contract.argument->literal);
-        if (label.empty() || label.size() > 256 ||
-            source_text::firstInvalidUtf8(label) ||
-            std::any_of(label.begin(), label.end(), [](unsigned char c) {
-              return c < 32 || c == 127 || c == '/';
-            }))
+        if (!validTestCaseLabel(label))
           reportContract(*contract.argument,
                          "A test case name requires 1–256 UTF-8 bytes without "
                          "'/' or control characters.");
@@ -3995,6 +3999,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   }
   validateRuntimeBinding(stmt);
   const bool enclosingPackTypeReference = allowPackTypeReference;
+  const bool enclosingProceduralSyntaxType = allowProceduralSyntaxType;
   allowPackTypeReference = true;
   allowProceduralSyntaxType =
       stmt.isProceduralMacro() || stmt.isConstexpr() ||
@@ -4002,7 +4007,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const bool checked = declarationChecked(stmt.name());
   if (!checked)
     validateType(stmt.returnType());
-  allowProceduralSyntaxType = false;
+  allowProceduralSyntaxType = enclosingProceduralSyntaxType;
   allowPackTypeReference = enclosingPackTypeReference;
   const bool methodDeclaration = currentClass && functionDepth == 0;
   const bool polymorphic =
@@ -4137,13 +4142,15 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   }
   for (const Parameter &parameter : stmt.parameters()) {
     const bool enclosingParameterPackTypeReference = allowPackTypeReference;
+    const bool enclosingParameterProceduralSyntaxType =
+        allowProceduralSyntaxType;
     allowPackTypeReference = true;
     allowProceduralSyntaxType =
         stmt.isProceduralMacro() || stmt.isConstexpr() ||
         (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
     if (!checked)
       validateType(parameter.type);
-    allowProceduralSyntaxType = false;
+    allowProceduralSyntaxType = enclosingParameterProceduralSyntaxType;
     allowPackTypeReference = enclosingParameterPackTypeReference;
     if (!intrinsicDeclaration && !checked) {
       validateReferencePlacement(parameter.type, true, "function parameter");
@@ -5241,6 +5248,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
       .analyzingCallCallee = analyzingCallCallee,
       .currentStaticMemberFunction = currentStaticMemberFunction,
       .allowPackTypeReference = allowPackTypeReference,
+      .allowProceduralSyntaxType = allowProceduralSyntaxType,
       .loanFlow = std::move(loanFlow),
       .bodyFlow = std::move(bodyFlow),
       .fullExpressionStates = std::move(requestSession.fullExpressionStates),
@@ -5296,6 +5304,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
   analyzingCallCallee = false;
   currentStaticMemberFunction = false;
   allowPackTypeReference = false;
+  allowProceduralSyntaxType = false;
   loanFlow = {};
   bodyFlow = {};
   requestSession.fullExpressionStates.clear();
@@ -5351,6 +5360,7 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
   analyzingCallCallee = state.analyzingCallCallee;
   currentStaticMemberFunction = state.currentStaticMemberFunction;
   allowPackTypeReference = state.allowPackTypeReference;
+  allowProceduralSyntaxType = state.allowProceduralSyntaxType;
   loanFlow = std::move(state.loanFlow);
   bodyFlow = std::move(state.bodyFlow);
   requestSession.fullExpressionStates = std::move(state.fullExpressionStates);
@@ -5449,7 +5459,8 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
   if (onDemandBodyAnalysis || declaration->isProceduralMacro()) {
     if (function.ownerClass ||
         visitedFunctionDeclarations.contains(declaration) ||
-        !lexicallyReachableFunctions.contains(declaration) ||
+        !lexicallyReachableFunctions ||
+        !lexicallyReachableFunctions->contains(declaration) ||
         !(declaration->isConstexpr() || declaration->isProceduralMacro()))
       return;
     if (bodiesInProgress.size() >= stagedNestingLimit) {
@@ -5472,7 +5483,8 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
     return;
   }
   if (visitedFunctionDeclarations.contains(declaration) ||
-      !lexicallyReachableFunctions.contains(declaration) ||
+      !lexicallyReachableFunctions ||
+      !lexicallyReachableFunctions->contains(declaration) ||
       !lexicalAdvanceAllowed()) {
     return;
   }
@@ -5515,22 +5527,23 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
 // declaration is processed exactly once, in source order.
 
 auto SemanticVisitor::Impl::indexLexicallyReachableFunctions(
-    const StmtList &declarations) -> void {
+    const StmtList &declarations,
+    std::unordered_set<const FunctionDecl *> &functions) const -> void {
   for (const StmtPtr &statement : declarations) {
     if (!statement) {
       continue;
     }
     if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
-      indexLexicallyReachableFunctions(space->declarations());
+      indexLexicallyReachableFunctions(space->declarations(), functions);
     } else if (const auto *conditional =
                    stmtAs<ConditionalStmt>(statement.get())) {
       if (const StmtList *branch = conditional->activeBranch(target)) {
-        indexLexicallyReachableFunctions(*branch);
+        indexLexicallyReachableFunctions(*branch, functions);
       }
     } else if (const auto *classDecl = stmtAs<ClassDecl>(statement.get())) {
-      indexLexicallyReachableFunctions(classDecl->members());
+      indexLexicallyReachableFunctions(classDecl->members(), functions);
     } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
-      lexicallyReachableFunctions.insert(function);
+      functions.insert(function);
     }
   }
 }
@@ -6380,8 +6393,7 @@ auto SemanticVisitor::Impl::visitMutableFieldGroupDecl(
 
 auto SemanticVisitor::Impl::visitUsingDecl(const UsingDecl &stmt) -> void {
   const auto &target = stmt.target();
-  const bool local =
-      functionDepth != 0 || lambdaDepth != 0 || stmt.opensNamespace();
+  const bool local = functionDepth != 0 || lambdaDepth != 0;
   std::optional<UsingBinding> localBinding;
   const UsingBinding *binding = nullptr;
   // A source-level declaration takes its own lexical order, so it sees
@@ -10009,9 +10021,10 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
       currentType = SemanticType::Unknown;
       return;
     }
-    valid = applyFunctionTypeArguments(resolved, explicitTypeArguments,
-                                       explicitValueArguments, argumentTypes,
-                                       expr.arguments(), expr.paren(), true) &&
+    valid = applyFunctionTypeArguments(
+                resolved, explicitTypeArguments, explicitValueArguments,
+                argumentTypes, expr.arguments(), argumentAnalysis.deferred,
+                expr.paren(), true) &&
             valid;
     if (valid && reportUnsupportedCallableProjection(candidate, resolved,
                                                      expr.paren())) {
@@ -12564,31 +12577,36 @@ auto SemanticVisitor::Impl::checkLambda(
     }
   }
   if (generic && !environment && deductions.empty()) {
-    auto probe = unevaluatedExpressionWorker();
-    auto query =
-        std::make_shared<RequestSessionContext::LambdaSignatureQuery>();
-    query->source = &expr;
-    query->id = id;
-    probe->requestSession.lambdaQuery = query;
-    probe->instanceAnalysisActive = instanceAnalysisActive;
-    probe->instanceBaseModel = instanceBaseModel;
-    probe->instanceTypeSubstitution = instanceTypeSubstitution;
-    probe->instanceValueSubstitution = instanceValueSubstitution;
-    // The fork inherits flow after the prefix of the current statement.
-    // Only this first replay can revisit moves already applied to that flow.
-    probe->lambdaReplayEvents =
-        semanticModel.ownershipEventExpressions().subspan(
-            lambdaStatementEventStart);
-    auto remaining = lambdaStatementTail;
-    for (const auto &statement : lambdaStatementTail) {
-      probe->lambdaStatementTail = remaining;
-      remaining = remaining.subspan(1);
-      probe->analyze(statement);
-      probe->lambdaReplayEvents = {};
-      if (!query->arguments.empty())
-        break;
-    }
-    deductions = std::move(query->arguments);
+    // A macro in a replayed argument may need a deferred constexpr helper.
+    // Let the owner complete it and replay with fresh flow before accepting
+    // the signature, just as for a typed macro's argument probe.
+    deductions = withBodyDemands([&] {
+      auto probe = unevaluatedExpressionWorker();
+      auto query =
+          std::make_shared<RequestSessionContext::LambdaSignatureQuery>();
+      query->source = &expr;
+      query->id = id;
+      probe->requestSession.lambdaQuery = query;
+      probe->instanceAnalysisActive = instanceAnalysisActive;
+      probe->instanceBaseModel = instanceBaseModel;
+      probe->instanceTypeSubstitution = instanceTypeSubstitution;
+      probe->instanceValueSubstitution = instanceValueSubstitution;
+      // The fork inherits flow after the prefix of the current statement.
+      // Only this first replay can revisit moves already applied to that flow.
+      probe->lambdaReplayEvents =
+          semanticModel.ownershipEventExpressions().subspan(
+              lambdaStatementEventStart);
+      auto remaining = lambdaStatementTail;
+      for (const auto &statement : lambdaStatementTail) {
+        probe->lambdaStatementTail = remaining;
+        remaining = remaining.subspan(1);
+        probe->analyze(statement);
+        probe->lambdaReplayEvents = {};
+        if (!query->arguments.empty())
+          break;
+      }
+      return std::move(query->arguments);
+    });
     if (deductions.size() != expr.parameters().size()) {
       report(expr.bracket(),
              "Cannot deduce generic lambda parameters from a call of matching "
@@ -17074,7 +17092,7 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
       if (evaluated) {
         return constexprSuccess(source, *evaluated.value, context);
       }
-      const auto *bytes = std::get_if<std::string>(&*object.value);
+      const auto *bytes = constantText(*object.value);
       return constexprFailure(
           expressionToken(indexExpression->index()), evaluated.failure,
           bytes == nullptr

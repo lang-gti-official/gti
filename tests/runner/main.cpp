@@ -4,6 +4,7 @@
 // tests/ui/README.md and docs/plans/test-suite-redesign.md.
 
 #include "../../src/driver/procedural_worker.h"
+#include "../../src/driver/native_macro.h"
 #include "execute.h"
 #include "project.h"
 #include "snapshot.h"
@@ -641,6 +642,7 @@ std::string jsonString(const std::string &text) {
 int main(int argc, char **argv) {
   if (auto status = lang::driver::worker::configure(argc, argv))
     return *status;
+  lang::configureNativeMacros();
   if (argc > 1 && std::string_view(argv[1]) == "--llvm-admission-evidence") {
     if (argc < 5) {
       std::cerr << "usage: gti-test --llvm-admission-evidence SOURCE "

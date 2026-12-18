@@ -1,4 +1,7 @@
 // Edits of functions that use dispatch tables which the last complete build laid out.
+// Compare mode checks every accepted edit against a whole build. These
+// programs record no class inventory, which the edits therefore never use.
+env GTI_EDIT_COMPARE=1
 $ gti run --verbose
 stdout: 4 of 20
 stdout: 8

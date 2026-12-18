@@ -8,6 +8,7 @@
 #include "../../src/compiler/staged_closure_journal.h"
 #include "../../src/compiler/staged_mir_program.h"
 #include "../../src/compiler/verified_macro_unit.h"
+#include "../../src/compiler/staged_dependency_results.h"
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
@@ -305,9 +306,9 @@ template <typename Predicate>
   const auto &steps = program.programInitializationPlan().steps;
   return literal ||
          std::any_of(steps.begin(), steps.end(), [&](const auto &step) {
-           const auto *value =
-               step.dataConstant ? std::get_if<std::string>(&*step.dataConstant)
-                                 : nullptr;
+           const auto *value = step.dataConstant
+                                   ? lang::constantText(*step.dataConstant)
+                                   : nullptr;
            return value != nullptr && value->find(text) != std::string::npos;
          });
 }
@@ -1366,6 +1367,107 @@ constexpr int bad = invalid<1>(7);
          "execution");
 }
 
+void testConstantTextStorage() {
+  const std::string bytes("a\0b", 3);
+  const lang::ConstantValue original = bytes;
+  const auto copied = original;
+  const lang::ConstantValue equal = std::string(bytes);
+  const lang::ConstantValue different = std::string("a\0c", 3);
+  expect(lang::constantText(original) &&
+             lang::constantText(original)->data() ==
+                 lang::constantText(copied)->data() &&
+             original == equal && original != different,
+         "constant text shares immutable storage but compares counted bytes");
+  const lang::ConstantValue slice =
+      lang::ConstantText(std::string("za\0bc", 5)).substr(1, 3);
+  const auto saved = lang::encodeStagedConstant({.value = original});
+  const auto restored = lang::decodeStagedConstant(saved);
+  expect(restored && restored->value == original &&
+             saved == lang::encodeStagedConstant({.value = equal}) &&
+             saved == lang::encodeStagedConstant({.value = slice}) &&
+             saved != lang::encodeStagedConstant({.value = different}),
+         "staged text serialization retains every byte, not backing identity");
+
+  const auto frontend = lang::Frontend().analyze(
+      "constant-text-storage.gti", R"(
+import std.string;
+constexpr uint64_t copy_bytes(std::string_view bytes) {
+  mut std::string text{bytes};
+  auto count = text.size();
+  text.clear();
+  return count;
+}
+int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
+)",
+      {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
+  expect(frontend.canGenerateCode(), "constant character storage verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::HirFunctionInstanceId id = 0;
+  for (const auto &function : frontend.hir.functionInstances())
+    if (function.source && function.source->name().lexeme == "copy_bytes")
+      id = function.id;
+  const auto copy = [&](std::size_t length, lang::MirConstantLimits limits) {
+    limits.objectLayout = [](const lang::SemanticType &type)
+        -> std::optional<lang::ObjectLayout> {
+      if (type == lang::SemanticType::Char)
+        return lang::ObjectLayout{.size = 1};
+      // On Linux the allocator's c_size_t resolves to plain uint64_t.
+      if (type == lang::SemanticType::UInt64) {
+        if (auto layout = lang::TargetInfo::host().dataLayout.scalarLayout(
+                lang::TargetScalarKind::UInt64))
+          return lang::ObjectLayout{.size = layout->sizeBytes,
+                                    .alignment = layout->abiAlignmentBytes};
+      }
+      if (auto scalar =
+              lang::TargetInfo::host().nativeCScalar(type.nativeCScalar))
+        return lang::ObjectLayout{.size = scalar->layout.sizeBytes,
+                                  .alignment =
+                                      scalar->layout.abiAlignmentBytes};
+      return std::nullopt;
+    };
+    const std::array arguments{lang::ConstantValue{std::string(length, 'x')}};
+    const auto result =
+        lang::evaluateMirConstantFunction(frontend.mir, id, arguments, limits);
+    if (!result &&
+        result.failure != lang::ConstantEvaluationFailure::ResourceLimit)
+      std::cerr << "copy_bytes id=" << id << " failed "
+                << static_cast<int>(result.failure) << " steps=" << result.steps
+                << " at " << result.body.owner << ':' << result.instruction
+                << " " << result.detail << '\n';
+    return result;
+  };
+  const auto small = copy(1, {});
+  const auto large = copy(2049, {});
+  // Every extra slot is charged for typing the raw region, constructing
+  // the byte and ending its lifetime. A smaller budget must still stop.
+  expect(small && large && large.steps >= small.steps + 3 * 2048,
+         "typed text storage charges both character traversals");
+  const auto limited = copy(2049, {.steps = small.steps + 2 * 2048});
+  expect(limited.failure == lang::ConstantEvaluationFailure::ResourceLimit &&
+             limited.exhaustedLimit == &lang::CompileLimits::constexprSteps,
+         "bulk text operations respect the request's step limit");
+  const auto tooLarge = copy(2049, {.heapUnits = 2049});
+  expect(tooLarge.failure == lang::ConstantEvaluationFailure::ResourceLimit,
+         "a character prefix must also have room for its terminator");
+  for (const auto intrinsic : {lang::IntrinsicKind::ConstantConstructText,
+                               lang::IntrinsicKind::ConstantDestroyChars}) {
+    auto malformed = frontend.mir;
+    bool changed = false;
+    for (const auto &function : malformed.functionInstances()) {
+      auto &body = const_cast<lang::MirBody &>(function.body);
+      for (auto &block : body.blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.intrinsic == intrinsic) {
+            instruction.unsafeOperation = lang::UnsafeOperationKind::None;
+            changed = true;
+          }
+    }
+    expect(changed && !lang::verifyMirProgram(malformed).valid(),
+           "constant character storage requires object lifetime permission");
+  }
+}
+
 void testMirConstantRecords() {
   lang::FrontendWorkMetrics observerMetrics;
   const auto observers =
@@ -2055,6 +2157,69 @@ GTI_UNIT_TEST(staged_closure_journal_limits) {
   return failures == 0 ? 0 : 1;
 }
 
+GTI_UNIT_TEST(staged_expansion_sources) {
+  lang::StagedExpansion expansion;
+  const std::string path(512, 'x');
+  auto &tokens = expansion.syntax.tokens;
+  for (int i = 0; i < 32; ++i)
+    tokens.emplace_back(lang::TokenKind::IDENTIFIER, "value", lang::Literal{},
+                        i, 1, i == 9 ? "helper" : path);
+  const auto bytes = lang::encodeStagedExpansion(expansion);
+  const auto restored = lang::decodeStagedExpansion(bytes);
+  expect(!bytes.empty() && bytes.size() < tokens.size() * path.size() / 2,
+         "consecutive tokens share one encoded source name");
+  expect(restored && restored->syntax.tokens.size() == tokens.size(),
+         "decode a multi-source expansion");
+  if (restored && restored->syntax.tokens.size() == tokens.size()) {
+    const auto &decoded = restored->syntax.tokens;
+    for (std::size_t i = 0; i < tokens.size(); ++i)
+      expect(decoded[i].source == tokens[i].source,
+             "token source changes must round trip");
+    expect(&decoded[0].source.text() == &decoded[1].source.text(),
+           "decoded runs share the source string");
+  }
+  expect(!lang::decodeStagedExpansion(bytes.substr(0, bytes.size() / 2)),
+         "a truncated expansion must miss");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(procedural_body_workers) {
+  std::string library = "export module parallel_macro;\nimport std.syntax;\n";
+  std::string calls;
+  for (int i = 0; i < 24; ++i) {
+    const auto helper = "step" + std::to_string(i);
+    library += "constexpr uint64_t " + helper + "(uint64_t n) { return n; }\n";
+    calls += "n = " + helper + "(n);\n";
+  }
+  library += "export #macro(proc) std::syntax::expr "
+             "identity(std::syntax::tokens input) {\n"
+             "mut uint64_t n = std::syntax::size(input);\n" +
+             calls +
+             "return std::syntax::parse(std::syntax::slice(input, uint64_t(1), "
+             "n - uint64_t(1)));\n}";
+  gti_test::TemporaryDirectory project;
+  for (unsigned jobs : {1u, 4u}) {
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.mirLoweringJobs = jobs;
+    options.mirVerificationCache =
+        std::make_shared<lang::MirVerificationCache>();
+    options.workMetrics = &metrics;
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti",
+        "import \"library.gti\";\nint main() { return identity!({0}); }",
+        {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), library}},
+        {standardLibraryRoot()});
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+    expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
+               metrics.stagedMirVerificationWorkers == jobs,
+           "a macro uses its request's body workers and executes once");
+  }
+  return failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(procedural_expansion_portable_reuse) {
   // Equal written arguments are evaluated once per analysis wherever they
   // appear. Different arguments, and every invocation when reuse is disabled,
@@ -2225,6 +2390,7 @@ GTI_UNIT_TEST(constant_evaluation_api) {
   testBinaryFloatApi();
   testStagedIntrinsicContracts();
   testMirConstantEvaluation();
+  testConstantTextStorage();
   testMirConstantRecords();
   testConstantEvaluationReuse();
   testNativeStackSegmentsAreInvisible();

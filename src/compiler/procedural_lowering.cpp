@@ -997,6 +997,11 @@ bool ProceduralLowering::storageCall(const MirInstruction &op) const {
     return op.operands.size() == 1 && !op.result &&
            type == SemanticType::Void &&
            op.unsafeOperation == UnsafeOperationKind::None;
+  // Main's constant text storage: the verifier's own operand contract.
+  if (op.intrinsic == ConstantConstructText ||
+      op.intrinsic == ConstantDestroyChars)
+    return !op.result && mir_detail::constantCharacterStorage(mir(), op) &&
+           op.unsafeOperation == UnsafeOperationKind::ObjectLifetime;
   if (!elementKey(type))
     return false;
   if (op.intrinsic == RawBorrow || op.intrinsic == RawBorrowMut ||

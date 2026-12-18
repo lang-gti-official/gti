@@ -222,8 +222,8 @@ llvm::Constant *Scalars::constant(const ConstantValue &value,
     return constantAddress(*aggregate->value->staticAddress, type);
   if (std::holds_alternative<NullConstant>(value))
     return llvm::ConstantPointerNull::get(session.layouts().pointer());
-  if (const auto *text = std::get_if<std::string>(&value))
-    return llvm::cast<llvm::Constant>(literal(*text, type));
+  if (const auto *text = constantText(value))
+    return llvm::cast<llvm::Constant>(literal(std::string(*text), type));
   if (const auto *integer = std::get_if<ConstantInteger>(&value))
     return integerConstant(llvm::cast<llvm::IntegerType>(storage),
                            integer->negative, integer->magnitude);

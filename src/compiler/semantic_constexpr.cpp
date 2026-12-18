@@ -146,8 +146,8 @@ struct StagedHash {
     if (const auto *integer = std::get_if<ConstantInteger>(&value)) {
       add(integer->magnitude);
       add(integer->negative);
-    } else if (const auto *text = std::get_if<std::string>(&value)) {
-      add(std::hash<std::string>{}(*text));
+    } else if (const auto *text = constantText(value)) {
+      add(std::hash<std::string_view>{}(*text));
     } else if (const auto *flag = std::get_if<bool>(&value)) {
       add(*flag);
     } else if (const auto *enumerator = std::get_if<ConstantEnum>(&value)) {
@@ -801,8 +801,12 @@ std::size_t tableBytes(const std::vector<T> &...tables) {
   return ((tables.capacity() * sizeof(T)) + ...);
 }
 
-template <typename Variant>
-std::size_t textBytes(const std::optional<Variant> &value) {
+std::size_t textBytes(const std::optional<ConstantValue> &value) {
+  const auto *text = value ? std::get_if<ConstantText>(&*value) : nullptr;
+  return text ? text->retainedBytes() : 0;
+}
+
+std::size_t textBytes(const std::optional<Literal> &value) {
   const auto *text = value ? std::get_if<std::string>(&*value) : nullptr;
   return text ? text->capacity() : 0;
 }
@@ -888,6 +892,9 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // still fit, exactly like a replayed result.
   std::size_t steps = 0;
   std::size_t depth = 0;
+  // The pending constexpr definitions it calls, sorted: HIR lowered them as
+  // declarations, so the closure is stale once any of them is complete.
+  std::vector<FunctionId> pendingCallees;
   std::vector<Diagnostic> warnings;
   bool nativeObjectLayout = false;
   std::size_t estimatedBytes = 0;
@@ -901,9 +908,10 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
                    hir.sourceStatementOwners(), mir.payloadEnums(),
                    mir.integralEnums(), mir.failureMetadata().sites(),
-                   mir.failureMetadata().assignments(), warnings,
-                   key.typeArguments, key.valueArguments, key.parameterTypes,
-                   key.defaultArguments, key.designatedArguments);
+                   mir.failureMetadata().assignments(), pendingCallees,
+                   warnings, key.typeArguments, key.valueArguments,
+                   key.parameterTypes, key.defaultArguments,
+                   key.designatedArguments);
     for (const auto &enumeration : hir.enumDeclarations())
       estimatedBytes += tableBytes(enumeration.enumerators);
     if (const auto *startup = mir.hostedStartup())
@@ -919,7 +927,8 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
 };
 
 auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
-    const Key &key, std::size_t depth, std::size_t remainingSteps)
+    const Key &key, std::size_t depth, std::size_t remainingSteps,
+    const std::vector<FunctionId> &completed)
     -> std::shared_ptr<const Closure> {
   if (!enabled)
     return nullptr;
@@ -927,8 +936,15 @@ auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
   for (auto it = first; it != last; ++it) {
     auto &entry = it->second;
     const auto &closure = entry.closure;
+    // A callee completed since lowering would execute as a declaration.
+    const auto stale = [&] {
+      return std::ranges::any_of(
+          closure->pendingCallees, [&](FunctionId callee) {
+            return std::ranges::find(completed, callee) != completed.end();
+          });
+    };
     if (same(closure->key, key) && closure->depth >= depth &&
-        closure->steps <= remainingSteps) {
+        closure->steps <= remainingSteps && !stale()) {
       entry.uses = std::min(entry.uses + 1, 4U);
       entry.priority =
           evictionAge + entry.uses * closure->preparationCostPerByte;
@@ -972,8 +988,11 @@ auto SemanticVisitor::Impl::StagedConstantResults::recordClosure(
   for (auto it = first; it != last; ++it) {
     const auto &entry = it->second;
     if (same(entry.closure->key, closure->key)) {
-      // A deeper lowering proves the shallower ones too.
-      if (entry.closure->depth >= closure->depth)
+      // A deeper lowering proves the shallower ones too, unless it lacks a
+      // body this one has (see Closure::pendingCallees).
+      if (entry.closure->depth >= closure->depth &&
+          std::ranges::includes(closure->pendingCallees,
+                                entry.closure->pendingCallees))
         return;
       uses = entry.uses;
       closureBytes -= entry.closure->estimatedBytes;
@@ -1309,6 +1328,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const std::optional<ConstantValue> &receiver, const Token &callSite,
     ConstexprInterpreter &context, const Expr *expressionRoot)
     -> std::optional<ConstexprEvaluation> {
+  // A repeated attempt, or a later call through this context, states its own.
+  context.stagingRejection.reset();
   if (sourceGraph == nullptr || sources == nullptr) {
     return std::nullopt;
   }
@@ -1487,6 +1508,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!requestSession.stagedConstants) {
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+    requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
         proceduralVerificationCache;
   }
@@ -1630,9 +1652,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   std::shared_ptr<const StagedConstantResults::Closure> closure =
       closureKey && context.work->steps <= compileLimits.constexprSteps
-          ? stagedConstants->findClosure(*closureKey, depth,
-                                         compileLimits.constexprSteps -
-                                             context.work->steps)
+          ? stagedConstants->findClosure(
+                *closureKey, depth,
+                compileLimits.constexprSteps - context.work->steps, completed)
           : nullptr;
   std::string stagedDetail =
       function ? info->qualifiedName : std::string("constructor");
@@ -1725,6 +1747,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             callSite, ConstantEvaluationFailure::UnsupportedExpression,
             "The concrete constexpr instance failed semantic analysis.");
       }
+      if (hir.constantRejection)
+        context.stagingRejection =
+            constexprFailure(hir.constantRejection->location,
+                             ConstantEvaluationFailure::UnsupportedExpression,
+                             std::move(hir.constantRejection->reason));
       return std::nullopt;
     }
     // A procedural closure can reach deferred definitions of a library
@@ -1859,6 +1886,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       mir_detail::VerificationSession reuse(
           stored ? stagedConstants->proceduralVerificationCache.get() : &facts,
           measured ? &*measured : nullptr, projectMacro);
+      // The macro still executes once on its owning thread. Only independent
+      // MIR bodies share the project's existing worker budget.
+      if (projectMacro)
+        reuse.bodyJobs = stagedConstants->proceduralBodyJobs;
       // A known unlowerable closure can wait for its current body needs.
       // Only this macro path retries without interpreting MIR diagnostics.
       const auto &bodyContext = requestSession.bodyContext;
@@ -1877,6 +1908,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           stored ? stagedConstants->proceduralVerificationCache.get() : nullptr,
           canRetryPending);
       if (measured) {
+        workMetrics->stagedMirVerificationWorkers =
+            std::max(workMetrics->stagedMirVerificationWorkers,
+                     measured->mirVerificationWorkers);
         workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
         workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;
       }
@@ -1907,6 +1941,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         context.procedural || stagedClosureRequiresMir(lowered->program());
     lowered->steps = context.work->steps - stepsBefore;
     lowered->depth = depth;
+    // The key counts these as available (keyCompleted); HIR did not.
+    for (const HirFunctionInstance &instance : hir.program.functionInstances())
+      if (std::ranges::find(keyCompleted, instance.declaration) !=
+              keyCompleted.end() &&
+          std::ranges::find(completed, instance.declaration) == completed.end())
+        lowered->pendingCallees.push_back(instance.declaration);
+    std::ranges::sort(lowered->pendingCallees);
+    const auto duplicates = std::ranges::unique(lowered->pendingCallees);
+    lowered->pendingCallees.erase(duplicates.begin(), duplicates.end());
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
     if (!context.procedural)
@@ -2126,14 +2169,46 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     if (mirBody != nullptr && hirBody != nullptr) {
       if (const auto *block = mirBody->findBlock(blockId)) {
+        const auto located = [&](HirValueId id) -> std::optional<Token> {
+          const auto *value = hirBody->findValue(id);
+          if (value != nullptr && value->source != nullptr)
+            return expressionToken(*value->source);
+          return std::nullopt;
+        };
+        const auto statementLocated =
+            [&](HirStatementId id) -> std::optional<Token> {
+          const auto *statement = hirBody->findStatement(id);
+          if (statement == nullptr)
+            return std::nullopt;
+          if (statement->condition)
+            if (auto token = located(*statement->condition))
+              return token;
+          if (statement->value)
+            return located(*statement->value);
+          return std::nullopt;
+        };
+        // Instruction 0 is the block's terminator. A failure there, such as
+        // step exhaustion on a loop's back edge, names the terminator's own
+        // expression or statement, else the last located instruction of its
+        // block, else the statement of the block a jump continues to (a
+        // loop's condition), rather than the requesting call site.
+        if (instructionId == 0) {
+          if (auto token = located(block->terminator.hirValue))
+            return token;
+          if (auto token = statementLocated(block->terminator.hirStatement))
+            return token;
+          for (auto instruction = block->instructions.rbegin();
+               instruction != block->instructions.rend(); ++instruction)
+            if (auto token = located(instruction->hirValue))
+              return token;
+          if (block->terminator.kind == MirTerminatorKind::Goto)
+            if (const auto *next = mirBody->findBlock(block->terminator.target))
+              return statementLocated(next->terminator.hirStatement);
+          return std::nullopt;
+        }
         for (const auto &instruction : block->instructions) {
-          if (instruction.id == instructionId) {
-            const auto *value = hirBody->findValue(instruction.hirValue);
-            if (value != nullptr && value->source != nullptr) {
-              return expressionToken(*value->source);
-            }
-            break;
-          }
+          if (instruction.id == instructionId)
+            return located(instruction.hirValue);
         }
       }
     }
@@ -2190,7 +2265,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // it, with the library location kept as a note (the same policy as
   // concrete-instance diagnostics).
   const Token location =
-      sourceLocation(result.body, result.block, result.instruction)
+      (result.entered
+           ? sourceLocation(result.body, result.block, result.instruction)
+           : std::nullopt)
           .value_or(callSite);
   auto failure =
       constexprFailure(location, result.failure, std::move(result.detail));

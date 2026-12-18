@@ -1,11 +1,13 @@
 # Semantic Analysis
 
-Selective using declarations and block namespace directives supply fallback
-names to semantic lookup. Namespace-scope declarations are indexed by source
-unit in the declaration catalog. Block bindings travel with the lexical scope
-snapshots. Lookup reuses visibility and returns the original declarations and
-overload sets. Resolved expression identities lower normally, and block using
-statements have no runtime effects.
+Selective using declarations and namespace directives supply fallback
+names to semantic lookup. The declaration catalog indexes both forms by
+source unit at file and namespace scope. Lookup checks the enclosing
+namespace path and the end of the declaration before considering a binding.
+Block bindings travel with the lexical scope snapshots. Lookup reuses
+visibility and returns the original declarations and overload sets.
+Resolved expression identities lower normally, and block using statements
+have no runtime effects.
 
 Status: Current implementation.
 
@@ -246,6 +248,11 @@ its selection or its diagnostics. A probe never completes shared bodies itself.
 The probe forks request context separately from semantic facts,
 reads existing facts through a model delta and owns a copy of active loan
 identities; it does not deep-copy the growing whole-program expression model.
+When a probe stages a previously checked helper, it reads the implicit
+return move from the same model as the return expression's ownership event.
+This keeps the returned owner alive after the helper exits. A local event
+shadows the inherited decision. Concrete generic instances still decide
+implicit moves independently, using their own copy and move traits.
 The expression-order cache and active full-expression cleanup frames are local
 to a semantic-model snapshot. A probe starts with both empty: the context fork
 temporarily detaches those two members while cloning the remaining request
@@ -1315,7 +1322,12 @@ meet; every other worker shares its creator's. Only an owner changes a state.
   preamble concept proofs, program-effect results and retained instance
   analyses are not recorded when a need arose while computing them. Staged
   result keys count pending constexpr definitions as available, so demanding
-  one does not change a key; lowering uses only completed definitions.
+  one does not change a key; lowering uses only completed definitions. A
+  closure therefore holds the pending callees it reaches as declarations, and
+  is reused only while all of them are still pending: an execution with other
+  arguments can reach one, and once its body is complete the closure is
+  lowered again and replaces the stale one. Otherwise which evaluation ran
+  first would decide whether the callee is available.
 - A request that still has a need, valid or not, is repeated by the frontend
   with those bodies required, before and after concrete discovery, under the
   late-demand round bound. The trusted-body parity tests assert that the
@@ -2820,7 +2832,9 @@ instance-dependent `auto` rather than selecting an arbitrary concrete type.
 An omitted lambda parameter type creates a separate deduction position.
 The signature query uses an isolated semantic model to discover argument types
 from a call or a structural requirement. Only the type tuple returns to the
-declaration. The worker inherits the move state at the lambda. On its
+declaration. If replay needs a deferred body, the owning request completes
+that body and retries discovery with a fresh probe before using the tuple.
+The worker inherits the move state at the lambda. On its
 first statement only, it reuses the checked type of a move already recorded
 in that statement's ownership events. Matching uses the exact expression
 node. Another move of the same place still observes its consumed state,
@@ -4748,7 +4762,11 @@ unchanged. Constructor-body edits require the canonical explicit field-write
 schedule. Unsupported executed operations in a mutation-capable staged closure
 are authoritative failures, not an invitation to retry a value-copy AST
 interpretation. The failure is mapped back through HIR to the executing source
-expression, including helpers in another unit.
+expression, including helpers in another unit. A failure on a block terminator
+with no source of its own, such as step exhaustion on a loop's back edge, maps
+to the last located instruction of that block, else to the condition of the
+statement the jump continues to. A call-depth failure on entry to a body ran
+none of it and keeps the requesting site, with the entering calls as notes.
 An AST compatibility caller cannot independently stage a mutable callee: its
 snapshots do not retain writable origins. The enclosing body must run as MIR.
 Existing reflection expansion
@@ -4758,6 +4776,24 @@ declaration defaults, explicit nested source constructions and generated default
 constructors now stage their canonical field initialization schedules. Stored
 references and initialization targets without that explicit MIR schedule remain
 outside constant execution.
+
+A counted text constant shares immutable bytes across MIR operand loads,
+projections and calls. Indexing reads a single unsigned byte. Constant equality,
+hashes, literal publication and staged cache keys still use the counted bytes,
+including embedded NULs. Narrowing checks the bounds relative to the current
+view and changes only that view's range. It traverses no bytes, so it incurs
+the ordinary instruction charge without a bulk copy charge. Staged memory
+accounting includes the retained backing even for a short slice.
+
+The private constant storage operations for text construct a checked slice
+of a counted view in vacant character slots and destroy a live character
+prefix in reverse order. Both require the exact writable pointer and object
+lifetime permission in verified MIR. Each charges the complete count before
+traversal and checks every slot against the request's typed allocation,
+bounds, epoch and liveness. Characters have no destructor. Other element
+types still drain through the ordinary source cleanup loop. Native code folds
+the constant-evaluation query to false and traps on any unguarded use of
+these evaluator-only operations.
 
 Ordinary scoped enums use the canonical MIR integral-enum catalog and
 `EnumConstant` operation. The executor reconstructs a nominal `ConstantEnum`
@@ -4826,7 +4862,8 @@ and receiver, and its environment: whether a concrete reanalysis is open and the
 constexpr definitions and constructors the worker may execute and HIR may lower.
 A successful value or void completion is replayed; the lowered call closure (HIR
 plus verified MIR, keyed without arguments and receiver) is executed again with
-new arguments instead of being lowered again. A replay charges the steps the
+new arguments instead of being lowered again, unless a pending constexpr callee
+it holds as a declaration has since been completed. A replay charges the steps the
 original evaluation, or the original lowering's nested work, consumed and
 replays its warnings, and is used only where those steps fit the remaining
 budget and the original staging depth is at least the current one; otherwise

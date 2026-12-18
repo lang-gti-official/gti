@@ -4570,10 +4570,15 @@
       "required_instantiations": [
         "all fixed-width integers",
         "float",
-        "double"
+        "double",
+        "constant-evaluated float and double parsing"
       ],
       "evidence": [
-        "tests/runtime_charconv_tests.cpp"
+        "tests/runtime_charconv_tests.cpp",
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
+      ],
+      "test_paths": [
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
       ]
     },
     {
@@ -5140,7 +5145,11 @@
         "string"
       ],
       "evidence": [
-        "tests/stdlib_module_boundaries_test.py"
+        "tests/stdlib_module_boundaries_test.py",
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
+      ],
+      "test_paths": [
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
       ]
     },
     {
@@ -5157,6 +5166,31 @@
       "evidence": [
         "tests/fixtures/stdlib_surface_cmath.gti",
         "tests/project/standard_library_bundle/src/main.gti"
+      ]
+    },
+    {
+      "id": "detail.float-text",
+      "source": "stdlib/std/detail/float_text.gti",
+      "status": "executable",
+      "operations": [
+        "std::detail::float_text::binary32",
+        "std::detail::float_text::binary64",
+        "std::detail::float_text::decompose_double",
+        "std::detail::float_text::decompose_float",
+        "std::detail::float_text::parse_double",
+        "std::detail::float_text::parse_float",
+        "std::detail::float_text::shortest"
+      ],
+      "test_paths": [
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
+      ],
+      "required_instantiations": [
+        "float",
+        "double"
+      ],
+      "evidence": [
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti",
+        "tests/stdlib_module_boundaries_test.py"
       ]
     },
     {
@@ -5198,6 +5232,8 @@
       "source": "stdlib/std/detail/memory_capabilities.gti",
       "status": "executable",
       "operations": [
+        "gti_internal::constant_construct_text",
+        "gti_internal::constant_destroy_chars",
         "gti_internal::object_type_identity",
         "gti_internal::runtime::gti_rt_realloc_v1",
         "gti_internal::shared_owner",
@@ -5211,6 +5247,7 @@
         "unique-ptr"
       ],
       "evidence": [
+        "tests/ui/stdlib/string/constexpr_string_bytes.gti",
         "tests/llvm_memory_execution_test.py",
         "tests/stdlib_module_boundaries_test.py",
         "tests/fixtures/constexpr_owned_storage.gti",
@@ -5239,6 +5276,7 @@
         "string"
       ],
       "evidence": [
+        "tests/ui/stdlib/string/constexpr_string_growth.gti",
         "tests/ui/memory/source_prefix_owner",
         "tests/ui/callables/owned_captures/local_vector.gti",
         "tests/ui/callables/owned_captures/local_vector_borrow.gti",
@@ -5605,6 +5643,7 @@
         "std::runtime_format_to",
         "std::runtime_print",
         "std::runtime_println",
+        "std::to_chars",
         "std::try_format",
         "std::try_format_to",
         "std::try_print",
@@ -5637,7 +5676,8 @@
         "legacy exact formatter compatibility and protocol-first precedence",
         "borrowed call-result plain enums retain nonzero values and source evaluation order",
         "checked generic pack forwarding and custom presentation validation",
-        "unformattable first, middle and last argument rejected at public call"
+        "unformattable first, middle and last argument rejected at public call",
+        "shortest float and double text, constant-evaluated and native"
       ],
       "evidence": [
         "tests/fixtures/stdlib_surface_format.gti",
@@ -5651,7 +5691,11 @@
         "tests/ui/stdlib/format/output_targets.gti",
         "tests/ui/stdlib/format/output_target_error.gti",
         "tests/ui/stdlib/format/custom_parse.gti",
-        "tests/slow/stdlib/format/custom_parse_invalid.gti"
+        "tests/slow/stdlib/format/custom_parse_invalid.gti",
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
+      ],
+      "test_paths": [
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
       ]
     },
     {
@@ -9209,6 +9253,11 @@
         "compile-time construction, growth and destruction through constant evaluation, with runtime parity"
       ],
       "evidence": [
+        "tests/ui/stdlib/string/constexpr_string_budget.gti",
+        "tests/ui/stdlib/string/constexpr_string_bytes.gti",
+        "tests/ui/stdlib/string/constexpr_string_growth.gti",
+        "tests/ui/stdlib/string/constexpr_string_narrow.gti",
+        "tests/ui/stdlib/string/constexpr_string_resize.gti",
         "tests/fixtures/span_owner_dependent.gti",
         "tests/fixtures/stdlib_surface_string.gti",
         "tests/ui/stdlib/string/index_range.gti",
@@ -9289,10 +9338,15 @@
         "optional consumed position",
         "base zero or2..36",
         "decimal and hexadecimal floats",
-        "constant evaluation of the string_view integer forms"
+        "constant evaluation of the string_view integer forms",
+        "constant-evaluated stof and stod over string_view"
       ],
       "evidence": [
-        "docs/language/standard-library.md"
+        "docs/language/standard-library.md",
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
+      ],
+      "test_paths": [
+        "tests/slow/stdlib/charconv/constexpr_float_text.gti"
       ]
     },
     {

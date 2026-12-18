@@ -186,6 +186,7 @@ inline void throughCall(const MirProgram &program,
       result.body = caller.body;
       result.block = caller.block;
       result.instruction = caller.instruction;
+      result.entered = true;
       return;
     }
   }

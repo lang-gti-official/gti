@@ -1,0 +1,45 @@
+// A once-callable factory hands a captured closure to an erased render slot, dropping its owner once.
+//@ run-pass
+//@ stdout: 12
+//@ stdout: 1
+//@ stdout: 2
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+class Token {
+public:
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { std::println(this.id); }
+};
+
+using Render = std::move_only_function<int(int) &&>;
+using Factory = std::move_only_function<int(std::string_view, std::string) &&>;
+
+int component<F>(std::string_view tag, std::string key, F render, std::string child) {
+  if (tag != "Card" || key.view() != "id" || child.view() != "child") return 1;
+  auto saved = Render(std::move(render));
+  return std::move(saved)(2);
+}
+
+Factory bind<F>(std::string identity, F render) {
+  auto make = [key = std::move(identity), fn = std::move(render), other = Token(2)]
+      (std::string_view name, std::string child) -> int {
+    return component(name, std::move(key), std::move(fn), std::move(child));
+  };
+  return Factory(std::move(make));
+}
+
+int main() {
+  auto cb = Render([token = Token(1)](int n) { return token.id + n; });
+  // Retain the callback for its lifetime alone, independently of invoking it.
+  auto factory = bind(std::string("id"), [held = std::move(cb)](int n) {
+    std::println(n + 10);
+    return n;
+  });
+  return std::move(factory)("Card", std::string("child")) == 2 ? 0 : 1;
+}

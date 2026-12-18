@@ -1172,6 +1172,10 @@ ownership-transfer facts. Moving a fresh result into a destination does not run
 its eventual destructor at the initializer boundary. Replacing an already live
 object, however, checks its old cleanup at that operation, and a propagating
 failure checks cleanup of inputs that have not yet transferred.
+If evaluating an argument fails, the abandoned call can no longer use an
+earlier reference argument or receiver. That binding alone does not prevent
+a destructor from accessing the same global or thread-local storage during
+unwinding. Any separate borrow needed by cleanup remains protected.
 
 Destructive movement out of persistent storage is not admitted without a
 contract that restores its availability across calls. This extends the existing
@@ -3556,8 +3560,13 @@ requiring assignment over live elements.
 Construction-only owners such as an owning
 record containing an optional string may therefore be vector elements and may
 be cloned when their explicit clone contract permits it. Shared borrowed
-payloads, including dynamic `std::string_view` values and records containing
-shared references, retain their external owners through checked storage.
+payloads, including dynamic `std::string_view` values, payload enums holding
+text views, and records containing shared references, retain their external
+owners through checked storage. `std::meta::may_hold_borrow<T>()` reports
+the structural possibility of such a dependency. The vector's storage uses
+that fact to select tracked operations for payload enums; text retains its
+existing tracked path, and other aggregate storage retains its existing
+policy with MIR checks for unresolved stores.
 Deleted-move elements remain rejected. The storage field makes the vector
 itself move-only, so transfer uses `std::move` and an ordinary copy is rejected.
 No frontend or backend phase
@@ -3565,6 +3574,12 @@ recognizes the public `std::vector` name to supply container behavior. The
 separate hosted-entry rule validates the canonical
 `std::vector<std::string>` nominal identity only as an accepted `main`
 parameter and retains the exact source-defined startup append callable.
+
+The checked output-parameter store accepts a payload enum made from the
+caller's text view. The corresponding store of a struct built from that view
+is currently rejected with GTI-S2045; the constructor's reference carrier
+still lacks a proven caller-storage relay. This restriction does not permit an
+unsafe store or an interpreter fallback.
 
 Borrowed elements may depend on several distinct owners. Keeping the container
 alive does not extend those owners' lifetimes: a later element use prevents
@@ -3852,7 +3867,10 @@ conditional expressions cannot erase a dynamic operand's dependency.
 A conditional with two `std::string_view` arms can select a dynamic view,
 as in `length(hidden ? "" : path.view())`. Only the selected arm runs.
 The result keeps all possible owners borrowed through its last use, including
-when passed to a read-only reference parameter. A later argument cannot
+when passed to a read-only reference parameter. An arm that makes its view
+through a reference, as in `custom ? text : theme->view()`, keeps the
+referenced owner (`theme`) borrowed, just as assigning that view would; the
+reference itself ends with the arm. A later argument cannot
 consume or mutate a possible owner. The usual escape checks still apply to
 a returned or stored view. A constructor can initialize an owning field
 directly from the selected text, as in `key(page ? path.view() : "")` for

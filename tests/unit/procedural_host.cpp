@@ -621,6 +621,125 @@ constexpr int h() { mut int x = 1; mut int y = 2; R2 r = R2(x, y); return x; }
             "refused an entry publication's field charge");
   }
   refused(two, entry(2), "an entry field charge above its publications");
+
+  // Main's constant text storage (Storage::ConstructText and DestroyChars):
+  // each failure the host reports is accepted only at those calls, with the
+  // evaluator's own message, and each other slot detail is refused there.
+  {
+    const auto texts = macroUnit(R"(
+import std.string;
+constexpr int h() { mut std::string s{"abc"}; s.append("de"); s.resize(1u64); return int(s.size()); }
+)");
+    const auto plan = ProceduralLowering::macro(texts);
+    // The calls from the macro's root to a body, as the worker records them.
+    const auto chain = [&](MirBodyAddress target) {
+      using Path = std::vector<std::array<uint64_t, 3>>;
+      std::vector<std::pair<MirBodyAddress, Path>> queue{
+          {{MirBodyKind::Function, plan.root()}, {}}};
+      for (std::size_t next = 0; next < queue.size(); ++next) {
+        const auto [from, path] = queue[next];
+        if (from == target)
+          return std::optional<Path>(path);
+        if (path.size() >= 16)
+          continue;
+        for (const auto &bb : findMirBody(plan.mir(), from)->blocks)
+          for (const auto &row : bb.instructions) {
+            MirBodyAddress to;
+            if (row.kind == MirInstructionKind::Call && row.functionTarget)
+              to = {MirBodyKind::Function, *row.functionTarget};
+            else if (row.constructorTarget &&
+                     (row.kind == MirInstructionKind::Construct ||
+                      row.intrinsic == IntrinsicKind::ObjectConstruct ||
+                      row.intrinsic == IntrinsicKind::ObjectConstructOwned))
+              to = {MirBodyKind::Constructor, *row.constructorTarget};
+            else
+              continue;
+            if (!findMirBody(plan.mir(), to) ||
+                std::ranges::any_of(
+                    queue, [&](const auto &seen) { return seen.first == to; }))
+              continue;
+            auto longer = path;
+            longer.push_back({plan.frame(from), bb.id, row.id});
+            queue.push_back({to, std::move(longer)});
+          }
+      }
+      return std::optional<Path>();
+    };
+    const auto at = [&](IntrinsicKind kind, Failure failure, uint64_t detail) {
+      // Only bodies the plan admitted have frames, and only called bodies
+      // (an owner) have a frame number.
+      for (const auto address : plan.bodies()) {
+        if (!address.owner)
+          continue;
+        for (const auto &bb : findMirBody(plan.mir(), address)->blocks)
+          for (const auto &row : bb.instructions)
+            if (const auto path =
+                    row.intrinsic == kind ? chain(address) : std::nullopt) {
+              std::vector<uint64_t> req(
+                  macro_abi::syntaxWords(macro_abi::maxSyntaxDepth()), 0);
+              req[macro_abi::StepLimit] = 40;
+              req[macro_abi::DepthLimit] = 512;
+              req[macro_abi::Steps] = 40;
+              for (std::size_t i = 0; i < path->size(); ++i)
+                std::copy((*path)[i].begin(), (*path)[i].end(),
+                          req.begin() + macro_abi::SyntaxWords + 3 * i);
+              req[macro_abi::Depth] = path->size();
+              req[macro_abi::Failure] = uint64_t(failure);
+              req[macro_abi::Owner] = plan.frame(address);
+              req[macro_abi::Block] = bb.id;
+              req[macro_abi::Instruction] = row.id;
+              req[macro_abi::Detail] = detail;
+              return req;
+            }
+      }
+      throw std::runtime_error("missing constant text storage call");
+    };
+    const auto construct = IntrinsicKind::ConstantConstructText;
+    const auto destroy = IntrinsicKind::ConstantDestroyChars;
+    const auto built = driver::decodeProceduralFailure(
+        plan, at(construct, Failure::InvalidOperands, macro_abi::OccupiedSlot));
+    require(built.failure == Failure::InvalidOperands &&
+                built.detail ==
+                    "Text construction requires vacant character slots.",
+            "refused text construction over a live character");
+    const auto ended = driver::decodeProceduralFailure(
+        plan, at(destroy, Failure::InvalidOperands, macro_abi::VacantSlot));
+    require(ended.failure == Failure::InvalidOperands &&
+                ended.detail ==
+                    "Character destruction requires live character slots.",
+            "refused destroying a vacant character");
+    for (const auto kind : {construct, destroy}) {
+      const auto range = driver::decodeProceduralFailure(
+          plan, at(kind, Failure::ResourceLimit, macro_abi::RangeBudget));
+      require(range.failure == Failure::ResourceLimit &&
+                  range.exhaustedLimit == &CompileLimits::constexprSteps &&
+                  range.detail == "Constant MIR execution-step limit exceeded.",
+              "refused a character count over the step limit");
+      // The source interval (construction) or a count past INT64_MAX, and a
+      // slot past the allocation's end.
+      const auto bounds = driver::decodeProceduralFailure(
+          plan, at(kind, Failure::InvalidOperands, 0));
+      require(bounds.failure == Failure::InvalidOperands &&
+                  bounds.detail.empty(),
+              "refused an invalid character operand");
+      // A local's characters end with their root.
+      const auto local = driver::decodeProceduralFailure(
+          plan, at(kind, Failure::UnsupportedType, macro_abi::IndexedLifetime));
+      require(local.failure == Failure::UnsupportedType,
+              "refused characters in a local");
+      (void)driver::decodeProceduralFailure(
+          plan, at(kind, Failure::NonConstantReference, 0));
+      refused(plan,
+              at(kind, Failure::NonConstantReference, macro_abi::VacantSlot),
+              "ObjectDestroy's vacant-object form at a character call");
+    }
+    refused(plan,
+            at(construct, Failure::InvalidOperands, macro_abi::VacantSlot),
+            "a vacant slot named at text construction");
+    refused(plan,
+            at(destroy, Failure::InvalidOperands, macro_abi::OccupiedSlot),
+            "an occupied slot named at character destruction");
+  }
   return 0;
 }
 

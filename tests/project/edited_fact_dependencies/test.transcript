@@ -1,0 +1,58 @@
+// What an unedited caller was checked against, changed by an edit to a
+// function, constructor or destructor it calls. Each edit is rejected or
+// compiled as a whole build would, and compare mode checks the accepted ones.
+env GTI_EDIT_COMPARE=1
+// The callee starts writing a global the caller holds: the caller is checked again.
+$ cp storage.gti src/main.gti
+$ gti run
+? 1
+$ python3 edit.py "int bump() { return 1; }" "int bump() {@@  g = g + 1;@@  return 1;@@}"
+$ gti build --verbose
+? 65
+stderr: an edited function has errors
+stderr: error[GTI-S2045]
+// The callee starts failing: the caller is compiled again.
+$ cp failure.gti src/main.gti
+$ gti run
+? 11
+$ python3 edit.py "int div(int a, int b) { return a; }" "int div(int a, int b) { return a / b; }"
+$ gti run --verbose
+? 70
+stderr: compiled only 2 edited functions
+stderr: GTI-R0002
+// A destructor starts writing a global its caller holds.
+$ cp cleanup.gti src/main.gti
+$ gti run
+? 1
+$ python3 edit.py "  ~Guard() {}" "  ~Guard() { g = g + 1; }"
+$ gti build --verbose
+? 65
+stderr: compiled every function, because what a constructor or destructor does changed
+stderr: error[GTI-S2045]
+// So does a constructor; one edited without changing what it does is compiled alone.
+$ cp construct.gti src/main.gti
+$ gti run
+? 3
+$ python3 edit.py "  Thing(int x) { v = x; }" "  Thing(int x) {@@    int y = x;@@    v = y;@@  }"
+$ gti run --verbose
+? 3
+stderr: compiled only 1 edited function
+$ python3 edit.py "    int y = x;" "    g = g + 1;@@    int y = x;"
+$ gti build --verbose
+? 65
+stderr: compiled every function, because what a constructor or destructor does changed
+stderr: error[GTI-S2045]
+// A constant function's callers see its new value.
+$ cp constant.gti src/main.gti
+$ gti run
+? 7
+$ python3 edit.py "constexpr int seven() { return 7; }" "constexpr int seven() { return 8; }"
+$ gti run --verbose
+? 8
+stderr: compiled only
+// A function the program does not reach has no whole-build body to compare.
+$ python3 edit.py "int spare() { return 1; }" "int spare() { return 2; }"
+$ gti run --verbose
+? 8
+stderr: compiled only 3 edited functions
+stderr: gti edit compare: 1 edited bodies a whole build does not reach

@@ -88,6 +88,32 @@ copiedReferenceParameter(const MirFunctionInstance &function) {
   return parameter;
 }
 
+bool callerOwnedTextContents(const MirBody &body, const MirLoan &loan) {
+  if (loan.kind != MirLoanKind::Stored || loan.access != AccessMode::ReadOnly ||
+      loan.entry || loan.escapes || loan.parent || loan.storedDependency ||
+      loan.lifecycleBound || loan.twoPhase || loan.storedField ||
+      !loan.conditions.empty() || !loan.additionalDependencies.empty())
+    return false;
+  const auto *source = body.findPlace(loan.source);
+  if (!source || source->root != MirPlaceRootKind::Binding ||
+      !source->initiallyAvailable || !source->projections.empty() ||
+      (source->type.kind != SemanticType::StringView &&
+       source->type.kind != SemanticType::CString))
+    return false;
+  return std::any_of(
+      body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
+        return entry.kind == MirLoanKind::Stored && entry.entry &&
+               entry.source == source->id &&
+               entry.access == AccessMode::ReadOnly && !entry.parent &&
+               !entry.storedDependency && !entry.escapes &&
+               !entry.lifecycleBound && !entry.twoPhase &&
+               entry.conditions.empty() &&
+               entry.additionalDependencies.empty() &&
+               std::find(entry.carriers.begin(), entry.carriers.end(),
+                         source->binding) != entry.carriers.end();
+      });
+}
+
 bool callerOwnedSharedContents(const MirBody &body, const MirLoan &loan) {
   if (loan.kind != MirLoanKind::Stored || loan.access != AccessMode::ReadOnly ||
       loan.entry || loan.escapes || loan.parent || loan.storedDependency ||
@@ -810,18 +836,40 @@ bool referenceParameterReturnPublication(const MirBody &body,
         return self(self, address, *initializeBlock, *initialize, depth + 1,
                     reached);
       }
+      if (pastStoredReference || address->root != MirPlaceRootKind::Loan ||
+          !address->projections.empty())
+        return false;
+      // A named result can be reached through several accessors before
+      // initialization. The address is still the last result, but its
+      // authority has to reach this exact formal through every call.
       const auto *resultLoan = body.findLoan(address->loan);
-      return !pastStoredReference && address->root == MirPlaceRootKind::Loan &&
-             address->projections.empty() && resultLoan != nullptr &&
-             resultLoan->kind == MirLoanKind::CallResult &&
-             resultLoan->parent == retained->id &&
-             (resultLoan->source == retained->source ||
-              mir_detail::referenceParameterContainsPlace(
-                  body, *retained, resultLoan->source)) &&
-             resultLoan->storedDependency == retained->storedDependency &&
-             resultLoan->producedBy != 0 &&
-             (runtime->access == AccessMode::ReadOnly ||
-              resultLoan->access == AccessMode::Mutable);
+      const bool nested = resultLoan && resultLoan->parent != retained->id;
+      while (resultLoan) {
+        if (resultLoan->kind != MirLoanKind::CallResult ||
+            resultLoan->producedBy == 0 ||
+            resultLoan->storedDependency != retained->storedDependency ||
+            (runtime->access == AccessMode::Mutable &&
+             resultLoan->access != AccessMode::Mutable) ||
+            (resultLoan->source != retained->source &&
+             !mir_detail::referenceParameterContainsPlace(body, *retained,
+                                                          resultLoan->source)))
+          return false;
+        // The direct proof above also supports selected results. Do not
+        // discard extra owners or selection conditions on an indirect path.
+        if (nested &&
+            (resultLoan->entry || resultLoan->escapes || resultLoan->twoPhase ||
+             resultLoan->lifecycleBound || resultLoan->referenceSelection ||
+             !resultLoan->conditions.empty() ||
+             !resultLoan->additionalDependencies.empty() ||
+             !resultLoan->designatedFields.empty()))
+          return false;
+        if (resultLoan->parent == retained->id)
+          return true;
+        if (!resultLoan->parent || resultLoan->parent >= resultLoan->id)
+          return false;
+        resultLoan = body.findLoan(resultLoan->parent);
+      }
+      return false;
     };
     // A by-value local carrier whose only supplier is this parameter (its
     // single initialization stores a call result whose Stored loan is sourced
@@ -1378,6 +1426,37 @@ bool exactWithIntrinsicCallerContract(const MirProgram &program,
   return instruction == exact;
 }
 } // namespace
+
+bool constantCharacterStorage(const MirProgram &program,
+                              const MirInstruction &instruction) {
+  if ((instruction.intrinsic != IntrinsicKind::ConstantConstructText &&
+       instruction.intrinsic != IntrinsicKind::ConstantDestroyChars) ||
+      instruction.info.type != SemanticType::Void ||
+      instruction.info.category != ValueCategory::Value ||
+      instruction.info.access != AccessMode::ReadOnly ||
+      instruction.info.traits != semanticTraits(SemanticType::Void) ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
+      !constantCharacterStorageParameters(instruction.intrinsic,
+                                          instruction.parameterTypes) ||
+      instruction.operands.size() != instruction.parameterTypes.size())
+    return false;
+  for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+    if (instruction.operands[i].kind != MirOperandKind::Value ||
+        instruction.operands[i].type != instruction.parameterTypes[i])
+      return false;
+  const MirInstruction exact{.id = instruction.id,
+                             .kind = MirInstructionKind::Call,
+                             .hirValue = instruction.hirValue,
+                             .hirStatement = instruction.hirStatement,
+                             .callSite = instruction.callSite,
+                             .unsafeOperation =
+                                 UnsafeOperationKind::ObjectLifetime,
+                             .operands = instruction.operands,
+                             .parameterTypes = instruction.parameterTypes,
+                             .intrinsic = instruction.intrinsic,
+                             .info = instruction.info};
+  return exactWithIntrinsicCallerContract(program, instruction, exact);
+}
 
 bool objectRelocate(const MirProgram &program,
                     const MirInstruction &instruction) {
@@ -2673,9 +2752,7 @@ const SemanticType *functionPointerSignature(const MirProgram &program,
   if (type.kind != SemanticType::Class || type.arguments.size() != 1 ||
       !type.valueArguments.empty())
     return nullptr;
-  const auto owner = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &row) { return row.type == type; });
+  const auto owner = program.findClassByType(type);
   if (owner == program.classInstances().end() ||
       owner->compilerCapability != CompilerCapabilityTypeKind::FunctionPointer)
     return nullptr;

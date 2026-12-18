@@ -1,0 +1,12 @@
+// Appending single characters stays within the default constexpr budget across reallocations.
+import std.string;
+
+constexpr bool grow() {
+  mut std::string text{};
+  for (mut uint64_t i = 0; i < 2048; i++) { text.push_back('a'); }
+  return text.size() == 2048 && text[2047] == 'a';
+}
+
+static_assert(grow());
+
+int main() { return 0; }

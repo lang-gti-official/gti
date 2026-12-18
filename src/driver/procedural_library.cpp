@@ -119,6 +119,11 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       region && (origin->intrinsic == IntrinsicKind::ObjectRelocate ||
                  origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
                  origin->intrinsic == IntrinsicKind::ObjectRelocateRange);
+  // Main's constant text storage (Storage::ConstructText, DestroyChars).
+  const bool constructText =
+      region && origin->intrinsic == IntrinsicKind::ConstantConstructText;
+  const bool destroyChars =
+      region && origin->intrinsic == IntrinsicKind::ConstantDestroyChars;
   if (req[Failure] ==
       static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
     // Which message the evaluator gives: "Constant MIR execution-step limit
@@ -195,7 +200,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                 origin->intrinsic == IntrinsicKind::UniqueOwnerSwap) &&
                plan.canRebuild(req[StepLimit] - result.steps)) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
-    } else if (storage && req[Detail] == RangeBudget && relocation) {
+    } else if (storage && req[Detail] == RangeBudget &&
+               (relocation || constructText || destroyChars)) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
       result.detail = "Constant MIR execution-step limit exceeded.";
     } else if (req[Detail] == ValueBudget || req[Detail] == FieldBudget ||
@@ -281,7 +287,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
               origin->intrinsic == IntrinsicKind::ObjectRelocate ||
               origin->intrinsic == IntrinsicKind::ObjectRelocateOwned ||
               origin->intrinsic == IntrinsicKind::ObjectRelocateRange ||
-              origin->intrinsic == IntrinsicKind::ObjectDestroy)) {
+              origin->intrinsic == IntrinsicKind::ObjectDestroy ||
+              origin->intrinsic == IntrinsicKind::ConstantConstructText ||
+              origin->intrinsic == IntrinsicKind::ConstantDestroyChars)) {
     result.failure = ConstantEvaluationFailure::UnsupportedType;
     // Take and relocation match the evaluator's own refusals; the other
     // forms are still narrower than the evaluator (findings G4).
@@ -392,6 +400,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     else if (req[Detail] == OccupiedSlot && relocation)
       result.detail =
           "Relocation requires a live source and vacant destination.";
+    else if (req[Detail] == OccupiedSlot && constructText)
+      result.detail = "Text construction requires vacant character slots.";
+    else if (req[Detail] == VacantSlot && destroyChars)
+      result.detail = "Character destruction requires live character slots.";
     else if (req[Detail] == OccupiedSlot && region &&
              (origin->intrinsic == IntrinsicKind::ObjectConstruct ||
               origin->intrinsic == IntrinsicKind::ObjectConstructOwned))

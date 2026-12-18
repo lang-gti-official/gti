@@ -18,7 +18,7 @@ namespace lang::native_llvm {
 Lifetimes::Lifetimes(Session &session, Failures &failures, Dispatch &dispatch,
                      FindBody findBody)
     : session(session), failures(failures), dispatch(dispatch),
-      findBody(std::move(findBody)) {}
+      findBody(std::move(findBody)), recipes(session.mir()) {}
 
 namespace {
 // The class a polymorphic class step of a cleanup recipe runs under: the
@@ -1874,7 +1874,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
   // `prove` checks static hierarchy schedules at every owned child edge, not
   // only at the root. Dynamic-owner recipes remain independently unsupported.
   const bool inlineHierarchy = needsHierarchyTransfer(program, recipe.type);
-  const auto canonical = mirUniqueCleanupType(program, recipe.type);
+  const auto &canonical = recipes(recipe.type);
   CleanupProof proof;
   if (canonical) {
     if (inlineHierarchy)
@@ -2250,7 +2250,7 @@ llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
       release = selected.complete;
     } else if (nativeMutexElement(program, recipe.type,
                                   CompilerCapabilityTypeKind::MutexStorage)) {
-      const auto expected = mirUniqueCleanupType(program, recipe.type);
+      const auto &expected = recipes(recipe.type);
       if (!expected || !recipe.requiresActiveCleanup ||
           recipe.classInstance != expected->classInstance ||
           recipe.aggregate != expected->aggregate || recipe.destructor ||

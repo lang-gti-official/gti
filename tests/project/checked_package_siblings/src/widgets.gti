@@ -1,0 +1,7 @@
+export module widgets;
+import text;
+import "select.gti";
+export namespace ui {
+    int compute(int value) { return select!({value 29}) + value; }
+    uint64_t width(std::string_view text) { return measure(text); }
+}

@@ -1,0 +1,36 @@
+// A vector relocates hierarchy payloads, moves one out and drops the unvisited suffix once.
+//@ run-pass
+//@ stdout: 11
+//@ stdout: 1
+//@ stdout: 2
+import std.functional;
+import std.utility;
+import std.vector;
+
+class Token {
+public:
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { std::println(this.id); }
+};
+
+using Action = std::move_only_function<void() &&>;
+enum Item { Run(Action fn), Empty };
+
+int main() {
+  mut std::vector<Item> items{};
+  auto first = [held = Token(1)]() { std::println(held.id + 10); };
+  auto next = [held = Token(2)]() { std::println(held.id + 10); };
+  items.push_back(Item::Run(Action(std::move(first))));
+  items.push_back(Item::Run(Action(std::move(next))));
+  for (mut auto item : std::move(items).into_range()) {
+    switch (std::move(item)) {
+      case Item::Run(fn): std::move(fn)(); break;
+      case Item::Empty: return 1;
+    }
+    break;
+  }
+  return 0;
+}

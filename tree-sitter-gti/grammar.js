@@ -108,6 +108,7 @@ module.exports = grammar({
         $.namespace_declaration,
         $.namespace_alias_declaration,
         $.using_declaration,
+        $.using_directive,
         $.concept_declaration,
         $.conformance_declaration,
         $.type_alias_declaration,
@@ -295,7 +296,17 @@ module.exports = grammar({
       ),
 
     using_declaration: ($) =>
-      seq("using", field("target", $.scoped_identifier), ";"),
+      seq("using", field("target", choice($.scoped_identifier, $.using_group)), ";"),
+
+    using_group: ($) =>
+      seq(
+        field("scope", choice($.identifier, $.scoped_identifier)),
+        "::",
+        "{",
+        commaSep1(field("member", $._path_segment)),
+        optional(","),
+        "}",
+      ),
 
     using_directive: ($) =>
       seq("using", "namespace", field("target", $._qualified_identifier), ";"),

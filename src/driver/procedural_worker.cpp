@@ -419,8 +419,21 @@ std::optional<int> configure(int argc, char **argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
     return workerMain();
   if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
-    if (std::string_view(engine) == "aot")
+    if (std::string_view(engine) == "aot") {
+      // The worker engine and the in-process engine (GTI_NATIVE_MACROS) are
+      // separate opt-ins. Selecting both is a configuration error, not a
+      // precedence rule.
+      const char *inProcess = std::getenv("GTI_NATIVE_MACROS");
+      const std::string_view mode(inProcess ? inProcess : "");
+      if (mode == "force" || mode == "prefer") {
+        std::fprintf(stderr,
+                     "gti: GTI_MACRO_ENGINE=aot and GTI_NATIVE_MACROS=%s "
+                     "select two native macro engines; set only one\n",
+                     inProcess);
+        return 1;
+      }
       installProceduralExecutor(forced);
+    }
     else if (std::string_view(engine) != "interpreter") {
       std::fprintf(stderr, "gti: invalid GTI_MACRO_ENGINE\n");
       return 1;

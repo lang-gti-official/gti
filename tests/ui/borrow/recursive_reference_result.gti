@@ -1,0 +1,70 @@
+// A recursive call may return a reference reached through earlier reference-returning accessors.
+//@ run-pass
+//@ exit-code: 0
+
+import std.vector;
+
+struct Node {
+  mut int value;
+  mut std::vector<Node> children;
+
+  Node(int value) : value(value), children(std::vector<Node>()) {}
+
+  Node& child_at(uint64_t index) { return this.children[index]; }
+  mut Node& child_at_mut(uint64_t index) mut { return this.children[index]; }
+  uint64_t child_count() { return this.children.size(); }
+};
+
+Node& find(Node& root, int value) {
+  if (root.value == value) { return root; }
+  for (mut uint64_t index = 0; index < root.child_count(); index++) {
+    auto& match = find(root.child_at(index), value);
+    if (match.value == value) {
+      auto& again = match;
+      return again;
+    }
+  }
+  return root;
+}
+
+mut Node& find_mut(mut Node& root, int value) {
+  if (root.value == value) { return root; }
+  for (mut uint64_t index = 0; index < root.child_count(); index++) {
+    mut auto& match = find_mut(root.child_at_mut(index), value);
+    if (match.value == value) { return match; }
+  }
+  return root;
+}
+
+bool nested_identity(Node& root) {
+  auto& expected = root.children[1].children[0];
+  auto& nested = find(root, 4);
+  return nested.value == 4 && &nested == &expected;
+}
+
+Node&<r> choose_tree<lifetime r>(
+    Node&<r> first, Node&<r> second, bool choose_second, int value) {
+  if (choose_second) { return find(second, value); }
+  return find(first, value);
+}
+
+bool selected_identity(Node& first, Node& second) {
+  auto& selected = choose_tree(first, second, true, 7);
+  return selected.value == 7 && &selected == &second;
+}
+
+int main() {
+  mut Node root{1};
+  root.children.push_back(Node(2));
+  root.children.push_back(Node(3));
+  root.children[1].children.push_back(Node(4));
+  Node other{7};
+
+  if (!nested_identity(root)) { return 1; }
+  if (!selected_identity(root, other)) { return 2; }
+  mut auto& writable = find_mut(root, 4);
+  writable.value = 9;
+  if (root.children[1].children[0].value != 9) { return 3; }
+  if (&find(root, 99) != &root) { return 4; }
+  return 0;
+}

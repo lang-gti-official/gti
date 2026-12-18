@@ -101,6 +101,15 @@ def verify(stage):
 
             return output
 
+        # Module bundles and the release package coexist in an installation.
+        # A dependency importing std.vector must still match its consumer's
+        # checked source closure and supply both of its large functions.
+        client = root / "release-packages"
+        shutil.copytree(fixture.parent / "release_packages", client)
+        output = run("run", "--release", "--verbose", cwd=client)
+        if "imported 2 checked package instances before body lowering" not in output:
+            raise RuntimeError(f"installed release package lost dependency reuse\n{output}")
+
         verify_diagnostic_excerpts(run, fixture, source, stdlib)
 
         # Keep all logical and physical paths fixed, cold-build both ways, and

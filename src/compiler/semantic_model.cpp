@@ -895,9 +895,14 @@ SemanticModel::findOwnershipEvent(const Expr &expression) const {
 [[nodiscard]] const ImplicitReturnMoveInfo *
 SemanticModel::findImplicitReturnMove(const Expr &expression) const {
   const auto found = implicitReturnMoves.find(&expression);
-  // This decision depends on concrete copy/move traits. An instance delta's
-  // absence must therefore shadow, rather than inherit, a symbolic base fact.
-  return found == implicitReturnMoves.end() ? nullptr : &found->second;
+  if (found != implicitReturnMoves.end())
+    return &found->second;
+  // A probe can stage an already checked helper. Its inherited ownership
+  // event and the implicit return move must come from the same model.
+  // A concrete instance instead decides moves using its own copy/move traits.
+  if (speculativeDelta && base && !ownershipEvents.lookup(&expression))
+    return base->findImplicitReturnMove(expression);
+  return nullptr;
 }
 
 [[nodiscard]] std::optional<LambdaCaptureMode>
@@ -2382,6 +2387,7 @@ void SemanticModel::clear() {
   completion.reset();
   executionProfile_ = ExecutionProfile::SingleThreaded;
   placeSnapshot_ = 0;
+  speculativeDelta = false;
   base = nullptr;
   reuseJournal.reset();
   frozenBaseLambdas.clear();
@@ -2633,6 +2639,7 @@ void SemanticModel::beginInstanceDelta(const SemanticModel &baseModel,
 
 void SemanticModel::beginSpeculativeDelta(const SemanticModel &baseModel) {
   beginInstanceDelta(baseModel);
+  speculativeDelta = true;
   semanticAnalysisSeal = baseModel.analysisSeal();
   if (sourceDebug_.tables && baseModel.sourceDebug_.tables)
     sourceDebug_.tables->instance = baseModel.sourceDebug_.tables->instance;

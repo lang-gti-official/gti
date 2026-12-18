@@ -33,7 +33,8 @@ elif sys.argv[1] == "stale":
     archive.write_bytes(contents)
     archive.with_name("std.gtilib.sha256").write_text(hashlib.sha256(contents).hexdigest() + "\n")
 elif sys.argv[1] == "damage":
-    archive, = toolchain.glob("precompiled-stdlib/packages/*/dev/std.gtilib")
+    profile = sys.argv[2] if len(sys.argv) > 2 else "dev"
+    archive, = toolchain.glob(f"precompiled-stdlib/packages/*/{profile}/std.gtilib")
     contents = bytearray(archive.read_bytes())
     contents[len(contents) // 2] ^= 1
     archive.write_bytes(contents)
@@ -43,10 +44,11 @@ else:
     standard = re.search(r"Parsing\s+(\S+)/prelude\.gti", output.stdout + output.stderr)
     shutil.copytree(standard[1], toolchain / "stdlib")
     env = dict(os.environ, GTI_STDLIB_PATH=str(toolchain / "stdlib"))
-    subprocess.run([gti, "build"], cwd="package", env=env, check=True)
-    archive, = Path("package/build/gti/dev").glob("*/std.gtilib")
-    installed = toolchain / "precompiled-stdlib/packages" / archive.parent.name / "dev"
-    installed.mkdir(parents=True)
-    shutil.copyfile(archive, installed / archive.name)
-    (installed / "std.gtilib.sha256").write_text(
-        hashlib.sha256(archive.read_bytes()).hexdigest() + "\n")
+    for profile in ("dev", "release"):
+        subprocess.run([gti, "build", "--profile", profile], cwd="package", env=env, check=True)
+        archive, = Path(f"package/build/gti/{profile}").glob("*/std.gtilib")
+        installed = toolchain / "precompiled-stdlib/packages" / archive.parent.name / profile
+        installed.mkdir(parents=True)
+        shutil.copyfile(archive, installed / archive.name)
+        (installed / "std.gtilib.sha256").write_text(
+            hashlib.sha256(archive.read_bytes()).hexdigest() + "\n")

@@ -1,0 +1,34 @@
+// A recursive reference result cannot make a local tree outlive its function.
+
+import std.vector;
+
+struct Node {
+  int value;
+  std::vector<Node> children;
+
+  Node(int value) : value(value), children(std::vector<Node>()) {}
+  Node& child_at(uint64_t index) { return this.children[index]; }
+  uint64_t child_count() { return this.children.size(); }
+};
+
+Node& find(Node& root, int value) {
+  if (root.value == value) { return root; }
+  for (mut uint64_t index = 0; index < root.child_count(); index++) {
+    auto& match = find(root.child_at(index), value);
+    if (match.value == value) { return match; }
+  }
+  return root;
+}
+
+Node& invalid(Node& external) {
+  Node local{2};
+  if (external.value == 1) {
+    return find(local, 2);  //~ ERROR GTI-S2017
+  }
+  return find(external, 2);
+}
+
+int main() {
+  Node root{1};
+  return invalid(root).value;
+}

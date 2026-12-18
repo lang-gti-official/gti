@@ -381,10 +381,10 @@ if(GTI_BUNDLE_LLVM)
   set(LLVM_NATIVE_ARCH "${GTI_LLVM_NATIVE_TARGET}")
 endif()
 llvm_map_components_to_libnames(
-  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes)
+  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes orcjit)
 if(NOT GTI_LLVM_BACKEND_DIRECT_LIBRARIES)
   message(FATAL_ERROR
-          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes")
+          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes/orcjit")
 endif()
 
 function(gti_collect_llvm_library_closure output)
@@ -791,6 +791,7 @@ add_library(
   "src/compiler/llvm/admission.cpp"
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
+  "src/compiler/llvm/native_macro.cpp"
   "src/compiler/llvm/optimized_units.cpp"
   "src/compiler/llvm/package_code.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
@@ -997,6 +998,7 @@ add_library(
   "src/driver/build_script.cpp"
   "src/driver/build.cpp"
   "src/driver/application_records.cpp"
+  "src/driver/edit_comparison.cpp"
   "src/driver/checked_library.cpp"
   "src/driver/source_changes.cpp"
   "src/driver/verified_units.cpp"
@@ -1131,7 +1133,7 @@ if(GTI_BUILD_LSP)
   add_executable("gti_lsp" "src/lsp/main.cpp")
   target_include_directories("gti_lsp" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
   target_link_libraries(
-    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads
+    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
   )
   target_compile_definitions(
     "gti_lsp"

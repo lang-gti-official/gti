@@ -1,4 +1,18 @@
-// A wildcard namespace directive belongs in a compound block.
-//@ parse-fail
-namespace view {}
-using namespace view;  //~ ERROR GTI-P0001 only allowed inside a block
+// A file-scope namespace directive exposes direct names to following declarations.
+namespace view {
+struct Count { int value; };
+T identity<T>(T value) { return value; }
+namespace detail { constexpr int width = 42; }
+}
+namespace pane = view;
+using namespace pane;
+
+T relay<T>(T value) { return identity<T>(value); }
+
+Count make_count(int value) {
+  Count result = {.value = relay<int>(value)};
+  return result;
+}
+
+static_assert(detail::width == 42);
+int main() { return make_count(detail::width).value - 42; }

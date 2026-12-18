@@ -148,6 +148,7 @@ struct FrontendWorkMetrics {
   // semantics.
   std::size_t stagedMirBodyLowerings = 0;
   std::size_t stagedMirBodyReuses = 0;
+  std::size_t stagedMirVerificationWorkers = 0;
 
   void clear() {
     loadedUnits.clear();
@@ -223,6 +224,7 @@ struct FrontendWorkMetrics {
     constexprClosureReuses = 0;
     semanticRawAuditQueries = 0;
     stagedMirBodyLowerings = stagedMirBodyReuses = 0;
+    stagedMirVerificationWorkers = 0;
   }
 };
 

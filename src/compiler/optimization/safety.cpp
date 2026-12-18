@@ -9370,9 +9370,7 @@ entryStateForContext(const MirProgram &program, MirBodyAddress address,
       }
       if (type.kind != SemanticType::Class)
         return;
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto record = program.findClassByType(type);
       if (record == program.classInstances().end() ||
           record->kind == ClassKind::Union ||
           record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -9481,9 +9479,7 @@ entryStateForContext(const MirProgram &program, MirBodyAddress address,
       }
       if (type.kind != SemanticType::Class)
         return;
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto record = program.findClassByType(type);
       if (record == program.classInstances().end() ||
           record->kind == ClassKind::Union ||
           record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -12137,7 +12133,8 @@ closedCallHeights(
 }
 
 MirClosedCallSafetyAnalysis
-analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
+analyzeMirClosedCallSafetyChecks(const MirProgram &program,
+                                 MirSafetyEffort effort) {
   const PhaseTimeScope timeScope("mir-safety-analysis");
   constexpr std::size_t kMaximumBodyAnalyses = 32;
   // Let ordinary storage wrappers finish propagating allocation and
@@ -12209,7 +12206,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
           ? 1u
           : std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
   const auto forEach = [&](std::size_t count, const auto &process) {
-    if (workers == 1 || count < 4) {
+    if (workers == 1 || count < 2) {
       for (std::size_t i = 0; i < count; ++i)
         process(i);
       return;
@@ -12242,7 +12239,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
       instructions[address] += block.instructions.size() + 1;
   std::size_t analyzed = 0;
   const auto maximumAnalyses = [&](MirBodyAddress address) {
-    return analyzed < kUnmeteredInstructions
+    return effort == MirSafetyEffort::Full || analyzed < kUnmeteredInstructions
                ? kMaximumBodyAnalyses
                : std::clamp<std::size_t>(
                      kMeteredInstructions /

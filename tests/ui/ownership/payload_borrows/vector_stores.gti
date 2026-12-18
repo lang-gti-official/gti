@@ -1,0 +1,87 @@
+// A payload enum value moved into a container keeps the text its payload
+// borrows: each store below would let the view outlive its owner.
+import std.string;
+import std.vector;
+
+enum Pay { Text(std::string_view text), None };
+
+int32_t first(Pay& pay) {
+  switch (pay) {
+  case Pay::Text(text): return int32_t(text.size());
+  case Pay::None: return 0;
+  }
+}
+
+int32_t pushed() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    values.push_back(Pay::Text(text.view()));
+  }
+  return first(values[0u64]);  //~ ERROR GTI-S2017
+}
+
+int32_t named() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    Pay pay = Pay::Text(text.view());
+    values.push_back(pay);
+  }
+  return first(values[0u64]);  //~ ERROR GTI-S2017
+}
+
+int32_t through_reference() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    mut std::vector<Pay>& alias = values;
+    alias.push_back(Pay::Text(text.view()));
+  }
+  return first(values[0u64]);  //~ ERROR GTI-S2017
+}
+
+int32_t emplaced() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    values.emplace_back(Pay::Text(text.view()));
+  }
+  return first(values[0u64]);  //~ ERROR GTI-S2017
+}
+
+int32_t filled() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    values.resize(2u64, Pay::Text(text.view()));
+  }
+  return first(values[1u64]);  //~ ERROR GTI-S2017
+}
+
+int32_t swapped() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    mut std::vector<Pay> inner{};
+    inner.push_back(Pay::Text(text.view()));
+    values.swap(inner);
+  }
+  return first(values[0u64]);  //~ ERROR GTI-S2017
+}
+
+int32_t moved_whole() {
+  mut std::vector<Pay> values{};
+  {
+    std::string text = std::string("borrowed text");
+    mut std::vector<Pay> inner{};
+    inner.push_back(Pay::Text(text.view()));
+    values = std::move(inner);
+  }
+  return first(values[0u64]);  //~ ERROR GTI-S2017
+}
+
+int main() {
+  return pushed() + named() + through_reference() + emplaced() + filled() +
+         swapped() + moved_whole();
+}

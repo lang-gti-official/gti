@@ -16,6 +16,21 @@
 
 namespace lang {
 
+namespace {
+
+// An element bounds check: the only failure of selecting an array or text
+// view element.
+[[nodiscard]] bool indexBoundsOrigin(const DefinedFailureOrigin &origin) {
+  return !origin.outcomes.empty() &&
+         std::all_of(origin.outcomes.begin(), origin.outcomes.end(),
+                     [](const DefinedFailureOutcome &outcome) {
+                       return outcome.code ==
+                              DefinedFailureCode::IndexOutOfBounds;
+                     });
+}
+
+} // namespace
+
 class HirLowerer::Impl {
 public:
   explicit Impl(TargetInfo target, HirLoweringScope scope)
@@ -294,6 +309,16 @@ private:
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
                             lifecycleValid && output.program.lambdas.empty();
+    // The staged constant profile has no lambda bodies. Name the first one
+    // the closure reached, so a context that cannot fall back says why.
+    for (const HirLambda &lambda : output.program.lambdas)
+      if (lambda.source != nullptr) {
+        output.constantRejection = HirLoweringResult::ConstantRejection{
+            lambda.source->bracket(),
+            "Compile-time evaluation does not support lambda expressions in "
+            "the functions it executes."};
+        break;
+      }
     return std::move(output);
   }
 
@@ -7119,8 +7144,7 @@ private:
           resolved->intrinsic == IntrinsicKind::SourceExpressionText) {
         const ExpressionInfo *info = model.findExpression(*raw);
         const auto constant = model.findConstant(*raw);
-        const auto *text =
-            constant ? std::get_if<std::string>(&*constant) : nullptr;
+        const auto *text = constant ? constantText(*constant) : nullptr;
         if (!info || info->type != SemanticType::StringView || !text) {
           lifecycleValid = false;
           return std::nullopt;
@@ -7133,7 +7157,7 @@ private:
                                .kind = HirValueKind::Literal,
                                .source = raw,
                                .info = *info,
-                               .literal = Literal{*text},
+                               .literal = Literal{std::string(*text)},
                                .constant = constant,
                                .programConstantSubstitution = true});
         output.program.sourceValueIds[raw].push_back(id);
@@ -7145,6 +7169,9 @@ private:
     std::optional<TokenKind> operation;
     std::optional<Literal> literal;
     std::optional<HirValueId> receiver;
+    // An element assignment call whose synthesized receiver selection
+    // carries the element bounds check.
+    bool selectedElementReceiver = false;
     std::optional<HirLambdaId> lambdaTarget;
     std::optional<HirNativeCallbackAdapterId> nativeCallbackAdapter;
     std::optional<HirThreadTaskAdapterId> threadTaskAdapter;
@@ -7498,6 +7525,13 @@ private:
           if (const PlaceKey *place = model.findPlace(*raw)) {
             target.place = qualifyPlace(*place, body.placeDomain);
           }
+          // The receiver selection owns the store's element bounds check.
+          if (const DefinedFailureOperation *failure =
+                  model.findDefinedFailure(*raw))
+            for (const DefinedFailureOrigin &origin : failure->localOrigins)
+              if (indexBoundsOrigin(origin))
+                target.definedFailure.localOrigins.push_back(origin);
+          selectedElementReceiver = true;
           if (const ResolvedOperatorInfo *projection =
                   model.findProjectionOperator(*set)) {
             configureOperatorCall(target, *projection, body);
@@ -7776,6 +7810,8 @@ private:
     if (const DefinedFailureOperation *failure =
             model.findDefinedFailure(*raw)) {
       value.definedFailure = *failure;
+      if (selectedElementReceiver)
+        std::erase_if(value.definedFailure.localOrigins, indexBoundsOrigin);
     }
     if (const ExpressionInfo *info = model.findExpression(*raw)) {
       value.info = *info;

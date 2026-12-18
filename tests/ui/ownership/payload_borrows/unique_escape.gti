@@ -1,0 +1,29 @@
+// A payload enum field behind unique ownership must retain its text owner.
+import std.memory;
+import std.string;
+
+enum Pay { Text(std::string_view text), None };
+interface Shape { int first(); };
+class Label : public Shape {
+public:
+  mut Pay pay;
+  Label(Pay value) : pay(value) {}
+  int first() override {
+    switch (this.pay) {
+      case Pay::Text(value): return value[0u64] == 'a' ? 97 : (value[0u64] == 'Z' ? 90 : 1);
+      case Pay::None: return 0;
+    }
+    return 0;  //~ WARN GTI-S2095
+  }
+};
+
+std::unique_ptr<Shape> make() {
+  std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789-long-enough-to-heap");
+  return std::upcast_unique<Shape, Label>(std::make_unique<Label>(Pay::Text(text.view())));  //~ ERROR GTI-S2017
+}
+
+int main() {
+  std::unique_ptr<Shape> shape = make();
+  std::string other = std::string("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ");
+  return shape->first();
+}

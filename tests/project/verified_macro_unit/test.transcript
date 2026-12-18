@@ -7,3 +7,19 @@ $ gti caller.gti -o shared
 $ ./shared
 ? 8
 $ python3 check.py "$GTI"
+// The worker engine and the in-process engine cannot both be selected.
+env GTI_MACRO_ENGINE=aot
+env GTI_NATIVE_MACROS=force
+$ gti main.gti -o both
+? 1
+stderr: gti: GTI_MACRO_ENGINE=aot and GTI_NATIVE_MACROS=force select two native macro engines; set only one
+env GTI_NATIVE_MACROS=prefer
+$ gti main.gti -o both
+? 1
+stderr: GTI_NATIVE_MACROS=prefer select two native macro engines
+env GTI_NATIVE_MACROS=interpret
+$ gti main.gti -o one
+$ ./one
+? 20
+unset GTI_NATIVE_MACROS
+unset GTI_MACRO_ENGINE

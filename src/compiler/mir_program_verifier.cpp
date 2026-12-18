@@ -1,3 +1,4 @@
+#include "gti/lowered_program.h"
 #include "gti/mir.h"
 #include "gti/mir_dominance.h"
 #include "gti/mir_editor.h"
@@ -416,8 +417,8 @@ dependentTextCallPublication(const MirInstruction &instruction,
          type.kind == SemanticType::CString;
 }
 
-// A function returning a value that views the referent of one read-only
-// reference formal at one text path of its result (L-OWN-02).
+// A function returning a value that views one caller-supplied text formal,
+// either a by-value view or a read-only reference, at one result text path.
 [[nodiscard]] bool
 dependentTextReturnSummary(const MirProgram &program,
                            const MirFunctionInstance &instance) {
@@ -433,9 +434,11 @@ dependentTextReturnSummary(const MirProgram &program,
       mapping.access != AccessMode::ReadOnly || mapping.globalRoot != 0 ||
       !mapping.resultConditions.empty() || !mapping.sourceConditions.empty() ||
       parameter >= instance.parameterTypes.size() ||
-      instance.parameterTypes[parameter].kind != SemanticType::Reference ||
-      instance.parameterTypes[parameter].referenceAccess !=
-          AccessMode::ReadOnly)
+      !(instance.parameterTypes[parameter].kind == SemanticType::StringView ||
+        instance.parameterTypes[parameter].kind == SemanticType::CString ||
+        (instance.parameterTypes[parameter].kind == SemanticType::Reference &&
+         instance.parameterTypes[parameter].referenceAccess ==
+             AccessMode::ReadOnly)))
     return false;
   return mir_detail::directTextPath(program, instance.returnType,
                                     mapping.resultFields);
@@ -2200,11 +2203,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
         const auto receiverInstance =
             receiverPlace == nullptr
                 ? program.classInstances().end()
-                : std::find_if(program.classInstances().begin(),
-                               program.classInstances().end(),
-                               [&](const MirClassInstance &candidate) {
-                                 return candidate.type == receiverPlace->type;
-                               });
+                : program.findClassByType(receiverPlace->type);
         const MirClassInstance *receiverClass =
             receiverInstance == program.classInstances().end()
                 ? nullptr
@@ -4826,11 +4825,7 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           !instruction.constructorTarget) {
         const auto &element =
             instruction.parameterTypes.front().arguments.front();
-        const auto elementOwner = std::find_if(
-            program.classInstances().begin(), program.classInstances().end(),
-            [&](const MirClassInstance &candidate) {
-              return candidate.type == element;
-            });
+        const auto elementOwner = program.findClassByType(element);
         const bool generatedRawTransfer =
             rawConstruction && elementOwner != program.classInstances().end() &&
             instruction.parameterTypes.size() == storageArgumentCount + 1 &&
@@ -5137,9 +5132,7 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         auto type = input->type;
         if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
           type = SemanticType(type.arguments.front());
-        const auto instance = std::find_if(
-            program.classInstances().begin(), program.classInstances().end(),
-            [&](const auto &candidate) { return candidate.type == type; });
+        const auto instance = program.findClassByType(type);
         if (instance == program.classInstances().end())
           return nullptr;
         for (const auto &field : instance->declaredFields)
@@ -5652,6 +5645,38 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         mappedAlternatives.insert(mappedAlternatives.end(),
                                   alternatives.begin(), alternatives.end());
       }
+      // A text value whose supplier holds text of several owners when the
+      // call evaluates it borrows each of those owners (lowering's
+      // severalTextOwners), as an inline text array does.
+      const auto severalTextOwners = [&] {
+        if (!inlineTextStorage(instruction.info.type) ||
+            instruction.info.type.kind == SemanticType::Array)
+          return false;
+        const auto suppliers =
+            instruction.borrowArguments.empty()
+                ? std::vector<std::size_t>{instruction.borrowArgument}
+                : instruction.borrowArguments;
+        return std::any_of(
+            suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+              if (index >= instruction.operands.size() ||
+                  index >= instruction.parameterTypes.size() ||
+                  (instruction.parameterTypes[index].kind !=
+                       SemanticType::StringView &&
+                   instruction.parameterTypes[index].kind !=
+                       SemanticType::CString) ||
+                  instruction.operands[index].kind != MirOperandKind::Value)
+                return false;
+              const auto *input =
+                  definitionFor(body, instruction.operands[index].value);
+              if (!input || input->kind != MirInstructionKind::CallInput)
+                return false;
+              if (!carriedValues)
+                carriedValues = carrierAnalysis.flow(body);
+              const auto read = carriedValues->reads.find(input->id);
+              return read != carriedValues->reads.end() && read->second &&
+                     read->second->size() > 1;
+            });
+      };
       // Reconstruct inline value dependencies at each checked argument
       // evaluation. Binding inventories and the primary input alone cannot
       // prove the owner set after replacement or aggregate construction.
@@ -5660,9 +5685,10 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           instruction.borrowAccess == AccessMode::ReadOnly &&
           instruction.info.category == ValueCategory::Value &&
           instruction.borrowFields.empty() &&
-          inlineTextArrayReturn(
-              instruction.info.type, instruction.parameterTypes,
-              instruction.borrowArgument, instruction.borrowArguments)) {
+          (inlineTextArrayReturn(
+               instruction.info.type, instruction.parameterTypes,
+               instruction.borrowArgument, instruction.borrowArguments) ||
+           severalTextOwners())) {
         const auto suppliers =
             instruction.borrowArguments.empty()
                 ? std::vector<std::size_t>{instruction.borrowArgument}
@@ -6340,9 +6366,79 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           loan->access == AccessMode::ReadOnly &&
           (instruction.info.type.kind == SemanticType::StringView ||
            instruction.info.type.kind == SemanticType::CString);
+      // The place a text argument was read from, through its staging.
+      const auto argumentReadPlace = [&]() -> const MirPlace * {
+        if (instruction.borrowOrigin != BorrowOriginKind::Argument ||
+            instruction.borrowArgument >= instruction.operands.size())
+          return nullptr;
+        MirOperand operand = instruction.operands[instruction.borrowArgument];
+        for (std::size_t depth = 0; operand.kind == MirOperandKind::Value &&
+                                    depth <= body.values.size();
+             ++depth) {
+          const MirInstruction *definition = definitionFor(body, operand.value);
+          // Only staging that carries the same value forward: a call or a
+          // conversion yields another value with its own provenance.
+          const bool staging =
+              definition != nullptr &&
+              (definition->kind == MirInstructionKind::Load ||
+               definition->kind == MirInstructionKind::Move ||
+               (definition->kind == MirInstructionKind::CallInput &&
+                (definition->callInputKind == HirCallInputKind::Value ||
+                 definition->callInputKind == HirCallInputKind::CopyValue ||
+                 definition->callInputKind == HirCallInputKind::MoveValue)));
+          if (!staging || definition->operands.size() != 1 ||
+              definition->operation != MirOperation::None ||
+              definition->intrinsic != IntrinsicKind::None ||
+              definition->functionTarget)
+            return nullptr;
+          operand = definition->operands.front();
+        }
+        return operand.place != 0 ? body.findPlace(operand.place) : nullptr;
+      };
+      // A text view read by value through an accessor (`h->v`) holds the
+      // text group the accessor's carrier stores: the accessor loan's stored
+      // dependency names that owner, as a binding's held group does.
+      const auto accessorHeldText = [&] {
+        if (loan->kind != MirLoanKind::Stored ||
+            loan->access != AccessMode::ReadOnly ||
+            (instruction.info.type.kind != SemanticType::StringView &&
+             instruction.info.type.kind != SemanticType::CString))
+          return false;
+        const MirPlace *read = argumentReadPlace();
+        if (read == nullptr || read->root != MirPlaceRootKind::Loan ||
+            (read->type.kind != SemanticType::StringView &&
+             read->type.kind != SemanticType::CString))
+          return false;
+        const MirLoan *accessor = body.findLoan(read->loan);
+        if (accessor == nullptr || accessor->kind != MirLoanKind::CallResult ||
+            accessor->storedDependency == 0)
+          return false;
+        const MirLoan *held = body.findLoan(accessor->storedDependency);
+        return held != nullptr && held->kind == MirLoanKind::Stored &&
+               held->source == loan->source;
+      };
+      // A text view read through a raw pointer (`(*p).substr(1)`) borrows
+      // the pointee the pointer loaded from the selected binding designates.
+      const auto rawPointee = [&] {
+        const MirPlace *read = argumentReadPlace();
+        if (!expectedSource || read == nullptr ||
+            read->root != MirPlaceRootKind::Value ||
+            read->projections.empty() ||
+            read->projections.front().kind != MirProjectionKind::RawDereference)
+          return false;
+        const MirInstruction *load = definitionFor(body, read->value);
+        if (load == nullptr || load->operands.size() != 1 ||
+            load->operands.front().place != *expectedSource ||
+            load->operands.front().type.kind != SemanticType::RawPointer)
+          return false;
+        return sameCanonicalPlace(
+            canonicalBorrowOrigin(body, read->id, bindingLoans, shellResult),
+            actualPlace);
+      };
       if (!exactSource && !sameCanonicalPlace(expectedPlace, actualPlace) &&
           !selectedTextField() && !storedReferentOfReceiver() &&
-          !freshClosureValue() && !capturedOwner) {
+          !freshClosureValue() && !capturedOwner && !accessorHeldText() &&
+          !rawPointee()) {
         const std::string expected =
             expectedSource ? std::to_string(*expectedSource) : "unresolved";
         return verificationFailure(
@@ -7792,9 +7888,7 @@ storedCarrierValueOrigin(const MirProgram &program, const MirBody &body,
     }
     if (projection.kind != MirProjectionKind::Field)
       return std::nullopt;
-    const auto owner = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &instance) { return instance.type == projected; });
+    const auto owner = program.findClassByType(projected);
     if (owner == program.classInstances().end())
       return std::nullopt;
     const auto field =
@@ -8772,11 +8866,7 @@ nestedCarrierRoot(const MirProgram &program, const MirBody &body,
         projection.field != carrier->fields[index]) {
       return std::nullopt;
     }
-    const auto instance = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const MirClassInstance &candidate) {
-                                         return candidate.type == projected;
-                                       });
+    const auto instance = program.findClassByType(projected);
     if (instance == program.classInstances().end()) {
       return std::nullopt;
     }
@@ -10031,6 +10121,12 @@ verifyMirAsyncReturn(const MirProgram &program,
     {
       const SemanticType &parameter =
           instance.parameterTypes[instance.returnBorrowParameter];
+      if (dependentTextResult) {
+        // The checked summary names one exact text path in the result and
+        // one read-only text source formal. The result is not itself a
+        // reference or text view, so the carrier tests below do not apply.
+        break;
+      }
       if (textFieldResult) {
         // A field of a class formal holds the caller's text, so the callee
         // has no entry loan for it.
@@ -11450,11 +11546,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
           borrowParameter.arguments.size() != 1) {
         return false;
       }
-      const auto storage = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const MirClassInstance &candidate) {
-            return candidate.type == borrowParameter.arguments.front();
-          });
+      const auto storage =
+          program.findClassByType(borrowParameter.arguments.front());
       return storage != program.classInstances().end() &&
              storage->compilerCapability ==
                  CompilerCapabilityTypeKind::MutexStorage;
@@ -11826,7 +11919,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
 [[nodiscard]] MirVerificationResult verifyMirDropTargets(
     const MirProgram &program, const MirBody &body, std::size_t owner,
     const std::function<std::optional<bool>(const SemanticType &)>
-        &typeRequiresActiveCleanup) {
+        &typeRequiresActiveCleanup,
+    MirCleanupRecipes &recipes) {
   for (const MirDropObligation &obligation : body.dropObligations) {
     std::optional<bool> exactActiveCleanup;
     if (obligation.dropType.type.kind == SemanticType::Lambda &&
@@ -11851,10 +11945,11 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
           "drop obligation " + std::to_string(obligation.id) +
               " does not name its exact active-cleanup descriptor");
     }
-    const auto uniqueCleanup =
+    static const std::optional<MirDropType> noCleanup;
+    const auto &uniqueCleanup =
         obligation.kind == MirDropObligationKind::ObjectAllocation
-            ? std::nullopt
-            : mirUniqueCleanupType(program, obligation.dropType.type);
+            ? noCleanup
+            : recipes(obligation.dropType.type);
     if (uniqueCleanup) {
       if (obligation.dropType != *uniqueCleanup) {
         return verificationFailure(
@@ -12035,11 +12130,7 @@ verifyMirPayloadEnums(const MirProgram &program) {
       return type.arguments.size() == 1 ? query(type.arguments.front(), query)
                                         : std::nullopt;
     case SemanticType::Class: {
-      const auto found = std::find_if(program.classInstances().begin(),
-                                      program.classInstances().end(),
-                                      [&](const MirClassInstance &candidate) {
-                                        return candidate.type == type;
-                                      });
+      const auto found = program.findClassByType(type);
       return found == program.classInstances().end()
                  ? std::nullopt
                  : std::optional<bool>{found->requiresActiveCleanup};
@@ -16601,9 +16692,7 @@ exactScalarUniqueAllocationContract(const MirProgram &program,
           !instruction.definedFailure.empty() ||
           !instruction.localFailureSites.empty())
         return false;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &instance) { return instance.type == pointee; });
+      const auto owner = program.findClassByType(pointee);
       if (owner == program.classInstances().end())
         return false;
       if (instruction.constructorKind == ConstructorKind::Ordinary)
@@ -22185,11 +22274,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
     case MirProjectionKind::Base: {
       const MirClassInstance *base =
           program.findClassInstance(projection.selection);
-      const auto parent = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const MirClassInstance &candidate) {
-                                         return candidate.type == current;
-                                       });
+      const auto parent = program.findClassByType(current);
       if (base == nullptr || parent == program.classInstances().end() ||
           std::none_of(parent->bases.begin(), parent->bases.end(),
                        [&](const HirBaseInstance &candidate) {
@@ -23053,6 +23138,8 @@ verifyMirProgramContracts(const MirProgram &program,
             instruction.intrinsic == IntrinsicKind::ObjectSize ||
             instruction.intrinsic == IntrinsicKind::ObjectAlignment;
         if ((instruction.intrinsic == IntrinsicKind::ObjectDestroy ||
+             instruction.intrinsic == IntrinsicKind::ConstantConstructText ||
+             instruction.intrinsic == IntrinsicKind::ConstantDestroyChars ||
              instruction.intrinsic == IntrinsicKind::ObjectRelocate ||
              instruction.intrinsic == IntrinsicKind::ObjectRelocateRange ||
              instruction.intrinsic == IntrinsicKind::ObjectTake ||
@@ -23065,6 +23152,10 @@ verifyMirProgramContracts(const MirProgram &program,
             !((instruction.intrinsic == IntrinsicKind::ObjectRelocate ||
                instruction.intrinsic == IntrinsicKind::ObjectRelocateRange)
                   ? mir_detail::objectRelocate(program, instruction)
+              : (instruction.intrinsic ==
+                     IntrinsicKind::ConstantConstructText ||
+                 instruction.intrinsic == IntrinsicKind::ConstantDestroyChars)
+                  ? mir_detail::constantCharacterStorage(program, instruction)
               : instruction.intrinsic == IntrinsicKind::ObjectTake
                   ? mir_detail::objectTake(program, instruction)
               : instruction.intrinsic == IntrinsicKind::ObjectRelocateOwned
@@ -23745,11 +23836,7 @@ verifyMirProgramContracts(const MirProgram &program,
                  : std::optional<bool>{enumeration->requiresActiveCleanup};
     }
     case SemanticType::Class: {
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const MirClassInstance &candidate) {
-            return candidate.type == type;
-          });
+      const auto instance = program.findClassByType(type);
       return instance == program.classInstances().end()
                  ? std::nullopt
                  : std::optional<bool>{instance->requiresActiveCleanup};
@@ -26844,36 +26931,41 @@ verifyMirProgramContracts(const MirProgram &program,
                        &completeBorrowSummaries.flowFor(function.body,
                                                         function.id));
           }));
-  appendVerification(result, verifyMirDropTargets(program, program.module(), 0,
-                                                  exactActiveCleanup));
+  // Drop obligations across all bodies name few distinct types.
+  MirCleanupRecipes dropRecipes(program);
+  appendVerification(result,
+                     verifyMirDropTargets(program, program.module(), 0,
+                                          exactActiveCleanup, dropRecipes));
   for (const MirClassInstance &instance : program.classInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.fieldInitializers,
-                                            instance.id, exactActiveCleanup));
+                                            instance.id, exactActiveCleanup,
+                                            dropRecipes));
     appendVerification(
-        result, verifyMirDropTargets(program, instance.staticFieldInitializers,
-                                     instance.id, exactActiveCleanup));
+        result,
+        verifyMirDropTargets(program, instance.staticFieldInitializers,
+                             instance.id, exactActiveCleanup, dropRecipes));
   }
   for (const MirFunctionInstance &instance : program.functionInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirConstructorInstance &instance :
        program.constructorInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirDestructorInstance &instance : program.destructorInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirLambdaInstance &instance : program.lambdaInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
     // A lambda's reference result carries the same owner-dependent return
     // contract as a free function's: verify it through that summary over a
     // static shell naming the lambda's parameters, type and body.
@@ -26901,7 +26993,7 @@ verifyMirProgramContracts(const MirProgram &program,
     appendVerification(result,
                        verifyMirDropTargets(program, *hosted,
                                             program.hostedStartupPlan()->entry,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   return result;
 }
@@ -26936,9 +27028,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
       for (const auto &part : type.arguments)
         finite = finite && self(self, part);
     } else if (type.kind == SemanticType::Class) {
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto owner = program.findClassByType(type);
       if (owner == program.classInstances().end()) {
         finite = false;
       } else {
@@ -26980,9 +27070,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     if (type.kind == SemanticType::Array)
       return type.arguments.size() == 1 && self(self, type.arguments.front());
     if (type.kind == SemanticType::Class) {
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto owner = program.findClassByType(type);
       if (owner == program.classInstances().end() ||
           owner->requiresActiveCleanup || owner->polymorphic ||
           owner->kind == ClassKind::Union ||
@@ -27285,17 +27373,23 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
           : 1;
   if (reuse)
     reuse->recordBodyWorkers(workers);
+  // The program's own contracts are the longest single check.
   std::vector<MirVerificationResult> checked;
+  std::optional<MirVerificationResult> contracts;
   if (workers > 1) {
     checked.resize(addresses.size());
-    MirBodyWorkers::run(workers, addresses.size(), &carrierAnalysis,
-                        MirBodyWorkers::Input::Program,
-                        [&](std::size_t i, MirCarrierAnalysis *worker) {
-                          const auto address = addresses[i];
-                          if (const auto *body = findMirBody(program, address))
-                            checked[i] = verifyMirBody(*body, address.owner,
-                                                       *worker, reuse);
-                        });
+    MirBodyWorkers::run(
+        workers, addresses.size() + 1, &carrierAnalysis,
+        MirBodyWorkers::Input::Program,
+        [&](std::size_t i, MirCarrierAnalysis *worker) {
+          if (i-- == 0) {
+            contracts = verifyMirProgramContracts(program, *worker);
+            return;
+          }
+          const auto address = addresses[i];
+          if (const auto *body = findMirBody(program, address))
+            checked[i] = verifyMirBody(*body, address.owner, *worker, reuse);
+        });
   }
   // Consume completed checks alongside the remaining structural checks in
   // inventory order. Unresolved body addresses still fail here.
@@ -27466,11 +27560,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
             producer && producer->functionTarget
                 ? program.findFunctionInstance(*producer->functionTarget)
                 : nullptr;
-        const auto nominal = std::find_if(
-            program.classInstances().begin(), program.classInstances().end(),
-            [&](const auto &instance) {
-              return instance.type == iteration.elementType;
-            });
+        const auto nominal = program.findClassByType(iteration.elementType);
         // Body verification owns exact cursor and producer identities; the
         // program catalog independently owns the nominal result's traits and
         // selected declaration. Falsifying those traits cannot turn a physical
@@ -27747,8 +27837,9 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
       }
     }
   }
-  appendVerification(result,
-                     verifyMirProgramContracts(program, carrierAnalysis));
+  appendVerification(
+      result, contracts ? std::move(*contracts)
+                        : verifyMirProgramContracts(program, carrierAnalysis));
   appendVerification(result, verifyMirThreadLocalStorage(program));
   // Draft RFC 0015, before frame lowering: the running frame's waker has the
   // waker capability, and no normal path destroys a task that may still be
@@ -27845,8 +27936,9 @@ MirVerificationResult verifyMirProgram(const MirProgram &program,
         mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr, reuse);
     // The optimizer checks this same program immediately after lowering.
     // Hand it the normal exact-program proof, including all caller contracts.
+    // It checks nothing outside GTI_COMPILER_VALIDATION.
     // Diagnostic-only lowering and editor sessions do not retain this copy.
-    if (result.valid() && program.valid() &&
+    if (loweredProgramSealValidation() && result.valid() && program.valid() &&
         (reuse->producesPackage ||
          (reuse->functionReceiptsEnabled() &&
           program.programKind() == ProgramKind::Executable &&

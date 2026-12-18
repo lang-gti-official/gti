@@ -1,0 +1,21 @@
+// A namespace directive supplies the grammar of a macro called in a later namespace opening.
+// --- main.gti
+import "library.gti";
+namespace screen {
+namespace widgets = controls;
+using namespace widgets;
+}
+namespace screen {
+int render() { return view! { Café {42} }; }
+}
+int main() { return screen::render() - 42; }
+// --- library.gti
+export module library;
+import std.syntax;
+using namespace std::syntax;
+namespace controls {
+export #macro(proc) std::syntax::expr view(source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, 2u64));
+}
+}

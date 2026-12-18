@@ -202,8 +202,10 @@ constexpr std::syntax::expr expand<G>(G generator, std::syntax::tokens input)
 }
 ```
 
-Generated identifiers resolve in
-the definition context. Spliced caller tokens preserve caller lookup.
+Generated identifiers resolve in the definition context, including the
+using declarations and namespace directives in effect at the definition.
+A caller span supplied for diagnostics does not change that lookup point.
+Spliced caller tokens preserve caller lookup.
 For a named call, the callee determines lookup even when the parentheses
 come from a different context. For example, a macro can append `()` to a
 caller-supplied `ui::Card` without importing `ui` itself. Supplying just the

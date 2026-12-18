@@ -316,6 +316,12 @@ public:
     write(static_cast<std::underlying_type_t<T>>(value));
   }
   void write(const std::string &value) { write(std::string_view(value)); }
+  void write(const ConstantText &value) {
+    if (const auto *text = value.bytes())
+      write(*text);
+    else
+      complete = false;
+  }
   void write(std::string_view value) {
     write(value.size());
     if (value.size() > maxBytes || bytes.size() > maxBytes - value.size()) {
@@ -889,11 +895,19 @@ struct StagedProgramIdentity {
                  failureMetadata, embeddingPlan, programInitialization,
                  textStaticSymbols, pendingImmutableData, hostedStartupPlan,
                  hostedStartupBody, moduleBody, threadLocalStorage,
-                 payloadEnums, integralEnums, classes, noAmbientStorageImports,
-                 checkedPackageDefinitions, packageRetentions,
-                 packageConstructors, packageDestructors, functions,
-                 nativeCallbacks, threadTasks, constructors, destructors,
-                 lambdas] = program;
+                 payloadEnums, integralEnums, classes, classesByType,
+                 noAmbientStorageImports, checkedPackageDefinitions,
+                 omitsApplicationDefinitions, hiddenImplementations,
+                 assumedPointerTargets, packageRetentions, packageConstructors,
+                 packageDestructors, functions, nativeCallbacks, threadTasks,
+                 constructors, destructors, lambdas] = program;
+    // A derived lookup index, like the archive's.
+    static_cast<void>(classesByType);
+    // As for the archive, a unit never stands for a partial application:
+    // its verification must not rest on assumptions about omitted code.
+    if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
+        !assumedPointerTargets.empty())
+      throw std::logic_error("Incomplete verified macro identity");
 
     w.fields(unit.profile, unit.host, unit.root, unit.input, unit.types, target,
              executionProfile, programKind, sourceDebugProfile, foreignStorage,
@@ -972,16 +986,19 @@ struct StagedProgramIdentity {
                            StagedLocals &locals) {
     BodyKeyWriter w(hir, graph, model, locals);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
-                 enums, symbols, classes, packageEntries, packageConstructors,
-                 packageDestructors, functions, adapters, tasks, ctors, dtors,
-                 lambdas, initialization, entry, embedding, module, tls,
-                 sourceValues] = hir;
-    // Staged programs have no linker or local package receipts.
+                 enums, symbols, classes, classesByType, packageEntries,
+                 packageConstructors, packageDestructors, hidden, pointers,
+                 functions, adapters, tasks, ctors, dtors, lambdas,
+                 initialization, entry, embedding, module, tls, sourceValues] =
+        hir;
+    // Staged programs have no linker or local package receipts, and no
+    // previous application build.
     if (!packageEntries.empty() || !packageConstructors.empty() ||
-        !packageDestructors.empty())
+        !packageDestructors.empty() || !hidden.empty() || !pointers.empty())
       return {};
+    static_cast<void>(classesByType);
     // owners simply keep source nodes alive. The identity includes every
-    // referenced node. The auxiliary reverse lookup index is not an input to
+    // referenced node. The auxiliary lookup indices are not an input to
     // MIR construction. The analysis seal supplies target and source trust.
     w.fields(FOREIGN, native, valid, debug, execution, kind, seal.target,
              seal.sourceGraph, enums, symbols, classes, functions, adapters,

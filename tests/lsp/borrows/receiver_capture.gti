@@ -231,7 +231,7 @@ public:
       this.value += 2;
       return this.value;
     };
-    int result = invoke_mut(callback);  //~ ERROR GTI-S2001 //~ ERROR GTI-S2023
+    int result = invoke_mut(callback);  //~ ERROR GTI-S2001
     // The receiver loan ends at the closure's last use.
     this.value += 1;
     return result;

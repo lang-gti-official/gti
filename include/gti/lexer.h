@@ -68,6 +68,8 @@ public:
     inputCancelled = std::move(cancelled);
   }
   void setErrorLimit(std::size_t limit) { errorLimit = limit; }
+  // During a SourceSelection call: the byte offset of the marked brace.
+  [[nodiscard]] std::size_t scanOffset() const { return current; }
   Lexer(Lexer &&) = default;
   Lexer(const Lexer &) = delete;
   Lexer &operator=(Lexer &&) = default;
