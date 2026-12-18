@@ -1,0 +1,9 @@
+// A namespace directive makes a component navigable inside its namespace only.
+//@ definition @use: @provider
+//@ definition @outside: none
+namespace ui { int /*@provider*/ThemeProvider() { return 42; } }
+namespace app {
+  using namespace ui;
+  int render() { return /*@use*/ThemeProvider(); }
+}
+int main() { return /*@outside*/ThemeProvider(); }  //~ ERROR GTI-S2001

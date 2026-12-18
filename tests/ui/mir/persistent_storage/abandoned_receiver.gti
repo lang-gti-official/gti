@@ -1,0 +1,21 @@
+// An interrupted call does not keep its thread-local receiver borrowed during outer cleanup.
+import std.string;
+import std.string_view;
+import std.utility;
+struct Live {
+  Live() = default;
+  mut int n = 0;
+  bool apply(std::string_view path, std::string text) mut { this.n = 1; return true; }
+};
+thread_local mut Live live{};
+class Watch {
+public:
+ Watch() = default;
+ ~Watch() { live.n = 2; }
+};
+int main() {
+  Watch w{};
+  auto path = std::string("a");
+  mut auto text = std::string("body");
+  return live.apply(path.view(), std::move(text)) ? 0 : 1;
+}

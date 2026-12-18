@@ -6394,8 +6394,7 @@ auto SemanticVisitor::Impl::visitMutableFieldGroupDecl(
 
 auto SemanticVisitor::Impl::visitUsingDecl(const UsingDecl &stmt) -> void {
   const auto &target = stmt.target();
-  const bool local =
-      functionDepth != 0 || lambdaDepth != 0 || stmt.opensNamespace();
+  const bool local = functionDepth != 0 || lambdaDepth != 0;
   std::optional<UsingBinding> localBinding;
   const UsingBinding *binding = nullptr;
   // A source-level declaration takes its own lexical order, so it sees

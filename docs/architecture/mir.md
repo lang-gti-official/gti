@@ -2368,9 +2368,12 @@ Read-only structural range elements retain the exact iterator dereference
 a range reached through a borrowed-success carrier and reference accessor.
 Source-defined iterators can carry that exact owner through a separate
 `storedDependency` rather than a parent reborrow; both relations retain their
-independent identity and child-first endpoint checks. When the range is a
-reference formal's referent, the range loan is the formal's entry loan, which
-no local binding carries: the cursor keeps its `begin()` `Stored` loan directly
+independent identity and child-first endpoint checks. A structural traversal
+through a read-only formal with an opaque, single stored entry group gives
+the hidden range reference a loop-local reborrow below the formal. That
+loan names the selected range storage and keeps the external dependency
+separate, even when another accessor also uses the formal. When the range
+loan is the formal's entry loan, the cursor keeps its `begin()` `Stored` loan directly
 below the entry, and the staged element owner and element alias carry the
 element access `CallResult` whose `storedDependency` is that cursor. The
 program verifier
@@ -3666,9 +3669,13 @@ boundary. This closes effects only; dispatch, failure edges, cleanup and argumen
 scheduling stay unchanged, and a readonly receiver does not imply a pure callee.
 For an exact persistent-storage reference input, the independently verified
 `CallInput` checkpoint also starts protection before later inputs execute.
-Its unique consuming invocation (or an interrupted invocation's terminal
-boundary) ends that explicit scheduling interval. The verifier walks that
-interval through the existing CFG and uses the same canonical overlap rules,
+The interval includes the consuming invocation and the evaluation of every
+later input. If a later input fails, the verified failure edge cannot resume
+a normal invocation. The staged reference's only use is then unreachable,
+so its scheduling interval ends on that edge before cleanup. Without a
+known normal consumer the interval still extends to the terminal boundary.
+Independent loans and prepared owners keep their own cleanup obligations.
+The verifier walks this interval through the CFG using canonical overlap rules,
 including hidden callee effects; it does not infer another NLL lifetime or
 invent a temporary borrow that an otherwise legal returned reference would
 need to outlive. Already-loaned inputs retain their ordinary loan proof.

@@ -4,6 +4,8 @@
 #include "failure.h"
 #include "placement.h"
 
+#include "gti/mir_effects.h"
+
 #include <functional>
 #include <map>
 
@@ -90,6 +92,9 @@ private:
   Failures &failures;
   Dispatch &dispatch;
   FindBody findBody;
+  // The session's program is fixed while it emits; every cleanup re-proves
+  // its recipe against the canonical one for its type.
+  MirCleanupRecipes recipes;
   std::vector<std::pair<MirDropType, llvm::Function *>> cleanups;
   llvm::Function *inertCleanup = nullptr;
   std::map<llvm::Type *, llvm::Function *> moves;

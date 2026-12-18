@@ -1,0 +1,16 @@
+// Ordinary procedural input aliases win before nearer grouped selections.
+// --- main.gti
+import "library.gti";
+int main() { return controls::view! { Café {42} } - 42; }
+// --- library.gti
+export module library;
+import std.syntax;
+using Input = std::syntax::source;
+namespace raw { using Input = std::syntax::tokens; }
+namespace controls {
+using raw::{Input};
+export #macro(proc) std::syntax::expr view(Input input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, 2u64));
+}
+}
