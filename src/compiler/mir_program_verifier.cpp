@@ -6366,9 +6366,79 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           loan->access == AccessMode::ReadOnly &&
           (instruction.info.type.kind == SemanticType::StringView ||
            instruction.info.type.kind == SemanticType::CString);
+      // The place a text argument was read from, through its staging.
+      const auto argumentReadPlace = [&]() -> const MirPlace * {
+        if (instruction.borrowOrigin != BorrowOriginKind::Argument ||
+            instruction.borrowArgument >= instruction.operands.size())
+          return nullptr;
+        MirOperand operand = instruction.operands[instruction.borrowArgument];
+        for (std::size_t depth = 0; operand.kind == MirOperandKind::Value &&
+                                    depth <= body.values.size();
+             ++depth) {
+          const MirInstruction *definition = definitionFor(body, operand.value);
+          // Only staging that carries the same value forward: a call or a
+          // conversion yields another value with its own provenance.
+          const bool staging =
+              definition != nullptr &&
+              (definition->kind == MirInstructionKind::Load ||
+               definition->kind == MirInstructionKind::Move ||
+               (definition->kind == MirInstructionKind::CallInput &&
+                (definition->callInputKind == HirCallInputKind::Value ||
+                 definition->callInputKind == HirCallInputKind::CopyValue ||
+                 definition->callInputKind == HirCallInputKind::MoveValue)));
+          if (!staging || definition->operands.size() != 1 ||
+              definition->operation != MirOperation::None ||
+              definition->intrinsic != IntrinsicKind::None ||
+              definition->functionTarget)
+            return nullptr;
+          operand = definition->operands.front();
+        }
+        return operand.place != 0 ? body.findPlace(operand.place) : nullptr;
+      };
+      // A text view read by value through an accessor (`h->v`) holds the
+      // text group the accessor's carrier stores: the accessor loan's stored
+      // dependency names that owner, as a binding's held group does.
+      const auto accessorHeldText = [&] {
+        if (loan->kind != MirLoanKind::Stored ||
+            loan->access != AccessMode::ReadOnly ||
+            (instruction.info.type.kind != SemanticType::StringView &&
+             instruction.info.type.kind != SemanticType::CString))
+          return false;
+        const MirPlace *read = argumentReadPlace();
+        if (read == nullptr || read->root != MirPlaceRootKind::Loan ||
+            (read->type.kind != SemanticType::StringView &&
+             read->type.kind != SemanticType::CString))
+          return false;
+        const MirLoan *accessor = body.findLoan(read->loan);
+        if (accessor == nullptr || accessor->kind != MirLoanKind::CallResult ||
+            accessor->storedDependency == 0)
+          return false;
+        const MirLoan *held = body.findLoan(accessor->storedDependency);
+        return held != nullptr && held->kind == MirLoanKind::Stored &&
+               held->source == loan->source;
+      };
+      // A text view read through a raw pointer (`(*p).substr(1)`) borrows
+      // the pointee the pointer loaded from the selected binding designates.
+      const auto rawPointee = [&] {
+        const MirPlace *read = argumentReadPlace();
+        if (!expectedSource || read == nullptr ||
+            read->root != MirPlaceRootKind::Value ||
+            read->projections.empty() ||
+            read->projections.front().kind != MirProjectionKind::RawDereference)
+          return false;
+        const MirInstruction *load = definitionFor(body, read->value);
+        if (load == nullptr || load->operands.size() != 1 ||
+            load->operands.front().place != *expectedSource ||
+            load->operands.front().type.kind != SemanticType::RawPointer)
+          return false;
+        return sameCanonicalPlace(
+            canonicalBorrowOrigin(body, read->id, bindingLoans, shellResult),
+            actualPlace);
+      };
       if (!exactSource && !sameCanonicalPlace(expectedPlace, actualPlace) &&
           !selectedTextField() && !storedReferentOfReceiver() &&
-          !freshClosureValue() && !capturedOwner) {
+          !freshClosureValue() && !capturedOwner && !accessorHeldText() &&
+          !rawPointee()) {
         const std::string expected =
             expectedSource ? std::to_string(*expectedSource) : "unresolved";
         return verificationFailure(
@@ -11849,7 +11919,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
 [[nodiscard]] MirVerificationResult verifyMirDropTargets(
     const MirProgram &program, const MirBody &body, std::size_t owner,
     const std::function<std::optional<bool>(const SemanticType &)>
-        &typeRequiresActiveCleanup) {
+        &typeRequiresActiveCleanup,
+    MirCleanupRecipes &recipes) {
   for (const MirDropObligation &obligation : body.dropObligations) {
     std::optional<bool> exactActiveCleanup;
     if (obligation.dropType.type.kind == SemanticType::Lambda &&
@@ -11874,10 +11945,11 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
           "drop obligation " + std::to_string(obligation.id) +
               " does not name its exact active-cleanup descriptor");
     }
-    const auto uniqueCleanup =
+    static const std::optional<MirDropType> noCleanup;
+    const auto &uniqueCleanup =
         obligation.kind == MirDropObligationKind::ObjectAllocation
-            ? std::nullopt
-            : mirUniqueCleanupType(program, obligation.dropType.type);
+            ? noCleanup
+            : recipes(obligation.dropType.type);
     if (uniqueCleanup) {
       if (obligation.dropType != *uniqueCleanup) {
         return verificationFailure(
@@ -26859,36 +26931,41 @@ verifyMirProgramContracts(const MirProgram &program,
                        &completeBorrowSummaries.flowFor(function.body,
                                                         function.id));
           }));
-  appendVerification(result, verifyMirDropTargets(program, program.module(), 0,
-                                                  exactActiveCleanup));
+  // Drop obligations across all bodies name few distinct types.
+  MirCleanupRecipes dropRecipes(program);
+  appendVerification(result,
+                     verifyMirDropTargets(program, program.module(), 0,
+                                          exactActiveCleanup, dropRecipes));
   for (const MirClassInstance &instance : program.classInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.fieldInitializers,
-                                            instance.id, exactActiveCleanup));
+                                            instance.id, exactActiveCleanup,
+                                            dropRecipes));
     appendVerification(
-        result, verifyMirDropTargets(program, instance.staticFieldInitializers,
-                                     instance.id, exactActiveCleanup));
+        result,
+        verifyMirDropTargets(program, instance.staticFieldInitializers,
+                             instance.id, exactActiveCleanup, dropRecipes));
   }
   for (const MirFunctionInstance &instance : program.functionInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirConstructorInstance &instance :
        program.constructorInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirDestructorInstance &instance : program.destructorInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   for (const MirLambdaInstance &instance : program.lambdaInstances()) {
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
     // A lambda's reference result carries the same owner-dependent return
     // contract as a free function's: verify it through that summary over a
     // static shell naming the lambda's parameters, type and body.
@@ -26916,7 +26993,7 @@ verifyMirProgramContracts(const MirProgram &program,
     appendVerification(result,
                        verifyMirDropTargets(program, *hosted,
                                             program.hostedStartupPlan()->entry,
-                                            exactActiveCleanup));
+                                            exactActiveCleanup, dropRecipes));
   }
   return result;
 }

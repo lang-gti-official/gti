@@ -1,0 +1,13 @@
+// Completion includes selected and opened names only after their declarations.
+//@ completion @before: !uiButton !uiCard !uiTheme !uiHidden
+//@ completion @after: uiButton uiCard uiTheme !uiHidden
+namespace controls {
+  int uiButton() { return 1; }
+  int uiCard() { return 2; }
+  int uiHidden() { return 3; }
+}
+namespace themes { int uiTheme() { return 4; } }
+int before() { return ui/*^before*/(); }  //~ ERROR GTI-S2001
+using controls::{uiButton, uiCard};
+using namespace themes;
+int main() { return ui/*^after*/(); }  //~ ERROR GTI-S2001

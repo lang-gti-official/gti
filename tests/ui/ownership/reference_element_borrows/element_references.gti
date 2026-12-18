@@ -1,0 +1,57 @@
+// A reference to an array element can be formed through a reference to a
+// class, with a constant or a run-time index, at any array depth.
+//@ run-pass
+class S {
+public:
+  mut int[3] v = {4, 5, 6};
+  constexpr S() {}
+};
+class Grid {
+public:
+  mut int[2][3] cells = {{1, 2, 3}, {4, 5, 6}};
+  mut S[2] rows = {S(), S()};
+  constexpr Grid() {}
+};
+int through_local_reference(int k) {
+  mut S t{};
+  mut S& s = t;
+  mut int& z = s.v[k];
+  z = 9;
+  return s.v[1];
+}
+int constant_index() {
+  mut S t{};
+  mut S& s = t;
+  mut int& z = s.v[2];
+  z = 8;
+  return t.v[2];
+}
+int read_only(int k) {
+  S t{};
+  S& s = t;
+  int& z = s.v[k];
+  return z;
+}
+int through_parameter(mut S& s, int k) {
+  mut int& z = s.v[k];
+  z += 10;
+  return s.v[k];
+}
+int nested(mut Grid& g, int i, int j) {
+  mut int& c = g.cells[i][j];
+  c = 40;
+  mut int& r = g.rows[i].v[j];
+  r = 50;
+  return g.cells[1][2] + g.rows[1].v[2];
+}
+int main() {
+  if (through_local_reference(1) != 9) return 1;
+  if (constant_index() != 8) return 2;
+  if (read_only(1) != 5) return 3;
+  mut S t{};
+  if (through_parameter(t, 0) != 14 || t.v[0] != 14) return 4;
+  mut Grid g{};
+  if (nested(g, 1, 2) != 90 || g.cells[1][2] != 40 || g.rows[1].v[2] != 50)
+    return 5;
+  return 0;
+}

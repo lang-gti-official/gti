@@ -1,0 +1,15 @@
+// A namespace directive contributes only to later code in the enclosing namespace and its descendants.
+namespace view { int measure() { return 42; } }
+
+namespace screen {
+int before() { return measure(); }  //~ ERROR GTI-S2001
+}
+namespace screen {
+using namespace view;
+namespace inner { int read() { return measure(); } }
+}
+namespace screen {
+int after() { return measure(); }
+}
+
+int main() { return measure(); }  //~ ERROR GTI-S2001

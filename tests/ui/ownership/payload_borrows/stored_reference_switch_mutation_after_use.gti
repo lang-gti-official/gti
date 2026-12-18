@@ -1,0 +1,41 @@
+// A payload reference bound through an object's stored reference field ends
+// with its switch, so the object may mutate the enum afterwards.
+//@ run-pass
+class Shape {
+public:
+  int side;
+  constexpr Shape(int side) : side(side) {}
+};
+
+enum class Item { none, count(int n), shape(Shape s) };
+
+class Editor {
+public:
+  mut Item& item;
+  constexpr Editor(mut Item& item) : item(item) {}
+  constexpr void reset() mut { this.item = Item::count(1); }
+};
+
+int side_then_reset() {
+  mut Item item = Item::shape(Shape(3));
+  mut Editor editor{item};
+  mut int side = 0;
+  switch (editor.item) {
+  case Item::shape(auto& s): {
+    side = s.side;
+    break;
+  }
+  default: break;
+  }
+  editor.reset();
+  switch (item) {
+  case Item::count(n): return side + n;
+  default: return 0;
+  }
+}
+
+int main() {
+  if (side_then_reset() != 4)
+    return 1;
+  return 0;
+}

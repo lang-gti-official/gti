@@ -1,0 +1,23 @@
+// Ordinary declarations and inner fallback scopes take precedence over file-scope namespace directives.
+namespace left {
+struct Count { int value; };
+int measure() { return 1; }
+int size() { return 1; }
+}
+namespace right {
+struct Count { int value; };
+int measure() { return 2; }
+int size() { return 2; }
+}
+namespace preferred { constexpr int size() { return 42; } }
+using namespace left;
+using namespace right;
+
+using Count = int;
+constexpr int measure() { return 42; }
+namespace screen {
+using namespace preferred;
+static_assert(size() == 42);
+}
+static_assert(measure() == 42);
+int main() { Count count = measure(); return count - 42; }

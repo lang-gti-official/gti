@@ -1,0 +1,7 @@
+// A grouped selective declaration cannot re-export members.
+export module main;
+namespace ui {
+int first() { return 1; }
+int second() { return 2; }
+}
+export using ui::{first, second};  //~ ERROR GTI-S2098 Only namespace-scope API declarations can be exported

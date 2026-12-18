@@ -1,0 +1,33 @@
+// Grouped selectors retain their declaration identities at file, namespace and block scope.
+//@ run-pass
+namespace ui {
+struct Button {
+  int value;
+  Button(int value) : value(value) {}
+};
+Button make() { return Button(41); }
+Button make(int value) { return Button(value); }
+}
+namespace ui::async {}
+namespace ui::detail {
+using Count = int;
+int offset() { return 1; }
+}
+
+using ui::{Button, make, async};
+
+namespace app {
+using ui::detail::{Count, offset,};
+Count measure() {
+  Button button = make(42);
+  return button.value - offset();
+}
+}
+
+int main() {
+#if target.os != "never"
+  using ui::detail::{Count, offset};
+#endif
+  Count value = app::measure();
+  return value + offset() - make(42).value;
+}

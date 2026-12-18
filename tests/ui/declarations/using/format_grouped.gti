@@ -1,0 +1,17 @@
+// Formatting preserves compact and multiline using groups and type aliases.
+//@ check-pass
+//@ format-stable
+//@ snapshot: format
+namespace ui::detail{
+constexpr int First=1;
+constexpr int Second=2;
+}
+using ui :: detail :: { First , Second };
+using Count=int;
+int main(){
+  using ui::detail::{
+First, // selected explicitly
+     Second,
+};
+  return First+Second-3;
+}

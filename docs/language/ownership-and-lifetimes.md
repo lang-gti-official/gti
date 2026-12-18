@@ -1172,6 +1172,10 @@ ownership-transfer facts. Moving a fresh result into a destination does not run
 its eventual destructor at the initializer boundary. Replacing an already live
 object, however, checks its old cleanup at that operation, and a propagating
 failure checks cleanup of inputs that have not yet transferred.
+If evaluating an argument fails, the abandoned call can no longer use an
+earlier reference argument or receiver. That binding alone does not prevent
+a destructor from accessing the same global or thread-local storage during
+unwinding. Any separate borrow needed by cleanup remains protected.
 
 Destructive movement out of persistent storage is not admitted without a
 contract that restores its availability across calls. This extends the existing

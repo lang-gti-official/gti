@@ -2,6 +2,8 @@
 #include "gti/ast_clone.h"
 #include "gti/lexer.h"
 
+#include "using_group.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
@@ -223,11 +225,13 @@ public:
             continue;
           }
           interfaceLambdaCount = 0;
-          auto topLevel = declaration();
+          StmtList usingMembers;
+          auto topLevel = declaration(usingMembers);
           topLevel->setInterfaceLambdaCount(interfaceLambdaCount);
           topLevel = withConditionalEntries(std::move(topLevel));
           StmtPtr entry = asyncProgramEntry(*topLevel);
           declarations.emplace_back(std::move(topLevel));
+          appendUsingMembers(declarations, usingMembers);
           if (entry)
             declarations.emplace_back(std::move(entry));
         } catch (const ParseError &) {
@@ -391,16 +395,16 @@ private:
   // Both statement funnels stamp the parser-recorded full extent onto the
   // returned node so tooling can consume enclosing declaration ranges
   // without re-deriving structure from punctuation.
-  StmtPtr declaration() {
+  StmtPtr declaration(StmtList &usingMembers) {
     const NestingGuard nesting = enterNesting(peek());
     captureSyntaxCompletion(SyntaxCompletionKind::Declaration);
     const Token start = peek();
-    StmtPtr result = declarationWithoutExtent();
+    StmtPtr result = declarationWithoutExtent(usingMembers);
     stampExtent(result, start);
     return result;
   }
 
-  StmtPtr declarationWithoutExtent() {
+  StmtPtr declarationWithoutExtent(StmtList &usingMembers) {
     if (const std::optional<std::size_t> offset = misplacedExportOffset()) {
       // Recover as though 'export' had been written first, so tooling keeps
       // the exported declaration while the syntax error prevents generation.
@@ -412,7 +416,8 @@ private:
       }
       tokens.erase(tokens.begin() +
                    static_cast<std::ptrdiff_t>(current + *offset));
-      StmtPtr result = declaration();
+      StmtPtr result = declaration(usingMembers);
+      usingMembers.clear();
       if (result->exportKeyword()) {
         throw redundantTokenError(keyword,
                                   "A declaration cannot repeat 'export'.");
@@ -422,7 +427,9 @@ private:
     }
     if (match({TokenKind::EXPORT})) {
       const Token keyword = previous();
-      StmtPtr result = declaration();
+      StmtPtr result = declaration(usingMembers);
+      // The first UsingDecl carries the invalid export for module validation.
+      usingMembers.clear();
       if (result->exportKeyword()) {
         throw redundantTokenError(*result->exportKeyword(),
                                   "A declaration cannot repeat 'export'.");
@@ -462,7 +469,7 @@ private:
     if (match({TokenKind::USING})) {
       Token keyword = previous();
       if (check(TokenKind::NAMESPACE) || peekAt(1).kind == TokenKind::SCOPE)
-        return usingDeclaration(std::move(keyword), false);
+        return usingDeclaration(std::move(keyword), usingMembers);
       return typeAliasDeclaration(std::move(keyword));
     }
     if (match({TokenKind::ENUM})) {
@@ -714,7 +721,9 @@ private:
     StmtList declarations;
     while (!check(TokenKind::RIGHT_BRACE) && !isAtEnd()) {
       try {
-        declarations.emplace_back(declaration());
+        StmtList usingMembers;
+        declarations.emplace_back(declaration(usingMembers));
+        appendUsingMembers(declarations, usingMembers);
       } catch (const ParseError &) {
         synchronize(true, false, true);
       }
@@ -723,17 +732,93 @@ private:
     return std::make_shared<NamespaceDecl>(name, std::move(declarations));
   }
 
-  StmtPtr usingDeclaration(Token keyword, bool insideBlock) {
+  StmtPtr usingDeclaration(Token keyword, StmtList &usingMembers) {
     const bool opensNamespace = match({TokenKind::NAMESPACE});
-    if (opensNamespace && !insideBlock)
-      throw error(keyword, "'using namespace' is only allowed inside a block.");
-    NamePath target = parseNamePath();
+    NamePath target(consume(TokenKind::IDENTIFIER, "Expect qualified name."));
+    while (match({TokenKind::SCOPE})) {
+      if (match({TokenKind::LEFT_BRACE}))
+        return usingGroup(std::move(keyword), target, opensNamespace,
+                          usingMembers);
+      target.segments.emplace_back(
+          consume(TokenKind::IDENTIFIER, "Expect name after '::'."));
+    }
     if (!opensNamespace && target.segments.size() < 2)
       throw error(target.last(),
                   "A using declaration requires a qualified name.");
     consume(TokenKind::SEMICOLON, "Expect ';' after using declaration.");
     return std::make_shared<UsingDecl>(std::move(keyword), std::move(target),
                                        opensNamespace);
+  }
+
+  StmtPtr usingGroup(Token keyword, const NamePath &prefix, bool opensNamespace,
+                     StmtList &usingMembers) {
+    std::vector<Token> members;
+    try {
+      if (opensNamespace)
+        throw error(previous(), "'using namespace' requires a namespace name.");
+      do {
+        Token member = isPathSegmentKeyword(peek().kind)
+                           ? advance()
+                           : consume(TokenKind::IDENTIFIER,
+                                     "Expect a member name in using group.");
+        member.kind = TokenKind::IDENTIFIER;
+        members.push_back(std::move(member));
+      } while (match({TokenKind::COMMA}) && !check(TokenKind::RIGHT_BRACE));
+      consume(TokenKind::RIGHT_BRACE,
+              "Expect ',' or '}' after using group member.");
+    } catch (const ParseError &) {
+      // The ordinary item recovery no longer sees the opening brace.
+      // Track nested braces so malformed group items do not end the block.
+      std::size_t depth = 1;
+      while (depth != 0 && !isAtEnd() && !isConditionalBoundary() &&
+             !check(TokenKind::SEMICOLON)) {
+        if (match({TokenKind::LEFT_BRACE}))
+          ++depth;
+        else if (match({TokenKind::RIGHT_BRACE}))
+          --depth;
+        else
+          advance();
+      }
+      Token semicolon =
+          match({TokenKind::SEMICOLON})
+              ? previous()
+              : generatedToken(TokenKind::SEMICOLON, ";", keyword);
+      missingTokenError = false;
+      return std::make_shared<EmptyStmt>(std::move(semicolon));
+    }
+    Token semicolon =
+        consume(TokenKind::SEMICOLON, "Expect ';' after using declaration.");
+
+    std::size_t prefixBytes = 0;
+    for (const Token &segment : prefix.segments)
+      prefixBytes += segment.lexeme.size() + 2;
+    if (!usingGroupPrefixFits(prefixBytes, prefix.segments.size(),
+                              members.size())) {
+      error(keyword, "Using group repeats too much namespace prefix data. "
+                     "Split it into smaller using declarations.");
+      return std::make_shared<EmptyStmt>(std::move(semicolon));
+    }
+
+    // All members enter the enclosing scope after the complete declaration.
+    // Each member retains its original source identity and reference token.
+    const auto makeMember = [&](Token member) {
+      NamePath target = prefix;
+      target.segments.push_back(std::move(member));
+      return std::make_shared<UsingDecl>(keyword, std::move(target), false);
+    };
+    StmtPtr first = makeMember(std::move(members.front()));
+    for (std::size_t index = 1; index < members.size(); ++index)
+      usingMembers.push_back(makeMember(std::move(members[index])));
+    return first;
+  }
+
+  static void appendUsingMembers(StmtList &statements, StmtList &usingMembers) {
+    const auto &extent = statements.back()->extent();
+    for (auto &member : usingMembers) {
+      if (extent)
+        member->setExtent(*extent);
+      statements.push_back(std::move(member));
+    }
   }
 
   StmtPtr typeAliasDeclaration(Token keyword) {
@@ -1656,7 +1741,7 @@ private:
       while (!check(TokenKind::RIGHT_BRACE) && !isAtEnd()) {
         const auto itemStart = current;
         try {
-          members.emplace_back(item(ItemContext::ClassMember));
+          appendItem(members, ItemContext::ClassMember);
         } catch (const ParseError &) {
           synchronizeItem(itemStart, true, false, false, true);
         }
@@ -2963,7 +3048,7 @@ private:
     while (!check(TokenKind::RIGHT_BRACE) && !isAtEnd()) {
       const auto itemStart = current;
       try {
-        members.emplace_back(item(ItemContext::MutableFieldGroup));
+        appendItem(members, ItemContext::MutableFieldGroup);
       } catch (const ParseError &) {
         synchronizeItem(itemStart, true, false, false, false, false, false);
       }
@@ -3523,7 +3608,7 @@ private:
     while (!check(TokenKind::RIGHT_BRACE) && !isAtEnd()) {
       const auto itemStart = current;
       try {
-        statements.emplace_back(item(ItemContext::Block));
+        appendItem(statements, ItemContext::Block);
       } catch (const ParseError &) {
         synchronizeItem(itemStart, true, true, false);
       }
@@ -3533,7 +3618,7 @@ private:
     return statements;
   }
 
-  StmtPtr item(ItemContext context) {
+  void appendItem(StmtList &statements, ItemContext context) {
     if (context != ItemContext::MutableFieldGroup) {
       captureSyntaxCompletion(context == ItemContext::Declaration
                                   ? SyntaxCompletionKind::Declaration
@@ -3542,9 +3627,11 @@ private:
                                   : SyntaxCompletionKind::Statement);
     }
     const Token start = peek();
-    StmtPtr result = itemWithoutExtent(context);
+    StmtList usingMembers;
+    StmtPtr result = itemWithoutExtent(context, usingMembers);
     stampExtent(result, start);
-    return result;
+    statements.push_back(std::move(result));
+    appendUsingMembers(statements, usingMembers);
   }
 
   void stampExtent(const StmtPtr &statement, const Token &start) const {
@@ -3568,9 +3655,9 @@ private:
                                     .line = start.line});
   }
 
-  StmtPtr itemWithoutExtent(ItemContext context) {
+  StmtPtr itemWithoutExtent(ItemContext context, StmtList &usingMembers) {
     if (context == ItemContext::Declaration) {
-      return declarationWithoutExtent();
+      return declarationWithoutExtent(usingMembers);
     }
     if (match({TokenKind::HASH_MACRO})) {
       throw error(previous(), "Typed macros are limited to namespace scope.");
@@ -3602,7 +3689,7 @@ private:
       }
       if (context == ItemContext::Block &&
           (check(TokenKind::NAMESPACE) || peekAt(1).kind == TokenKind::SCOPE))
-        return usingDeclaration(previous(), true);
+        return usingDeclaration(previous(), usingMembers);
       throw error(previous(),
                   "Type aliases are limited to namespace or class scope.");
     }
@@ -3799,7 +3886,7 @@ private:
              !isConditionalBoundary()) {
         const auto itemStart = current;
         try {
-          statements.emplace_back(item(context));
+          appendItem(statements, context);
         } catch (const ParseError &) {
           synchronizeItem(itemStart, context != ItemContext::Declaration,
                           context == ItemContext::Block,
@@ -4340,7 +4427,7 @@ private:
                !check(TokenKind::RIGHT_BRACE) && !isAtEnd()) {
           const auto itemStart = current;
           try {
-            statements.emplace_back(item(ItemContext::Block));
+            appendItem(statements, ItemContext::Block);
           } catch (const ParseError &) {
             synchronizeItem(itemStart, true, true, false, false, true);
           }

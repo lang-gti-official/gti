@@ -74,3 +74,58 @@ int main() {
             (primary_expression
               (identifier))
             (argument_list)))))))
+
+==================
+Grouped names and namespace directives
+==================
+
+using namespace widgets;
+using ui::controls::{Button, Card,};
+namespace screen {
+  using namespace widgets::layout;
+  using ui::{ThemeProvider};
+}
+int render() {
+  using ui::{Card, Button};
+  return 1;
+}
+
+---
+
+(source_file
+  (using_directive
+    (identifier))
+  (using_declaration
+    (using_group
+      (scoped_identifier
+        (identifier)
+        (identifier))
+      (identifier)
+      (identifier)))
+  (namespace_declaration
+    (identifier)
+    (namespace_body
+      (using_directive
+        (scoped_identifier
+          (identifier)
+          (identifier)))
+      (using_declaration
+        (using_group
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (using_declaration
+        (using_group
+          (identifier)
+          (identifier)
+          (identifier)))
+      (return_statement
+        (initializer_expression
+          (primary_expression
+            (literal
+              (integer_literal))))))))

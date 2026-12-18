@@ -1,0 +1,17 @@
+// A later argument fails before invocation. The abandoned input cannot observe scope cleanup.
+//@ run-fail
+//@ stdout: 9
+//@ stderr-contains: index_out_of_bounds
+thread_local mut int counter = 1;
+class Guard {
+public:
+  Guard() = default;
+  ~Guard() { counter = 9; std::println(counter); }
+};
+int read(int& input, int value) { return input + value; }
+int run(int index) {
+  Guard guard{};
+  int[2] values = {1, 2};
+  return read(counter, values[index]);
+}
+int main() { return run(5); }

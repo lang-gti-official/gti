@@ -1,0 +1,14 @@
+// Grouped selectors do not affect preceding code or escape their block.
+namespace ui {
+int first() { return 1; }
+int second() { return 2; }
+}
+
+int main() {
+  {
+    int before = second();  //~ ERROR GTI-S2001
+    using ui::{first, second};
+    int after = first() + second();
+  }
+  return first();  //~ ERROR GTI-S2001
+}

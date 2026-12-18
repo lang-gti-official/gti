@@ -104,6 +104,8 @@ std::vector<LoweringLevel> loweringSchedule(const HirProgram &source,
     add(Kind::Lambda, lambda.id, lambda.body);
   MirCarrierAnalysis analysis(signatures);
   MirCarrierAnalysisScope scope(analysis);
+  // Bodies name few distinct value types; derive each cleanup once.
+  MirCleanupRecipes recipes(signatures);
   for (Index id = 0; id < nodes.size(); ++id) {
     auto &node = nodes[id];
     auto edge = [&](Kind kind, Index target) {
@@ -132,7 +134,7 @@ std::vector<LoweringLevel> loweringSchedule(const HirProgram &source,
       // Cleanup may reach a destructor through any aggregate, including
       // payload enums, closure captures and nested owners. Ask the same
       // recipe used by verification rather than filtering the outer kind.
-      if (auto cleanup = mirUniqueCleanupType(signatures, *t))
+      if (const auto &cleanup = recipes(*t))
         for (auto target : mirDropDestructorTargets(*cleanup))
           edge(Kind::Destructor, target);
     };

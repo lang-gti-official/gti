@@ -1,0 +1,1 @@
+`GTI_TRACE_MACRO_STEPS=1` records every step a constant evaluation charges, with the result it would report if the step limit ran out there, so one traced compile shows the outcome at every smaller `--constexpr-steps` limit.

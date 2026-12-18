@@ -1,11 +1,13 @@
 # Semantic Analysis
 
-Selective using declarations and block namespace directives supply fallback
-names to semantic lookup. Namespace-scope declarations are indexed by source
-unit in the declaration catalog. Block bindings travel with the lexical scope
-snapshots. Lookup reuses visibility and returns the original declarations and
-overload sets. Resolved expression identities lower normally, and block using
-statements have no runtime effects.
+Selective using declarations and namespace directives supply fallback
+names to semantic lookup. The declaration catalog indexes both forms by
+source unit at file and namespace scope. Lookup checks the enclosing
+namespace path and the end of the declaration before considering a binding.
+Block bindings travel with the lexical scope snapshots. Lookup reuses
+visibility and returns the original declarations and overload sets.
+Resolved expression identities lower normally, and block using statements
+have no runtime effects.
 
 Status: Current implementation.
 

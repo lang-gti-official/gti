@@ -9535,6 +9535,139 @@ int main() {
   }
 }
 
+// A view method on a view read through a smart pointer or a raw pointer
+// verifies. The accessor exemption follows only staging that carries the same
+// value: a view returned by a one-argument call keeps its own provenance, so a
+// forged loan naming the accessor's text group is still rejected there.
+void testPointerViewMethodLoanSources() {
+  const auto standardLibrary =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+  const auto frontend =
+      lang::Frontend({.target = lang::TargetInfo::host()})
+          .analyze("pointer-view-method-loans.gti", R"gti(
+import std.string;
+import std.memory;
+class Hv {
+public:
+  mut std::string_view v = "";
+  constexpr Hv() {}
+};
+std::string_view other(std::string_view a) { return "zzzz"; }
+int direct() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  return int(h->v.substr(0, 3).size());
+}
+int through_call() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  return int(other(h->v).substr(0, 3).size());
+}
+int raw() {
+  std::string_view sv = "abcd";
+  unsafe {
+    const std::string_view* p = &sv;
+    return int((*p).substr(1).size());
+  }
+}
+int main() { return direct() + through_call() + raw(); }
+)gti",
+                   {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "view methods through smart and raw pointers should lower to "
+         "verified MIR");
+  if (!frontend.canGenerateCode()) {
+    for (const auto &diagnostic : frontend.diagnostics)
+      std::cerr << "pointer view methods: " << diagnostic.message << '\n';
+    return;
+  }
+  const lang::HirFunctionInstance *callerHir =
+      findHirFunction(frontend, "through_call");
+  const lang::HirFunctionInstance *calleeHir =
+      findHirFunction(frontend, "other");
+  if (callerHir == nullptr || calleeHir == nullptr) {
+    expect(false, "pointer view method fixture functions should exist");
+    return;
+  }
+  lang::MirProgram forged = frontend.mir;
+  auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+      forged.functionInstances());
+  lang::MirBody &body = functions[callerHir->id - 1].body;
+  // The accessor's held text group: what `h->v` read by value names.
+  lang::MirPlaceId heldText = 0;
+  for (const lang::MirLoan &loan : body.loans)
+    if (loan.kind == lang::MirLoanKind::CallResult && loan.storedDependency)
+      if (const lang::MirLoan *held = body.findLoan(loan.storedDependency);
+          held != nullptr && held->kind == lang::MirLoanKind::Stored)
+        heldText = held->source;
+  // The `.substr` call whose view argument is staged from other's result.
+  const auto definitionOf =
+      [&](lang::MirValueId value) -> const lang::MirInstruction * {
+    for (const lang::MirBlock &block : body.blocks)
+      for (const lang::MirInstruction &instruction : block.instructions)
+        if (!instruction.tombstone && instruction.result == value)
+          return &instruction;
+    return nullptr;
+  };
+  const auto stagedFromCallee = [&](const lang::MirOperand &operand) {
+    lang::MirOperand current = operand;
+    while (current.kind == lang::MirOperandKind::Value) {
+      const lang::MirInstruction *definition = definitionOf(current.value);
+      if (definition == nullptr)
+        return false;
+      if (definition->kind == lang::MirInstructionKind::Call)
+        return definition->functionTarget == calleeHir->id;
+      if (definition->operands.size() != 1)
+        return false;
+      current = definition->operands.front();
+    }
+    return false;
+  };
+  lang::MirInstruction *method = nullptr;
+  std::size_t argument = 0;
+  for (lang::MirBlock &block : body.blocks)
+    for (lang::MirInstruction &instruction : block.instructions)
+      if (instruction.kind == lang::MirInstructionKind::Call &&
+          instruction.functionTarget != calleeHir->id)
+        for (std::size_t index = 0; index < instruction.operands.size();
+             ++index)
+          if (stagedFromCallee(instruction.operands[index])) {
+            method = &instruction;
+            argument = index;
+          }
+  expect(heldText != 0 && method != nullptr && !method->loan,
+         "the fixture should read an accessor's text and call a view method "
+         "on a loan-free call result");
+  if (heldText == 0 || method == nullptr || method->loan)
+    return;
+  // Forge a loan naming the accessor's text group, which the call result
+  // never had; following the call back to `h->v` would wrongly accept it.
+  lang::MirLoan forgedLoan{};
+  forgedLoan.id = static_cast<lang::MirLoanId>(body.loans.size() + 1);
+  forgedLoan.kind = lang::MirLoanKind::Stored;
+  forgedLoan.access = lang::AccessMode::ReadOnly;
+  forgedLoan.source = heldText;
+  forgedLoan.producedBy = method->hirValue;
+  body.loans.push_back(forgedLoan);
+  method->loan = forgedLoan.id;
+  method->borrowOrigin = lang::BorrowOriginKind::Argument;
+  method->borrowArgument = argument;
+  const lang::MirVerificationResult result = lang::verifyMirProgram(forged);
+  expect(!result.valid() &&
+             std::any_of(result.errors.begin(), result.errors.end(),
+                         [](const lang::MirVerificationError &error) {
+                           return error.message.find(
+                                      "does not preserve the selected "
+                                      "receiver or argument source "
+                                      "identity") != std::string::npos;
+                         }),
+         "a view returned by a call should not inherit the accessor "
+         "text-group exemption of its argument");
+}
+
 int main() {
   lang::installCrashHandlers("gti_optimizer_tests");
   testContextualSignedMinimumIdentityChain();
@@ -9570,6 +9703,7 @@ int main() {
   testCallableBoundaryMirMetadata();
   testOwnedCallableTransportMirMetadata();
   testPackFoldMirMetadata();
+  testPointerViewMethodLoanSources();
 
   if (failures != 0) {
     std::cerr << failures << " optimizer test(s) failed\n";

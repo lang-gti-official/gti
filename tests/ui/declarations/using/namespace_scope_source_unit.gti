@@ -1,0 +1,15 @@
+// A namespace directive uses module visibility and contributes no names to an importer.
+// --- main.gti
+import "library.gti";
+int call_hidden_import() { return measure(); }  //~ ERROR GTI-S2001
+int main() { return read(); }
+// --- library.gti
+export module library;
+import "controls.gti";
+using namespace controls;
+export int read() { return measure(); }
+int call_hidden_member() { return hidden(); }  //~ ERROR GTI-S2001
+// --- controls.gti
+export module controls;
+export namespace controls { int measure() { return 42; } }
+namespace controls { int hidden() { return 42; } }
