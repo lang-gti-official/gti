@@ -2228,7 +2228,12 @@ struct RequestStorage {
         return fail(F::NonConstantReference);
       // An address formed below a payload node selects its variant: the
       // evaluator projects down to the node, then fails on another one.
-      if (operation != S::ResolveCleanup)
+      // Forming an address through the pointer checks no variant (and no
+      // lifetime, so the tag may belong to an ended object): the guards
+      // move to the derived address (Storage::Derive) and run where it is
+      // used, and an element of a mismatched array is a plain address
+      // (Storage::ArrayElement).
+      if (operation != S::ResolveCleanup && !forming)
         if (const auto held = guards.find(base(value)); held != guards.end())
           for (const auto &guard : held->second) {
             std::uint32_t tag;
