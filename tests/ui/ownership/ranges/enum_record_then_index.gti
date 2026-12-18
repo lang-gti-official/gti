@@ -1,0 +1,26 @@
+// Indexing after a read-only traversal of enum-bearing records preserves the range loan.
+//@ run-pass
+import std.vector;
+enum class Op { Native, Text };
+struct Step {
+    Op kind;
+    Step(Op kind) : kind(kind) {}
+};
+struct Program {
+    mut std::vector<Step> steps{};
+    Program() = default;
+};
+int check(Program& program) {
+    mut int count = 0;
+    for (auto& item : program.steps) {
+        if (item.kind == Op::Native) count++;
+    }
+    auto& last = program.steps[1u64];
+    return last.kind == Op::Text ? count : -1;
+}
+int main() {
+    mut Program plan{};
+    plan.steps.push_back(Step(Op::Native));
+    plan.steps.push_back(Step(Op::Text));
+    return check(plan) == 1 ? 0 : 1;
+}

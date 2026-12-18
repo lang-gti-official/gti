@@ -1,0 +1,21 @@
+// take_at leaves its source vacant: only construct_at refills it.
+import std.vector;
+import std.memory;
+class S {
+public:
+  mut int a = 1;
+  constexpr S() {}
+  constexpr S(int k) : a(k) {}
+};
+constexpr int f() {
+  mut std::vector<S> t{};
+  t.push_back(S(4));
+  unsafe {
+    S* p = &t[0u64];
+    S x = std::take_at(p);
+    *p = S(6); //~ ERROR GTI-S2057 The initializer for constexpr binding 'value' reads a binding that is not constexpr.
+    return t[0u64].a + x.a;
+  }
+}
+constexpr int value = f();
+int main() { return value; }

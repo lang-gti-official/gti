@@ -3612,6 +3612,19 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
                              .end = span.end,
                              .line = span.line});
   };
+  const auto addIndexFailure = [&](const ExprPtr &object,
+                                   const Token &bracket) {
+    const SemanticType objectType = semanticModel.typeOf(*object);
+    if (objectType.kind == SemanticType::Array) {
+      anchor(bracket);
+      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
+                        DefinedFailureDetail::FixedArray);
+    } else if (objectType.kind == SemanticType::StringView) {
+      anchor(bracket);
+      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
+                        DefinedFailureDetail::StringView);
+    }
+  };
   const auto selectedConstructor = [&] {
     const auto *construction = semanticModel.findConstruction(expr);
     if (construction == nullptr ||
@@ -3645,6 +3658,13 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
     if (resolved->function != 0 &&
         (!assignmentExpression || loweredAssignmentCall)) {
       operation.propagation = failurePropagation(resolved->dispatch);
+    }
+    // An element assignment call first selects its receiver element, with
+    // the same bounds check as a built-in element store. HIR gives this
+    // check to the selected receiver, ahead of the call.
+    if (loweredAssignmentCall && kind == ExprKind::IndexSet) {
+      const auto *set = static_cast<const IndexSet *>(&expr);
+      addIndexFailure(set->object(), set->bracket());
     }
     return operation;
   }
@@ -4003,19 +4023,6 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
     return operation;
   }
 
-  const auto addIndexFailure = [&](const ExprPtr &object,
-                                   const Token &bracket) {
-    const SemanticType objectType = semanticModel.typeOf(*object);
-    if (objectType.kind == SemanticType::Array) {
-      anchor(bracket);
-      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
-                        DefinedFailureDetail::FixedArray);
-    } else if (objectType.kind == SemanticType::StringView) {
-      anchor(bracket);
-      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
-                        DefinedFailureDetail::StringView);
-    }
-  };
   if (kind == ExprKind::Index) {
     const auto *index = static_cast<const Index *>(&expr);
     addIndexFailure(index->object(), index->bracket());
