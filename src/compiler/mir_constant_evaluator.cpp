@@ -2596,16 +2596,13 @@ private:
     if (recipe.destructor) {
       const auto *destructor =
           program.findDestructorInstance(*recipe.destructor);
-      // A step limit reached while reading the object is reported as the
-      // missing body below.
-      const auto value = [&] {
-        const TraceFailureScope traced(
-            *this, ConstantEvaluationFailure::UnsupportedExpression,
-            tracePosition, TraceMessage::DestructionBody);
-        return readLocation(location);
-      }();
+      // Reading the object can fail on its own, for example on the step
+      // limit; that failure is the one to report.
+      const auto value = readLocation(location);
+      if (!value)
+        return fail(caller, value.failure);
       if (!destructor ||
-          destructor->definitionKind != MirDefinitionKind::Source || !value)
+          destructor->definitionKind != MirDefinitionKind::Source)
         return fail(caller, ConstantEvaluationFailure::UnsupportedExpression,
                     "Constant destruction requires an available source body.");
       auto result = executeBody(destructor->body,
@@ -3890,18 +3887,22 @@ private:
         return {.failure = ConstantEvaluationFailure::UnsupportedType,
                 .function = id};
       // A receiver that is not exact fails at the callee's entry, before
-      // its frame exists.
+      // its frame exists; a step limit there carries no detail.
       const TraceFailureScope traced(*this, traceFailure,
                                      TracePosition{.function = id},
-                                     TraceMessage::ReceiverExact);
+                                     TraceMessage::BoundedLimit);
       const auto exact = exactValue(*receiver, owner->type);
+      // A step limit reached while checking the receiver is reported as the
+      // step limit, not as a receiver that lost its value.
       if (!exact)
-        return {
-            .failure = exact.failure,
-            .function = id,
-            .body = {MirBodyKind::Function, id},
-            .detail =
-                "The constant receiver does not retain an exact live value."};
+        return {.failure = exact.failure,
+                .function = id,
+                .body = {MirBodyKind::Function, id},
+                .detail =
+                    exact.failure == ConstantEvaluationFailure::ResourceLimit
+                        ? std::string()
+                        : "The constant receiver does not retain an exact live "
+                          "value."};
     }
     return executeBody(
         function->body, {MirBodyKind::Function, id}, function->returnType,
