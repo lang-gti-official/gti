@@ -3030,8 +3030,10 @@ private:
           const auto &place =
               *input.findPlace(instruction.operands.at(0).place);
           // A part of a pointer's referent is rooted where the referent is
-          // (Storage::Derive).
+          // (Storage::Derive); the referent itself is the pointer.
           const bool derived = procedural::derivedAddress(place);
+          if (derived && place.projections.size() == 1)
+            break;
           ProceduralFrame frame(ir, failureDestination, plan->frame(address));
           if (!derived)
             frame.root(addressRootWords(session, ir, memory, place));
@@ -4841,6 +4843,13 @@ private:
                 "procedural replacement below a pointer's referent");
           frame.setReplacementPath(frame.textAnswer());
         }
+        // The address of the referent itself (&*p, &p[i]) is the pointer the
+        // access resolved, as the evaluator's resolvePointer answers it: an
+        // element pointer stays one of its array.
+        if (forming && row->operands.size() == 1 &&
+            input.findPlace(row->operands.front().place)->projections.size() ==
+                1)
+          return pointer;
         return ir.CreateIntToPtr(resolved, ir.getPtrTy());
       };
       work.emplace(session, ir, failureDestination, address, input, memory,

@@ -219,7 +219,7 @@ inline bool designatesSubobject(const MirBody &body, const MirOperand &arg) {
 // dereference or index, then the fields and elements it selects. The host
 // forms it from the referent's designator (Storage::Derive).
 inline bool derivedAddress(const MirPlace &place) {
-  return place.root == MirPlaceRootKind::Value && place.projections.size() > 1 &&
+  return place.root == MirPlaceRootKind::Value && !place.projections.empty() &&
          (place.projections.front().kind == MirProjectionKind::RawDereference ||
           place.projections.front().kind == MirProjectionKind::RawIndex) &&
          std::all_of(place.projections.begin() + 1, place.projections.end(),

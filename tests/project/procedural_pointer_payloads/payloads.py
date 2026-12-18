@@ -94,3 +94,5 @@ compare("index-switch-part", "Row[2] r = {Row(), Row()}; return rowAt(&r[0], 1, 
 dead = "mut int k = 1; mut Row[2] r = {Row(), Row()}; mut Row* p = &r[0]; if (k == 1) { mut Row[2] t = {Row(), Row()}; unsafe { p = &t[0]; } } "
 compare("index-switch-dead", dead + "return rowAt(p, 1, k) == 42;", 260, 3)
 compare("index-read-dead", dead + "unsafe { return p[1].k == 1; }", 248, 3)
+compare("derive-referent", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { Part* z = &*q; return z != nullptr; }", 156)
+compare("derive-referent-use", derive + "s = Shape::pair({1, 2, 3}, 4); unsafe { Part* z = &*q; return z->k == 1; }", 125, 5)
