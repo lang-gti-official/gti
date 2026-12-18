@@ -1,0 +1,35 @@
+// A holder whose owned field was taken by a consuming method can be assigned
+// again as a whole. Procedural macro form.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return choose!({0}); }
+// --- library.gti
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+export class I { public: mut int z = 7; constexpr I() {} constexpr I(int k) : z(k) {} ~I() { this.z = 0; } };
+export class H { public: mut std::unique_ptr<I> p; mut int n = 0; constexpr H(int k) : p(std::make_unique<I>(k)), n(k) {} constexpr std::unique_ptr<I> take() && { return std::move(this.p); } constexpr void put(int k) mut { this.p = std::make_unique<I>(k); } constexpr void drop() mut { this.p.reset(); } };
+export class W { public: mut H a = H(1); mut H b = H(2); constexpr W() {} constexpr std::unique_ptr<I> ta() && { return std::move(this.a.p); } constexpr int cycle(int k) mut { std::unique_ptr<I> t = std::move(this.a.p); this.a.p = std::make_unique<I>(k); return t->z; } };
+export class S { public: mut std::string s{}; mut int n = 0; constexpr S(int k) : s("abc"), n(k) {} constexpr std::string take() && { return std::move(this.s); } };
+export constexpr int once(int k) { H h = H(k); std::unique_ptr<I> t = std::move(h).take(); return t->z; }
+export constexpr int full(int k) { H h = H(k); return h.p->z; }
+export constexpr int part(int k) { H h = H(k); int n = h.n; { std::unique_ptr<I> t = std::move(h).take(); } return n; }
+export constexpr int sonce(int k) { S s = S(k); int n = s.n; std::string t = std::move(s).take(); return int(t.size()) + n; }
+export constexpr int sfull(int k) { S s = S(k); return int(s.s.size()) + s.n; }
+constexpr int c_take_then_put() { mut H h = H(3); { std::unique_ptr<I> t = std::move(h).take(); } h = H(8); return h.p->z; }
+constexpr int c_field_then_whole_assign() { mut H h = H(3); std::unique_ptr<I> t = std::move(h).take(); h = H(9); return h.p->z * 10 + t->z; }
+constexpr int c_field_then_whole_move() { mut H h = H(3); h.drop(); mut H g = std::move(h); g.put(6); return g.p->z; }
+constexpr int c_drop_put_drop() { mut H h = H(3); h.drop(); h.put(4); h.drop(); h.put(5); return h.p->z; }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (c_take_then_put() != 8 ||
+      c_field_then_whole_assign() != 93 ||
+      c_field_then_whole_move() != 6 ||
+      c_drop_put_drop() != 5)
+    return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

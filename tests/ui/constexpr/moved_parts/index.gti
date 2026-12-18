@@ -1,0 +1,32 @@
+// A runtime index into an array whose element has a part moved out checks the
+// index and the places containing the element, not the element's contents.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class S { public: mut int z = 4; mut bool[2] f = {true, true}; constexpr S() {} };
+constexpr int tk(bool b) { return b ? 1 : 2; }
+constexpr int ti(int b) { return b; }
+constexpr int c_nest_bool() { mut bool[2][2] a = {{true, true}, {true, true}}; int t = tk(std::move(a[1][0])); a[1][0] = false; return t * 10 + tk(a[1][0]); }
+constexpr int c_nest_int() { mut int[2][2] a = {{1, 2}, {3, 4}}; int t = ti(std::move(a[1][0])); a[1][0] = 7; return t * 10 + a[1][0]; }
+constexpr int c_nest_int_sib() { mut int[2][2] a = {{1, 2}, {3, 4}}; int t = ti(std::move(a[1][0])); a[1][1] = 7; return t * 10 + a[1][1]; }
+constexpr int c_nest_str() { mut std::string[1][2] a = {{std::string("ab"), std::string("c")}}; std::string y = std::move(a[0][1]); a[0][1] = std::string("xyz"); return int(a[0][1].size()) * 10 + int(y.size()); }
+constexpr int c_nest_str_row() { mut std::string[1][2] a = {{std::string("ab"), std::string("c")}}; std::string y = std::move(a[0][1]); return int(a[0][0].size()) * 10 + int(y.size()); }
+constexpr int c_same_row_read() { mut int[2][2] a = {{1, 2}, {3, 4}}; int t = ti(std::move(a[1][0])); return t * 10 + a[1][1]; }
+constexpr int c_nest_bool_value = c_nest_bool();
+constexpr int c_nest_int_value = c_nest_int();
+constexpr int c_nest_int_sib_value = c_nest_int_sib();
+constexpr int c_nest_str_value = c_nest_str();
+constexpr int c_nest_str_row_value = c_nest_str_row();
+constexpr int c_same_row_read_value = c_same_row_read();
+int main() {
+  if (c_nest_bool_value != c_nest_bool() || c_nest_bool_value != 12) return 1;
+  if (c_nest_int_value != c_nest_int() || c_nest_int_value != 37) return 2;
+  if (c_nest_int_sib_value != c_nest_int_sib() || c_nest_int_sib_value != 37) return 3;
+  if (c_nest_str_value != c_nest_str() || c_nest_str_value != 31) return 4;
+  if (c_nest_str_row_value != c_nest_str_row() || c_nest_str_row_value != 21) return 5;
+  if (c_same_row_read_value != c_same_row_read() || c_same_row_read_value != 34) return 6;
+  return 0;
+}

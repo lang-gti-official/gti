@@ -1,0 +1,27 @@
+// A borrow that only carries a loan's provenance runs after the loan's carrier
+// was moved, but reading through the moved carrier itself is still refused.
+class Cm {
+  mut int& r;
+public:
+  constexpr Cm(mut int& x) : r(x) {}
+  constexpr void add(int n) mut { r = r + n; }
+  constexpr int get() { return r; }
+};
+class Nm {
+  mut Cm c;
+public:
+  constexpr Nm(Cm x) : c(std::move(x)) {}
+  constexpr void one() mut { c.add(1); }
+};
+constexpr int moved_carrier() {
+  mut int x = 1;
+  mut Cm a{x};
+  unsafe {
+    auto pa = &a;
+    mut Nm n{std::move(a)};
+    n.one();
+    return (*pa).get();  //~ ERROR GTI-S2057 The initializer for constexpr binding 'value' reads a binding that is not constexpr.
+  }
+}
+constexpr int value = moved_carrier();
+int main() { return value; }

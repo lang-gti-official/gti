@@ -1880,9 +1880,11 @@ private:
     return {.value = std::move(value)};
   }
 
+  // `selecting` designates the pointee without reading its contents, part of
+  // which may have been moved out (see readLocation).
   ConstantEvaluation pointee(const ConstantValue &owner,
                              const SemanticType &type, Location &location,
-                             AccessMode access) {
+                             AccessMode access, bool selecting = false) {
     const auto checked = convertValue(owner, type);
     if (!checked)
       return checked;
@@ -1894,7 +1896,7 @@ private:
                 .type = &heap[id - 1]->type,
                 .access = access,
                 .allocation = id};
-    return readLocation(location);
+    return readLocation(location, selecting);
   }
 
   ConstantEvaluation exactValue(const ConstantValue &value,
@@ -2039,7 +2041,11 @@ private:
     return {.value = makeConstantAggregate(std::move(updated))};
   }
 
-  ConstantEvaluation readLocation(const Location &location) {
+  // `selecting` checks a selection, not its contents: the place and every
+  // place containing it must be available, while a part moved out below it
+  // does not matter.
+  ConstantEvaluation readLocation(const Location &location,
+                                  bool selecting = false) {
     const auto &value = storage(location);
     if (location.epoch != epoch(location) || !value)
       return {.failure = ConstantEvaluationFailure::NonConstantReference};
@@ -2047,7 +2053,7 @@ private:
       if (moved.root == location.root && moved.cell == location.cell &&
           moved.epoch == location.epoch &&
           (pathPrefix(moved.path, location.path) ||
-           pathPrefix(location.path, moved.path)))
+           (!selecting && pathPrefix(location.path, moved.path))))
         return {.failure = ConstantEvaluationFailure::NonConstantReference};
     }
     auto result = project(*value, location.path, *location.type, 0);
@@ -2272,13 +2278,15 @@ private:
     return evaluateConstantLiteral(literal, constantIntegerDomain(type));
   }
 
-  ConstantEvaluation operand(Frame &frame, const MirOperand &input) {
+  // `selecting` reads a loan operand as a selection (see readLocation).
+  ConstantEvaluation operand(Frame &frame, const MirOperand &input,
+                             bool selecting = false) {
     if (input.kind == MirOperandKind::Loan && input.loan < frame.loans.size() &&
         frame.loans[input.loan]) {
       Location location;
       const auto located = locateOperand(frame, input, location);
       return located.failure == ConstantEvaluationFailure::None
-                 ? readLocation(location)
+                 ? readLocation(location, selecting)
                  : located;
     }
     if (input.kind == MirOperandKind::Constant && input.literal) {
@@ -2513,8 +2521,8 @@ private:
       if (!id)
         return {};
       Location object;
-      const auto resolved =
-          pointee(*checked.value, recipe.type, object, AccessMode::Mutable);
+      const auto resolved = pointee(*checked.value, recipe.type, object,
+                                    AccessMode::Mutable, true);
       if (!resolved)
         return fail(caller, resolved.failure);
       if (!recipe.aggregate.empty()) {
@@ -2561,6 +2569,8 @@ private:
           backing && location.epoch == epoch(location)
               ? project(*backing, location.path, *location.type, 0)
               : ConstantEvaluation{};
+      if (value.failure != ConstantEvaluationFailure::None)
+        return fail(caller, value.failure);
       const auto *node =
           value ? std::get_if<ConstantAggregateValue>(&*value.value) : nullptr;
       if (!node || !node->value ||
@@ -2597,9 +2607,13 @@ private:
         return readLocation(location);
       }();
       if (!destructor ||
-          destructor->definitionKind != MirDefinitionKind::Source || !value)
+          destructor->definitionKind != MirDefinitionKind::Source)
         return fail(caller, ConstantEvaluationFailure::UnsupportedExpression,
                     "Constant destruction requires an available source body.");
+      if (!value)
+        return fail(caller, value.failure != ConstantEvaluationFailure::None
+                                ? value.failure
+                                : ConstantEvaluationFailure::InvalidOperands);
       auto result = executeBody(destructor->body,
                                 {MirBodyKind::Destructor, destructor->id},
                                 SemanticType::Void, {}, {}, {}, depth + 1,
@@ -2732,6 +2746,11 @@ private:
       const auto located = locate(frame, *instruction.destination, location);
       if (located.failure != ConstantEvaluationFailure::None)
         return fail(frame, located.failure);
+      // A place moved out as a whole holds nothing to clean up; the
+      // assignment initializes it again.
+      if (location.path.empty() && location.epoch == epoch(location) &&
+          !storage(location))
+        return {};
       if (!instruction.replacementCleanup->requiresActiveCleanup) {
         const auto checked = readLocation(location);
         return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
@@ -2785,7 +2804,13 @@ private:
           frame.body.findPlace(instruction.operands.front().place);
       if (place != nullptr && !place->projections.empty() &&
           place->projections.back().kind == MirProjectionKind::Index) {
-        const auto checked = readPlace(frame, place->id);
+        // The check reads the index and the places containing the element,
+        // not the element's contents, part of which may have been moved.
+        Location location;
+        const auto located = locate(frame, place->id, location);
+        const auto checked = located.failure == ConstantEvaluationFailure::None
+                                 ? readLocation(location, true)
+                                 : located;
         return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
       }
     }
@@ -2897,6 +2922,14 @@ private:
     llvm::SmallVector<ConstantValue, 2> arguments;
     arguments.reserve(instruction.operands.size());
     for (const auto &input : instruction.operands) {
+      // A borrow with no result whose loan operand has no place takes only
+      // that loan's provenance: it reads nothing, so the loan's place may
+      // already have been moved out.
+      if (Kind == MirInstructionKind::Borrow && !instruction.result &&
+          input.kind == MirOperandKind::Loan && input.place == 0) {
+        arguments.emplace_back();
+        continue;
+      }
       auto value = operand(frame, input);
       if (instruction.operation == MirOperation::PayloadExtract &&
           instruction.enumVariant && instruction.payloadIndex) {
@@ -2958,8 +2991,17 @@ private:
             location.access = AccessMode::ReadOnly;
         }
         const auto *loan = formed;
+        // Provenance alone carries its parent loan's access: the parent's
+        // place, such as a moved by-value parameter, is not read.
+        const auto *parent = !instruction.result &&
+                                     borrowed.kind == MirOperandKind::Loan &&
+                                     borrowed.place == 0 && !reparented
+                                 ? frame.body.findLoan(borrowed.loan)
+                                 : nullptr;
+        const AccessMode authority =
+            parent != nullptr ? parent->access : location.access;
         if (!loan || (loan->access == AccessMode::Mutable &&
-                      location.access != AccessMode::Mutable))
+                      authority != AccessMode::Mutable))
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         location.access = loan->access;
         const auto published = publishStoredField(frame, *loan, location);
@@ -3006,7 +3048,9 @@ private:
              instruction.callInputKind ==
                  HirCallInputKind::MutableTemporaryBorrow ||
              (instruction.callInputRole == MirCallInputRole::Receiver &&
-              instruction.callInputKind == HirCallInputKind::MoveValue))) {
+              (instruction.callInputKind == HirCallInputKind::MoveValue ||
+               instruction.callInputKind ==
+                   HirCallInputKind::RetainedReceiver)))) {
           Location location;
           const auto located =
               locateOperand(frame, instruction.operands.front(), location);
@@ -3018,6 +3062,9 @@ private:
             location.access = AccessMode::ReadOnly;
           // The receiver stage forwards one already-materialized object;
           // it is not a second owning object with independent field state.
+          // A retained receiver, such as `std::move(this.f).m()`, is the
+          // owner's place itself, so what the call moves out of it is
+          // retired there and the owner's drop skips it.
           reference = std::move(location);
         } else if (instruction.info.type.kind == SemanticType::Reference &&
                    instruction.operands.front().place) {
@@ -3240,7 +3287,8 @@ private:
             arguments[0], observedType(instruction.operands[0].type), location,
             instruction.intrinsic == IntrinsicKind::UniqueOwnerBorrowMut
                 ? AccessMode::Mutable
-                : AccessMode::ReadOnly);
+                : AccessMode::ReadOnly,
+            true);
         if (evaluated)
           reference = std::move(location);
       } else if (instruction.intrinsic == IntrinsicKind::UniqueOwnerIsNull) {
@@ -3788,9 +3836,7 @@ private:
       if (*instruction.result < frame.valueReferences.size())
         frame.valueReferences[*instruction.result] = reference;
     }
-    if (instruction.result && evaluated.value && !reference &&
-        (Kind == MirInstructionKind::Call ||
-         Kind == MirInstructionKind::Construct)) {
+    if (instruction.result && evaluated.value && !reference) {
       if (const MirPlaceId slot = hiddenSlot(frame.body, instruction)) {
         const auto published = writePlace(frame, slot, *evaluated.value, true);
         if (!published)
@@ -4552,8 +4598,14 @@ private:
       }
       if (returnType == SemanticType::Void)
         return {.voidResult = true};
-      const auto result = terminator.value ? operand(frame, *terminator.value)
-                                           : ConstantEvaluation{};
+      // A reference result designates its referent, which the caller reads
+      // through its own places, so a part moved out of it does not matter.
+      const auto result =
+          terminator.value
+              ? operand(frame, *terminator.value,
+                        returnType.kind == SemanticType::Reference &&
+                            referenceResult)
+              : ConstantEvaluation{};
       if (!result)
         return fail(frame, result.failure == ConstantEvaluationFailure::None
                                ? ConstantEvaluationFailure::NonConstantReference
@@ -4599,7 +4651,8 @@ private:
   // operand lives in the one hidden Temporary slot that carries its value
   // obligation through the CFG merge. MIR retargets its producer there or
   // arms the obligation on the producer's Invoke success edge; either way the
-  // producer publishes its result into that slot. Index each slot by the
+  // producer, of whatever kind (a call, a construction, an arithmetic
+  // result), publishes its result into that slot. Index each slot by the
   // producer the shared materialization query resolves.
   MirPlaceId hiddenSlot(const MirBody &body, const MirInstruction &producer) {
     auto [slots, inserted] = hiddenSlots.try_emplace(&body);
@@ -4613,9 +4666,7 @@ private:
         const auto *source =
             findMirTemporaryMaterialization(body, *place, obligation.value)
                 .producer;
-        if (source != nullptr &&
-            (source->kind == MirInstructionKind::Call ||
-             source->kind == MirInstructionKind::Construct))
+        if (source != nullptr)
           slots->second.emplace(source->id, place->id);
       }
     }
