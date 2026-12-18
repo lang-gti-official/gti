@@ -1894,7 +1894,10 @@ private:
                 .type = &heap[id - 1]->type,
                 .access = access,
                 .allocation = id};
-    return readLocation(location);
+    // An object with a member moved out is still live: borrowing it, or
+    // destroying its remaining members, needs only the object itself. An
+    // access to a moved member fails where it reads or writes that member.
+    return readLocation(location, true);
   }
 
   ConstantEvaluation exactValue(const ConstantValue &value,
@@ -2039,7 +2042,10 @@ private:
     return {.value = makeConstantAggregate(std::move(updated))};
   }
 
-  ConstantEvaluation readLocation(const Location &location) {
+  // `partlyMoved` accepts an object some of whose members were moved out;
+  // the value read then still holds those members' old contents.
+  ConstantEvaluation readLocation(const Location &location,
+                                  bool partlyMoved = false) {
     const auto &value = storage(location);
     if (location.epoch != epoch(location) || !value)
       return {.failure = ConstantEvaluationFailure::NonConstantReference};
@@ -2047,7 +2053,7 @@ private:
       if (moved.root == location.root && moved.cell == location.cell &&
           moved.epoch == location.epoch &&
           (pathPrefix(moved.path, location.path) ||
-           pathPrefix(location.path, moved.path)))
+           (!partlyMoved && pathPrefix(location.path, moved.path))))
         return {.failure = ConstantEvaluationFailure::NonConstantReference};
     }
     auto result = project(*value, location.path, *location.type, 0);
@@ -2272,13 +2278,15 @@ private:
     return evaluateConstantLiteral(literal, constantIntegerDomain(type));
   }
 
+  // Passing a reference on needs its referent live, not every member of it:
+  // a member moved out fails where it is used.
   ConstantEvaluation operand(Frame &frame, const MirOperand &input) {
     if (input.kind == MirOperandKind::Loan && input.loan < frame.loans.size() &&
         frame.loans[input.loan]) {
       Location location;
       const auto located = locateOperand(frame, input, location);
       return located.failure == ConstantEvaluationFailure::None
-                 ? readLocation(location)
+                 ? readLocation(location, true)
                  : located;
     }
     if (input.kind == MirOperandKind::Constant && input.literal) {
