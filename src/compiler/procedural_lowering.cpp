@@ -697,7 +697,11 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   std::set<std::size_t> guardedPlaces, guardedValues;
   auto guard = [&](const SemanticType &t, std::set<std::size_t> &into,
                    std::size_t id) {
-    if (!plan.isMacro() || evaluatorObserves(t, plan))
+    if (!plan.isMacro() || evaluatorObserves(t, plan) ||
+        plan.erasedObject(t.kind == SemanticType::Reference &&
+                                  t.arguments.size() == 1
+                              ? t.arguments.front()
+                              : t))
       return false;
     into.insert(id);
     return true;
@@ -1405,8 +1409,15 @@ bool ProceduralLowering::unstorable(const MirInstruction &op) const {
       op.kind == MirInstructionKind::ParkRangeCursor ||
       op.kind == MirInstructionKind::RestoreRangeCursor)
     return false;
+  // A read-only erased object is reached through its reference, and the
+  // evaluator holds it as one (refusesType), so it is never a reason here.
   const auto held = [&](const SemanticType &type) {
-    return type == SemanticType::Void || evaluatorObserves(type, *this);
+    const auto &observed =
+        type.kind == SemanticType::Reference && type.arguments.size() == 1
+            ? type.arguments.front()
+            : type;
+    return type == SemanticType::Void || evaluatorObserves(type, *this) ||
+           erasedObject(observed);
   };
   const auto operand = [&](const MirOperand &arg) { return !held(arg.type); };
   return std::ranges::any_of(op.operands, operand) ||
