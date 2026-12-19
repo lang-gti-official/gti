@@ -4551,15 +4551,21 @@ private:
     // slice of its bytes.
     std::array<std::string, 3> texts;
     {
-      // A step limit reached while checking an argument is reported as the
-      // invalid argument this check raises, so the trace records that.
+      // Checking an argument charges its measure. A step limit reached
+      // there is the step limit, not an invalid argument.
       const TraceFailureScope traced(
-          *this, ConstantEvaluationFailure::InvalidOperands, tracePosition,
-          TraceMessage::IntrinsicArgument);
+          *this, ConstantEvaluationFailure::ResourceLimit, tracePosition,
+          TraceMessage::ProceduralSteps);
       for (std::size_t i = 0; i < args.size(); ++i) {
         auto slot = sig.parameters[i];
         auto type = sig.type(slot, types);
-        if (instruction.operands[i].type != type || !exactValue(args[i], type))
+        if (instruction.operands[i].type != type)
+          throw SyntaxError("Invalid procedural intrinsic argument type.");
+        const auto checked = exactValue(args[i], type);
+        if (checked.failure == ConstantEvaluationFailure::ResourceLimit)
+          throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                                 "Procedural constexpr-steps limit exceeded.");
+        if (!checked)
           throw SyntaxError("Invalid procedural intrinsic argument type.");
         auto &v = values[i];
         if (slot == procedural::Slot::Text) {

@@ -886,7 +886,8 @@ on failure paths.
 
 This does not permit runtime ownership in `constexpr` program storage or
 stored borrowed state in globals. The concurrent profile still requires
-immutable, share-capable globals. Compiler-private unique-owner bindings retain
+immutable globals under the [sharing policy](ownership-and-lifetimes.md),
+including the constant text exception. Compiler-private unique-owner bindings retain
 their separate storage restrictions. Restricted persistent embedding contracts
 that disallow active-cleanup program storage remain restricted; hosted shutdown
 does not implicitly define an embedding/unload lifetime.
