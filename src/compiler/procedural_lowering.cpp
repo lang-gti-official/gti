@@ -1380,13 +1380,19 @@ bool ProceduralLowering::refusesType(const MirInstruction &op) const {
   default:
     break;
   }
-  if ((op.kind == MirInstructionKind::Call &&
-       intrinsicTerminalFailureOutcome(op.intrinsic)) ||
-      (op.kind == MirInstructionKind::Compute &&
-       op.operation == MirOperation::AddressOf && op.result &&
-       op.operands.size() == 1 &&
-       op.operands.front().kind == MirOperandKind::Address))
+  if (op.kind == MirInstructionKind::Call &&
+      intrinsicTerminalFailureOutcome(op.intrinsic))
     return false;
+  // An address (a raw one, an index guard, or a reference) first locates its
+  // place, and the evaluator refuses a place it cannot hold there, before
+  // any charge (locate's supportedPlace).
+  if (op.kind == MirInstructionKind::Compute &&
+      op.operation == MirOperation::AddressOf && op.result &&
+      op.operands.size() == 1 &&
+      op.operands.front().kind == MirOperandKind::Address) {
+    const auto &place = op.operands.front().type;
+    return !evaluatorObserves(place, *this) && !erasedObject(place);
+  }
   return !evaluatorObserves(op.info.type, *this) &&
          !(op.info.category == ValueCategory::Place &&
            op.info.access == AccessMode::ReadOnly &&
