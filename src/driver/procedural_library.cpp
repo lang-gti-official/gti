@@ -238,7 +238,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RebuildBudget &&
                (origin->kind == MirInstructionKind::Assign ||
-                origin->intrinsic == IntrinsicKind::UniqueOwnerSwap) &&
+                origin->intrinsic == IntrinsicKind::UniqueOwnerSwap ||
+                origin->intrinsic == IntrinsicKind::TextViewNarrow) &&
                plan.canRebuild(req[StepLimit] - result.steps)) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RangeBudget &&

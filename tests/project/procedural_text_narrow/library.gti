@@ -2,6 +2,9 @@ export module library;
 import std.syntax;
 import std.string;
 import std.string_view;
+import std.memory;
+
+class K { public: mut std::string_view v = "hello world"; mut int n = 2; constexpr K() {} };
 
 constexpr bool probe() {
   std::string_view v = "hello world"; std::string_view w = v.substr(6u64, 3u64); return w.size() == 3u64;

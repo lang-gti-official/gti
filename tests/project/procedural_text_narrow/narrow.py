@@ -1,6 +1,8 @@
 """Narrowing a text view (substr, remove_prefix, remove_suffix) changes its
 range over immutable bytes: both macro engines charge the instruction, never
-a step per byte of the result."""
+a step per byte of the result. Narrowing a view in place writes it back to
+its place, so a member of an object charges that object's rebuild, and one
+in an owned allocation also measures the allocation again."""
 import os
 from pathlib import Path
 import re
@@ -14,6 +16,7 @@ record = os.environ.get("RECORD")
 
 
 def compare(tag, code, steps, failure=0, *args):
+    assert body in original
     library.write_text(original.replace(body, code))
     diagnostics = []
     for engine in ("interpreter", "aot"):
@@ -54,3 +57,13 @@ compare("substr-empty", "std::string_view v = \"hello world\"; std::string_view 
 compare("remove-prefix", "mut std::string_view v = \"hello world\"; v.remove_prefix(3u64); return v.size() == 8u64;", 82)
 compare("remove-suffix", "mut std::string_view v = \"hello world\"; v.remove_suffix(3u64); return v.size() == 8u64;", 84)
 compare("append", "std::string_view v = \"hello world\"; mut std::string s{}; s.append(v.substr(6u64, 3u64)); s.append(v.substr(0u64, 0u64)); return s.size() == 3u64;", 4148)
+compare("member", "mut K k{}; k.v.remove_prefix(3u64); k.v.remove_suffix(2u64); return k.v.size() + uint64_t(k.n) == 8u64;", 177)
+heap = "mut std::unique_ptr<K> k = std::make_unique<K>(); k->v.remove_suffix(7u64); return k->v.size() == 4u64;"
+compare("heap-member", heap, 182)
+# The macro's budget is the compile limit less the 20 steps main.gti spends
+# first: these stop inside the narrow while it rebuilds K, and while it
+# measures K's allocation again.
+compare("heap-rebuild-limit", heap, 111, 4, "--constexpr-steps", "132")
+compare("heap-measure-limit", heap, 114, 4, "--constexpr-steps", "134")
+compare("pointer-member", "mut K k{}; unsafe { mut K* p = &k; p->v.remove_prefix(6u64); } return k.v.size() == 5u64;", 127)
+library.write_text(original)

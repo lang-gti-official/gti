@@ -1628,8 +1628,19 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       beforeStore();
     }
   }
-  if (row.intrinsic == IntrinsicKind::TextViewNarrow)
+  if (row.intrinsic == IntrinsicKind::TextViewNarrow) {
+    // The evaluator locates and reads the view, then writes the narrowed
+    // view back to the same place: one step for each selection down to it
+    // and, for each object it lies in, one for each of that object's fields
+    // as it is rebuilt (Storage::Rebuild). A local view has no path and so
+    // nothing to rebuild; a member of an object does.
     budget.debit(block, op, path(row.operands.at(0), true), ValueBudget);
+    auto *selected = path(row.operands.at(0), false, true);
+    budget.debit(block, op, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
+                 ValueBudget);
+    pendingWrite = selected;
+    beforeStore();
+  }
   if (row.intrinsic == IntrinsicKind::ObjectSize ||
       row.intrinsic == IntrinsicKind::ObjectAlignment)
     budget.observeLayout(plan.layout(*row.objectLayoutType).observation);
