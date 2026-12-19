@@ -1,0 +1,27 @@
+// A view of a guard accessor's whole result, bound or temporary, cannot
+// outlive the guard either.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+
+bool bound(std::mutex<std::string>& box) {  //~ ERROR GTI-S2017
+  mut std::string_view text = "";
+  {
+    auto guard = box.lock();
+    auto& title = guard.get();
+    text = title.view();
+  }
+  return text == "x";
+}
+
+bool temporary(std::mutex<std::string>& box) {  //~ ERROR GTI-S2017
+  mut std::string_view text = "";
+  {
+    auto guard = box.lock();
+    text = guard.get().view();
+  }
+  return text == "x";
+}
+
+int main() { return 0; }

@@ -1,0 +1,19 @@
+// A guarded container cannot change while an element indexed through its accessor is borrowed.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.vector;
+
+struct Frame {
+  mut std::vector<int> cells{};
+  Frame() = default;
+};
+
+int read(std::mutex<Frame>& box) {
+  mut auto guard = box.lock();
+  mut auto& frame = guard.get();
+  auto& cell = frame.cells[0];
+  frame.cells.clear(); //~ ERROR GTI-S2017
+  return cell;
+}
+
+int main() { return 0; }

@@ -1,0 +1,59 @@
+// Views and element references taken through a guard accessor, bound or
+// temporary, may be stored in a variable of an inner block or outlive that
+// block, provided the guard outlives them.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.mutex;
+import std.span;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+struct Row {
+  mut std::vector<std::string> cells{};
+  Row() = default;
+};
+
+struct Frame {
+  mut std::string title{};
+  mut std::vector<Row> rows{};
+  mut std::vector<int> items{};
+  Frame() = default;
+};
+
+bool matches(std::mutex<Frame>& box) {
+  auto guard = box.lock();
+  mut std::string_view title = "";
+  mut std::string_view cell = "";
+  {
+    auto& frame = guard.get();
+    title = frame.title.view();
+    cell = frame.rows[0].cells[0].view();
+  }
+  {
+    title = guard.get().title.view();
+  }
+  return title == "head" && cell == "body";
+}
+
+std::size_t counted(std::mutex<Frame>& box) {
+  auto guard = box.lock();
+  std::span<int> items = guard.get().items.as_span();
+  auto& row = guard.get().rows[0];
+  return items.size() + row.cells.size();
+}
+
+int main() {
+  mut Frame frame{};
+  frame.title = std::string("head");
+  mut Row row{};
+  row.cells.push_back(std::string("body"));
+  frame.rows.push_back(std::move(row));
+  frame.items.push_back(1);
+  frame.items.push_back(2);
+  std::mutex<Frame> box{std::move(frame)};
+  if (!matches(box))
+    return 1;
+  return counted(box) == 3 ? 0 : 2;
+}

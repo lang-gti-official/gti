@@ -1,0 +1,28 @@
+// A view of a field reached through a guard accessor reborrows that accessor.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+struct Frame {
+  mut std::string title{};
+  mut std::vector<int> cells{};
+  Frame() = default;
+};
+
+bool titled(std::mutex<Frame>& box, std::string_view text) {
+  auto guard = box.lock();
+  auto& frame = guard.get();
+  return frame.title.view() == text;
+}
+
+std::size_t width(std::mutex<Frame>& box) {
+  auto guard = box.lock();
+  auto& frame = guard.get();
+  auto cells = frame.cells.as_span();
+  return cells.size();
+}
+
+int main() { return 0; }

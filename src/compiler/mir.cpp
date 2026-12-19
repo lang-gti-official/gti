@@ -5240,6 +5240,47 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         }
       }
 
+      // A loan that depends on a stored group without reborrowing from it,
+      // such as what `view.get()` returns, borrows the carrier and yet may
+      // refer into the group's referent. Reaching that referent again
+      // through the carrier's own reference, as in `view.h.items`, is a
+      // second path to storage the loan lends, which its source (the
+      // carrier) does not show. Reborrows of the group are checked exactly
+      // above and below.
+      if (place.throughLoan != 0 &&
+          body.loans[place.throughLoan - 1].kind == MirLoanKind::Stored) {
+        for (const auto id : liveLoanIds()) {
+          const auto &derived = body.loans[id - 1];
+          const MirLoanFlowState derivedState = active[id - 1];
+          if (derivedState == MirLoanFlowState::Inactive ||
+              isParkedLoan(derivedState) || id == exemptLoan ||
+              derived.storedDependency != place.throughLoan ||
+              isLoanAncestor(body, id, place.throughLoan) ||
+              isLoanAncestor(body, place.throughLoan, id) ||
+              (!write && (derived.access != AccessMode::Mutable ||
+                          derivedState == MirLoanFlowState::Reserved)))
+            continue;
+          MirVerificationResult rejected = failure(
+              body, owner,
+              std::string(write ? "write" : "read") + " through stored loan " +
+                  std::to_string(place.throughLoan) +
+                  " conflicts with active dependent loan " +
+                  std::to_string(id) + " in " + context,
+              block.id, instruction);
+          MirInstructionKind rejectedKind = MirInstructionKind::Compute;
+          for (const MirInstruction &candidate : block.instructions)
+            if (candidate.id == instruction)
+              rejectedKind = candidate.kind;
+          rejected.errors.back().borrow = {.kind =
+                                               MirBorrowRejectionKind::Conflict,
+                                           .write = write,
+                                           .loanAccess = derived.access,
+                                           .loan = id,
+                                           .instruction = rejectedKind};
+          return rejected;
+        }
+      }
+
       for (const auto id : liveLoanIds()) {
         const auto &loan = body.loans[id - 1];
         const MirLoanFlowState loanState = active[loan.id - 1];
