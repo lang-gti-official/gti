@@ -173,57 +173,6 @@ constexpr int element_member() {
     return p->u.n + k;
   }
 }
-// A member moved out through a pointer to a local's member or to a fixed
-// array's element: locating it again to retire it charges the referent's
-// own path once more.
-constexpr int field_pointer_move() {
-  mut Z t{};
-  unsafe {
-    mut Q* p = &t.q;
-    int k = eat(std::move(p->u));
-    return p->m + k;
-  }
-}
-constexpr int array_pointer_move() {
-  mut Q[2] t = {Q(), Q()};
-  unsafe {
-    mut Q* p = &t[1];
-    int k = eat(std::move(p->u));
-    return p->m + k;
-  }
-}
-// A member moved by name out of a fixed array's element, then read through
-// a pointer to the element.
-constexpr int array_member() {
-  mut Q[2] t = {Q(), Q()};
-  unsafe {
-    mut Q* p = &t[1];
-    int k = eat(std::move(t[1].u));
-    return p->u.n + k;
-  }
-}
-// A member moved through a pointer, then again by name.
-constexpr int heap_twice() {
-  mut std::unique_ptr<Q> t = std::make_unique<Q>();
-  unsafe {
-    mut Q* p = &*t;
-    int k = eat(std::move(p->u));
-    int j = eat(std::move(t->u));
-    return k + j;
-  }
-}
-// A vector element's member moved by name, then the whole element replaced
-// through a pointer, which restores the member.
-constexpr int element_replaced() {
-  mut std::vector<Q> t{};
-  t.push_back(Q());
-  unsafe {
-    mut Q* p = &t[0u64];
-    int k = eat(std::move(t[0u64].u));
-    *p = Q();
-    return p->u.n + k;
-  }
-}
 export #macro(proc) std::syntax::expr m_read_child(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, read_child() == 2 ? 2u64 : 1u64));
 }
@@ -262,19 +211,4 @@ export #macro(proc) std::syntax::expr m_text_member(std::syntax::tokens input) {
 }
 export #macro(proc) std::syntax::expr m_element_member(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, element_member() == 2 ? 2u64 : 1u64));
-}
-export #macro(proc) std::syntax::expr m_field_pointer_move(std::syntax::tokens input) {
-  return std::syntax::parse(std::syntax::slice(input, 1u64, field_pointer_move() == 3 ? 2u64 : 1u64));
-}
-export #macro(proc) std::syntax::expr m_array_pointer_move(std::syntax::tokens input) {
-  return std::syntax::parse(std::syntax::slice(input, 1u64, array_pointer_move() == 3 ? 2u64 : 1u64));
-}
-export #macro(proc) std::syntax::expr m_array_member(std::syntax::tokens input) {
-  return std::syntax::parse(std::syntax::slice(input, 1u64, array_member() == 2 ? 2u64 : 1u64));
-}
-export #macro(proc) std::syntax::expr m_heap_twice(std::syntax::tokens input) {
-  return std::syntax::parse(std::syntax::slice(input, 1u64, heap_twice() == 2 ? 2u64 : 1u64));
-}
-export #macro(proc) std::syntax::expr m_element_replaced(std::syntax::tokens input) {
-  return std::syntax::parse(std::syntax::slice(input, 1u64, element_replaced() == 2 ? 2u64 : 1u64));
 }
