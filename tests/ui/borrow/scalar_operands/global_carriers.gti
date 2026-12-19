@@ -1,6 +1,6 @@
-//@ run-pass
 // A view of a global owner ends its loan with a scalar left operand, so the
 // right operand may change the global, directly or through a virtual call.
+//@ run-pass
 import std.string;
 
 class Owner {

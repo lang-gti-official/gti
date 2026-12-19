@@ -1,6 +1,6 @@
-//@ run-pass
 // A view compared to a scalar ends its loan with the left operand, so the
 // right operand may propagate an error from a mutable call on the owner.
+//@ run-pass
 import std.string;
 
 class Owner {

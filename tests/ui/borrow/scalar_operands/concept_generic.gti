@@ -1,6 +1,6 @@
-//@ run-pass
 // A concrete generic instance whose concept member returns a view with no
 // cleanup ends that view's loan with the scalar left operand.
+//@ run-pass
 import std.string;
 
 class Owner {
