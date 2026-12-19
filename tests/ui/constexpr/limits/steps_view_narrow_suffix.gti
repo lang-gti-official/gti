@@ -1,0 +1,12 @@
+// Narrowing a view through a mutable reference locates it first. The step
+// limit reached while locating it reports as the step limit, not as an
+// operation the evaluator cannot apply.
+//@ constexpr-steps: 33
+import std.string_view;
+constexpr uint64_t cut(uint64_t n) {
+  mut std::string_view v = "hello world";
+  v.remove_suffix(n);
+  return v.size();
+}
+static_assert(cut(uint64_t(3)) == uint64_t(8));  //~ ERROR GTI-S2057 exceeded the compiler's bounded evaluation limit
+int main() { return 0; }
