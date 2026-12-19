@@ -3273,16 +3273,14 @@ private:
         if (arguments.size() != 2)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         Location left, right;
-        const auto a = locateOperand(frame, instruction.operands[0], left);
-        const auto b = locateOperand(frame, instruction.operands[1], right);
-        if (a.failure != ConstantEvaluationFailure::None ||
-            b.failure != ConstantEvaluationFailure::None)
-          return operandFailure(
-              frame,
-              a.failure == ConstantEvaluationFailure::ResourceLimit
-                  ? a.failure
-                  : b.failure,
-              ConstantEvaluationFailure::InvalidOperands);
+        // The first operand that cannot be located ends the swap, so
+        // nothing more is charged once a limit is reached.
+        for (std::size_t side = 0; side < 2; ++side)
+          if (const auto located = locateOperand(
+                  frame, instruction.operands[side], side ? right : left);
+              located.failure != ConstantEvaluationFailure::None)
+            return operandFailure(frame, located.failure,
+                                  ConstantEvaluationFailure::InvalidOperands);
         if (left.access != AccessMode::Mutable ||
             right.access != AccessMode::Mutable)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
