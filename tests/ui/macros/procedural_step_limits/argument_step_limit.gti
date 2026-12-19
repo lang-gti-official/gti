@@ -1,0 +1,16 @@
+// A step limit reached while checking a procedural intrinsic's argument is
+// reported as the step limit, not as an argument of the wrong type.
+//@ constexpr-steps: 34
+// --- main.gti
+import "library.gti";
+int main() { return choose!({42}); } //~ ERROR GTI-S2124 Procedural constexpr-steps limit exceeded.
+// --- library.gti
+export module library;
+import std.syntax;
+
+constexpr int helper() { return 7; }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (helper() == 7)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}
