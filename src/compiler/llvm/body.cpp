@@ -502,11 +502,18 @@ private:
       }
       if (addressTaken.empty())
         continue;
+      // A field of the local, or a member of one of its fixed arrays'
+      // elements (t[i].u): the evaluator retires that part of the local,
+      // so a pointer into the element finds it moved.
       if (!place || place->root != MirPlaceRootKind::Binding ||
           !addressTaken.contains(place->binding) ||
-          !std::ranges::all_of(place->projections, [](const auto &part) {
-            return part.kind == MirProjectionKind::Field;
-          }))
+          !std::ranges::all_of(place->projections,
+                               [](const auto &part) {
+                                 return part.kind == MirProjectionKind::Field ||
+                                        part.kind == MirProjectionKind::Index;
+                               }) ||
+          (!place->projections.empty() &&
+           place->projections.back().kind != MirProjectionKind::Field))
         continue;
       ProceduralFrame(ir, failureDestination,
                       session.procedural()->frame(address))

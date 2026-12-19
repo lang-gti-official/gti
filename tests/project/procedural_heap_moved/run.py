@@ -5,8 +5,10 @@ cleanup once and skips it. A member moved out of a local and replaced
 through a pointer is restored the same way, and the local's cleanup then
 destroys the replacement. A pointer to the moved member, a borrow of a part
 of it, a member of a moved inner object, a member moved out through the
-pointer itself, a text member and a vector element's member behave the
-same way. Both macro engines stop alike, also one budget before the end
+pointer itself (also into a local's member or a fixed array's element),
+a member of a fixed array's element, a member moved twice, a text member
+and a vector element's member, also with the element replaced whole, behave
+the same way. Both macro engines stop alike, also one budget before the end
 and at it."""
 import os
 import re
@@ -56,7 +58,9 @@ cases = [("read_child.gti", 65, 3), ("write_child.gti", 65, 3),
          ("member_pointer.gti", 65, 3), ("borrowed_part.gti", 65, 3),
          ("inner_whole.gti", 65, 3), ("pointer_move.gti", 0, 0),
          ("pointer_move_local.gti", 0, 0), ("text_member.gti", 65, 3),
-         ("element_member.gti", 65, 3)]
+         ("element_member.gti", 65, 3), ("field_pointer_move.gti", 0, 0),
+         ("array_pointer_move.gti", 0, 0), ("array_member.gti", 65, 3),
+         ("heap_twice.gti", 65, 3), ("element_replaced.gti", 0, 0)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)

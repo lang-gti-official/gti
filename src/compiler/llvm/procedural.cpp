@@ -1148,6 +1148,13 @@ void ProceduralWork::read(const MirOperand &arg) {
                                     movedChargesPath))};
     budget.service(0, args, referentPointer(*place), nullptr, block, op);
     ++preResolved;
+    // A member moved out through the pointer: the evaluator locates it
+    // again to retire it, charging the referent's own path once more
+    // (none for a heap object's); after() charges the members below it.
+    if (arg.kind == MirOperandKind::Move && plan.isMacro() &&
+        procedural::rawMember(*place)) {
+      budget.service(0, args, referentPointer(*place), nullptr, block, op);
+    }
   }
   // A borrow of a pointer's referent, or a loan naming it: the evaluator
   // resolves the pointer while locating the operand, so a dead or stale
@@ -1198,6 +1205,19 @@ void ProceduralWork::read(const MirOperand &arg) {
         operands[arg.value]->getType()->isPointerTy())
       value = operands[arg.value];
     checkVariant(selected, named, value);
+  }
+  // A member of a heap object read by name (t->u), which a pointer may have
+  // moved out (Storage::Vacate without a token): the evaluator finds it
+  // retired in the object's allocation before reading it. No designator
+  // (aux 0): the host finds the object by address.
+  if (place && plan.isMacro() &&
+      (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
+      procedural::heapMember(body, *place) && plan.movedField(place->type)) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(memory.address(place->id), ir.getInt64Ty()),
+        ir.getInt64(session.layouts().get(place->type).size)};
+    budget.service(0, args, ir.getInt64(0), nullptr, block, op);
   }
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
 }

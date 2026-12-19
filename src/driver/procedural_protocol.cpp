@@ -2175,6 +2175,15 @@ struct RequestStorage {
           restore(root, value, size);
         return true;
       };
+      // No designator: a member of a heap object read by name, whose
+      // object the host finds by address.
+      if (!aux) {
+        require(!path && !write);
+        if (const auto id = heapRoot(value, p[StepLimit]);
+            id && !check(roots.at(id)))
+          return fail(F::NonConstantReference);
+        return Success;
+      }
       // A region slot's pointer: the slot's object is its own root, found
       // by address, and its designator has no path to charge.
       if (base(aux) >= stride) {
@@ -2410,6 +2419,11 @@ struct RequestStorage {
           return fail(F::InvalidOperands);
         if (!slot && !forming)
           return fail(F::NonConstantReference);
+        // A write of the slot's whole object restores the moved parts it
+        // covers, as a write through a local's designator does.
+        if (operation == S::ResolveWrite && slot)
+          if (const auto id = heapRoot(slot->address(), p[StepLimit]))
+            restore(roots.at(id), slot->address(), size);
         // The referent itself is the slot's pointer (a region slot is not an
         // array element: its address re-projects nothing).
         p[Answer] = whole ? value : slot ? slot->address() : value;
