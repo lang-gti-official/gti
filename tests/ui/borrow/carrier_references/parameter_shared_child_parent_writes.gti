@@ -1,4 +1,5 @@
-// A mutable carrier parameter cannot be written, mutably reborrowed or replaced while a shared reborrow taken through it is live.
+// A mutable carrier parameter cannot be written, mutably reborrowed or replaced while a shared reborrow taken through it is live, and its external owner cannot be changed or moved.
+import std.utility;
 interface Counter { void add(int k) mut; };
 struct Holder : public Counter {
   mut int n = 0;
@@ -95,4 +96,47 @@ int write_nested_carrier(mut Outer& outer) {
   outer.v.h.n = 3;  //~ ERROR GTI-S2017
   return p.n;
 }
+int branch_write(mut View& view, bool write) {
+  Holder& p = view.peek();
+  if (write) {
+    view.h.n = 1;  //~ ERROR GTI-S2017
+  }
+  return p.n;
+}
+int loop_carried_write(mut View& view) {
+  mut int total = 0;
+  Holder& p = view.peek();
+  for (mut int i = 0; i < 3; ++i) {
+    total = total + p.n;
+    if (i == 1) {
+      view.tag = total;  //~ ERROR GTI-S2017
+    }
+  }
+  return total;
+}
 int main() { return 0; }
+// The owner and the carrier stay borrowed after a read through the carrier.
+int write_owner() {
+  mut Holder holder{};
+  View view{holder};
+  Holder& p = view.peek();
+  int n = view.h.n;
+  holder.n = 5;  //~ ERROR GTI-S2017
+  return p.n + n;
+}
+int move_owner() {
+  mut Holder holder{};
+  View view{holder};
+  Holder& p = view.peek();
+  int n = view.tag;
+  Holder moved = std::move(holder);  //~ ERROR GTI-S2017
+  return p.n + n + moved.n;
+}
+int move_carrier() {
+  mut Holder holder{};
+  View view{holder};
+  Holder& p = view.peek();
+  int n = view.h.n;
+  View moved = std::move(view);  //~ ERROR GTI-S2017
+  return p.n + n + moved.tag;
+}

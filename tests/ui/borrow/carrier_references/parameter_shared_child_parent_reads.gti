@@ -82,4 +82,32 @@ int nested_carrier(mut Outer& outer) {
   int n = outer.v.h.n + outer.v.tag;
   return p.n + n;
 }
+int branch_reads(mut View& view, bool referent) {
+  mut int n = 0;
+  Holder& p = view.peek();
+  if (referent) {
+    n = view.h.n;
+  } else {
+    n = view.tag;
+  }
+  return p.n + n;
+}
+int loop_reads(mut View& view) {
+  mut int total = 0;
+  Holder& p = view.peek();
+  for (mut int i = 0; i < 3; ++i) {
+    total = total + p.n + view.h.count() + view.tag;
+  }
+  return total;
+}
+// A write after the shared reborrow's last use in each iteration is valid.
+int loop_write_after_last_use(mut View& view) {
+  mut int total = 0;
+  for (mut int i = 0; i < 3; ++i) {
+    Holder& p = view.peek();
+    total = total + view.h.n + p.n;
+    view.h.n = total;
+  }
+  return total;
+}
 int main() { return 0; }
