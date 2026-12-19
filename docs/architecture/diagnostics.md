@@ -1074,8 +1074,12 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   For conflicting sequenced binary/logical operands, point at the operator,
   relate the earlier operand that retains the borrow, and suggest completing
   that operation in a separate statement. Projecting a copied scalar from a
-  temporary borrowed carrier does not retire the carrier's full-expression
-  loan. An immediate scalar read through a reference does not acquire that
+  temporary borrowed carrier does not by itself retire the carrier's
+  full-expression loan, but no conflict is reported when the earlier operand
+  completes to a built-in scalar and no temporary carrier of the loan runs
+  cleanup code (`TransientBorrowProduction::cleanupMayUseLoan`). A destructor,
+  lifecycle-bound cleanup, closure or open type parameter keeps the conflict.
+  An immediate scalar read through a reference does not acquire that
   longer lifetime. Mutable calls whose view argument aliases their receiver
   use the same code; expression-level text dependencies count even when the
   parameter type alone does not encode an owner.

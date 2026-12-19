@@ -10204,6 +10204,7 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
           sourcePlace.root->bindingKind == SemanticBindingKind::StaticField ||
           (sourcePlace.root->variableDeclaration != nullptr &&
            sourcePlace.root->variableDeclaration->isThreadLocal())));
+    const bool nestedCarrier = nested && nested->retainsValueCarrier;
     return TransientBorrowProduction{
         .place = std::move(place),
         .access = producerMutable || resultAccess == AccessMode::Mutable ||
@@ -10211,8 +10212,10 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
                       ? AccessMode::Mutable
                       : AccessMode::ReadOnly,
         .globalStorage = globalStorage,
-        .retainsValueCarrier =
-            valueCarrier || (nested && nested->retainsValueCarrier)};
+        .retainsValueCarrier = valueCarrier || nestedCarrier,
+        .cleanupMayUseLoan =
+            (valueCarrier && temporaryCleanupMayUseLoan(expression)) ||
+            (nestedCarrier && nested->cleanupMayUseLoan)};
   };
 
   if (const auto *unary = exprAs<Unary>(expression);
@@ -10234,6 +10237,7 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
       result->access = resume.borrowAccess;
       result->retainsValueCarrier =
           resume.returnType.kind != SemanticType::Reference;
+      result->cleanupMayUseLoan = temporaryCleanupMayUseLoan(expression);
     }
     return result;
   }
@@ -10315,7 +10319,8 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
                               ? AccessMode::Mutable
                               : AccessMode::ReadOnly,
                 .retainsValueCarrier =
-                    resolved->returnType.kind != SemanticType::Reference};
+                    resolved->returnType.kind != SemanticType::Reference,
+                .cleanupMayUseLoan = temporaryCleanupMayUseLoan(expression)};
           }
         }
       }
@@ -10326,7 +10331,8 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
             .access = resolved->borrowAccess,
             .globalStorage = true,
             .retainsValueCarrier =
-                resolved->returnType.kind != SemanticType::Reference};
+                resolved->returnType.kind != SemanticType::Reference,
+            .cleanupMayUseLoan = temporaryCleanupMayUseLoan(expression)};
       }
     }
   }
@@ -10659,6 +10665,7 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
         existing->access = AccessMode::Mutable;
       }
       existing->globalStorage |= production.globalStorage;
+      existing->cleanupMayUseLoan |= production.cleanupMayUseLoan;
     }
   };
   if (auto production = transientBorrowProduction(expression)) {
@@ -10670,10 +10677,12 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
     // A fresh composed carrier keeps every stored owner borrowed until the
     // full expression ends, even if a nested method has already returned a
     // scalar. Named Place carriers retain their ordinary last-use lifetime.
+    const bool cleanupUses = temporaryCleanupMayUseLoan(expression.get());
     for (const auto &dependency : storedBorrowDependencies(expression)) {
       appendProduction({.place = dependency.place,
                         .access = dependency.access,
-                        .retainsValueCarrier = true});
+                        .retainsValueCarrier = true,
+                        .cleanupMayUseLoan = cleanupUses});
     }
   }
 
@@ -10864,11 +10873,18 @@ auto SemanticVisitor::Impl::validateSequencedTransientLoans(
   appendTransientReadPlaces(right, rightReads, rightProductions);
   std::vector<SemanticLoanPlace> rightMutations;
   appendTransientMutationPlaces(right, rightMutations);
+  // An earlier operand that completes to a built-in scalar holds no borrow in
+  // its value, so a temporary carrier inside it is unreachable once it ends.
+  const bool scalarOperand = completesToBorrowFreeScalar(left);
   for (const auto &production : productions) {
     // A scalar read through a temporary reference ends that read's loan.
     // A returned carrier, even after projecting a copied scalar from it,
-    // survives until the enclosing full-expression cleanup boundary.
-    if (!production.retainsValueCarrier) {
+    // survives until the enclosing full-expression cleanup boundary. That
+    // lifetime keeps the loan only while the carrier can still use it: when
+    // nothing outside the operand reaches the carrier and its cleanup cannot
+    // use the borrowed storage, the loan ends with the operand.
+    if (!production.retainsValueCarrier ||
+        (scalarOperand && !production.cleanupMayUseLoan)) {
       continue;
     }
     const auto overlaps = [&](const SemanticLoanPlace &place) {
@@ -10890,6 +10906,65 @@ auto SemanticVisitor::Impl::validateSequencedTransientLoans(
       diagnostics.emplace_back(std::move(diagnostic));
       return;
     }
+  }
+}
+
+auto SemanticVisitor::Impl::temporaryCleanupMayUseLoan(
+    const Expr *expression) const -> bool {
+  const ExpressionInfo *info = expression == nullptr
+                                   ? nullptr
+                                   : semanticModel.findExpression(*expression);
+  if (info == nullptr)
+    return true;
+  // The proof covers class and text-view carriers, as MIR's does; a closure,
+  // payload enum or other carrier keeps the full-expression lifetime.
+  const SemanticType &type = info->type;
+  if (type.kind != SemanticType::Class &&
+      type.kind != SemanticType::StringView &&
+      type.kind != SemanticType::CString)
+    return true;
+  // The cleanup of an unresolved or generic type is not known yet.
+  const auto unresolved = [](const auto &self,
+                             const SemanticType &part) -> bool {
+    return part.kind == SemanticType::Unknown ||
+           part.kind == SemanticType::TypeParameter ||
+           part.kind == SemanticType::TypePack ||
+           part.kind == SemanticType::TypeName ||
+           std::any_of(part.arguments.begin(), part.arguments.end(),
+                       [&](const SemanticType &argument) {
+                         return self(self, argument);
+                       });
+  };
+  // Cleanup that runs no code cannot use a loan. Any active cleanup, such as
+  // a destructor, is assumed to, as is a carrier bound to a resource it
+  // releases.
+  return unresolved(unresolved, type) || requiresActiveCleanupFor(type) ||
+         lifecycleBoundBorrowCarrierFor(type);
+}
+
+auto SemanticVisitor::Impl::completesToBorrowFreeScalar(
+    const ExprPtr &expression) const -> bool {
+  const ExpressionInfo *info = expression == nullptr
+                                   ? nullptr
+                                   : semanticModel.findExpression(*expression);
+  if (info == nullptr || info->category != ValueCategory::Value)
+    return false;
+  switch (info->type.kind) {
+  case SemanticType::Int8:
+  case SemanticType::Int16:
+  case SemanticType::Int32:
+  case SemanticType::Int64:
+  case SemanticType::UInt8:
+  case SemanticType::UInt16:
+  case SemanticType::UInt32:
+  case SemanticType::UInt64:
+  case SemanticType::Float:
+  case SemanticType::Double:
+  case SemanticType::Bool:
+  case SemanticType::Char:
+    return true;
+  default:
+    return false;
   }
 }
 

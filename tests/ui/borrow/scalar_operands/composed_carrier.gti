@@ -1,0 +1,18 @@
+// A temporary that borrows two owners and has no cleanup releases both when
+// the scalar left operand of + completes, so the right operand may mutate
+// either owner.
+struct PairView {
+  int& first;
+  int& second;
+  PairView(int& a, int& b) : first(a), second(b) {}
+  int sum() { return first + second; }
+};
+int change(mut int& value) {
+  value = 9;
+  return value;
+}
+int main() {
+  mut int a = 1;
+  mut int b = 2;
+  return PairView(a, b).sum() + change(b) == 12 && PairView(a, b).sum() + change(a) == 18 ? 0 : 1;
+}

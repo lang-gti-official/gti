@@ -1150,8 +1150,31 @@ An unretained call-result loan ends at its enclosing full-expression. When its
 only use is as the receiver of a member call whose result does not borrow from
 that receiver, it ends immediately after that call instead. Independent scalar
 reads such as `rows[0].first() == rows[1].second()` therefore execute in source
-order without retaining the first subscript loan across the second. A result
-retained in a mutable local reference remains live to its lexical scope boundary, so a
+order without retaining the first subscript loan across the second.
+
+A sequenced operand whose value is a built-in scalar (an integer, floating-point
+value, `bool` or `char`) also ends its temporaries' loans when it completes,
+provided each temporary carrier holding one runs no code when it is destroyed.
+This covers the left operand of `&&`, `||` and the other binary operators, and
+the condition of `?:`. In
+`guard.get().text_view().size() == 1 && guard.get().grow() == 3`, the `Span`
+returned by `text_view()` is still destroyed at the end of the full expression,
+but its destruction cannot read the field it borrows, so the right operand may
+use the owner again. A carrier that keeps its loan until the full expression
+ends, so that a conflicting later operand is still rejected, is one that:
+
+- has a destructor, or an owned field or base with one;
+- is lifecycle-bound, such as a lock guard;
+- is a closure;
+- has a type still open over a template parameter.
+
+A borrow the operand stores in a binding, container or other storage lives as
+long as that storage, and an operand whose result is itself the carrier keeps
+its loan through the operator. The arguments of an ordinary call are not
+covered: an earlier argument's carrier still keeps its loan across the later
+arguments.
+
+A result retained in a mutable local reference remains live to its lexical scope boundary, so a
 second overlapping mutable borrow is rejected even when the first carrier is
 otherwise unused. A nested block is the explicit way to end such a retained
 global borrow earlier. The concurrent execution profile does not admit this
