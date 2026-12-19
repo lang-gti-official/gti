@@ -129,6 +129,30 @@ constexpr int replace_through_reference() {
     return r.u.n + k;
   }
 }
+// A write through a reference into a member moved out after the
+// reference was bound, or through its object's reference into the moved
+// member, fails: the moved part encloses the written place. Native code
+// reports it as the evaluator does, never as an invalid host response.
+constexpr int write_inside_local() {
+  mut Q t{};
+  unsafe {
+    mut Q* p = &t;
+    mut int& r = t.u.n;
+    int k = eat(std::move(p->u));
+    r = 5;
+    return k;
+  }
+}
+constexpr int write_inside_owned() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(p->u));
+    mut Q& r = (*t);
+    r.u.n = 7;
+    return k;
+  }
+}
 export #macro(proc) std::syntax::expr m_borrow_local(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, borrow_local() == 3 ? 2u64 : 1u64));
 }
@@ -158,4 +182,10 @@ export #macro(proc) std::syntax::expr m_bind_moved(std::syntax::tokens input) {
 }
 export #macro(proc) std::syntax::expr m_replace_through_reference(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, replace_through_reference() == 2 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_write_inside_local(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, write_inside_local() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_write_inside_owned(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, write_inside_owned() == 1 ? 2u64 : 1u64));
 }

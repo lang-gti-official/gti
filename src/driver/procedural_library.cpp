@@ -422,6 +422,38 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
           return part.kind == MirProjectionKind::Field ||
                  part.kind == MirProjectionKind::Index;
         });
+    // A write reached through a unique owner, a loan or a dereference
+    // (Storage::CheckWrite without a root token), inside a part moved out
+    // of the object it names: the same condition the write path emits it
+    // under.
+    const bool referenceWrite =
+        written && (procedural::heapMember(*findMirBody(plan.mir(), result.body),
+                                           *written, true) ||
+                    (plan.movesFields() &&
+                     procedural::throughReference(
+                         *findMirBody(plan.mir(), result.body), *written)));
+    // An operand read, borrowed or passed on as a loan through a loan or a
+    // dereference, or a reference value whose referent is read whole
+    // (Storage::CheckMoved without a designator, ProceduralWork::read): a
+    // part moved out of the object it names fails there.
+    const auto referenceOperand = [&](const MirOperand &operand) {
+      const auto *checked = findMirBody(plan.mir(), result.body);
+      if (operand.kind == MirOperandKind::Value)
+        return operand.type.kind == SemanticType::Reference;
+      const auto *place =
+          operand.place ? checked->findPlace(operand.place) : nullptr;
+      return place &&
+             (operand.kind == MirOperandKind::Copy ||
+              operand.kind == MirOperandKind::Move ||
+              operand.kind == MirOperandKind::BorrowRead ||
+              operand.kind == MirOperandKind::BorrowWrite ||
+              operand.kind == MirOperandKind::Loan) &&
+             procedural::throughReference(*checked, *place);
+    };
+    const bool referenceRead =
+        plan.isMacro() && plan.movesFields() &&
+        (std::ranges::any_of(origin->operands, referenceOperand) ||
+         (origin->receiver && referenceOperand(*origin->receiver)));
     // A cleanup, or an index guard, that finds its local's lifetime ended.
     const bool ownerCleanup =
         origin->kind == MirInstructionKind::Drop ||
@@ -437,7 +469,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                  plan.elementKey(operand.type);
         });
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
-        !fieldWrite && !ownerCleanup && !designator && !derived &&
+        !fieldWrite && !referenceWrite && !referenceRead && !ownerCleanup &&
+        !designator &&
+        !derived &&
         !placeRead &&
         !plan.localAccess(*origin) && !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
