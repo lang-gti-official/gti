@@ -538,8 +538,13 @@ by reference or as a carrier like `View<a> take() &&`: it outlives the
 consumed receiver, as Rust's `fn take(self) -> View<'a>` does. A read-only
 result may come from an exclusive stored reference (`mut Box&<a>`): the
 caller's owner then stays exclusively borrowed while the result is live, so
-writing or re-borrowing it mutably is GTI-S2017. A class whose cleanup uses
-its stored references cannot lend an exclusive one this way, since that
+any other access to it, reads included, is GTI-S2017. This holds whatever
+the method's receiver mode: a shared method such as `int&<a> first()` over
+`mut std::vector<int>&<a> v` still relays the exclusive reference. A `mut`
+method also keeps the carrier it was called on exclusively borrowed; a
+shared method leaves the carrier shared, so its other fields and shared
+methods stay usable beside the result; a consuming method leaves no carrier
+behind. A class whose cleanup uses its stored references cannot lend an exclusive one this way, since that
 cleanup runs after the result exists (GTI-S2022); Rust likewise forbids moving
 a field out of a `Drop` type.
 
@@ -1239,6 +1244,72 @@ places are known to be disjoint. Ending a child reactivates exclusive access
 through its parent only when no other active child
 remains, so the whole parent may be used again after the final child's proven
 endpoint. Nested children end from the inside out.
+
+A result produced through exclusive access is an exclusive child even when it
+is read-only. A call or construction produces its result that way when the
+result borrows a source read-only from a `mut` receiver, or from an argument
+passed to a `mut T&` parameter. While the result, or anything derived from it,
+is live, every other access to that source is rejected with GTI-S2017, reads
+included, as is any access to a carrier the result was reached through. This
+is Rust's rule: `fn items(&mut self) -> &Vec<i32>` keeps `self` mutably
+borrowed for as long as the returned reference is used. The rule matters
+because a shared method may still change what it reaches. In
+
+```gti
+std::vector<int>& items() mut { return this.cell.get_mut(); }
+void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+
+auto& items = store.items();
+store.reset();  // GTI-S2017: `items` still points into the replaced vector
+```
+
+the shared `reset()` replaces the `std::ref_cell` value and frees the storage
+`items` refers to. A result whose last use comes before the next access ends
+first, so that access is accepted, and a scalar result borrows nothing.
+
+The fact is attached to the whole result. A source the result borrows only
+through a shared input stays shared when the result borrows no other source
+read-only through an exclusive one: in `Mixed m{a, b}` with `Mixed(int& read,
+mut int& write)`, `a` stays readable while `m` is live. A result that borrows
+one source read-only through an exclusive input and another through a shared
+input keeps both exclusive. A `mut T&` argument passed to a `T&` parameter is
+reborrowed shared. A consuming (`&&`) call borrows nothing from its receiver;
+its result keeps exclusive only a borrow the receiver held exclusively, such
+as one relayed from a stored `mut Box&<a>`.
+
+A carrier keeps exclusive what it borrowed through exclusive access when it
+is passed on: passed by value, stored into another carrier, or inserted into
+a container. The outer carrier or container then keeps that source exclusive
+while it is live, against every route back to it: the owner itself, a shared
+alias of it, a shared reborrow of one of its fields, or passing it to a
+function that takes it shared. With `items()` and `reset()` as above:
+
+```gti
+struct Keep<lifetime a> { int&<a> e; Keep(int&<a> e) : e(e) {} };
+struct Pack<lifetime a> { Keep<a> inner; Pack(Keep<a> k) : inner(k) {} };
+
+Pack p{Keep(store.items()[0u64])};
+store.reset();  // GTI-S2017: `p` still holds the element
+
+mut std::vector<Keep<_>> list{};
+list.push_back(Keep(store.items()[0u64]));
+store.reset();  // GTI-S2017: so does `list`
+```
+
+A borrow counts as taken through exclusive access when exclusive access
+produced it, or produced a borrow it derives from: a `mut` method or a
+`mut T&` argument, or a stored `mut T&` the carrier holds. A shared reborrow
+made through a named `mut` reference or a `mut T&` parameter is shared, as in
+Rust, so `kept = Ref(reference.get())` with a shared `get()` leaves
+`reference` usable beside `kept`. When a result borrows several sources, each
+read-only source is matched to the inputs that hold a borrow of it, so in
+`forward(bump(x), peek(y))` only `x` stays exclusive.
+
+When the compiler cannot tell which input supplied a source, every input it
+may have come from counts. An input passed by value whose held borrows it
+cannot find counts as exclusive unless its type is a built-in scalar, which
+holds none; a consumed receiver is treated the same way. A literal holds no
+borrow, and a variable holds what was stored into it.
 
 This exclusive-reborrow slice applies only when the compiler can retain a
 stable place: a local or parameter root (including the method receiver), named

@@ -1045,6 +1045,507 @@ bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,
   return false;
 }
 
+bool mirCallBorrowsExclusiveInput(const MirBody &body,
+                                  const MirInstruction &call,
+                                  bool includeSharedRelays) {
+  const MirLoan *result = call.loan ? body.findLoan(*call.loan) : nullptr;
+  if ((call.kind != MirInstructionKind::Call &&
+       call.kind != MirInstructionKind::Construct &&
+       call.kind != MirInstructionKind::CallBody) ||
+      result == nullptr || result->producedBy != call.hirValue)
+    return false;
+  // An input is exclusive when its parameter is `mut T&`, when it is passed
+  // as a mutable borrow, or when its staged CallInput took it mutably. A
+  // receiver value with no such stage is exclusive unless the call states a
+  // read-only invocation: its access is otherwise unknown.
+  const auto stagedExclusive = [&](const MirOperand &operand) {
+    const MirInstruction *input =
+        operand.value == 0 ? nullptr
+                           : mir_detail::definitionFor(body, operand.value);
+    if (input == nullptr || input->kind != MirInstructionKind::CallInput)
+      return std::optional<bool>{};
+    return std::optional<bool>{
+        input->callInputKind == HirCallInputKind::MutableBorrow ||
+        input->callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
+        input->callInputKind == HirCallInputKind::RetainedReceiver};
+  };
+  const auto mutableReference = [](const SemanticType &type) {
+    return type.kind == SemanticType::Reference &&
+           type.referenceAccess == AccessMode::Mutable;
+  };
+  // Whether a value of `type` can hold no borrow at all: a built-in scalar.
+  // Any other type may hold one, including containers of borrowing records
+  // whose traits do not report it.
+  const auto holdsNoBorrow = [](const SemanticType &type) {
+    switch (type.kind) {
+    case SemanticType::Int8:
+    case SemanticType::Int16:
+    case SemanticType::Int32:
+    case SemanticType::Int64:
+    case SemanticType::UInt8:
+    case SemanticType::UInt16:
+    case SemanticType::UInt32:
+    case SemanticType::UInt64:
+    case SemanticType::Float:
+    case SemanticType::Double:
+    case SemanticType::Bool:
+    case SemanticType::Char:
+    case SemanticType::NullPtr:
+    case SemanticType::Void:
+      return true;
+    default:
+      return false;
+    }
+  };
+  // Whether a loan an input holds was taken exclusively: it or a loan it
+  // derives from excludes other access, or depends on a mutable source.
+  // The body's own authorities (a parameter or an entry loan) end the walk:
+  // a shared reborrow of a `mut T&` parameter is not exclusive. Carriers
+  // passed by value lose this ancestry when their stored group is rooted
+  // afresh on the source, so the fact is read from what they held.
+  const auto heldExclusively = [&](const MirLoan &start) {
+    std::vector<MirLoanId> pending{start.id};
+    std::unordered_set<MirLoanId> seen;
+    while (!pending.empty()) {
+      const MirLoan *loan = body.findLoan(pending.back());
+      pending.pop_back();
+      if (loan == nullptr || !seen.insert(loan->id).second)
+        continue;
+      if (loan->id != start.id &&
+          (loan->kind == MirLoanKind::Parameter || loan->entry))
+        continue;
+      // A named reference's own borrow is a path, as a parameter is: a
+      // shared reborrow made through it is shared. Its ancestors still
+      // count.
+      if (loan->exclusiveSource ||
+          (loan->access == AccessMode::Mutable &&
+           (loan->id == start.id || loan->kind != MirLoanKind::Local)))
+        return true;
+      for (const MirLoanDependency &dependency : loan->additionalDependencies) {
+        if (dependency.access == AccessMode::Mutable)
+          return true;
+        if (dependency.parent != 0)
+          pending.push_back(dependency.parent);
+      }
+      if (loan->parent != 0)
+        pending.push_back(loan->parent);
+      if (loan->storedDependency != 0)
+        pending.push_back(loan->storedDependency);
+    }
+    return false;
+  };
+  // The loans an input value holds: a loan operand itself, the loans a
+  // place records or its binding carries, the receiver's entry loans for a
+  // receiver field, the stored group a staged temporary depends on, or the
+  // loan of the call, construction or borrow that produced the value,
+  // following copies, moves and loads. A literal holds none, and a binding
+  // that carries no loan holds what its initializers held. Anything else is
+  // unknown (nullopt), as is a trace longer than 8 steps.
+  using HeldLoans = std::optional<std::vector<const MirLoan *>>;
+  std::function<HeldLoans(const MirOperand &, int)> heldLoansFrom;
+  heldLoansFrom = [&](const MirOperand &start, int depth) -> HeldLoans {
+    std::vector<const MirLoan *> held;
+    const MirOperand *operand = &start;
+    MirOperand rooted;
+    for (int step = depth; step < 8; ++step) {
+      if (operand->kind == MirOperandKind::Loan) {
+        const MirLoan *loan = body.findLoan(operand->loan);
+        if (loan == nullptr)
+          return std::nullopt;
+        held.push_back(loan);
+        return held;
+      }
+      if (operand->kind == MirOperandKind::Constant)
+        return held;
+      if (operand->kind != MirOperandKind::Value) {
+        const MirPlace *place = body.findPlace(operand->place);
+        if (place == nullptr)
+          return std::nullopt;
+        // A place rooted on a value (a temporary result moved or borrowed
+        // as a whole) holds what that value's producer lent.
+        if (place->root == MirPlaceRootKind::Value && place->value != 0 &&
+            place->projections.empty()) {
+          rooted = MirOperand{};
+          rooted.kind = MirOperandKind::Value;
+          rooted.value = place->value;
+          operand = &rooted;
+          continue;
+        }
+        if (place->loan != 0)
+          if (const MirLoan *loan = body.findLoan(place->loan))
+            held.push_back(loan);
+        if (place->root == MirPlaceRootKind::Binding && place->binding != 0) {
+          for (const MirLoan &loan : body.loans)
+            if (std::find(loan.carriers.begin(), loan.carriers.end(),
+                          place->binding) != loan.carriers.end())
+              held.push_back(&loan);
+          if (!held.empty())
+            return held;
+          // A binding that carries no loan holds what was stored into it
+          // as a whole.
+          bool initialized = false;
+          for (const MirBlock &block : body.blocks)
+            for (const MirInstruction &instruction : block.instructions) {
+              if ((instruction.kind != MirInstructionKind::Initialize &&
+                   instruction.kind != MirInstructionKind::Assign) ||
+                  !instruction.destination)
+                continue;
+              const MirPlace *destination =
+                  body.findPlace(*instruction.destination);
+              if (destination == nullptr ||
+                  destination->root != MirPlaceRootKind::Binding ||
+                  destination->binding != place->binding)
+                continue;
+              if (!destination->projections.empty() ||
+                  instruction.operands.size() != 1)
+                return std::nullopt;
+              const HeldLoans stored =
+                  heldLoansFrom(instruction.operands.front(), step + 1);
+              if (!stored)
+                return std::nullopt;
+              held.insert(held.end(), stored->begin(), stored->end());
+              initialized = true;
+            }
+          if (!initialized)
+            return std::nullopt;
+          return held;
+        }
+        // What a receiver field holds is the receiver's entry loans for
+        // that field path.
+        if (place->root == MirPlaceRootKind::This) {
+          std::vector<SymbolId> fields;
+          for (const MirPlaceProjection &projection : place->projections) {
+            if (projection.kind != MirProjectionKind::Field)
+              break;
+            fields.push_back(projection.field);
+          }
+          for (const MirLoan &loan : body.loans) {
+            const MirPlace *source = body.findPlace(loan.source);
+            if (!loan.entry || source == nullptr ||
+                source->root != MirPlaceRootKind::This)
+              continue;
+            const std::size_t common =
+                std::min(fields.size(), loan.designatedFields.size());
+            if (std::equal(fields.begin(), fields.begin() + common,
+                           loan.designatedFields.begin()))
+              held.push_back(&loan);
+          }
+        }
+        if (held.empty())
+          return std::nullopt;
+        return held;
+      }
+      const MirInstruction *definition =
+          operand->value == 0 ? nullptr
+                              : mir_detail::definitionFor(body, operand->value);
+      if (definition == nullptr)
+        return std::nullopt;
+      if (definition->kind == MirInstructionKind::CallInput &&
+          definition->loan) {
+        const MirLoan *staged = body.findLoan(*definition->loan);
+        const MirLoan *group =
+            staged == nullptr || staged->storedDependency == 0
+                ? nullptr
+                : body.findLoan(staged->storedDependency);
+        if (group == nullptr)
+          return std::nullopt;
+        held.push_back(group);
+        return held;
+      }
+      if (definition->kind != MirInstructionKind::CallInput &&
+          definition->loan) {
+        const MirLoan *loan = body.findLoan(*definition->loan);
+        if (loan == nullptr)
+          return std::nullopt;
+        held.push_back(loan);
+        return held;
+      }
+      // A literal lends nothing.
+      if (definition->kind == MirInstructionKind::Compute &&
+          definition->operands.empty() && definition->literal)
+        return held;
+      if ((definition->kind != MirInstructionKind::CallInput &&
+           definition->kind != MirInstructionKind::Move &&
+           definition->kind != MirInstructionKind::Load) ||
+          definition->operands.size() != 1)
+        return std::nullopt;
+      operand = &definition->operands.front();
+    }
+    return std::nullopt;
+  };
+  const auto heldLoans = [&](const MirOperand &operand) {
+    return heldLoansFrom(operand, 0);
+  };
+  // The type of the value an operand passes, for the unknown case.
+  const auto operandType = [&](const MirOperand &operand) -> SemanticType {
+    if (operand.value != 0)
+      if (const MirValue *value = body.findValue(operand.value))
+        return value->info.type;
+    return operand.type;
+  };
+  // Whether the result keeps `ancestor` in its own ancestry, so that the
+  // ancestor's exclusive access already protects its source while the
+  // result is live.
+  const auto resultDescendsFrom = [&](MirLoanId ancestor) {
+    std::vector<MirLoanId> pending{result->id};
+    std::unordered_set<MirLoanId> seen;
+    while (!pending.empty()) {
+      const MirLoan *loan = body.findLoan(pending.back());
+      pending.pop_back();
+      if (loan == nullptr || !seen.insert(loan->id).second)
+        continue;
+      if (loan->id == ancestor)
+        return true;
+      if (loan->parent != 0)
+        pending.push_back(loan->parent);
+      if (loan->storedDependency != 0)
+        pending.push_back(loan->storedDependency);
+      for (const MirLoanDependency &dependency : loan->additionalDependencies)
+        if (dependency.parent != 0)
+          pending.push_back(dependency.parent);
+    }
+    return false;
+  };
+  // The read-only source being matched to its suppliers. When some input
+  // holds a loan with the same root, only loans with that root can have
+  // supplied it; otherwise every held loan may have.
+  const MirPlace *matchedSource = nullptr;
+  bool matchSourceRoot = false;
+  const auto sharesSourceRoot = [&](const MirLoan &loan) {
+    const MirPlace *place = body.findPlace(loan.source);
+    return matchedSource != nullptr && place != nullptr &&
+           place->root == matchedSource->root &&
+           place->binding == matchedSource->binding &&
+           place->symbol == matchedSource->symbol &&
+           place->capture == matchedSource->capture &&
+           place->temporary == matchedSource->temporary &&
+           place->value == matchedSource->value &&
+           (place->root != MirPlaceRootKind::Loan ||
+            place->loan == matchedSource->loan);
+  };
+  // Whether an input passes on a loan taken exclusively that the result
+  // does not descend from: the result was rooted afresh on the source (a
+  // carrier passed by value, or a reference stored into a carrier that is
+  // carried elsewhere), so only this fact keeps the source exclusive.
+  const auto passesDetachedExclusive = [&](const MirOperand &operand) {
+    const HeldLoans held = heldLoans(operand);
+    if (!held)
+      return std::optional<bool>{};
+    return std::optional<bool>{
+        std::any_of(held->begin(), held->end(), [&](const MirLoan *loan) {
+          return (!matchSourceRoot || sharesSourceRoot(*loan)) &&
+                 !resultDescendsFrom(loan->id) && heldExclusively(*loan);
+        })};
+  };
+  // An input the call takes by value (or through a non-reference loan or
+  // place) is exclusive when what it holds was taken exclusively. Unknown
+  // counts as exclusive unless the input's type can hold no borrow.
+  const auto exclusiveOperand = [&](const MirOperand &operand) {
+    switch (operand.kind) {
+    case MirOperandKind::BorrowWrite:
+      return true;
+    case MirOperandKind::Constant:
+      return false;
+    case MirOperandKind::Loan:
+      if (mutableReference(operand.type))
+        return true;
+      break;
+    case MirOperandKind::Value:
+      if (stagedExclusive(operand).value_or(false))
+        return true;
+      break;
+    default:
+      break;
+    }
+    if (const auto detached = passesDetachedExclusive(operand))
+      return *detached;
+    return operand.kind != MirOperandKind::BorrowRead &&
+           !holdsNoBorrow(operandType(operand));
+  };
+  // A receiver's held borrows, narrowed to the receiver fields the call
+  // relays (BorrowedFieldOrigin entries from the receiver). `anyField`
+  // answers for a call that names no relayed field.
+  const auto relaysHeldExclusive = [&](const MirOperand &operand,
+                                       bool anyField) {
+    const HeldLoans known = heldLoans(operand);
+    if (!known)
+      return std::optional<bool>{};
+    const std::vector<const MirLoan *> &held = *known;
+    std::vector<const std::vector<SymbolId> *> relayed;
+    for (const BorrowedFieldOrigin &field : call.borrowFields)
+      if (field.origin == BorrowOriginKind::Receiver)
+        relayed.push_back(&field.sourceFields);
+    if (relayed.empty() && !anyField)
+      return std::optional<bool>{false};
+    const auto relays = [&](const std::vector<SymbolId> &path) {
+      if (relayed.empty())
+        return true;
+      return std::any_of(relayed.begin(), relayed.end(), [&](const auto *from) {
+        const std::size_t common = std::min(from->size(), path.size());
+        return std::equal(from->begin(), from->begin() + common, path.begin());
+      });
+    };
+    return std::optional<bool>{
+        std::any_of(held.begin(), held.end(), [&](const MirLoan *loan) {
+          if (resultDescendsFrom(loan->id))
+            return false;
+          return (relays(loan->designatedFields) && heldExclusively(*loan)) ||
+                 std::any_of(loan->additionalDependencies.begin(),
+                             loan->additionalDependencies.end(),
+                             [&](const MirLoanDependency &dependency) {
+                               return dependency.access ==
+                                          AccessMode::Mutable &&
+                                      relays(dependency.designatedFields);
+                             });
+        })};
+  };
+  // A consuming (`&&`) call takes its receiver by value, so nothing else can
+  // reach the receiver itself. The result can still relay a borrow the
+  // receiver held: one held exclusively stays exclusive, as moving a `&mut`
+  // out of a consumed value and reading through it does in Rust. A receiver
+  // whose held borrows are not recorded is exclusive unless its type can
+  // hold no borrow.
+  const auto consumedReceiverHoldsExclusive = [&](const MirOperand &operand) {
+    if (const auto relayed = relaysHeldExclusive(operand, true))
+      return *relayed;
+    return !holdsNoBorrow(operandType(operand));
+  };
+  // A shared call on a receiver that holds a mutable stored reference can
+  // still relay that reference's region (`int&<o> first()` over
+  // `mut std::vector<int>&<o> v`); the result then keeps the region's source
+  // exclusive, as the stored reference does.
+  const auto receiver = [&] {
+    if (!call.receiver)
+      return false;
+    if (call.callableInvocation == CallableInvocationCapability::Once)
+      return consumedReceiverHoldsExclusive(*call.receiver);
+    // The receiver's own access: a mutable borrow, or a receiver value whose
+    // access the call does not state as read-only.
+    const MirOperand &operand = *call.receiver;
+    if (operand.kind == MirOperandKind::BorrowWrite ||
+        (operand.kind == MirOperandKind::Loan &&
+         mutableReference(operand.type)))
+      return true;
+    if (operand.kind == MirOperandKind::Value) {
+      const auto staged = stagedExclusive(operand);
+      if (staged ? *staged
+                 : !call.callableInvocation ||
+                       *call.callableInvocation !=
+                           CallableInvocationCapability::Read)
+        return true;
+    }
+    return includeSharedRelays &&
+           relaysHeldExclusive(operand, false).value_or(false);
+  };
+  // A reference parameter states the access the call takes: a `mut T&`
+  // argument passed to a `T&` parameter is reborrowed shared. Any other
+  // parameter takes the access of the operand it receives.
+  const auto argument = [&](std::size_t index) {
+    if (index >= call.operands.size())
+      return true;
+    const MirOperand &operand = call.operands[index];
+    if (index < call.parameterTypes.size() &&
+        call.parameterTypes[index].kind == SemanticType::Reference)
+      return mutableReference(call.parameterTypes[index]) ||
+             operand.kind == MirOperandKind::BorrowWrite ||
+             passesDetachedExclusive(operand).value_or(false);
+    return exclusiveOperand(operand);
+  };
+  const auto supplier = [&](BorrowOriginKind origin, std::size_t index) {
+    return origin == BorrowOriginKind::Receiver   ? receiver()
+           : origin == BorrowOriginKind::Argument ? argument(index)
+                                                  : false;
+  };
+  // Whether any input the call names as a supplier is exclusive. With no
+  // named supplier the result may borrow from any input.
+  const auto anySupplier = [&] {
+    const bool namesSupplier = call.borrowOrigin != BorrowOriginKind::None ||
+                               !call.borrowArguments.empty() ||
+                               !call.borrowFields.empty();
+    if (!namesSupplier) {
+      if (receiver())
+        return true;
+      for (std::size_t index = 0; index < call.operands.size(); ++index)
+        if (argument(index))
+          return true;
+      return false;
+    }
+    if (supplier(call.borrowOrigin, call.borrowArgument))
+      return true;
+    for (const std::size_t parameter : call.borrowArguments)
+      if (argument(parameter))
+        return true;
+    for (const BorrowedFieldOrigin &field : call.borrowFields)
+      if (supplier(field.origin, field.parameter))
+        return true;
+    return false;
+  };
+  // One source of the result: the reference path it designates (empty for
+  // a returned reference itself) selects the suppliers the call records
+  // for that path. A path no recorded supplier covers may come from any.
+  const auto suppliedFrom = [&](const std::vector<SymbolId> &path) {
+    const auto covers = [&](const std::vector<SymbolId> &supplied) {
+      if (supplied.empty() || path.empty())
+        return supplied.empty() && path.empty();
+      const std::size_t common = std::min(supplied.size(), path.size());
+      return std::equal(supplied.begin(), supplied.begin() + common,
+                        path.begin());
+    };
+    bool covered = false;
+    for (const BorrowedFieldOrigin &field : call.borrowFields) {
+      if (!covers(field.resultFields))
+        continue;
+      covered = true;
+      if (supplier(field.origin, field.parameter))
+        return true;
+    }
+    return !covered && anySupplier();
+  };
+  const auto suppliedExclusively = [&](const std::vector<SymbolId> &path,
+                                       MirPlaceId source) {
+    matchedSource = body.findPlace(source);
+    matchSourceRoot = false;
+    if (matchedSource != nullptr) {
+      std::vector<const MirOperand *> inputs;
+      if (call.receiver)
+        inputs.push_back(&*call.receiver);
+      for (const MirOperand &operand : call.operands)
+        inputs.push_back(&operand);
+      for (const MirOperand *input : inputs)
+        if (const HeldLoans held = heldLoans(*input))
+          matchSourceRoot =
+              matchSourceRoot ||
+              std::any_of(held->begin(), held->end(), [&](const MirLoan *loan) {
+                return sharesSourceRoot(*loan);
+              });
+    }
+    const bool exclusive = suppliedFrom(path);
+    matchedSource = nullptr;
+    matchSourceRoot = false;
+    return exclusive;
+  };
+  // A mutable source already excludes every other access. Only a source
+  // the result borrows read-only needs the fact that its supplier was
+  // taken exclusively.
+  if (result->access == AccessMode::ReadOnly &&
+      suppliedExclusively(result->designatedFields, result->source))
+    return true;
+  for (const MirLoanDependency &dependency : result->additionalDependencies)
+    if (dependency.access == AccessMode::ReadOnly &&
+        suppliedExclusively(dependency.designatedFields, dependency.source))
+      return true;
+  return false;
+}
+
+bool mirLoanAdmitsSharedAccess(const MirLoan &loan) {
+  return !loan.exclusiveSource && loan.access == AccessMode::ReadOnly &&
+         std::all_of(loan.additionalDependencies.begin(),
+                     loan.additionalDependencies.end(),
+                     [](const MirLoanDependency &dependency) {
+                       return dependency.access == AccessMode::ReadOnly;
+                     });
+}
+
 // Storage only this body keeps alive or unchanged: a place it owns, or one
 // it borrows for the call. Text a formal brought in outlives the call.
 bool mirBodyDependency(const MirBody &body, MirLoanId id, bool writable) {
@@ -4515,6 +5016,55 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     if (handoffs[loan.id - 1])
       retiringHandoffs.emplace(handoffs[loan.id - 1]->retirement, loan.id);
   }
+  // A result produced through exclusive access keeps exclusive every carrier
+  // it was reached through. One that relays a borrow a carrier holds has the
+  // referent as its source, and the carrier's stored group as an ancestor;
+  // the carrier itself stays exclusively borrowed, as `self` does in Rust
+  // when a `&mut self` method returns a reference through a stored `&mut`.
+  // These are the whole-binding places of the bindings carrying those
+  // groups.
+  std::vector<std::vector<MirPlaceId>> exclusiveCarrierPlaces(
+      body.loans.size());
+  if (std::any_of(body.loans.begin(), body.loans.end(),
+                  [](const MirLoan &loan) { return loan.exclusiveSource; })) {
+    std::unordered_map<HirBindingId, MirPlaceId> bindingPlaces;
+    for (const MirPlace &place : body.places)
+      if (place.root == MirPlaceRootKind::Binding && place.binding != 0 &&
+          place.projections.empty())
+        bindingPlaces.try_emplace(place.binding, place.id);
+    // A result that is exclusive only because a shared receiver relays a
+    // held `mut` stored region leaves that receiver shared: the stored loan
+    // keeps the source exclusive, and the carrier's other fields stay
+    // readable.
+    std::vector<bool> takesExclusiveAccess(body.loans.size(), false);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (instruction.loan && *instruction.loan != 0 &&
+            *instruction.loan <= body.loans.size() &&
+            mirCallBorrowsExclusiveInput(body, instruction, false))
+          takesExclusiveAccess[*instruction.loan - 1] = true;
+    for (const MirLoan &loan : body.loans) {
+      if (!loan.exclusiveSource || !takesExclusiveAccess[loan.id - 1])
+        continue;
+      std::vector<MirLoanId> pending{loan.parent, loan.storedDependency};
+      std::unordered_set<MirLoanId> seen;
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        const MirLoan *ancestor =
+            id == 0 || !seen.insert(id).second ? nullptr : body.findLoan(id);
+        if (ancestor == nullptr)
+          continue;
+        if (ancestor->kind == MirLoanKind::Stored)
+          for (const HirBindingId carrier : ancestor->carriers)
+            if (const auto found = bindingPlaces.find(carrier);
+                found != bindingPlaces.end())
+              exclusiveCarrierPlaces[loan.id - 1].push_back(found->second);
+        pending.push_back(ancestor->parent);
+        pending.push_back(ancestor->storedDependency);
+      }
+    }
+  }
   // Sparse CFG snapshots omit inactive loans, not their proof obligations.
   // Use the original dense representation when IDs would cost more than the
   // state vector: a function with many simultaneously live loans must not pay
@@ -4723,7 +5273,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             return active[child.id - 1] != MirLoanFlowState::Inactive &&
                    !isParkedLoan(active[child.id - 1]) &&
                    isLoanAncestor(body, dependency, child.id) &&
-                   child.access != AccessMode::ReadOnly;
+                   child.excludesOtherAccess();
           });
     };
     const auto requireStoredDependency =
@@ -5199,13 +5749,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                     canonicalPlace(body, loan.source, bindingLoans, active);
                 if (!sharedReferenceAccess)
                   return canonicalPlacesOverlap(place, childPlace);
-                return (loan.access == AccessMode::Mutable &&
+                // A shared read may proceed beside shared descendants only:
+                // one produced through exclusive access excludes it too.
+                return (loan.excludesOtherAccess() &&
                         canonicalPlacesOverlap(place, childPlace)) ||
                        std::any_of(
                            loan.additionalDependencies.begin(),
                            loan.additionalDependencies.end(),
                            [&](const auto &dependency) {
-                             return dependency.access == AccessMode::Mutable &&
+                             return (dependency.access == AccessMode::Mutable ||
+                                     loan.exclusiveSource) &&
                                     canonicalPlacesOverlap(
                                         place,
                                         canonicalPlace(body, dependency.source,
@@ -5257,7 +5810,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               derived.storedDependency != place.throughLoan ||
               isLoanAncestor(body, id, place.throughLoan) ||
               isLoanAncestor(body, place.throughLoan, id) ||
-              (!write && (derived.access != AccessMode::Mutable ||
+              (!write && (!derived.excludesOtherAccess() ||
                           derivedState == MirLoanFlowState::Reserved)))
             continue;
           MirVerificationResult rejected = failure(
@@ -5271,12 +5824,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           for (const MirInstruction &candidate : block.instructions)
             if (candidate.id == instruction)
               rejectedKind = candidate.kind;
-          rejected.errors.back().borrow = {.kind =
-                                               MirBorrowRejectionKind::Conflict,
-                                           .write = write,
-                                           .loanAccess = derived.access,
-                                           .loan = id,
-                                           .instruction = rejectedKind};
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::Conflict,
+              .write = write,
+              .loanAccess = derived.access,
+              .exclusiveLoan = derived.exclusiveSource &&
+                               derived.access == AccessMode::ReadOnly,
+              .loan = id,
+              .instruction = rejectedKind};
           return rejected;
         }
       }
@@ -5329,15 +5884,21 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             loan.additionalDependencies.begin(),
             loan.additionalDependencies.end(), [&](const auto &dependency) {
               return dependency.source != 0 &&
-                     (write || dependency.access == AccessMode::Mutable) &&
+                     (write || dependency.access == AccessMode::Mutable ||
+                      loan.exclusiveSource) &&
                      overlapsProtected(canonicalPlace(body, dependency.source,
                                                       bindingLoans, active));
             });
-        const bool primaryConflict =
-            !staticCarrierRootLoan(body, loan) &&
-            overlapsProtected(protectedPlace) &&
-            (write || loan.access == AccessMode::Mutable);
-        if (!primaryConflict && !additionalConflict) {
+        const bool primaryConflict = !staticCarrierRootLoan(body, loan) &&
+                                     overlapsProtected(protectedPlace) &&
+                                     (write || loan.excludesOtherAccess());
+        const auto &carriers = exclusiveCarrierPlaces[loan.id - 1];
+        const bool carrierConflict =
+            std::any_of(carriers.begin(), carriers.end(), [&](MirPlaceId id) {
+              return overlapsProtected(
+                  canonicalPlace(body, id, bindingLoans, active));
+            });
+        if (!primaryConflict && !additionalConflict && !carrierConflict) {
           continue;
         }
         if (loanState == MirLoanFlowState::Reserved && !write) {
@@ -5348,6 +5909,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                     std::string(write ? "write" : "read") +
                         " of a place conflicts with active " +
                         (loan.access == AccessMode::Mutable ? "mutable "
+                         : loan.exclusiveSource             ? "exclusive "
                                                             : "read-only ") +
                         "loan " + std::to_string(loan.id) + " in " + context,
                     block.id, instruction);
@@ -5355,12 +5917,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         for (const MirInstruction &candidate : block.instructions)
           if (candidate.id == instruction)
             rejectedKind = candidate.kind;
-        rejected.errors.back().borrow = {.kind =
-                                             MirBorrowRejectionKind::Conflict,
-                                         .write = write,
-                                         .loanAccess = loan.access,
-                                         .loan = loan.id,
-                                         .instruction = rejectedKind};
+        rejected.errors.back().borrow = {
+            .kind = MirBorrowRejectionKind::Conflict,
+            .write = write,
+            .loanAccess = loan.access,
+            .exclusiveLoan =
+                loan.exclusiveSource && loan.access == AccessMode::ReadOnly,
+            .loan = loan.id,
+            .instruction = rejectedKind};
         if (place.root == MirPlaceRootKind::Symbol && !place.capture)
           rejected.errors.back().conflictingStorage = place.symbol;
         return rejected;
@@ -5648,9 +6212,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 id == resolved.loan || !plainStoredDependency(id) ||
                 passedElement(id, resolved.loan, instruction) || takenFrom(id))
               continue;
-            // What an exclusive group lends is reached through it.
+            // What an exclusive group lends is reached through it. A group
+            // produced through exclusive access excludes reads too, so even
+            // a shared lend of its source conflicts.
             const auto held = [&](MirPlaceId source, AccessMode access) {
-              if (access == AccessMode::Mutable
+              if (access == AccessMode::Mutable || group.exclusiveSource
                       ? mirLoanRetainsDependency(body, resolved.loan, id)
                       : !writes)
                 return false;
@@ -5679,6 +6245,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 .kind = MirBorrowRejectionKind::Conflict,
                 .write = writes,
                 .loanAccess = primary ? group.access : also->access,
+                .exclusiveLoan = group.exclusiveSource && !writes &&
+                                 (primary ? group.access : also->access) ==
+                                     AccessMode::ReadOnly,
                 .loan = id,
                 .instruction = MirInstructionKind::CallInput};
             return rejected;
@@ -6829,15 +7398,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           const bool primaryOverlap =
               canonicalPlacesOverlap(childPlace, otherPlace);
           bool overlaps = primaryOverlap;
-          bool otherWrites =
-              primaryOverlap && other.access == AccessMode::Mutable;
+          bool otherWrites = primaryOverlap && other.excludesOtherAccess();
           for (const auto &dependency : other.additionalDependencies) {
             const bool overlap = canonicalPlacesOverlap(
                 childPlace,
                 canonicalPlace(body, dependency.source, bindingLoans, active));
             overlaps = overlaps || overlap;
-            otherWrites = otherWrites ||
-                          (overlap && dependency.access == AccessMode::Mutable);
+            otherWrites =
+                otherWrites ||
+                (overlap && (dependency.access == AccessMode::Mutable ||
+                             other.exclusiveSource));
           }
           const bool sharedEphemeralAccess =
               body.loans[loan - 1].kind == MirLoanKind::CallResult &&
@@ -6869,6 +7439,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 .kind = MirBorrowRejectionKind::Conflict,
                 .write = body.loans[loan - 1].access == AccessMode::Mutable,
                 .loanAccess = other.access,
+                .exclusiveLoan = other.exclusiveSource &&
+                                 other.access == AccessMode::ReadOnly,
                 .loan = other.id,
                 .instruction = MirInstructionKind::Borrow};
             return rejected;
@@ -6925,7 +7497,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             (!sharedInput && (produced == nullptr ||
                               (produced->kind != MirLoanKind::CallResult &&
                                produced->kind != MirLoanKind::Stored) ||
-                              produced->access != AccessMode::ReadOnly)) ||
+                              produced->excludesOtherAccess())) ||
             active[parent - 1] != MirLoanFlowState::Suspended ||
             requireStoredDependency(parent, "shared reborrow input",
                                     instruction.id)) {
@@ -6961,7 +7533,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                             ((plainReferenceAccess ||
                               sibling.kind == MirLoanKind::CallResult ||
                               sibling.kind == MirLoanKind::Stored) &&
-                             sibling.access == AccessMode::ReadOnly &&
+                             !sibling.excludesOtherAccess() &&
                              std::all_of(sibling.additionalDependencies.begin(),
                                          sibling.additionalDependencies.end(),
                                          [](const auto &dependency) {
@@ -7023,7 +7595,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               const MirLoan &sibling = body.loans[siblingId - 1];
               return active[siblingId - 1] == MirLoanFlowState::Inactive ||
                      (sibling.kind == MirLoanKind::CallResult &&
-                      sibling.access == AccessMode::ReadOnly);
+                      !sibling.excludesOtherAccess());
             });
       };
 
@@ -8177,8 +8749,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             const bool compatibleReadOnlyDependency =
                 (body.loans[loan - 1].kind == MirLoanKind::CallResult ||
                  body.loans[loan - 1].kind == MirLoanKind::Stored) &&
-                body.loans[loan - 1].access == AccessMode::ReadOnly &&
-                other.access == AccessMode::ReadOnly;
+                !body.loans[loan - 1].excludesOtherAccess() &&
+                !other.excludesOtherAccess();
             const bool compatibleReservationRead =
                 body.loans[loan - 1].access == AccessMode::ReadOnly &&
                 active[other.id - 1] == MirLoanFlowState::Reserved;
@@ -8196,6 +8768,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                   .kind = MirBorrowRejectionKind::Conflict,
                   .write = body.loans[loan - 1].access == AccessMode::Mutable,
                   .loanAccess = other.access,
+                  .exclusiveLoan = other.exclusiveSource &&
+                                   other.access == AccessMode::ReadOnly,
                   .loan = other.id,
                   .instruction = MirInstructionKind::Borrow};
               return rejected;
@@ -15913,6 +16487,23 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                               : 0;
     }
   }
+
+  // Exclusive production is a fact of the producing call's own inputs, so a
+  // loan records it exactly when that call took a supplier exclusively.
+  std::vector<bool> exclusiveSources(body.loans.size(), false);
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (mirCallBorrowsExclusiveInput(body, instruction))
+        exclusiveSources[*instruction.loan - 1] = true;
+  for (std::size_t index = 0; index < body.loans.size(); ++index)
+    if (body.loans[index].exclusiveSource != exclusiveSources[index])
+      return failure(body, owner,
+                     "loan " + std::to_string(index + 1) +
+                         (exclusiveSources[index]
+                              ? " omits the exclusive access its producing "
+                                "call took to a supplier"
+                              : " records exclusive access its producing "
+                                "call did not take"));
 
   for (std::size_t index = 0; index < body.loans.size(); ++index) {
     const MirLoan &loan = body.loans[index];

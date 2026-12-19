@@ -1,0 +1,57 @@
+// A shared method on a carrier that holds a `mut` stored reference can
+// return what that reference reaches (`int&<o> first()` over
+// `mut std::vector<int>&<o> v`). The result relays the stored exclusive
+// access, so the source stays exclusive while the result is live, whatever
+// the method's own receiver mode: shared calls and reads of the source are
+// rejected, as they are for a named local `mut` reborrow.
+import std.ref_cell;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  mut int n = 0;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+class Cursor<lifetime o> {
+  mut std::vector<int>&<o> v;
+public:
+  Cursor(mut std::vector<int>&<o> v) : v(v) {}
+  int&<o> first() { return this.v[0u64]; }
+};
+class StoreCursor<lifetime o> {
+  mut Store&<o> s;
+public:
+  StoreCursor(mut Store&<o> s) : s(s) {}
+  Store&<o> get() { return this.s; }
+  int&<o> n() { return this.s.n; }
+};
+int element(mut std::vector<int>& v) {
+  int& r = Cursor(v).first();
+  int k = int(v.size());  //~ ERROR GTI-S2017
+  return r + k;
+}
+int whole_store(mut Store& s) {
+  Store& r = StoreCursor(s).get();
+  s.reset();  //~ ERROR GTI-S2017
+  return r.n;
+}
+int store_field(mut Store& s) {
+  int& r = StoreCursor(s).n();
+  s.reset();  //~ ERROR GTI-S2017
+  return r;
+}
+int local_reborrow(mut std::vector<int>& v) {
+  mut std::vector<int>& m = v;
+  std::vector<int>& r = m;
+  int k = int(v.size());  //~ ERROR GTI-S2017
+  return int(r.size()) + k;
+}
+int main() {
+  mut std::vector<int> v{};
+  v.push_back(1);
+  mut Store s{};
+  int total =
+      element(v) + whole_store(s) + store_field(s) + local_reborrow(v);
+  return total > 0 ? 0 : 1;
+}

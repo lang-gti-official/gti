@@ -345,6 +345,10 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
   if (borrow.kind == MirBorrowRejectionKind::ParentUse)
     return "Cannot use a parent loan while an overlapping child reborrow may "
            "still be live.";
+  if (borrow.instruction == MirInstructionKind::Borrow && !borrow.write &&
+      borrow.exclusiveLoan)
+    return "Cannot borrow storage while a reference obtained through a "
+           "mutable borrow of it may still be live.";
   if (borrow.instruction == MirInstructionKind::Borrow)
     return borrow.write || borrow.loanAccess == AccessMode::ReadOnly
                ? "Cannot create a mutable borrow while an overlapping borrow "
@@ -363,6 +367,9 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
   if (borrow.write)
     return "Cannot assign to storage while an overlapping borrow may still "
            "be live.";
+  if (borrow.exclusiveLoan)
+    return "Cannot read storage while a reference obtained through a mutable "
+           "borrow of it may still be live.";
   return "Cannot read storage while an overlapping mutable borrow may still "
          "be live.";
 }

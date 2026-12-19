@@ -1,0 +1,27 @@
+// A reference obtained through a `mut` method ends before a shared method
+// replaces the ref_cell's value, so the replacement frees nothing it reads.
+//@ run-pass
+import std.ref_cell;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items() mut { return this.cell.get_mut(); }
+  int size() { return int(this.cell.borrow()->size()); }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+int main() {
+  mut Store store{};
+  {
+    mut auto guard = store.cell.borrow_mut();
+    guard->push_back(7);
+    guard->push_back(8);
+  }
+  auto& items = store.items();
+  int first = items[0u64];
+  int count = int(items.size());
+  int before = store.size();
+  store.reset();
+  return first == 7 && count == 2 && before == 2 && store.size() == 0 ? 0 : 1;
+}
