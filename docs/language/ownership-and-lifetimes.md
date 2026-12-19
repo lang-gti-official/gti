@@ -1247,10 +1247,6 @@ while `view.h.n = 1`, `view.bump()`, `mut Holder& m = view.h` or passing
 view.items_mut();` live instead, where `items_mut` is a `mut` method whose
 result is read-only, even `view.tag`, `view.peek()` and `View& shell = view`
 report `GTI-S2017`, so a shared method cannot replace what `v` points into.
-A reference into such a result that is held only by a by-value carrier or a
-container, such as `Pack p{Keep(view.items_mut()[0])}`, does not yet keep this
-restriction: a shared reborrow such as `View& shell = view` is still accepted
-while `p` is live. This is a known limitation.
 Known-
 disjoint named-field projections remain usable through that parent, and
 multiple children may coexist when their accesses are shared or their stable

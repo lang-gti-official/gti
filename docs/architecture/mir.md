@@ -95,14 +95,7 @@ suspended dependency or reference: each is read-only through every composed
 dependency and none was produced through exclusive access
 (`MirLoan::exclusiveSource`). A read-only result of a `mut` method, and every
 reborrow of it, is therefore not shared: while it is live the carrier admits
-no read at all. This holds only while the loans that keep the result live
-record its exclusive production. A by-value carrier or a container that stores
-a reference into the result, such as `Pack p{Keep(lens.items()[0])}` or
-`ks.push_back(Keep(lens.items()[0]))`, does not yet: its loan is read-only with
-no exclusive source, so a shared reborrow of the carrier (`Lens& shell = lens`)
-or of its stored reference (`Store& q = lens.s`) is admitted while it is live,
-and a shared method called through that reborrow can free the element.
-While every live descendant of the suspended dependency is
+no read at all. While every live descendant of the suspended dependency is
 shared, producing another shared loan through the carrier reads that
 dependency, so a read-only method such as
 `int& n = c.own_count()` stays callable while `v` is live, and a read-only
