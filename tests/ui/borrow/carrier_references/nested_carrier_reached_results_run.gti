@@ -1,0 +1,126 @@
+// A call reached through a carrier's stored reference keeps its own result
+// as the receiver or argument of a further call: a field or element of a
+// returned reference, a read-only result of a `mut` method, and a shared
+// result through a read-only carrier all reach a clean verdict and run
+// correctly.
+//@ run-pass
+import std.ref_cell;
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+  std::vector<int32_t>& items_ro() mut { return this.h.items; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+int32_t& first(std::vector<int32_t>& items) { return items[0]; }
+Holder& pick(Holder& h) { return h; }
+
+// A field of an accessor's result, bound and then indexed.
+int32_t field_alias() {
+  mut Holder holder{};
+  holder.items.push_back(7);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& items = o.v.get().items;
+  return items[0];
+}
+
+// An element and an alias of a `mut` method's read-only result.
+int32_t read_only_result() {
+  mut Holder holder{};
+  holder.items.push_back(5);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.items_ro()[0];
+  int32_t head = e;
+  auto& items = o.v.items_ro();
+  return head + items[0];
+}
+
+// The same results passed to a function that returns a reference into them.
+int32_t passed_results() {
+  mut Holder holder{};
+  holder.items.push_back(2);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  int32_t a = e;
+  auto& f = pick(o.v.peek()).items[0];
+  int32_t b = f;
+  auto& g = first(o.v.get().items);
+  return a + b + g;
+}
+
+// A shared accessor through a read-only carrier.
+int32_t read_only_carrier() {
+  mut Holder holder{};
+  holder.n = 4;
+  mut View view{holder};
+  Outer o{view};
+  auto& n = o.v.peek().n;
+  return n;
+}
+
+struct CellHolder {
+  mut std::ref_cell<std::vector<int32_t>> cell =
+      std::ref_cell<std::vector<int32_t>>(std::vector<int32_t>());
+  CellHolder() = default;
+  std::vector<int32_t>& peek_mut() mut { return this.cell.get_mut(); }
+  void grow() {
+    mut auto g = this.cell.borrow_mut();
+    for (mut int32_t i = 0; i < 3; i += 1) {
+      g->push_back(i + 1);
+    }
+  }
+};
+struct CellView {
+  mut CellHolder& h;
+  CellView(mut CellHolder& h) : h(h) {}
+  mut CellHolder& get() mut { return this.h; }
+  std::vector<int32_t>& items_mut() mut { return this.h.cell.get_mut(); }
+};
+struct CellOuter {
+  mut CellView& v;
+  CellOuter(mut CellView& v) : v(v) {}
+};
+
+// Interior storage reached through a stored reference, by alias, element and
+// size, with nothing that could grow it while those are live.
+int32_t cell_reads() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& r = o.v.items_mut();
+  int32_t first = r[0];
+  auto& e = o.v.get().peek_mut()[1];
+  int32_t second = e;
+  auto& items = o.v.get().peek_mut();
+  return first + second + int32_t(items.size());
+}
+
+int main() {
+  if (field_alias() != 7)
+    return 1;
+  if (read_only_result() != 10)
+    return 2;
+  if (read_only_carrier() != 4)
+    return 3;
+  if (cell_reads() != 6)
+    return 4;
+  if (passed_results() != 6)
+    return 5;
+  return 0;
+}

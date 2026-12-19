@@ -5375,9 +5375,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               continue;
             const auto borrowed = abstractStoredAccess(entry, referent);
             const auto accessed = abstractStoredAccess(entry, place);
+            // Through a mutable stored reference, though, a use of the shell
+            // reaches the referent: a mutable use, as `grow(this.o)` or a
+            // `mut` method of `this`, can write it, and any use can read it
+            // beside a mutable loan. The conflict test below applies.
             if (borrowed.referent && !borrowed.invalidReferentProjection &&
                 !accessed.referent && !accessed.referenceStorage &&
-                !accessed.invalidReferentProjection)
+                !accessed.invalidReferentProjection &&
+                !borrowed.mutableReferent)
               return false;
           }
           return canonicalPlacesOverlap(place, referent);
@@ -6860,13 +6865,20 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           if (other.id == parent ||
               active[other.id - 1] == MirLoanFlowState::Inactive ||
               isLoanAncestor(body, other.id, parent) ||
-              reachedThroughStored(other.id, parent) ||
               passedElement(other.id, parent, instruction.id) ||
               abstractAuthorityForLoan(other, body.loans[loan - 1])) {
             continue;
           }
           const MirCanonicalPlace otherPlace =
               canonicalPlace(body, other.source, bindingLoans, active);
+          // A stored group the parent was reached through is the child's
+          // authority, not a sibling, when it grants the child's access.
+          if (reachedThroughStored(other.id, parent) &&
+              (other.access == AccessMode::Mutable ||
+               body.loans[loan - 1].access == AccessMode::ReadOnly) &&
+              !childPlace.ambiguous && !otherPlace.ambiguous &&
+              sameCanonicalRoot(childPlace, otherPlace))
+            continue;
           // A by-value carrier formal's entry Stored group is the external
           // dependency its shell holds. A reborrow of that shell which names
           // the group as its stored dependency is derived from it, not a
@@ -8205,7 +8217,6 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             if (other.id == parent ||
                 active[other.id - 1] == MirLoanFlowState::Inactive ||
                 isLoanAncestor(body, other.id, parent) ||
-                reachedThroughStored(other.id, parent) ||
                 passedElement(other.id, parent, instruction.id) ||
                 (selectedAlias != 0 &&
                  (other.id == selectedAlias ||
@@ -8216,6 +8227,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             }
             const MirCanonicalPlace otherPlace =
                 canonicalPlace(body, other.source, bindingLoans, active);
+            // As for a direct child: a stored group the parent was reached
+            // through is the result's authority when it grants its access.
+            if (reachedThroughStored(other.id, parent) &&
+                (other.access == AccessMode::Mutable ||
+                 body.loans[loan - 1].access == AccessMode::ReadOnly) &&
+                !childPlace.ambiguous && !otherPlace.ambiguous &&
+                sameCanonicalRoot(childPlace, otherPlace))
+              continue;
             if (abstractStoredEntry(body, other) &&
                 sameCanonicalRoot(childPlace, otherPlace) &&
                 !abstractStoredAccess(other, childPlace).overlaps)
