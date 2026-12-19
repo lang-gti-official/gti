@@ -1,0 +1,43 @@
+// A mutex of a view may hold a borrow, so a read whose owners are unknown
+// after a local borrow has ended stays rejected.
+//@ execution-profile: concurrent
+import std.memory;
+import std.vector;
+import std.mutex;
+import std.string_view;
+
+struct Node {
+  mut std::shared_ptr<std::mutex<std::string_view>> lock{};
+  Node() = default;
+};
+
+struct Pass {
+  mut std::vector<Node> previous{};
+  Pass() = default;
+};
+
+thread_local mut std::vector<Pass> passes{};
+
+struct Runtime {
+  mut std::vector<Node> live{};
+  Runtime() = default;
+};
+
+class Render {
+  mut Runtime& runtime;
+
+public:
+  Render(mut Runtime& runtime) : runtime(runtime) {
+    passes.emplace_back();
+    passes.back().previous.swap(this.runtime.live);  //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  mut Runtime runtime{};
+  runtime.live.emplace_back();
+  {
+    Render render{runtime};
+  }
+  return int(passes.back().previous.size()) == 1 ? 0 : 1;
+}
