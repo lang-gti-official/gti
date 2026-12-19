@@ -288,8 +288,12 @@ enum Limit : std::uint64_t {
   VacantSlot,
   OccupiedSlot,
   PayloadSelectBudget,
-  SwapLocateBudget,
-  SwapPathBudget,
+  // Retired (were SwapLocateBudget and SwapPathBudget): a swap's operand
+  // locate fails as any other path does, since the evaluator reports a
+  // limit reached while locating as the limit. Kept so later details keep
+  // their values.
+  RetiredDetail16,
+  RetiredDetail17,
   CleanupDepthBudget,
   IndexedLifetime,
   // Retired (was DestroyedReceiver): a destructor receiver that ended now

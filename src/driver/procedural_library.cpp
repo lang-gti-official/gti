@@ -222,12 +222,6 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       if (!recipe || !activePayloadEnum(*recipe))
         invalid();
       result.failure = ConstantEvaluationFailure::InvalidOperands;
-    } else if (storage && origin->intrinsic == IntrinsicKind::UniqueOwnerSwap &&
-               ((req[Detail] == SwapLocateBudget &&
-                 result.steps == req[StepLimit]) ||
-                (req[Detail] == SwapPathBudget &&
-                 req[StepLimit] - result.steps < result.steps))) {
-      result.failure = ConstantEvaluationFailure::InvalidOperands;
     } else if (storage && req[Detail] == HeapBudget &&
                (allocate || cast ||
                 (plan.hasOwners() &&

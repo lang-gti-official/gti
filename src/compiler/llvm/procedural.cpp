@@ -85,8 +85,7 @@ void ProceduralFrame::account(MirBlockId block, MirInstructionId op,
     b.SetInsertPoint(fail);
     auto *bulk = b.CreateOr(
         b.CreateICmpEQ(kind, b.getInt64(FieldBudget)),
-        b.CreateOr(b.CreateICmpEQ(kind, b.getInt64(PathBudget)),
-                   b.CreateICmpEQ(kind, b.getInt64(SwapPathBudget))));
+        b.CreateICmpEQ(kind, b.getInt64(PathBudget)));
     auto *dispatch = b.CreateICmpEQ(kind, b.getInt64(DispatchBudget));
     // Failed dispatch consumes the first unavailable step. Only runs
     // with consecutive instruction IDs are grouped below.
@@ -461,17 +460,15 @@ void ProceduralWork::unpublished(llvm::Value *word) {
 // element of, so the host gives two ways of forming one address one
 // designator, charged alike.
 llvm::Value *ProceduralWork::designate(const MirOperand &arg) {
-  return path(arg, true, true, false, nullptr, true);
+  return path(arg, true, true, nullptr, true);
 }
 // Locating an inherited path is a single bulk check. Additional
 // projections and reads each consume one step per selection.
 llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
-                                  bool retain, bool swapping,
-                                  llvm::Value **selected, bool capture) {
-  // Failed mutable operand lookup is an invalid swap, whereas
-  // rebuilding either destination preserves the actual write failure.
-  auto selectLimit = swapping ? SwapLocateBudget : ValueBudget;
-  auto inheritLimit = swapping ? SwapPathBudget : PathBudget;
+                                  bool retain, llvm::Value **selected,
+                                  bool capture) {
+  const auto selectLimit = ValueBudget;
+  const auto inheritLimit = PathBudget;
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
   llvm::Value *base = ir.getInt64(0);
   auto value = [&](MirValueId id) {
@@ -1016,7 +1013,7 @@ void ProceduralWork::read(const MirOperand &arg) {
   llvm::Value *selected = nullptr;
   borrowedPart = {};
   auto *work =
-      path(arg, arg.kind != MirOperandKind::Value, false, false, &selected);
+      path(arg, arg.kind != MirOperandKind::Value, false, &selected);
   // A borrowed or loaned part of a pointer's referent (path()): it fails
   // only inside a moved part or as one (movedWrite | enclosingArray: the
   // moved part covering it, restoring nothing), then charges the
@@ -1376,7 +1373,7 @@ void ProceduralWork::writeThrough(const MirInstruction &row) {
   budget.debit(block, op, 1, ValueBudget);
   designatorMembers = located;
   designatorNegative = negative;
-  auto *selected = path(dest, false, true, false, nullptr, true);
+  auto *selected = path(dest, false, true, nullptr, true);
   designatorMembers = nullptr;
   designatorNegative = nullptr;
   auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
@@ -1546,7 +1543,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     // pointer's. Locating it checks no lifetime (the cleanup does).
     const bool part = belowReferent(*body.findPlace(dest.place));
     const bool was = std::exchange(forming, forming || part);
-    auto *selected = path(dest, true, true, false, nullptr, part);
+    auto *selected = path(dest, true, true, nullptr, part);
     forming = was;
     ir.CreateStore(selected, slot(1));
     auto *length = ir.CreateAnd(selected, ir.getInt64(UINT32_MAX));
@@ -1619,13 +1616,20 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     budget.debit(block, op, 1, ValueBudget);
   if (row.intrinsic == IntrinsicKind::UniqueOwnerSwap) {
     // Resolve both mutable paths before rebuilding either container.
-    auto *left = path(row.operands.at(0), true, true, true);
-    auto *right = path(row.operands.at(1), true, true, true);
-    for (auto *selected : {left, right}) {
+    auto *left = path(row.operands.at(0), true, true);
+    auto *right = path(row.operands.at(1), true, true);
+    // Then write each in turn: rebuild what encloses it and, inside an
+    // owned allocation, measure that allocation again, as any assignment
+    // does, before the second write begins.
+    for (size_t side = 0; side < 2; ++side) {
+      auto *selected = side ? right : left;
       budget.debit(block, op, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
                    ValueBudget);
       pendingWrite = selected;
       beforeStore();
+      const auto &operand = row.operands.at(side);
+      auto *target = memory.selected(operand);
+      ownerWrite(target, target, body.findPlace(operand.place)->type);
     }
   }
   if (row.intrinsic == IntrinsicKind::TextViewNarrow) {
