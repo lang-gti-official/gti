@@ -46,7 +46,8 @@ def requested(main):
 
 # (main, exit code, the macro's failure: 0 completes, 3 non-constant
 # reference)
-cases = [('element_replaced.gti', 0, 0)]
+cases = [('element_replaced.gti', 0, 0),
+         ('heap_twice.gti', 65, 3)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)

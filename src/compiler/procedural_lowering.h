@@ -149,6 +149,15 @@ inline constexpr std::uint64_t movedWrite = std::uint64_t{1} << 62;
 // the member is found outside every moved part, charge that path, as the
 // evaluator finds a retired part before it projects the value.
 inline constexpr std::uint64_t movedChargesPath = std::uint64_t{1} << 61;
+// With movedChargesPath, CheckMoved's size word for the retire of a member
+// moved out below a pointer's referent: bits 52..59 carry a count (the
+// members below the referent, plus one). The host charges the referent's
+// own path (none for a heap object's or a region slot's) together with
+// that count as ONE charge, as retirePlace charges the moved part's whole
+// path: a budget short of it stops before any of it (PathBudget).
+inline constexpr std::uint64_t movedRetire = std::uint64_t{1} << 60;
+inline constexpr unsigned movedRetireShift = 52;
+inline constexpr std::uint64_t movedRetireCountMask = 0xff;
 // Resolve's access word for a borrow of a pointer's referent: check the
 // referent as an access does, charge nothing, and answer (TextSize) the
 // designator of the object the pointer names, as a reference's.

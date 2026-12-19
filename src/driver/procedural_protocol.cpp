@@ -2192,13 +2192,34 @@ struct RequestStorage {
       const bool write = type & macro_abi::movedWrite;
       const bool array = type & macro_abi::enclosingArray;
       const bool path = type & macro_abi::movedChargesPath;
+      const bool retire = type & macro_abi::movedRetire;
+      const Word retired = retire ? (type >> macro_abi::movedRetireShift) &
+                                        macro_abi::movedRetireCountMask
+                                  : 0;
       require(write || !array);
       // A deferred path follows a member read's resolve (an overlap check)
       // or a borrowed part's (movedWrite | enclosingArray: covered only).
       require(!path || array || !write);
+      // A retire is a member read's second check, with its count.
+      require(!retire || (path && !write && !array && retired));
       const Word size =
           type & ~(macro_abi::movedWrite | macro_abi::enclosingArray |
-                   macro_abi::movedChargesPath);
+                   macro_abi::movedChargesPath | macro_abi::movedRetire |
+                   (macro_abi::movedRetireCountMask
+                    << macro_abi::movedRetireShift));
+      // A retire (after the member read's checks): one charge, the
+      // referent's own path (a cell's; none for a region slot's or a heap
+      // object's) with the count. A budget short of it stops before any of
+      // it. It checks nothing again: the move may have marked the member.
+      if (retire) {
+        Word own = 0;
+        if (aux && base(aux) < stride)
+          if (auto it = cells.find(base(aux)); it != cells.end())
+            own = offset(it->second.length);
+        if (!charge(own + retired))
+          return fail(F::ResourceLimit, PathBudget);
+        return Success;
+      }
       const auto check = [&](Root &root) {
         if (array ? coveredBy(root, value, size)
                   : movedOver(root, value, size, write))
