@@ -361,7 +361,13 @@ every normal and failure exit, and verified reactivation only after child
 completion.
 
 In the concurrent profile, namespace globals and static fields must be
-immutable and share-capable. Ordinary mutable globals/static fields are
+immutable and normally require a share-capable type. An immutable
+`constexpr std::string_view` global or static qualifies when constant evaluation
+produces text stored in immutable program storage. This applies to the binding
+only. Ordinary views, including non-constexpr bindings initialized from a
+literal, still fail the type check. The exception grants no transfer or share
+capability to the type or an enclosing object.
+Ordinary mutable globals/static fields are
 ill-formed; synchronized mutation uses an immutable share-capable global atomic
 or a value whose cleanup is structurally limited to native resource retirement.
 A mutex with a passive payload, including one inside an ordinary wrapper,
@@ -1150,7 +1156,7 @@ second overlapping mutable borrow is rejected even when the first carrier is
 otherwise unused. A nested block is the explicit way to end such a retained
 global borrow earlier. The concurrent execution profile does not admit this
 unsynchronized mutable process-wide storage: its existing `GTI-S2060` rule
-requires immutable, share-capable globals/statics until an atomic, mutex, or
+requires immutable globals/statics under the sharing policy above until an atomic, mutex, or
 guard contract provides synchronization.
 
 Checked loans also protect persistent storage against hidden accesses through

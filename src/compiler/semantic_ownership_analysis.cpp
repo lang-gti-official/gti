@@ -1629,6 +1629,13 @@ auto SemanticVisitor::Impl::reportConcurrentGlobalPolicyFailure(
     return true;
   }
 
+  // constexprBindingValue must still evaluate and convert the initializer.
+  // For string_view that conversion requires ConstantText bytes, published
+  // in immutable program storage. Only this binding is safe to read across
+  // threads. Dynamic views and the type's generic capabilities are unchanged.
+  if (declaration.isConstexpr() && type == SemanticType::StringView)
+    return false;
+
   if (typeTraits(type).shareCapable) {
     return false;
   }

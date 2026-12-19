@@ -1,0 +1,22 @@
+// Workers read constant text without transferring a borrowed view.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.thread;
+import std.utility;
+constexpr std::string_view shader = R"metal(kernel)metal";
+struct Library {
+  static constexpr std::string_view source = shader;
+};
+int read_shader() {
+  static constexpr std::string_view local = "kernel";
+  return shader == local && Library::source == "kernel" ? 0 : 1;
+}
+int main() {
+  mut std::thread_result<int> worker{};
+  auto started = worker.start([]() -> int { return read_shader(); });
+  if (!started) return 2;
+  int result = read_shader();
+  auto child = worker.join();
+  if (!child) return 3;
+  return result + child.value();
+}
