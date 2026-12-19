@@ -1,7 +1,8 @@
 // A shared reference reached through a receiver field's stored reference
 // may be used beside shared reads of that field and of the receiver, and
 // beside writes of unrelated receiver fields. An exclusive accessor result
-// may be used once its use ends before the next access of the field. Through
+// may be used beside reads and writes of fields disjoint from the stored
+// reference, and once its use ends before the next access of the field. Through
 // a read-only stored reference, mutable uses of the field and the receiver
 // cannot reach the referent and stay usable.
 //@ run-pass
@@ -19,6 +20,7 @@ struct View {
 };
 struct Outer {
   mut View& v;
+  mut int32_t tag = 0;
   Outer(mut View& v) : v(v) {}
   int32_t count() { return int32_t(this.v.h.items.size()); }
 };
@@ -38,6 +40,16 @@ struct Wrap {
     int32_t t = this.total();
     this.tally += 1;
     return e + n + m + t;
+  }
+
+  int32_t disjoint_fields() mut {
+    mut auto& h = this.o.v.get();
+    int32_t t = this.tally;
+    this.tally += 1;
+    int32_t g = this.o.tag;
+    this.o.tag += 2;
+    h.items.push_back(4);
+    return t + g + int32_t(h.items.size());
   }
 
   int32_t accessor_then_grow() mut {
@@ -84,8 +96,11 @@ int main() {
   // e = 3, n = 1, m = 1, t = 0 + 1.
   if (w.shared_reads() != 6)
     return 1;
-  // first = 3, e = 3, count = 2.
-  if (w.accessor_then_grow() != 8)
+  // t = 1, g = 0, size = 2; then tally = 2, tag = 2.
+  if (w.disjoint_fields() != 3)
+    return 4;
+  // first = 3, e = 3, count = 3.
+  if (w.accessor_then_grow() != 9)
     return 2;
   return 0;
 }
