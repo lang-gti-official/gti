@@ -11084,6 +11084,37 @@ private:
         // carrier's mutable group does name the result's storage.
         const MirLoan *receiverLoan = output.findLoan(loanForValue(*receiver));
         const auto *receiverInfo = findValue(*receiver);
+        // A field reached through an accessor's returned reference, as in
+        // `auto& frame = guard.get(); frame.rows[0]`, reports the accessor's
+        // stored dependency (the carrier's external group) as its loan. An
+        // element it returns nevertheless lies inside the accessor's
+        // referent, not inside that group's owner. Root the result at the
+        // selected field so it reborrows the accessor's call-result loan, as
+        // a receiver without a stored group does; that loan keeps the
+        // carrier and its owner protected. Explicit stored-field mappings
+        // were handled above.
+        if (receiverLoan && receiverLoan->kind == MirLoanKind::Stored &&
+            value.info.category == ValueCategory::Place &&
+            value.borrowFields.empty()) {
+          const auto *selected = output.findPlace(call.receiver->place);
+          if (selected && selected->root == MirPlaceRootKind::Binding &&
+              selected->projections.size() > 1 &&
+              selected->projections.front().kind ==
+                  MirProjectionKind::Dereference &&
+              std::all_of(selected->projections.begin() + 1,
+                          selected->projections.end(), [](const auto &part) {
+                            return part.kind == MirProjectionKind::Field;
+                          })) {
+            const auto binding = bindingLoans.find(selected->binding);
+            const auto *accessor =
+                binding == bindingLoans.end()
+                    ? nullptr
+                    : output.findLoan(binding->second.exact());
+            if (accessor && accessor->kind == MirLoanKind::CallResult &&
+                accessor->storedDependency == receiverLoan->id)
+              return canonicalBorrowSource(call.receiver->place);
+          }
+        }
         // A compact receiver result that stores a reference to opaque owning
         // storage borrows the physical receiver. A single element dependency
         // must not substitute its referent for that storage.

@@ -1,0 +1,30 @@
+// An element reached by indexing a field through a guard accessor reborrows that accessor.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.vector;
+
+struct Row {
+  mut std::vector<std::string> cells{};
+  Row() = default;
+};
+
+struct Frame {
+  mut std::vector<Row> rows{};
+  Frame() = default;
+};
+
+bool first_cell_is(std::mutex<Frame>& box, std::string_view text) {
+  auto guard = box.lock();
+  auto& frame = guard.get();
+  return frame.rows[0].cells[0].view() == text;
+}
+
+void append_cell(std::mutex<Frame>& box) {
+  mut auto guard = box.lock();
+  mut auto& frame = guard.get();
+  mut auto& row = frame.rows[0];
+  row.cells.push_back(std::string("next"));
+}
+
+int main() { return 0; }
