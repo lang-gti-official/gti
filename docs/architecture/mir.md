@@ -103,6 +103,22 @@ its parent; the suspended formal shell is the reborrow's ancestor rather than
 a competing sibling. The reborrow never selects it for an exclusive result,
 and the formal itself stays suspended until the result ends.
 
+A loan reached through a local carrier's stored reference field reborrows that
+field's `Stored` group. For example, `o.v.get()`, with `mut Outer o{view}`
+holding `mut View& v`, records `o`'s group as its stored dependency, and its
+source `o.v.*` canonicalizes to `view` through that group. Using such a loan
+does not conflict with the group it was reached through, and neither do its
+own reborrows, the same way a child does not conflict with its parent. The
+loan also borrows the carrier field itself (`o.v`, from the group's carriers
+and designated fields), so a write or move of the carrier, or a call that
+mutates it, conflicts with the loan while it is live. A direct use of the
+referent or its owner (`view`, `holder`) still conflicts with the group, which
+stays live. MIR does not yet record whether producing such a loan needed
+exclusive access, so a read of the carrier or through the group conflicts with
+every live loan reached through a mutable stored reference. That includes a
+shared result such as `o.v.peek()`. Reads of a carrier whose stored reference
+is read-only stay shared.
+
 A returned carrier assembled from independent reference-returning calls keeps
 the parent of each additional input separately. Its second input is not a child
 of the first input's unrelated storage. Field-mapped return verification also

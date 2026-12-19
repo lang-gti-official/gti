@@ -1,0 +1,1 @@
+Accept references reached through a carrier's stored reference, such as `o.v.get().items[0]` where `o` holds `mut View& v`, while still rejecting moves and mutations of the carrier and direct uses of its referent or owner during their lifetime. A borrow conflict now describes a later use as on a later loop iteration only when the use is reached through a loop back edge.

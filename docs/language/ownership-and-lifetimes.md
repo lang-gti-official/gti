@@ -1240,6 +1240,17 @@ through its parent only when no other active child
 remains, so the whole parent may be used again after the final child's proven
 endpoint. Nested children end from the inside out.
 
+A reference reached through a carrier's stored reference is a reborrow of that
+reference. With `mut Outer o{view}`, where `Outer` holds `mut View& v`,
+`auto& e = o.v.get().items[0];` stays usable while `o` keeps `view` borrowed.
+While `e` is live, the carrier, the referent and its owner are all borrowed.
+Moving `o`, passing it to a function or lambda that can mutate it, mutating
+anything through `o.v`, or using `view` or its `holder` directly is rejected.
+A disjoint field of `o` stays usable. A shared result through a `mut` stored
+reference, such as `o.v.peek()`, is currently treated like an exclusive one.
+A second read through `o.v` while it is live is rejected even though Rust
+accepts it.
+
 This exclusive-reborrow slice applies only when the compiler can retain a
 stable place: a local or parameter root (including the method receiver), named
 field projections, constant fixed-array indices, and checked nominal

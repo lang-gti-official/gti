@@ -1,3 +1,4 @@
+#include "gti/mir_dominance.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_lowering.h"
@@ -80,14 +81,15 @@ programConstantLiteral(const ConstantValue &constant) {
 // Explains a rejected access that overlaps a live loan: where that loan was
 // created, and the first later source statement that reads one of the
 // bindings carrying it (or a reborrow derived from it), which is what keeps
-// it live across the access. A cleanup-bound loan is instead live until its
-// carrier is destroyed, whatever its last read.
+// it live across the access. `laterIteration` records whether the path to
+// that use crosses a loop back edge. A cleanup-bound loan is instead live
+// until its carrier is destroyed, whatever its last read.
 void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
                      MirBlockId rejectedBlock,
                      MirInstructionId rejectedInstruction,
                      const SourceSpan &rejected,
                      std::optional<SourceSpan> &origin,
-                     std::optional<SourceSpan> &laterUse,
+                     std::optional<SourceSpan> &laterUse, bool &laterIteration,
                      bool &lifecycleBound) {
   const MirLoan *loan = mir.findLoan(loanId);
   if (loan == nullptr)
@@ -187,17 +189,20 @@ void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
                    });
   if (rejectedAt == start->instructions.end())
     return;
-  // Follow executable continuations, not source order. A use before the
-  // access in source may keep this loan live on the next loop iteration;
-  // a use in a disjoint branch cannot explain this access. Stop a path when
-  // the retained loan ends so a new borrow of the same binding is not a cause.
-  using Position = std::pair<MirBlockId, std::size_t>;
+  // Follow executable continuations, not source order. A use reached only
+  // through a loop back edge keeps this loan live on a later iteration,
+  // wherever it sits in source; a use in a disjoint branch cannot explain
+  // this access. Stop a path when the retained loan ends so a new borrow of
+  // the same binding is not a cause.
+  const auto dominance = computeMirDominance(mir);
+  using Position = std::tuple<MirBlockId, std::size_t, bool>;
   std::vector<Position> pending{
       {rejectedBlock,
-       static_cast<std::size_t>(rejectedAt - start->instructions.begin()) + 1}};
+       static_cast<std::size_t>(rejectedAt - start->instructions.begin()) + 1,
+       false}};
   std::set<Position> visited;
   for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
-    const auto [blockId, offset] = pending[cursor];
+    const auto [blockId, offset, crossedBackEdge] = pending[cursor];
     if (!visited.insert(pending[cursor]).second)
       continue;
     const MirBlock *block = mir.findBlock(blockId);
@@ -219,6 +224,7 @@ void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
             useSpan(instruction.hirStatement, instruction.hirValue);
         if (span && span->source == rejected.source) {
           laterUse = span;
+          laterIteration = crossedBackEdge;
           return;
         }
       }
@@ -230,12 +236,16 @@ void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
           useSpan(block->terminator.hirStatement, block->terminator.hirValue);
       if (span && span->source == rejected.source) {
         laterUse = span;
+        laterIteration = crossedBackEdge;
         return;
       }
     }
     for (const auto successor :
          mir_detail::terminatorSuccessors(block->terminator))
-      pending.emplace_back(successor, 0);
+      pending.emplace_back(
+          successor, 0,
+          crossedBackEdge ||
+              (dominance && dominance->dominates(successor, blockId)));
   }
 }
 } // namespace
@@ -24439,6 +24449,7 @@ MirBody MirLowerer::lowerBody(
           anchor ? anchor : sourceFor(value);
       std::optional<SourceSpan> loanOrigin;
       std::optional<SourceSpan> laterUse;
+      bool laterIteration = false;
       bool lifecycleBound = false;
       std::string borrowedBindingName;
       const MirLoanId witness = error.borrow.conflictingLoan != 0
@@ -24465,7 +24476,7 @@ MirBody MirLowerer::lowerBody(
                             ? error.borrow.conflictingLoan
                             : error.borrow.loan,
                         error.block, error.instruction, *rejectedAt, loanOrigin,
-                        laterUse, lifecycleBound);
+                        laterUse, laterIteration, lifecycleBound);
       errors.push_back(
           {.body = {kind, owner},
            .block = error.block,
@@ -24475,6 +24486,7 @@ MirBody MirLowerer::lowerBody(
            .borrow = error.borrow,
            .loanOrigin = loanOrigin,
            .laterUse = laterUse,
+           .laterIteration = laterIteration,
            .lifecycleBound = lifecycleBound,
            .temporaryDestroyed =
                temporaryDestroyed &&
