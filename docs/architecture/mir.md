@@ -6636,33 +6636,66 @@ projections; it does not claim indexed, raw, or opaque provenance.
 
 `MirLoan::exclusiveSource` marks a read-only loan produced through exclusive
 access: the call or construction that produced it borrows a source read-only
-from a `mut` receiver or from an argument bound to a `mut T&` parameter.
+from a `mut` receiver, from an argument bound to a `mut T&` parameter, or from
+an input that carries a loan taken exclusively.
 `excludesOtherAccess()` is true for a mutable loan or one with this flag, and
 every rule above that lets shared children coexist uses it instead of the
 loan's access, so such a loan admits no overlapping read and no shared
 sibling, and its own access stays read-only. Lowering sets the flag from
 `mirCallBorrowsExclusiveInput`, re-run to a fixed point over the body, and the
 verifier recomputes the query for every producer and rejects a loan whose flag
-disagrees. The query matches each read-only source the result borrows, by
-designated field path, to the inputs that may have supplied it
-(`BorrowedFieldOrigin` entries whose result fields overlap that path, else
-every possible supplier). It counts a receiver as exclusive when the callee's
-receiver is `mut`, and an argument by its parameter type when that is a
-reference (otherwise by the operand's own mutable borrow). A consuming (`&&`)
-receiver is exclusive only when a loan it holds, and whose fields the call
-relays, excludes other access; a consumed receiver whose held loans cannot be
-traced counts as exclusive when its type contains borrowed state. Unknown
-inputs count as exclusive. A flagged loan also protects the whole-binding
-places of the carriers of its `Stored` ancestors, so a shared method on the
-carrier a `mut` method was called through conflicts with the result.
-`mirLoanAdmitsSharedAccess(loan)` is the per-loan shared-only query for other
-checks: it is true only for an unflagged read-only loan whose additional
-dependencies are all read-only. It inspects that loan alone; a caller that
-reasons about a chain applies it to each ancestor.
-Carrier-flow shared-dependency matching (`mirPlainSharedDependency`) excludes
-flagged loans. These conflicts report `MirBorrowRejection::exclusiveLoan`,
-which the frontend words as access to storage "while a reference obtained
-through a mutable borrow of it may still be live".
+disagrees. Because both use the same query, that check catches a cleared,
+forged or stale flag, not an error in the query itself.
+
+The query matches each read-only source the result borrows (the loan's own,
+and each read-only additional dependency) to the inputs that may have
+supplied it: `BorrowedFieldOrigin` entries whose result fields overlap its
+designated field path, else every possible supplier. Among those, when some
+input holds a loan whose source has the same root as the result's source,
+only loans with that root count for what inputs pass on. A receiver is
+exclusive when the callee's receiver is `mut`, or when it holds a loan taken
+exclusively whose designated fields the call relays (a shared method
+returning the region of a stored `mut T&`). An argument is exclusive when its
+parameter is `mut T&` or the operand is a mutable borrow. Any input also
+counts when it passes on a loan taken exclusively that the result does not
+descend from: lowering roots a carrier passed by value, or a reference stored
+into a nested carrier or a container, afresh on its source, so the lost
+ancestry is read from what the input held. A loan the result descends from
+already protects its source while the result is live.
+
+A held loan was taken exclusively when it is mutable or flagged, or when a
+loan it derives from (through parent, stored-dependency and additional
+dependency edges) is flagged, is a mutable loan other than a `Local` one, or
+has a mutable additional dependency. The walk stops at the body's own
+authorities (parameter and entry loans), and a mutable `Local` ancestor (a
+named `mut T&`) does not count by itself, so a shared reborrow made through a
+`mut T&` parameter or binding stays shared. Held loans are traced through
+Loan operands; places (their loan, the loans carrying their binding, the
+receiver's entry loans for a receiver field, and the producer of a value a
+place is rooted on); `CallInput`, `Move` and `Load` definitions; and, for a
+binding that carries no loan, the operands stored into it as a whole. A
+literal holds none. The trace gives up after 8 steps, and an input whose held
+loans cannot be traced counts as exclusive unless its type is a built-in
+scalar. A consuming (`&&`) receiver is exclusive when a loan it holds, and
+whose fields the call relays, was taken exclusively, and is treated as
+unknown in the same way.
+
+A flagged loan whose producer took exclusive access itself (the query without
+the shared-receiver relay) also protects the whole-binding places of the
+carriers of its `Stored` ancestors, so a shared method on the carrier a `mut`
+method was called through conflicts with the result. A result relayed by a
+shared method leaves its carrier shared. Lending a mutable parameter, `Local`
+or call-result loan conflicts with a live stored group on an overlapping
+source when the group is flagged, even when the lend is shared, unless the
+lent loan retains that group. `mirLoanAdmitsSharedAccess(loan)` is the
+per-loan shared-only query for other checks: it is true only for an unflagged
+read-only loan whose additional dependencies are all read-only. It inspects
+that loan alone; a caller that reasons about a chain applies it to each
+ancestor. Carrier-flow shared-dependency matching (`mirPlainSharedDependency`)
+excludes flagged loans. These conflicts report
+`MirBorrowRejection::exclusiveLoan`, which the frontend words as access to
+storage "while a reference obtained through a mutable borrow of it may still
+be live".
 
 Scalar-initialization dataflow covers integral, boolean, character,
 floating-point, raw-pointer and null-pointer local storage. A checked local
