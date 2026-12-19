@@ -161,8 +161,7 @@ private:
   // `capture`, set only by designate: a local that may change generation is
   // recorded on the path so later uses re-check it.
   llvm::Value *path(const MirOperand &, bool, bool retain = false,
-                    bool swapping = false, llvm::Value **selected = nullptr,
-                    bool capture = false);
+                    llvm::Value **selected = nullptr, bool capture = false);
   llvm::Value *captureLocal(const MirPlace &, llvm::Value *base,
                             bool reference);
   void recordShape(const MirPlace &, size_t prefix, const SemanticType &array,

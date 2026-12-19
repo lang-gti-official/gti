@@ -222,12 +222,6 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       if (!recipe || !activePayloadEnum(*recipe))
         invalid();
       result.failure = ConstantEvaluationFailure::InvalidOperands;
-    } else if (storage && origin->intrinsic == IntrinsicKind::UniqueOwnerSwap &&
-               ((req[Detail] == SwapLocateBudget &&
-                 result.steps == req[StepLimit]) ||
-                (req[Detail] == SwapPathBudget &&
-                 req[StepLimit] - result.steps < result.steps))) {
-      result.failure = ConstantEvaluationFailure::InvalidOperands;
     } else if (storage && req[Detail] == HeapBudget &&
                (allocate || cast ||
                 (plan.hasOwners() &&
@@ -238,7 +232,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RebuildBudget &&
                (origin->kind == MirInstructionKind::Assign ||
-                origin->intrinsic == IntrinsicKind::UniqueOwnerSwap) &&
+                origin->intrinsic == IntrinsicKind::UniqueOwnerSwap ||
+                origin->intrinsic == IntrinsicKind::TextViewNarrow) &&
                plan.canRebuild(req[StepLimit] - result.steps)) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == RangeBudget &&

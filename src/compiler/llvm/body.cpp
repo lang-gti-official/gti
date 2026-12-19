@@ -370,6 +370,9 @@ private:
   Atomics atomics;
   std::function<llvm::Function *(MirBodyAddress)> findFunction;
   std::vector<llvm::Value *> values;
+  // The procedural work of the instruction being lowered, for an intrinsic
+  // that writes a place as an assignment does.
+  ProceduralWork *currentWork = nullptr;
   Places memory;
   Memory objectMemory;
   PolymorphicStorage polymorphicStorage;
@@ -2177,6 +2180,10 @@ private:
         view = ir.CreateInsertValue(view, address, 0);
         view =
             ir.CreateInsertValue(view, operand(instruction.operands.at(2)), 1);
+        // Writing the narrowed view back measures an owned allocation it
+        // lies in again, as any assignment to it does.
+        if (currentWork)
+          currentWork->ownerWrite(place, view, SemanticType::StringView);
         store(view, place, SemanticType::StringView);
         return nullptr;
       }
@@ -2898,6 +2905,7 @@ private:
                  memory.address(place.id));
   }
   void instruction(const MirInstruction &instruction, ProceduralWork *work) {
+    currentWork = work;
     stage = &instruction;
     if (instruction.tombstone)
       return;
