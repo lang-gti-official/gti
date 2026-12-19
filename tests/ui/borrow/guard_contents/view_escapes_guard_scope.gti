@@ -1,0 +1,23 @@
+// A view taken through a guard accessor cannot outlive the guard: dropping
+// the guard at the end of its block while the view is still used is rejected.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+
+struct Frame {
+  mut std::string title{};
+  Frame() = default;
+};
+
+bool titled(std::mutex<Frame>& box) {  //~ ERROR GTI-S2017
+  mut std::string_view text = "";
+  {
+    auto guard = box.lock();
+    auto& frame = guard.get();
+    text = frame.title.view();
+  }
+  return text == "x";
+}
+
+int main() { return 0; }

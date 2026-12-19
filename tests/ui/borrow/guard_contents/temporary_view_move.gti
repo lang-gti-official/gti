@@ -1,0 +1,21 @@
+// A view taken from a field of a temporary accessor result keeps the guard
+// borrowed: moving the guard while the view is live is rejected.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+import std.utility;
+
+struct Frame {
+  mut std::string title{};
+  Frame() = default;
+};
+
+bool titled(std::mutex<Frame>& box) {
+  auto guard = box.lock();
+  std::string_view text = guard.get().title.view();
+  auto moved = std::move(guard);  //~ ERROR GTI-S2017
+  return text == "x";
+}
+
+int main() { return 0; }
