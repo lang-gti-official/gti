@@ -2209,8 +2209,10 @@ struct RequestStorage {
       };
       // No designator: a member of a heap object read by name, whose
       // object the host finds by address.
+      // With movedWrite | enclosingArray: a loan passed on, which fails
+      // only inside or as a moved part and restores nothing.
       if (!aux) {
-        require(!path && !write);
+        require(!path && (!write || array));
         if (auto *root = heldRoot(value); root && !check(*root))
           return fail(F::NonConstantReference);
         return Success;

@@ -297,6 +297,18 @@ inline bool heapMember(const MirBody &body, const MirPlace &place,
            return part.kind == MirProjectionKind::Field;
          });
 }
+// A place reached through a loan or a dereference (t->u, *t, q.u through
+// a reference parameter or a local reference), or a heap object's member:
+// the object holding it, found by address, may have a part moved out
+// through a pointer.
+inline bool throughReference(const MirBody &body, const MirPlace &place) {
+  return heapMember(body, place, true) ||
+         place.root == MirPlaceRootKind::Loan ||
+         (place.root == MirPlaceRootKind::Binding &&
+          std::ranges::any_of(place.projections, [](const auto &part) {
+            return part.kind == MirProjectionKind::Dereference;
+          }));
+}
 // A member of a pointer's referent by fields only (`p->u`): moved out, it
 // is retired in the object the pointer names, wherever that lives.
 inline bool rawMember(const MirPlace &place) {

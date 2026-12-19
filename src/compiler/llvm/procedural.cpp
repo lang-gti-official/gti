@@ -1063,6 +1063,9 @@ void ProceduralWork::read(const MirOperand &arg) {
        // A field or element of a local whose lifetime can end, or an
        // object an owner inside it holds: the evaluator finds the retired
        // root after locating the part, before reading or borrowing it.
+       // A borrow of the whole local reads it whole (readPlace), too.
+       (borrow && tracked.contains(place->binding) &&
+        place->projections.empty()) ||
        (tracked.contains(place->binding) && !place->projections.empty() &&
         std::ranges::all_of(owned,
                             [](const auto &part) {
@@ -1214,17 +1217,19 @@ void ProceduralWork::read(const MirOperand &arg) {
   // part of out (Storage::Vacate): the evaluator reads the place whole and
   // finds the part retired in the object holding it, before charging the
   // value. No designator (aux 0): the host finds the object by address.
-  if (place && plan.isMacro() && plan.movesFields() && (value || borrow) &&
-      (procedural::heapMember(body, *place, true) ||
-       place->root == MirPlaceRootKind::Loan ||
-       (place->root == MirPlaceRootKind::Binding &&
-        std::ranges::any_of(place->projections, [](const auto &part) {
-          return part.kind == MirProjectionKind::Dereference;
-        })))) {
+  // A loan passed on needs its referent live, not every member of it
+  // (readLocation's partlyMoved): it fails only inside or as a moved part
+  // (movedWrite | enclosingArray: covered only, restoring nothing).
+  const bool loaned = arg.kind == MirOperandKind::Loan;
+  if (place && plan.isMacro() && plan.movesFields() &&
+      (value || borrow || loaned) &&
+      procedural::throughReference(body, *place)) {
+    const uint64_t size = session.layouts().get(place->type).size;
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
         ir.CreatePtrToInt(memory.address(place->id), ir.getInt64Ty()),
-        ir.getInt64(session.layouts().get(place->type).size)};
+        ir.getInt64(loaned ? size | movedWrite | macro_abi::enclosingArray
+                           : size)};
     budget.service(0, args, ir.getInt64(0), nullptr, block, op);
   }
   // A value that designates its referent (a reference value): the
@@ -1596,7 +1601,9 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
           });
     // A named write into a member of a unique owner's object restores the
     // moved parts it covers (the host finds the object by address).
-    else if (procedural::heapMember(body, *target, true))
+    else if (procedural::heapMember(body, *target, true) ||
+             (plan.movesFields() &&
+              procedural::throughReference(body, *target)))
       budget.storage(Storage::CheckWrite, block, op,
                      memory.address(target->id),
                      session.layouts().get(target->type).size);

@@ -1,0 +1,4 @@
+// A member moved out through a pointer, then borrowed or read through a
+// reference, stops alike in both macro engines, also one budget before the
+// end and at the end.
+$ python3 run.py "$GTI"
