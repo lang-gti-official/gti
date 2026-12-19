@@ -4925,15 +4925,21 @@ private:
         instruction.info.type != resultType)
       throw SyntaxError("Invalid procedural intrinsic signature.");
     {
-      // A step limit reached while checking an argument is reported as the
-      // invalid argument this check raises, so the trace records that.
+      // Checking an argument charges its measure. A step limit reached
+      // there is the step limit, not an invalid argument.
       const TraceFailureScope traced(
-          *this, ConstantEvaluationFailure::InvalidOperands, tracePosition,
-          TraceMessage::IntrinsicArgument);
-      for (std::size_t i = 0; i < args.size(); ++i)
-        if (instruction.operands[i].type != parameters[i] ||
-            !exactValue(args[i], parameters[i]))
+          *this, ConstantEvaluationFailure::ResourceLimit, tracePosition,
+          TraceMessage::ProceduralSteps);
+      for (std::size_t i = 0; i < args.size(); ++i) {
+        if (instruction.operands[i].type != parameters[i])
           throw SyntaxError("Invalid procedural intrinsic argument type.");
+        const auto checked = exactValue(args[i], parameters[i]);
+        if (checked.failure == ConstantEvaluationFailure::ResourceLimit)
+          throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                                 "Procedural constexpr-steps limit exceeded.");
+        if (!checked)
+          throw SyntaxError("Invalid procedural intrinsic argument type.");
+      }
     }
     const auto argument = [&](std::size_t i) -> const ConstantValue & {
       if (i >= args.size())
