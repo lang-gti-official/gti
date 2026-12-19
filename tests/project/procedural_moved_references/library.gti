@@ -1,0 +1,161 @@
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.vector;
+
+export class U {
+public:
+  mut std::unique_ptr<int> p = std::make_unique<int>(4);
+  mut int n = 1;
+  constexpr U() {}
+};
+export class Q {
+public:
+  mut U u{};
+  mut int m = 2;
+  constexpr Q() {}
+};
+export class Z {
+public:
+  mut Q q{};
+  mut int m = 3;
+  constexpr Z() {}
+};
+constexpr int eat(U u) { return u.n; }
+// After a member moved out through a pointer, the evaluator reads the
+// whole object again wherever a borrow or a reference designates it: a
+// borrow of the object (by name, through an owner or a vector's element
+// access) fails, a read through a reference parameter fails over the moved
+// member and not beside it, and so does a raw borrow of the object.
+constexpr int readq(Q& q) { return q.m; }
+constexpr int moved_then_read(mut Q& q) {
+  mut int k = 0;
+  unsafe {
+    mut Q* p = &q;
+    k = eat(std::move(p->u));
+  }
+  return q.u.n + k;
+}
+constexpr int moved_then_sibling(mut Q& q) {
+  mut int k = 0;
+  unsafe {
+    mut Q* p = &q;
+    k = eat(std::move(p->u));
+  }
+  return q.m + k;
+}
+constexpr int borrow_local() {
+  mut Z t{};
+  mut int k = 0;
+  unsafe {
+    mut Q* p = &t.q;
+    k = eat(std::move(p->u));
+  }
+  return readq(t.q) + k;
+}
+constexpr int borrow_owned() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  mut int k = 0;
+  unsafe {
+    mut Q* p = &*t;
+    k = eat(std::move(p->u));
+  }
+  return readq(*t) + k;
+}
+constexpr int borrow_element() {
+  mut std::vector<Q> t{};
+  t.push_back(Q());
+  mut int k = 0;
+  unsafe {
+    mut Q* p = &t[0u64];
+    k = eat(std::move(p->u));
+  }
+  return readq(t[0u64]) + k;
+}
+constexpr int raw_borrow_element() {
+  mut std::vector<Q> t{};
+  t.push_back(Q());
+  unsafe {
+    mut Q* p = &t[0u64];
+    mut Q* r = &t[0u64];
+    int k = eat(std::move(p->u));
+    mut Q& q = *r;
+    return q.m + k;
+  }
+}
+constexpr int param_local() {
+  mut Z t{};
+  return moved_then_read(t.q);
+}
+constexpr int param_element() {
+  mut std::vector<Q> t{};
+  t.push_back(Q());
+  return moved_then_read(t[0u64]);
+}
+constexpr int param_sibling() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  return moved_then_sibling(*t);
+}
+// A whole local borrowed by name for a reference parameter fails over the
+// moved member; a reference bound to the moved member itself fails, one
+// bound to its object does not, and replacing the member through that
+// reference restores it for later reads.
+constexpr int borrow_whole() {
+  mut Q t{};
+  mut int k = 0;
+  unsafe {
+    mut Q* p = &t;
+    k = eat(std::move(p->u));
+  }
+  return readq(t) + k;
+}
+constexpr int bind_moved() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(p->u));
+    mut U& r = t->u;
+    return k;
+  }
+}
+constexpr int replace_through_reference() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(p->u));
+    mut Q& r = (*t);
+    r.u = U();
+    return r.u.n + k;
+  }
+}
+export #macro(proc) std::syntax::expr m_borrow_local(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, borrow_local() == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_borrow_owned(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, borrow_owned() == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_borrow_element(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, borrow_element() == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_raw_borrow_element(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, raw_borrow_element() == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_param_local(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, param_local() == 2 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_param_element(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, param_element() == 2 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_param_sibling(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, param_sibling() == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_borrow_whole(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, borrow_whole() == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_bind_moved(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, bind_moved() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_replace_through_reference(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, replace_through_reference() == 2 ? 2u64 : 1u64));
+}
