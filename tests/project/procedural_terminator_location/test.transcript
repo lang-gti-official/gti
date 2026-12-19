@@ -1,0 +1,5 @@
+// A stop at a block's terminator (instruction 0) names the source main's rule
+// gives (the terminator's value or statement, else the block's last located
+// instruction, else the statement a jump continues to), not the macro call,
+// in both macro engines.
+$ python3 run.py "$GTI"
