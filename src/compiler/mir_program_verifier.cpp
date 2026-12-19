@@ -6036,10 +6036,34 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                   receiverLoans->second.size() == 1 && receiverPlace != nullptr
               ? body.findLoan(receiverLoans->second.front())
               : nullptr;
+      // A staged value can be a guard borrowing through a local alias.
+      // selectedSource follows its Stored loan to that alias, but the
+      // alias is not the receiver. Verify the guard's exact temporary
+      // and drop below, including a hidden slot on a short-circuit edge.
+      const auto storedValueReceiver = [&] {
+        if (!instruction.receiver ||
+            instruction.receiver->kind != MirOperandKind::Value)
+          return false;
+        const auto *stage = definitionFor(body, instruction.receiver->value);
+        if (!stage || stage->kind != MirInstructionKind::CallInput ||
+            stage->callInputRole != MirCallInputRole::Receiver ||
+            stage->callInputKind != HirCallInputKind::Value ||
+            stage->operands.size() != 1 ||
+            stage->operands.front().kind != MirOperandKind::Value)
+          return false;
+        const auto *producer =
+            definitionFor(body, stage->operands.front().value);
+        const auto *stored = producer && producer->loan
+                                 ? body.findLoan(*producer->loan)
+                                 : nullptr;
+        return stored && stored->kind == MirLoanKind::Stored &&
+               producer->info.category == ValueCategory::Value &&
+               producer->info.traits.containsBorrowedState;
+      };
       const bool opaqueRangeCarrier =
           receiverLoan != nullptr &&
           ((receiverLoan->kind == MirLoanKind::Local &&
-            receiverLoan->storedDependency == 0) ||
+            receiverLoan->storedDependency == 0 && !storedValueReceiver()) ||
            ((receiverLoan->kind == MirLoanKind::Local ||
              receiverLoan->kind == MirLoanKind::CallResult) &&
             std::any_of(body.rangeIterations.begin(),
