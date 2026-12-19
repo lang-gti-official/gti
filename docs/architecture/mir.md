@@ -129,7 +129,10 @@ storage that a carrier field currently names, because the result does not lie in
 that storage. Only a shared call whose receiver is read through a read-only
 local carrier's reference field, such as `o.v.peek()` with `Outer o{view}`,
 borrows that field's current referent (`view`), as program verification replays
-it. A `mut` method's receiver, or a carrier that may be replaced, keeps its
+it. The group whose referent holds that storage lends it. With a read-only
+`Outer2 w{o}` holding `mut Outer& o`, `w.o.v.peek()` reaches `view` through
+`o.v`, so `o`'s group lends it, not `w`'s group, which holds only `o`.
+A `mut` method's receiver, or a carrier that may be replaced, keeps its
 selected place.
 
 A receiver's field carrier, such as `this.o` in a method of a class holding

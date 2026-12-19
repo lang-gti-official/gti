@@ -10892,8 +10892,6 @@ private:
       const auto *referent = source ? output.findPlace(source->first) : nullptr;
       if (!referent || referent->type != path->second)
         break;
-      const MirLoanId lender =
-          source->second == AccessMode::Mutable ? held->id : MirLoanId{0};
       const MirPlaceId owner = canonicalBorrowSource(source->first);
       const MirPlaceId next =
           suffix.empty() ? owner : projectBorrowFields(owner, suffix);
@@ -10901,6 +10899,17 @@ private:
       if (!named || (named->root == MirPlaceRootKind::Binding &&
                      named->binding == binding->id))
         break;
+      // The group lends only the storage it names. Past a further reference
+      // field (`w.o.v` with `Outer2 w{o}` names `o.v`'s referent), the
+      // carrier holding that field lends it instead.
+      const bool lendsNamed =
+          std::none_of(named->projections.begin(), named->projections.end(),
+                       [](const auto &part) {
+                         return part.kind == MirProjectionKind::Dereference;
+                       });
+      const MirLoanId lender =
+          source->second == AccessMode::Mutable && lendsNamed ? held->id
+                                                              : MirLoanId{0};
       current = next;
       result = {.place = next, .lender = lender};
     }
