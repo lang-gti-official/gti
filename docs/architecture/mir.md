@@ -85,17 +85,26 @@ The owner address is never a substitute for the text representation. A shared
 reborrow through a receiver's nested reference field likewise retains the
 abstract entry's selected permission; read-only access to the carrier shell
 does not erase an exclusive field's authority or upgrade the shared child.
-While that shared child retains an exclusive entry, operations through the
-carrier remain suspended, including read-only methods, just as for a named
-borrowed carrier. Direct access to unrelated owned fields and shared reads
-through plain references retain their separate permissions. A loan whose
-stored dependency such a child suspends is therefore rejected as a parent use
-(`GTI-S2017`) when it is produced or used through the carrier, for example a
-read-only method called while `int&<o> v = c.value()` is live. A read-only
+While that shared child is live, exclusive operations through the carrier
+remain suspended, just as for a named borrowed carrier: a write, a mutable
+method, an exclusive reborrow or a move through the carrier is rejected as a
+parent use (`GTI-S2017`), for example `c.slot()` while `int&<o> v =
+c.value()` is live. Shared uses are not. A loan counts as shared when its
+primary access and every composed dependency are read-only. While every live
+descendant of the suspended dependency is shared, producing another shared
+loan through the carrier reads that dependency, so a read-only method such as
+`int& n = c.own_count()` stays callable while `v` is live, and a read-only
 loan read through, or passed on as a plain scalar or text reference, keeps
-working while every live descendant of the suspended dependency is shared:
-`int& n = c.own_count()` taken before `c.value()` stays readable. A suspended
-dependency is never treated as malformed MIR. A shared local
+working. A read that projects through the suspended dependency itself, such
+as `c.box.value` while `v` is live, is still rejected. A reference parameter
+or local reference to a borrowed carrier (`mut View& view`) is suspended like
+a plain reference when a child reborrows through it. A read through it, such
+as `view.h.count()` or `view.tag` while `Holder& p = view.peek()` is live,
+overlaps only shared descendants and is accepted, as is a further shared
+child such as `View& shell = view`. Its stored dependencies are still
+checked separately, so the shell's read permission never stands in for an
+external owner's. Direct access to unrelated owned fields retains its separate
+permission. A suspended dependency is never treated as malformed MIR. A shared local
 reborrow of an exclusive formal carrier, such as a reference binding or the
 range binding of `for (x : formal)`, retains the formal's stored dependency.
 A shared mapped result read through that reborrow selects the dependency as

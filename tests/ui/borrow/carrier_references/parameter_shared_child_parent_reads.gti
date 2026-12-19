@@ -1,0 +1,85 @@
+// A mutable carrier parameter stays readable while a shared reborrow taken through it is live.
+interface Counter { int total(); };
+struct Holder : public Counter {
+  mut int n = 0;
+  Holder() = default;
+  int count() { return this.n; }
+  int total() override { return this.n; }
+};
+struct View {
+  mut Holder& h;
+  mut int tag = 0;
+  View(mut Holder& h) : h(h) {}
+  Holder& peek() { return this.h; }
+  int tagOf() { return this.tag; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+Holder& first(View& v) { return v.peek(); }
+int readView(View& v) { return v.h.n; }
+
+// The reduced reproducer: a read-only method through the stored reference.
+int referent_method(mut View& view) {
+  Holder& p = view.peek();
+  int count = view.h.count();
+  return p.n + count;
+}
+int referent_field(mut View& view) {
+  Holder& p = view.peek();
+  int n = view.h.n;
+  return p.n + n;
+}
+int own_field(mut View& view) {
+  Holder& p = view.peek();
+  int tag = view.tag;
+  return p.n + tag;
+}
+int carrier_method(mut View& view) {
+  Holder& p = view.peek();
+  int tag = view.tagOf();
+  return p.n + tag;
+}
+int second_shared_reborrow(mut View& view) {
+  Holder& p = view.peek();
+  Holder& q = view.peek();
+  return p.n + q.n;
+}
+int direct_shared_reborrow(mut View& view) {
+  Holder& p = view.h;
+  int n = view.h.n;
+  return p.n + n;
+}
+int shared_shell_binding(mut View& view) {
+  Holder& p = view.peek();
+  View& shell = view;
+  return p.n + shell.h.n;
+}
+int through_shared_alias(mut View& view) {
+  View& alias = view;
+  Holder& p = alias.peek();
+  int n = view.h.n + view.tagOf() + view.peek().n;
+  return p.n + n;
+}
+int helper_reborrow(mut View& view) {
+  Holder& p = first(view);
+  int count = view.h.count();
+  return p.n + count;
+}
+int helper_read(mut View& view) {
+  Holder& p = view.peek();
+  int n = readView(view);
+  return p.n + n;
+}
+int interface_read(mut View& view) {
+  Holder& p = view.peek();
+  Counter& counter = view.h;
+  return p.n + counter.total() + view.h.total();
+}
+int nested_carrier(mut Outer& outer) {
+  Holder& p = outer.v.peek();
+  int n = outer.v.h.n + outer.v.tag;
+  return p.n + n;
+}
+int main() { return 0; }
