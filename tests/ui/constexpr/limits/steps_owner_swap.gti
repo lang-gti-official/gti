@@ -1,0 +1,18 @@
+// Swapping two owners locates both operands first. The step limit reached
+// while locating them reports as the step limit, not as an operation the
+// evaluator cannot apply.
+//@ constexpr-steps: 127
+import std.memory;
+class Q {
+public:
+  mut std::unique_ptr<int> p;
+  constexpr Q(int k) : p(std::make_unique<int>(k)) {}
+};
+constexpr int turn(int n) {
+  mut Q x = Q(n);
+  mut Q y = Q(2);
+  x.p.swap(y.p);
+  return *x.p * 10 + *y.p;
+}
+static_assert(turn(1) == 21);  //~ ERROR GTI-S2057 exceeded the compiler's bounded evaluation limit
+int main() { return 0; }
