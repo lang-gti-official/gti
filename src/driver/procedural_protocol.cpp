@@ -458,9 +458,12 @@ struct Graph {
           args[0].text ? std::string_view(*args[0].text) : std::string_view{});
       return 0;
     }
+    // The evaluator charges each argument's check; a step limit reached
+    // there is the step limit, as it is in the evaluator.
     for (unsigned n = 0; n < i->arity; ++n)
       if (!debit(1))
-        throw SyntaxError("Invalid procedural intrinsic argument type.");
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Procedural constexpr-steps limit exceeded.");
     procedural::Services services{
         arena, [this](size_t work) { return debit(work); }, diagnostic, inputs};
     auto result = services.invoke(i->kind, std::span(args).first(i->arity));
