@@ -2495,6 +2495,13 @@ referent address. This applies to `Construct` as well as function calls;
 verification checks the exact constructor input and dependency before either
 backend can use the carrier.
 
+When a call stages a temporary guard by value, its stored dependency can
+lead through a local alias. That alias protects the underlying owner. The
+receiver is still the guard, including when short-circuit evaluation places
+it in a hidden slot. Verification checks the exact producer, materialization
+and drop before accepting the reference. A local loan found through the
+guard does not by itself identify a range cursor.
+
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
 `operator*` step from the binding's use (static semantics, accessor pairs), so
