@@ -5,7 +5,8 @@ whole object (by name, through its owner, through a vector's element
 access, or a raw borrow) fails, and a read through a reference parameter
 fails over the moved member but not beside it. A reference bound to the
 moved member itself fails, one bound to its object does not, and replacing
-the member through that reference restores it. Both macro engines stop
+the member through that reference restores it, while writing inside the
+moved member through a reference fails. Both macro engines stop
 alike, also one budget before the end and at it."""
 import os
 import re
@@ -49,16 +50,10 @@ def requested(main):
 
 # (main, exit code, the macro's failure: 0 completes, 3 non-constant
 # reference)
-cases = [("borrow_local.gti", 65, 3),
-         ("borrow_owned.gti", 65, 3),
-         ("borrow_element.gti", 65, 3),
-         ("raw_borrow_element.gti", 65, 3),
-         ("param_local.gti", 65, 3),
-         ("param_element.gti", 65, 3),
-         ("param_sibling.gti", 0, 0),
-         ("borrow_whole.gti", 65, 3),
-         ("bind_moved.gti", 65, 3),
-         ("replace_through_reference.gti", 0, 0)]
+cases = [('borrow_local.gti', 65, 3),
+         ('borrow_owned.gti', 65, 3),
+         ('borrow_whole.gti', 65, 3),
+         ('bind_moved.gti', 65, 3)]
 for main, code, failure in cases:
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)

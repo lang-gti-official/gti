@@ -1,0 +1,5 @@
+// A moved member reached through a borrowed part or its enclosing whole, or
+// moved through a pointer: both macro engines stop alike, also one budget
+// before the end and at the end. Split from procedural_heap_moved to keep each
+// transcript under gti-test's CPU limit.
+$ python3 run.py "$GTI"

@@ -1,4 +1,5 @@
-// A member moved out through a pointer into a local or an array element, or
-// moved twice, stops alike in both macro engines, also one budget before the
-// end and at the end.
+// A field or element moved through a pointer, or a heap member moved twice:
+// both macro engines stop alike, also one budget before the end and at the
+// end. Split from procedural_moved_pointers to keep each transcript under gti-
+// test's CPU limit.
 $ python3 run.py "$GTI"
