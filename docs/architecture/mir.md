@@ -112,9 +112,9 @@ same reads are rejected, as are shared methods on the carrier or its owner
 that could replace what `v` points into. Its stored dependencies are still
 checked separately, so the shell's read permission never stands in for an
 external owner's. Direct access to unrelated owned fields retains its separate
-permission. A suspended dependency is never treated as malformed MIR. A shared local
-reborrow of an exclusive formal carrier, such as a reference binding or the
-range binding of `for (x : formal)`, retains the formal's stored dependency.
+permission. A suspended dependency is never treated as malformed MIR. A shared
+local reborrow of an exclusive formal carrier, such as a reference binding or
+the range binding of `for (x : formal)`, retains the formal's stored dependency.
 A shared mapped result read through that reborrow selects the dependency as
 its parent; the suspended formal shell is the reborrow's ancestor rather than
 a competing sibling. The reborrow never selects it for an exclusive result,
