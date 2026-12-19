@@ -122,13 +122,15 @@ is read-only stay shared.
 A call on such a result borrows the result, not the carrier field. In
 `o.v.get().items[0]`, or `items[0]` after `auto& items = o.v.get().items`, the
 element loan is a child of the `get()` result loan and is rooted at the place
-the call borrowed (`o.v.*`). Lowering never replaces a call result's owner with
-the storage that a carrier field currently names, because the result does not
-lie in that storage. Only a shared call whose receiver is read through a
-read-only local carrier's reference field, such as `o.v.peek()` with
-`Outer o{view}`, borrows that field's current referent (`view`), as program
-verification replays it. A `mut` method's receiver, or a carrier that may be
-replaced, keeps its selected place.
+the call borrowed (`o.v.*`). The same holds for a call result passed as an
+argument: in `first(o.v.get().items)` the returned reference is derived from the
+`get()` result loan. Lowering never replaces a call result's owner with the
+storage that a carrier field currently names, because the result does not lie in
+that storage. Only a shared call whose receiver is read through a read-only
+local carrier's reference field, such as `o.v.peek()` with `Outer o{view}`,
+borrows that field's current referent (`view`), as program verification replays
+it. A `mut` method's receiver, or a carrier that may be replaced, keeps its
+selected place.
 
 A receiver's field carrier, such as `this.o` in a method of a class holding
 `mut Outer o`, has no local `Stored` group. Its reference is represented by the

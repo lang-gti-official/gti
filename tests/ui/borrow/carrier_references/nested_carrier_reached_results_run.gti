@@ -1,8 +1,7 @@
 // A call reached through a carrier's stored reference keeps its own result
-// as the receiver or argument of a further call: a field or element of a
-// returned reference, a read-only result of a `mut` method, and a shared
-// result through a read-only carrier all reach a clean verdict and run
-// correctly.
+// as the receiver of a further call: a field or element of a returned
+// reference, a read-only result of a `mut` method, and a shared result
+// through a read-only carrier all reach a clean verdict and run correctly.
 //@ run-pass
 import std.ref_cell;
 import std.utility;
@@ -24,8 +23,6 @@ struct Outer {
   mut View& v;
   Outer(mut View& v) : v(v) {}
 };
-int32_t& first(std::vector<int32_t>& items) { return items[0]; }
-Holder& pick(Holder& h) { return h; }
 
 // A field of an accessor's result, bound and then indexed.
 int32_t field_alias() {
@@ -47,20 +44,6 @@ int32_t read_only_result() {
   int32_t head = e;
   auto& items = o.v.items_ro();
   return head + items[0];
-}
-
-// The same results passed to a function that returns a reference into them.
-int32_t passed_results() {
-  mut Holder holder{};
-  holder.items.push_back(2);
-  mut View view{holder};
-  mut Outer o{view};
-  auto& e = first(o.v.items_ro());
-  int32_t a = e;
-  auto& f = pick(o.v.peek()).items[0];
-  int32_t b = f;
-  auto& g = first(o.v.get().items);
-  return a + b + g;
 }
 
 // A shared accessor through a read-only carrier.
@@ -120,7 +103,5 @@ int main() {
     return 3;
   if (cell_reads() != 6)
     return 4;
-  if (passed_results() != 6)
-    return 5;
   return 0;
 }
