@@ -11085,16 +11085,16 @@ private:
         const MirLoan *receiverLoan = output.findLoan(loanForValue(*receiver));
         const auto *receiverInfo = findValue(*receiver);
         // A field reached through an accessor's returned reference, as in
-        // `auto& frame = guard.get(); frame.rows[0]`, reports the accessor's
-        // stored dependency (the carrier's external group) as its loan. An
-        // element it returns nevertheless lies inside the accessor's
-        // referent, not inside that group's owner. Root the result at the
-        // selected field so it reborrows the accessor's call-result loan, as
-        // a receiver without a stored group does; that loan keeps the
-        // carrier and its owner protected. Explicit stored-field mappings
-        // were handled above.
+        // `auto& frame = guard.get(); frame.rows[0]` or `frame.title.view()`,
+        // reports the accessor's stored dependency (the carrier's external
+        // group) as its loan. What a call borrows from that field, an
+        // element reference or a view, nevertheless lies inside the
+        // accessor's referent, not inside that group's owner. Root the
+        // result at the selected field so it reborrows the accessor's
+        // call-result loan, as a receiver without a stored group does; that
+        // loan keeps the carrier and its owner protected. Explicit
+        // stored-field mappings were handled above.
         if (receiverLoan && receiverLoan->kind == MirLoanKind::Stored &&
-            value.info.category == ValueCategory::Place &&
             value.borrowFields.empty()) {
           const auto *selected = output.findPlace(call.receiver->place);
           if (selected && selected->root == MirPlaceRootKind::Binding &&

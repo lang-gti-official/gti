@@ -1,0 +1,25 @@
+// A view of a field reached through a borrowed carrier's accessor result reborrows that result.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+struct Frame {
+  mut std::string title{};
+  Frame() = default;
+};
+
+struct Owner {
+  int& token;
+  mut Frame frame{};
+  Owner(int& token) : token(token) {}
+  Frame& get() { return this.frame; }
+};
+
+int main() {
+  int token = 7;
+  mut Owner owner{token};
+  owner.frame.title = std::string("shell");
+  auto& frame = owner.get();
+  auto title = frame.title.view();
+  return title == "shell" ? 0 : 1;
+}
