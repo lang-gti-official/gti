@@ -1861,7 +1861,8 @@ void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
 }
 // Entry checks depth before any nested call. The final permitted caller
 // can still push its site so the rejected callee reports the whole chain.
-void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
+void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro,
+                           uint64_t tag) {
   Request req{ir, request};
   auto *depth = req.read(Depth);
   Request caller{
@@ -1869,18 +1870,19 @@ void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
                        req.at(macro ? unsigned(SyntaxWords) : unsigned(Trace)),
                        ir.CreateMul(depth, ir.getInt64(3)))};
   caller.set(0, owner);
-  caller.set(1, block);
+  caller.set(1, block | tag);
   caller.set(2, op);
   req.write(Depth, ir.CreateAdd(depth, ir.getInt64(1)));
 }
-// Recipe traversal contributes one logical level per selected object.
-// Only a source call can fail inside another body. Keep that entire path
-// in the bounded trace while the body runs, using its single drop site.
+// As in the evaluator, a cleanup is one call level below its caller
+// whatever subobject it reaches: the objects a recipe selects are data,
+// bounded by the recipe itself, not calls. Only a source call can fail
+// inside another body; the trace keeps its single drop site.
 void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op,
-                                   size_t level) {
+                                   size_t) {
   Request req{ir, request};
   debit(block, op, 1, ValueBudget);
-  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(level + 1)),
+  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(1)),
                           req.read(DepthLimit)),
          block, op, CleanupDepthBudget);
 }
@@ -1935,10 +1937,13 @@ void ProceduralFrame::pushDestructor(MirBlockId block, MirInstructionId op,
     req.write(Steps, ir.CreateAdd(steps, length));
   }
   ir.CreateStore(path, ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()));
-  // Reserve instruction zero for implicit recipe levels, so repeated
-  // calls through a recursive destructor cannot coalesce into one edge.
-  for (size_t i = 0; i <= level; ++i)
-    push(block, 0, true);
+  // The cleanup's own level: instruction zero marks it, and its block word
+  // carries the recipe level of the destructor (the decoder checks that a
+  // destructor is reached there), so repeated calls through a recursive
+  // destructor cannot coalesce into one edge.
+  if (block > UINT32_MAX || level > UINT32_MAX)
+    throw std::logic_error("procedural cleanup marker out of range");
+  push(block, 0, true, uint64_t(level) << 32);
   push(block, op, true);
 }
 void ProceduralFrame::pop() {

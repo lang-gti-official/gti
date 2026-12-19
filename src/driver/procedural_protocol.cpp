@@ -2248,12 +2248,14 @@ struct RequestStorage {
         return fail(F::InvalidOperands);
       return Success;
     case S::CheckReceiver:
+      // A destructor's receiver whose lifetime ended, or that was moved:
+      // the evaluator's destroy() reads it first and reports that read's
+      // failure.
       if (!token)
-        return endedAt(value) ? fail(F::UnsupportedExpression, DestroyedReceiver)
-                              : Success;
+        return endedAt(value) ? fail(F::NonConstantReference) : Success;
       if (auto *root = named(depth, token);
           root && (!root->live || movedOver(*root, value, aux)))
-        return fail(F::UnsupportedExpression, DestroyedReceiver);
+        return fail(F::NonConstantReference);
       return Success;
     case S::CheckValue: {
       // A direct read of a registered local, or a read through a loan or

@@ -292,7 +292,9 @@ enum Limit : std::uint64_t {
   SwapPathBudget,
   CleanupDepthBudget,
   IndexedLifetime,
-  DestroyedReceiver,
+  // Retired (was DestroyedReceiver): a destructor receiver that ended now
+  // fails as NonConstantReference. Kept so later details keep their values.
+  RetiredDetail20,
   // Storage::Unpublished: a carrier's path word the host never issued.
   UnpublishedPath,
   // An address with no registered root, capture origin or owner that the

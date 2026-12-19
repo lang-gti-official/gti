@@ -2566,8 +2566,9 @@ private:
         ir.SetInsertPoint(done);
         return;
       }
-      // As in the evaluator, a destructor receiver inside a registered local
-      // whose lifetime ended has no source body to run.
+      // As in the evaluator, destroy() reads a destructor's receiver first:
+      // one inside a registered local whose lifetime ended, or that was
+      // moved, fails that read (NonConstantReference).
       if (item.destructor && held && local) {
         llvm::Value *check[] = {ir.getInt64(static_cast<uint64_t>(
                                     macro_abi::Storage::CheckReceiver)),
@@ -2604,8 +2605,8 @@ private:
               ir.SetInsertPoint(failed);
               ir.CreateRet(ir.getFalse());
               ir.SetInsertPoint(success);
-              for (size_t i = 0; i < level + 2; ++i)
-                frame.pop();
+              frame.pop();
+              frame.pop();
             });
       if (!item.aggregate.empty()) {
         auto *child =

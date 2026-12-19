@@ -27,7 +27,7 @@ public:
   void debit(MirBlockId, MirInstructionId, llvm::Value *, macro_abi::Limit);
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
-  void push(MirBlockId, MirInstructionId, bool macro);
+  void push(MirBlockId, MirInstructionId, bool macro, uint64_t tag = 0);
   void beginCleanup(MirBlockId, MirInstructionId, size_t);
   void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
   // aux: for a payload node, the address of two words naming the enum's

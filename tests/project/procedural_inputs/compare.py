@@ -49,7 +49,10 @@ for engine in ("interpreter", "aot"):
                 assert "queries=2 observations=0" in log, log
         else:
             assert run.returncode == 65, log
-            assert "The constant receiver does not retain an exact live value." in log, log
+            # The receiver check reports the step limit alone, as the
+            # evaluator does since its receiver check stopped naming the value.
+            assert "exceeded the compiler's bounded evaluation limit." in log, log
+            assert "exact live value" not in log, log
             assert f"steps={limit - 20} failure=4 function=3 block=0 instruction=0" in log, log
 
 
