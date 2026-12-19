@@ -4973,11 +4973,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               dependency.access == AccessMode::Mutable);
     };
 
-    // A loan that lets other shared accesses to its sources proceed beside
-    // it, as does every loan it was reborrowed from below `top`: each grants
-    // read-only access through every source and was not produced through
-    // exclusive access, which a shared reborrow of it would otherwise keep
-    // alive under a shared-looking child.
+    // Whether other shared accesses may proceed beside `loan`: it, and every
+    // loan it was reborrowed from below `top`, admits shared access
+    // (mirLoanAdmitsSharedAccess). A read-only reborrow of a result produced
+    // through exclusive access is not shared, because that result stays live
+    // and exclusive while its child is. With no `top`, only `loan` itself.
     const auto sharedOnlyLoan = [&](MirLoanId loan, MirLoanId top) {
       std::vector<MirLoanId> pending{loan};
       std::unordered_set<MirLoanId> seen;
@@ -5469,9 +5469,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             return invalid;
           }
         } else if (throughState == MirLoanFlowState::Suspended) {
-          // A read through a suspended reference overlaps only its live
-          // shared descendants, so it conflicts with none of them. This holds
-          // for a borrowed carrier's shell as for a plain reference: the
+          // A read through a suspended reference conflicts only with live
+          // descendants that exclude other access: mutable ones, and ones
+          // produced through exclusive access. This holds for a borrowed
+          // carrier's shell as for a plain reference: the
           // requireStoredDependency check above has already proven the
           // carrier's hidden external dependencies readable on its own, so the
           // shell's read permission never stands in for theirs.

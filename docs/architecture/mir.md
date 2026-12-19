@@ -89,10 +89,15 @@ While that shared child is live, exclusive operations through the carrier
 remain suspended, just as for a named borrowed carrier: a write, a mutable
 method, an exclusive reborrow or a move through the carrier is rejected as a
 parent use (`GTI-S2017`), for example `c.slot()` while `int&<o> v =
-c.value()` is live. Shared uses are not. A loan counts as shared when its
-primary access and every composed dependency are read-only. While every live
-descendant of the suspended dependency is shared, producing another shared
-loan through the carrier reads that dependency, so a read-only method such as
+c.value()` is live. Shared uses are not. A loan counts as shared when
+`mirLoanAdmitsSharedAccess` holds for it and for every loan between it and the
+suspended dependency or reference: each is read-only through every composed
+dependency and none was produced through exclusive access
+(`MirLoan::exclusiveSource`). A read-only result of a `mut` method, and every
+reborrow of it, is therefore not shared: while it is live the carrier admits
+no read at all. While every live descendant of the suspended dependency is
+shared, producing another shared loan through the carrier reads that
+dependency, so a read-only method such as
 `int& n = c.own_count()` stays callable while `v` is live, and a read-only
 loan read through, or passed on as a plain scalar or text reference, keeps
 working. A read that projects through the suspended dependency itself, such
@@ -101,7 +106,10 @@ or local reference to a borrowed carrier (`mut View& view`) is suspended like
 a plain reference when a child reborrows through it. A read through it, such
 as `view.h.count()` or `view.tag` while `Holder& p = view.peek()` is live,
 overlaps only shared descendants and is accepted, as is a further shared
-child such as `View& shell = view`. Its stored dependencies are still
+child such as `View& shell = view`. With `auto& v = view.items_mut()` live
+instead, where `items_mut` is a `mut` method with a read-only result, the
+same reads are rejected, as are shared methods on the carrier or its owner
+that could replace what `v` points into. Its stored dependencies are still
 checked separately, so the shell's read permission never stands in for an
 external owner's. Direct access to unrelated owned fields retains its separate
 permission. A suspended dependency is never treated as malformed MIR. A shared local
