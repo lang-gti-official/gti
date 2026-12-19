@@ -1,0 +1,22 @@
+// A read-only accessor result still forbids writes through the carrier's
+// reference field while it is live.
+//@ execution-profile: concurrent
+import std.vector;
+struct Holder {
+  mut std::vector<int> items{};
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+};
+int main() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  auto& p = view.peek();
+  view.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return p.items[0];
+}
