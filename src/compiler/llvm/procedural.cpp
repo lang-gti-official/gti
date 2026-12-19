@@ -595,7 +595,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
             referentPointer(*place, 0, false, designatorMembers),
-            ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
+            ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
         // designatorMembers: the parts below the referent a write locates,
         // which the host charges once the pointer's allocation resolves
         // (resolveCharges), where the evaluator selects them.
@@ -708,7 +708,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place, place->projections.size() - 1, true),
-        ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
+        ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
     budget.service(
         0, args,
         ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
@@ -1126,7 +1126,7 @@ void ProceduralWork::read(const MirOperand &arg) {
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
           referentPointer(*place, members, true),
-          ir.getInt64(plan.elementKey(pointee))};
+          ir.getInt64(plan.regionKey(pointee))};
       budget.service(
           0, args,
           ir.CreateOr(
@@ -1183,7 +1183,7 @@ void ProceduralWork::read(const MirOperand &arg) {
       throw BackendUnsupportedError("procedural access too large");
     llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
                            referentPointer(*place),
-                           ir.getInt64(plan.elementKey(pointee))};
+                           ir.getInt64(plan.regionKey(pointee))};
     budget.service(0, args,
                    ir.getInt64(session.layouts().get(pointee).size << 1),
                    nullptr, block, op);
@@ -1515,14 +1515,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   // before any operand: an unstorable one charges nothing more (refusal).
   if (plan.unstorable(row))
     return;
-  // One reaching through a null-only pointer fails at the pointer. Locating
-  // the place charges its first projection, the pointer's, first; an object
-  // destroyed at the pointer is resolved with no step more.
-  if (plan.designatesNothing(row)) {
-    if (row.intrinsic != IntrinsicKind::ObjectDestroy)
-      budget.debit(block, op, 1, ValueBudget);
-    return;
-  }
+
   if (procedural::indexGuard(body, row)) {
     guardRead = true;
     read(row.operands.front());
@@ -1695,7 +1688,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
           referentPointer(*place, 0, false),
-          ir.getInt64(plan.elementKey(pointee))};
+          ir.getInt64(plan.regionKey(pointee))};
       budget.service(
           0, args,
           ir.getInt64(1 | resolveDesignator |
@@ -1908,11 +1901,9 @@ void ProceduralWork::finish(const MirBlock &bb) {
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
-  // The evaluator fails at a place it cannot hold or that no object stands
-  // behind; only the failing edge is emitted, and the terminator with it.
+  // The evaluator fails at a place it cannot hold; only the failing edge is
+  // emitted, and the terminator with it.
   if (const auto failure = plan.refusesTerminator(body, bb)) {
-    if (*failure == ConstantEvaluationFailure::NonConstantReference)
-      budget.debit(block, op, 1, ValueBudget);
     budget.refuseCall(block, op, *failure);
     return;
   }

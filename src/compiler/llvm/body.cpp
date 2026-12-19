@@ -1748,7 +1748,7 @@ private:
         invoke(S::Relocate, word(1), word(2));
       else {
         const auto &element = instruction.operands[0].type.arguments.at(0);
-        auto *type = ir.getInt64(plan->elementKey(element));
+        auto *type = ir.getInt64(plan->regionKey(element));
         if (instruction.intrinsic == ObjectBorrowOwned ||
             instruction.intrinsic == ObjectBorrowOwnedMut ||
             instruction.intrinsic == RawBorrow ||
@@ -2909,12 +2909,10 @@ private:
     stage = &instruction;
     if (instruction.tombstone)
       return;
-    // An instruction holding a type constant execution cannot store, or
-    // reaching through a pointer it holds only as null, fails where it is
-    // reached; only its failing edge is emitted.
+    // An instruction holding a type constant execution cannot store fails
+    // where it is reached; only its failing edge is emitted.
     if (const auto *plan = session.procedural();
-        plan && (plan->unstorable(instruction) ||
-                 plan->designatesNothing(instruction))) {
+        plan && plan->unstorable(instruction)) {
       auto *refusal = refusedValue(instruction);
       if (instruction.result && refusal)
         values.at(*instruction.result) = refusal;
@@ -3091,7 +3089,7 @@ private:
             throw BackendUnsupportedError(
                 "procedural scalar layout exceeds packet");
           designation =
-              plan->elementKey(element) | (uint64_t(fact.observation) << 32);
+              plan->regionKey(element) | (uint64_t(fact.observation) << 32);
         }
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Type)),

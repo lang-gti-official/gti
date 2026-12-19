@@ -23,6 +23,16 @@ inline constexpr uint64_t recordTag = uint64_t{1} << 30;
 // a record. The low bits index the unit's byte-value types.
 inline constexpr uint64_t byteValueTag = uint64_t{1} << 29;
 inline constexpr uint64_t liveCleanup = uint64_t{1} << 31;
+// Without recordTag: a region element of a type constant execution never
+// holds (storageType), opaqueTag | an index into the unit's opaque types,
+// never with liveCleanup. A region typed with one tracks its slots and their
+// lifetimes, but no slot of it is ever filled (the host refuses a fill), so
+// nothing reads, writes or cleans up its contents. Record ids and byte-value
+// indexes stay below it.
+inline constexpr uint64_t opaqueTag = uint64_t{1} << 28;
+inline constexpr bool opaqueElement(uint64_t key) {
+  return (key & opaqueTag) && !(key & recordTag);
+}
 // Service site zero is private to the worker, never a syntax edge.
 enum class Storage : uint64_t {
   Local = 1,
@@ -373,26 +383,15 @@ public:
   // one could produce the value or fill the local it uses. Emitted as the
   // same failing edge; its callees are not part of the unit.
   bool unstorable(const MirInstruction &) const;
-  // A pointer constant execution can hold only as null: one to a type it
-  // cannot hold (storageType) and the host has no element for. No object of
-  // the type is ever alive and no region is ever typed with it (a raw
-  // conversion to it refuses the unit), so every such pointer is null.
-  bool nullOnly(const SemanticType &pointer) const;
-  // An instruction that reaches through a null-only pointer: a place it
-  // designates, or an object destroyed at it. The evaluator fails right
-  // after its step, at the pointer, with NonConstantReference.
-  bool designatesNothing(const MirInstruction &) const;
-  // A place designated through a null-only pointer.
-  bool designatesNothing(const MirBody &, const MirPlace &) const;
   // The failure the evaluator meets at a block's terminator, right after
-  // its step, as it reads a place: one it cannot hold (UnsupportedType,
-  // before any charge), or one designated through a null-only pointer
-  // (NonConstantReference, after the pointer's projection).
+  // its step, as it reads a place it cannot hold: UnsupportedType, before
+  // any charge.
   std::optional<ConstantEvaluationFailure>
   refusesTerminator(const MirBody &, const MirBlock &) const;
-  void markDesignatesNothing(const MirInstruction &op) const {
-    nothing_.insert(&op);
-  }
+  // The element a raw pointer's region is typed and resolved with: the
+  // pointee's element key, or for a type constant execution cannot hold,
+  // an opaque one (macro_abi::opaqueTag). 0 when neither applies.
+  uint64_t regionKey(const SemanticType &) const;
   bool refusesConstruction(MirBodyAddress) const;
   // Whether the body binds a parameter pack with a reference element. The
   // evaluator keeps no storage for one: entering the body fails at its
@@ -482,7 +481,7 @@ private:
   std::vector<SemanticType> movedWhole_;
   // Byte-value types in the order their keys were first formed.
   mutable std::vector<SemanticType> byteTypes_;
-  mutable std::set<const MirInstruction *> nothing_;
+  mutable std::vector<SemanticType> opaqueTypes_;
   std::vector<SemanticType> movedElements_;
   std::vector<SemanticType> movedFields_;
   std::vector<ServiceSite> services_;

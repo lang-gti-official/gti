@@ -633,6 +633,9 @@ struct RequestStorage {
                                : slot.record.size() * sizeof(Word);
   }
   void filled(Region &r, Word id) {
+    // An opaque element's slot is never filled (macro_abi::opaqueTag): a
+    // lowering that tried would otherwise give its contents a meaning.
+    require(!macro_abi::opaqueElement(r.element));
     ++r.epochs[offset(id)];
     slotAt[r.slots[offset(id)]->address()] = id;
   }
