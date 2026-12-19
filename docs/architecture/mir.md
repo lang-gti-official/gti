@@ -7063,8 +7063,21 @@ next operand. It ends only:
 
 It keeps any loan that is carried, escaping, an entry, lifecycle-bound,
 two-phase, conditionally retained or reachable from the operand's result, and
-any ancestor of a loan that stays live. The temporaries themselves are still
-destroyed at the end of the full expression.
+any ancestor of a loan that stays live. It retires nothing at all when any
+temporary drop registered during the operand has active cleanup
+(`requiresActiveCleanup`) and a type that `typeMayHoldBorrow` cannot prove
+borrow-free. That query is structural: built-in scalars and `void` hold no
+borrow; classes and enums recurse into their type arguments, bases, fields and
+payloads, and a class that records borrowed state, is a lifecycle-bound or
+mutex-guard carrier or an opaque C handle, or is not described by the program
+may hold one; arrays, unique and shared owners and raw pointers recurse into
+their arguments; null pointers and function values hold none; every other
+kind may hold one. MIR does not model every borrow such a temporary holds as a
+`Stored` loan (the elements of a `std::vector` of guards built from
+`o.get().n` read `o.n` in their destructors with no dependency edge to the
+call's loan), so the absence of a hanging loan is no evidence that the
+cleanup cannot use one. The temporaries themselves are still destroyed at the
+end of the full expression.
 
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same

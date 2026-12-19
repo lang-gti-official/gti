@@ -2,7 +2,10 @@
 // that borrow without a recorded dependency, and the guards read it when the
 // container is destroyed at the end of the full expression. A scalar left
 // operand therefore keeps its loans, and a later operand cannot change the
-// owner, whether the argument came through a mutable or a shared accessor.
+// owner, whether the argument came through a mutable or a shared accessor,
+// whether the scalar comes from a function that takes the container by
+// reference, and whether each guard sits inside a generic holder.
+import std.utility;
 import std.vector;
 
 class Owner {
@@ -22,11 +25,22 @@ public:
   IntGuard(int& value) : value(value) {}
   ~IntGuard() { int seen = this.value; }
 };
+class Box<T> {
+  T item;
+public:
+  Box(T item) : item(std::move(item)) {}
+};
 std::vector<IntGuard> make_vec(int& x) {
   mut std::vector<IntGuard> v{};
   v.push_back(IntGuard(x));
   return v;
 }
+std::vector<Box<IntGuard>> make_vbox(int& x) {
+  mut std::vector<Box<IntGuard>> v{};
+  v.push_back(Box<IntGuard>(IntGuard(x)));
+  return v;
+}
+bool vec_ok(std::vector<IntGuard>& v) { return v.size() == 1u64; }
 bool and_get(mut Owner& o) {
   return make_vec(o.get().n).size() == 1u64 && o.set(4) == 4;  //~ ERROR GTI-S2017
 }
@@ -51,9 +65,16 @@ int conditional_peek(mut Owner& o) {
 int plus_peek(mut Owner& o) {
   return int(make_vec(o.peek().n).size()) + o.set(5);  //~ ERROR GTI-S2017
 }
+bool reference_consumer(mut Owner& o) {
+  return vec_ok(make_vec(o.get().n)) && o.set(4) == 4;  //~ ERROR GTI-S2017
+}
+bool boxed_guards(mut Owner& o) {
+  return make_vbox(o.get().n).size() == 1u64 && o.set(4) == 4;  //~ ERROR GTI-S2017
+}
 int main() {
   mut Owner o{};
-  bool a = and_get(o) && or_get(o) && and_peek(o) && or_peek(o);
+  bool a = and_get(o) && or_get(o) && and_peek(o) && or_peek(o) &&
+           reference_consumer(o) && boxed_guards(o);
   int b = conditional_get(o) + plus_get(o) + conditional_peek(o) + plus_peek(o);
   return a && b > 0 ? 0 : 1;
 }
