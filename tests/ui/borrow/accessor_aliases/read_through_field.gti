@@ -1,0 +1,23 @@
+// Reading the carrier's referent through its reference field while a mutable
+// accessor result is live is a second path to storage that result holds
+// exclusively.
+//@ execution-profile: concurrent
+import std.vector;
+struct Holder {
+  mut std::vector<int> items{};
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+};
+int main() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut auto& h = view.get();
+  int before = int(view.h.items.size());  //~ ERROR GTI-S2017
+  h.items.push_back(before);
+  return 0;
+}
