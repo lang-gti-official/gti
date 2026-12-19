@@ -951,6 +951,25 @@ struct RequestStorage {
         found = id, extent = root.size;
     return found;
   }
+  // heapRoot without registering one: a part moved out of a heap object
+  // registered its root, so a read only consults existing roots.
+  Root *heldRoot(Word address) {
+    if (const auto holder = ownerHolding(address)) {
+      const auto it = rootIds.find(rootKey(0, 0, holder->first));
+      return it == rootIds.end() ? nullptr : &roots.at(it->second);
+    }
+    if (const auto slot = slotHolding(address)) {
+      const auto it = slotRoots.find(*slot);
+      return it == slotRoots.end() ? nullptr : &roots.at(it->second);
+    }
+    Root *found = nullptr;
+    for (auto &[id, root] : roots)
+      if (root.live && root.token && !root.slot && root.base <= address &&
+          address - root.base < root.size &&
+          (!found || root.size < found->size))
+        found = &root;
+    return found;
+  }
   // The registered root a local service names, if it has been registered.
   Root *named(Word depth, Word token) {
     if (!token)
@@ -1808,6 +1827,14 @@ struct RequestStorage {
                       (operation == S::Destroy || operation == S::BorrowObject)
                           ? Word(VacantSlot)
                           : Word(0));
+        // A borrow reads the whole pointee (aux: its byte size), so a part
+        // moved out of it fails, as the evaluator's readLocation does.
+        if (operation == S::Read && aux &&
+            movedOver(root,
+                      cell.address +
+                          (selected ? selected->index * cell.width : Word(0)),
+                      aux))
+          return fail(F::NonConstantReference);
         if (operation == S::Read) {
           if (!charge(offset(cell.length))) {
             p[Steps] = p[StepLimit];
@@ -1864,6 +1891,11 @@ struct RequestStorage {
           slot.reset();
         } else {
           p[Answer] = slot->address();
+          if (operation == S::Read && aux)
+            if (const auto it = slotRoots.find(value);
+                it != slotRoots.end() &&
+                movedOver(roots.at(it->second), p[Answer], aux))
+              return fail(F::NonConstantReference);
           if (operation == S::Read) {
             borrowed[p[Answer]] = {value, r->epochs[offset(value)]};
             p[TextSize] = rememberBorrow(value, r->epochs[offset(value)], 0);
@@ -2179,8 +2211,7 @@ struct RequestStorage {
       // object the host finds by address.
       if (!aux) {
         require(!path && !write);
-        if (const auto id = heapRoot(value, p[StepLimit]);
-            id && !check(roots.at(id)))
+        if (auto *root = heldRoot(value); root && !check(*root))
           return fail(F::NonConstantReference);
         return Success;
       }
@@ -2419,6 +2450,22 @@ struct RequestStorage {
           return fail(F::InvalidOperands);
         if (!slot && !forming)
           return fail(F::NonConstantReference);
+        // As for a local's designator (access >> 1 below): a sized read
+        // overlapping a moved part of the slot's object fails, a write only
+        // inside one.
+        const Word accessed =
+            (aux &
+             (UINT32_MAX ^ macro_abi::resolveDesignator ^
+              macro_abi::resolveCharges ^ macro_abi::resolveForming ^
+              macro_abi::resolveNegative ^ macro_abi::resolveDeferPath) &
+             ~(whole ? macro_abi::resolveFormingWhole : 0)) >>
+            1;
+        if (slot && accessed && operation != S::ResolveCleanup)
+          if (const auto it = slotRoots.find(value);
+              it != slotRoots.end() &&
+              movedOver(roots.at(it->second), slot->address(), accessed,
+                        operation == S::ResolveWrite))
+            return fail(F::NonConstantReference);
         // A write of the slot's whole object restores the moved parts it
         // covers, as a write through a local's designator does.
         if (operation == S::ResolveWrite && slot)

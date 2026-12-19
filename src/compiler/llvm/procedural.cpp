@@ -1078,8 +1078,11 @@ void ProceduralWork::read(const MirOperand &arg) {
       budget.root(rootWords(session, ir, memory, *place))
           .service(0, args, ir.getInt64(size), nullptr, block, op);
     };
-    const uint64_t size =
-        value && !reachesOwned ? session.layouts().get(place->type).size : 0;
+    // A borrow reads the place whole as a copy does (the evaluator's
+    // readPlace): both fail over a moved part of the local.
+    const uint64_t size = (value || borrow) && !reachesOwned
+                              ? session.layouts().get(place->type).size
+                              : 0;
     // An index past its fixed array: the evaluator checks the local and
     // the moved parts enclosing the array, charges the read, and only then
     // finds the element missing. Check the array, not the missing element,
@@ -1206,17 +1209,36 @@ void ProceduralWork::read(const MirOperand &arg) {
       value = operands[arg.value];
     checkVariant(selected, named, value);
   }
-  // A member of a heap object read by name (t->u), which a pointer may have
-  // moved out (Storage::Vacate without a token): the evaluator finds it
-  // retired in the object's allocation before reading it. No designator
-  // (aux 0): the host finds the object by address.
-  if (place && plan.isMacro() &&
-      (arg.kind == MirOperandKind::Copy || arg.kind == MirOperandKind::Move) &&
-      procedural::heapMember(body, *place) && plan.movedField(place->type)) {
+  // A place read or borrowed through a loan or a dereference (t->u, *t,
+  // q.u through a reference parameter), which a pointer may have moved a
+  // part of out (Storage::Vacate): the evaluator reads the place whole and
+  // finds the part retired in the object holding it, before charging the
+  // value. No designator (aux 0): the host finds the object by address.
+  if (place && plan.isMacro() && plan.movesFields() && (value || borrow) &&
+      (procedural::heapMember(body, *place, true) ||
+       place->root == MirPlaceRootKind::Loan ||
+       (place->root == MirPlaceRootKind::Binding &&
+        std::ranges::any_of(place->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Dereference;
+        })))) {
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
         ir.CreatePtrToInt(memory.address(place->id), ir.getInt64Ty()),
         ir.getInt64(session.layouts().get(place->type).size)};
+    budget.service(0, args, ir.getInt64(0), nullptr, block, op);
+  }
+  // A value that designates its referent (a reference value): the
+  // evaluator re-reads the referent whole (readLocation), so a part moved
+  // out of it fails here, wherever the referent lies (aux 0).
+  if (plan.isMacro() && plan.movesFields() &&
+      arg.kind == MirOperandKind::Value &&
+      arg.type.kind == SemanticType::Reference &&
+      arg.type.arguments.size() == 1 && arg.value < operands.size() &&
+      operands[arg.value] && operands[arg.value]->getType()->isPointerTy()) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(operands[arg.value], ir.getInt64Ty()),
+        ir.getInt64(session.layouts().get(arg.type.arguments.front()).size)};
     budget.service(0, args, ir.getInt64(0), nullptr, block, op);
   }
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
@@ -1973,12 +1995,12 @@ void ProceduralFrame::pop() {
 
 llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                                       MirInstructionId op, llvm::Value *value,
-                                      uint64_t type) {
+                                      uint64_t type, llvm::Value *aux) {
   llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(kind)),
                          value ? ir.CreatePtrToInt(value, ir.getInt64Ty())
                                : ir.getInt64(0),
                          ir.getInt64(type)};
-  llvm::Value *length = nullptr;
+  llvm::Value *length = aux;
   if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static ||
       kind == macro_abi::Storage::Derive) {
     auto *scratch =

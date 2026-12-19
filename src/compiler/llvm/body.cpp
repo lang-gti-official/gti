@@ -1728,9 +1728,12 @@ private:
             instruction.intrinsic == ObjectBorrowOwnedMut ||
             instruction.intrinsic == RawBorrow ||
             instruction.intrinsic == RawBorrowMut)
-          return frame.storage(S::Read, current->id, instruction.id,
-                               operand(instruction.operands[0]),
-                               plan->elementKey(element));
+          // The borrow reads the whole pointee: its byte size lets the
+          // host fail over a moved part, as the evaluator's readLocation.
+          return frame.storage(
+              S::Read, current->id, instruction.id,
+              operand(instruction.operands[0]), plan->elementKey(element),
+              ir.getInt64(session.layouts().get(element).size));
         if (instruction.intrinsic == ObjectTake) {
           auto *source =
               ir.CreateIntToPtr(invoke(S::Take, type), ir.getPtrTy());

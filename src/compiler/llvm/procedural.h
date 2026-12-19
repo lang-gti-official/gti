@@ -18,7 +18,8 @@ public:
                        llvm::Value *textSize, llvm::Type *textResult,
                        MirBlockId block = 0, MirInstructionId op = 0);
   llvm::Value *storage(macro_abi::Storage, MirBlockId, MirInstructionId,
-                       llvm::Value *value = nullptr, uint64_t type = 0);
+                       llvm::Value *value = nullptr, uint64_t type = 0,
+                       llvm::Value *aux = nullptr);
   void enter(MirBlockId);
   void observeLayout(size_t);
   void refuseCall(

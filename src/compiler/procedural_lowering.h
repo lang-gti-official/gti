@@ -402,6 +402,8 @@ public:
   bool movedField(const SemanticType &type) const {
     return std::ranges::find(movedFields_, type) != movedFields_.end();
   }
+  // Whether any part is moved out of an object in this request.
+  bool movesFields() const { return !movedFields_.empty(); }
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;
