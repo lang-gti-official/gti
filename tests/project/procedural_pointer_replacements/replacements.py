@@ -58,4 +58,6 @@ compare("replace-destructor", "mut Own w{}; unsafe { Own* p=&w; p->e=Ends(p->e.a
 compare("replace-null", "unsafe { Own* p=nullptr; p->e=Ends(8); } return true;", 31, 3)
 released = "mut std::vector<Own> v{}; v.push_back(Own()); mut Own* p=nullptr; unsafe { p=&v[std::size_t(0)]; } v.push_back(Own()); v.push_back(Own()); "
 compare("replace-released", released + "unsafe { p->o=std::make_unique<int>(1); } return true;", 8160, 3)
-compare("replace-moved", "mut Text t{}; mut Text* p=nullptr; unsafe { p=&t; } Text m=std::move(t); unsafe { p->s=std::string(\"x\"); } return true;", 2982, 1)
+# A moved referent: the replaced string's cleanup reads its receiver first,
+# which fails there (not as a missing destructor body).
+compare("replace-moved", "mut Text t{}; mut Text* p=nullptr; unsafe { p=&t; } Text m=std::move(t); unsafe { p->s=std::string(\"x\"); } return true;", 2797, 3)

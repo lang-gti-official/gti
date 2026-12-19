@@ -31,7 +31,7 @@ KINDS = {
     # A cleanup's path to its destructor's receiver is longer than the
     # steps left.
     "CleanupPath": (4, 23),
-    "DestroyedReceiver": (1, 20), "IndexedLifetime": (2, 19),
+    "IndexedLifetime": (2, 19),
     "VacantSlot": (3, 13), "NonConstantReference": (3, 0),
     "OccupiedSlot": (5, 14), "InvalidOperands": (5, 0),
     "IntegerOverflow": (6, 1), "RuntimeOnlyCall": (13, 0),
@@ -136,7 +136,8 @@ WITNESSES = {
         "import std.vector;\nexport class Vr { public: mut std::vector<int> a{}; "
         "mut int b = 42; constexpr Vr() {} };",
         "{ mut Vr s{}; unsafe { std::destroy_at(&s.b); } } return 42;", "steps",
-        {"DestroyedReceiver": None}, []),
+        # destroy() reads the ended receiver first (detail 20 is retired).
+        {"NonConstantReference": None}, []),
     "indexed_lifetime": (
         "", "mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); "
         "return a[1];}", "steps", {"IndexedLifetime": None}, []),

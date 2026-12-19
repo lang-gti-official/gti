@@ -292,7 +292,9 @@ enum Limit : std::uint64_t {
   SwapPathBudget,
   CleanupDepthBudget,
   IndexedLifetime,
-  DestroyedReceiver,
+  // Retired (was DestroyedReceiver): a destructor receiver that ended now
+  // fails as NonConstantReference. Kept so later details keep their values.
+  RetiredDetail20,
   // Storage::Unpublished: a carrier's path word the host never issued.
   UnpublishedPath,
   // An address with no registered root, capture origin or owner that the
@@ -400,6 +402,8 @@ public:
   bool movedField(const SemanticType &type) const {
     return std::ranges::find(movedFields_, type) != movedFields_.end();
   }
+  // Whether any part is moved out of an object in this request.
+  bool movesFields() const { return !movedFields_.empty(); }
   struct LayoutFact {
     ObjectLayout object;
     size_t observation;

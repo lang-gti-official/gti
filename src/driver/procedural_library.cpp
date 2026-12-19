@@ -194,9 +194,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       const bool placed =
           origin && origin->kind == MirInstructionKind::CleanupBeforeAssign;
       if (!plan.isMacro() || !recipe || level > maxSyntaxDepth() ||
-          req[Depth] + level + 1 >= req[DepthLimit] ||
-          result.steps != req[StepLimit] || result.steps < level + 2 ||
-          !cleanupAt(recipe, level + 1, {}, true) ||
+          req[Depth] + 1 >= req[DepthLimit] || result.steps != req[StepLimit] ||
+          result.steps < level + 2 || !cleanupAt(recipe, level + 1, {}, true) ||
           !procedural::destructorOnPath(plan.mir(), *recipe, level + 1, placed))
         invalid();
       result.exhaustedLimit = &CompileLimits::constexprSteps;
@@ -206,9 +205,9 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
           fn->staticMember || req[Block] || req[Instruction] ||
           result.steps != req[StepLimit])
         invalid();
+      // As in the evaluator (since PR 1155): a step limit reached while
+      // checking the receiver is reported as the step limit alone.
       result.exhaustedLimit = &CompileLimits::constexprSteps;
-      result.detail =
-          "The constant receiver does not retain an exact live value.";
     } else if ((req[Detail] == DispatchBudget &&
                 result.steps == req[StepLimit] + 1) ||
                (req[Detail] == AddressBudget && origin && plan.isMacro() &&
@@ -266,10 +265,11 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     } else if (result.steps <= req[StepLimit] &&
                ((req[Detail] == DepthBudget && req[Depth] == req[DepthLimit] &&
                  !origin) ||
+                // A cleanup is one level below its caller whatever object
+                // it reaches, so the first one to run fails.
                 (req[Detail] == CleanupDepthBudget &&
-                 req[Depth] < req[DepthLimit] && origin &&
-                 cleanupAt(plan.cleanup(result.body, *origin),
-                           req[DepthLimit] - req[Depth])))) {
+                 req[Depth] + 1 == req[DepthLimit] && origin &&
+                 cleanupAt(plan.cleanup(result.body, *origin), 1)))) {
       result.exhaustedLimit = &CompileLimits::constexprDepth;
       result.detail = "The constexpr call depth exceeded the compiler limit.";
       // As in the evaluator, a call refused at its own entry never entered
@@ -317,17 +317,6 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     throw std::logic_error(
         "procedural host: an address was formed with no registered root, "
         "capture or owner");
-  } else if (storage &&
-             req[Failure] ==
-                 static_cast<unsigned>(
-                     ConstantEvaluationFailure::UnsupportedExpression) &&
-             req[Detail] == DestroyedReceiver) {
-    // A cleanup reaching a destructor receiver whose lifetime ended.
-    if (origin->kind != MirInstructionKind::Drop &&
-        origin->kind != MirInstructionKind::CleanupBeforeAssign)
-      invalid();
-    result.failure = ConstantEvaluationFailure::UnsupportedExpression;
-    result.detail = procedural::unavailableDestructor;
   } else if (req[Failure] ==
                  static_cast<unsigned>(
                      ConstantEvaluationFailure::UnsupportedExpression) &&
@@ -584,19 +573,19 @@ void validateProceduralCallers(const ProceduralLowering &plan,
           call->functionTarget != callee.owner)
         invalid();
     } else if (callee.kind == MirBodyKind::Destructor) {
+      // One marker (instruction zero) below the call: its block word holds
+      // the recipe level the destructor runs at.
       const auto *recipe = plan.cleanup(plan.address(frame[0]), *call);
-      size_t levels = 0;
-      while (i > 1) {
-        const auto *marker = frame - 3 * (levels + 1);
-        if (marker[2])
-          break;
-        if (marker[0] != frame[0] || marker[1] != frame[1])
-          invalid();
-        ++levels;
-        --i;
-      }
-      if (!cleanupAt(recipe, levels, callee.owner))
+      if (i < 2)
         invalid();
+      const auto *marker = frame - 3;
+      if (marker[2] || marker[0] != frame[0] ||
+          (marker[1] & UINT32_MAX) != frame[1] ||
+          (marker[1] >> 32) > maxSyntaxDepth())
+        invalid();
+      if (!cleanupAt(recipe, (marker[1] >> 32) + 1, callee.owner))
+        invalid();
+      --i;
     } else if (callee.kind != MirBodyKind::Constructor ||
                (call->kind != MirInstructionKind::Construct &&
                 !(call->intrinsic == IntrinsicKind::AllocateUniqueOwner &&

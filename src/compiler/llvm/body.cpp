@@ -502,11 +502,18 @@ private:
       }
       if (addressTaken.empty())
         continue;
+      // A field of the local, or a member of one of its fixed arrays'
+      // elements (t[i].u): the evaluator retires that part of the local,
+      // so a pointer into the element finds it moved.
       if (!place || place->root != MirPlaceRootKind::Binding ||
           !addressTaken.contains(place->binding) ||
-          !std::ranges::all_of(place->projections, [](const auto &part) {
-            return part.kind == MirProjectionKind::Field;
-          }))
+          !std::ranges::all_of(place->projections,
+                               [](const auto &part) {
+                                 return part.kind == MirProjectionKind::Field ||
+                                        part.kind == MirProjectionKind::Index;
+                               }) ||
+          (!place->projections.empty() &&
+           place->projections.back().kind != MirProjectionKind::Field))
         continue;
       ProceduralFrame(ir, failureDestination,
                       session.procedural()->frame(address))
@@ -1721,9 +1728,12 @@ private:
             instruction.intrinsic == ObjectBorrowOwnedMut ||
             instruction.intrinsic == RawBorrow ||
             instruction.intrinsic == RawBorrowMut)
-          return frame.storage(S::Read, current->id, instruction.id,
-                               operand(instruction.operands[0]),
-                               plan->elementKey(element));
+          // The borrow reads the whole pointee: its byte size lets the
+          // host fail over a moved part, as the evaluator's readLocation.
+          return frame.storage(
+              S::Read, current->id, instruction.id,
+              operand(instruction.operands[0]), plan->elementKey(element),
+              ir.getInt64(session.layouts().get(element).size));
         if (instruction.intrinsic == ObjectTake) {
           auto *source =
               ir.CreateIntToPtr(invoke(S::Take, type), ir.getPtrTy());
@@ -2566,8 +2576,9 @@ private:
         ir.SetInsertPoint(done);
         return;
       }
-      // As in the evaluator, a destructor receiver inside a registered local
-      // whose lifetime ended has no source body to run.
+      // As in the evaluator, destroy() reads a destructor's receiver first:
+      // one inside a registered local whose lifetime ended, or that was
+      // moved, fails that read (NonConstantReference).
       if (item.destructor && held && local) {
         llvm::Value *check[] = {ir.getInt64(static_cast<uint64_t>(
                                     macro_abi::Storage::CheckReceiver)),
@@ -2604,8 +2615,8 @@ private:
               ir.SetInsertPoint(failed);
               ir.CreateRet(ir.getFalse());
               ir.SetInsertPoint(success);
-              for (size_t i = 0; i < level + 2; ++i)
-                frame.pop();
+              frame.pop();
+              frame.pop();
             });
       if (!item.aggregate.empty()) {
         auto *child =

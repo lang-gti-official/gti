@@ -33,8 +33,6 @@ def compare(tag, code, steps, failure=0, *args):
                         "Procedural constexpr-steps limit exceeded." in log), log
             elif failure == 5:
                 assert "could not be evaluated during compilation" in log, log
-            elif failure == 1:
-                assert "Constant destruction requires an available source body." in log, log
             else:
                 assert "outside the procedural constant-execution profile" in log, log
         else:
@@ -124,7 +122,7 @@ for limit, steps in ((452, 432), (456, 437), (460, 441)):
 original = original.replace("constexpr int* stale", "class Rh { public: mut std::unique_ptr<int> o; constexpr Rh(int k) : o(std::make_unique<int>(k)) {} };\nclass Re { public: mut int z = 4; constexpr Re(int k) : z(k) {} ~Re() { z = 0; } };\nconstexpr int* stale")
 compare("replace-ended-owner", "mut Rh t = Rh(2); mut Rh* p = &t; if (t.o != nullptr) { mut Rh s = Rh(1); unsafe { p = &s; } } unsafe { *p = Rh(42); } return true;", 189, 3)
 compare("replace-ended-unique", "mut std::unique_ptr<int> t = std::make_unique<int>(2); mut std::unique_ptr<int>* p = &t; if (t != nullptr) { mut std::unique_ptr<int> s = std::make_unique<int>(1); unsafe { p = &s; } } unsafe { *p = std::make_unique<int>(42); } return true;", 136, 3)
-compare("replace-ended-destructor", "mut Re t = Re(2); mut Re* p = &t; if (t.z == 2) { mut Re s = Re(1); unsafe { p = &s; } } unsafe { *p = Re(42); } return true;", 86, 1)
+compare("replace-ended-destructor", "mut Re t = Re(2); mut Re* p = &t; if (t.z == 2) { mut Re s = Re(1); unsafe { p = &s; } } unsafe { *p = Re(42); } return true;", 86, 3)
 compare("replace-live-owner", "mut Rh t = Rh(2); unsafe { mut Rh* p = &t; *p = Rh(42); } unsafe { return *t.o == 42; }", 181)
 # A raw access's own checks, ordered as the evaluator locates the place: a
 # class passed by value from *p writes no destination of its own; a null

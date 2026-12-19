@@ -1078,8 +1078,11 @@ void ProceduralWork::read(const MirOperand &arg) {
       budget.root(rootWords(session, ir, memory, *place))
           .service(0, args, ir.getInt64(size), nullptr, block, op);
     };
-    const uint64_t size =
-        value && !reachesOwned ? session.layouts().get(place->type).size : 0;
+    // A borrow reads the place whole as a copy does (the evaluator's
+    // readPlace): both fail over a moved part of the local.
+    const uint64_t size = (value || borrow) && !reachesOwned
+                              ? session.layouts().get(place->type).size
+                              : 0;
     // An index past its fixed array: the evaluator checks the local and
     // the moved parts enclosing the array, charges the read, and only then
     // finds the element missing. Check the array, not the missing element,
@@ -1148,6 +1151,13 @@ void ProceduralWork::read(const MirOperand &arg) {
                                     movedChargesPath))};
     budget.service(0, args, referentPointer(*place), nullptr, block, op);
     ++preResolved;
+    // A member moved out through the pointer: the evaluator locates it
+    // again to retire it, charging the referent's own path once more
+    // (none for a heap object's); after() charges the members below it.
+    if (arg.kind == MirOperandKind::Move && plan.isMacro() &&
+        procedural::rawMember(*place)) {
+      budget.service(0, args, referentPointer(*place), nullptr, block, op);
+    }
   }
   // A borrow of a pointer's referent, or a loan naming it: the evaluator
   // resolves the pointer while locating the operand, so a dead or stale
@@ -1198,6 +1208,38 @@ void ProceduralWork::read(const MirOperand &arg) {
         operands[arg.value]->getType()->isPointerTy())
       value = operands[arg.value];
     checkVariant(selected, named, value);
+  }
+  // A place read or borrowed through a loan or a dereference (t->u, *t,
+  // q.u through a reference parameter), which a pointer may have moved a
+  // part of out (Storage::Vacate): the evaluator reads the place whole and
+  // finds the part retired in the object holding it, before charging the
+  // value. No designator (aux 0): the host finds the object by address.
+  if (place && plan.isMacro() && plan.movesFields() && (value || borrow) &&
+      (procedural::heapMember(body, *place, true) ||
+       place->root == MirPlaceRootKind::Loan ||
+       (place->root == MirPlaceRootKind::Binding &&
+        std::ranges::any_of(place->projections, [](const auto &part) {
+          return part.kind == MirProjectionKind::Dereference;
+        })))) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(memory.address(place->id), ir.getInt64Ty()),
+        ir.getInt64(session.layouts().get(place->type).size)};
+    budget.service(0, args, ir.getInt64(0), nullptr, block, op);
+  }
+  // A value that designates its referent (a reference value): the
+  // evaluator re-reads the referent whole (readLocation), so a part moved
+  // out of it fails here, wherever the referent lies (aux 0).
+  if (plan.isMacro() && plan.movesFields() &&
+      arg.kind == MirOperandKind::Value &&
+      arg.type.kind == SemanticType::Reference &&
+      arg.type.arguments.size() == 1 && arg.value < operands.size() &&
+      operands[arg.value] && operands[arg.value]->getType()->isPointerTy()) {
+    llvm::Value *args[] = {
+        ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+        ir.CreatePtrToInt(operands[arg.value], ir.getInt64Ty()),
+        ir.getInt64(session.layouts().get(arg.type.arguments.front()).size)};
+    budget.service(0, args, ir.getInt64(0), nullptr, block, op);
   }
   budget.debit(block, op, projectionCost(arg, work), ValueBudget);
 }
@@ -1861,7 +1903,8 @@ void ProceduralFrame::charge(MirBlockId block, MirInstructionId op) {
 }
 // Entry checks depth before any nested call. The final permitted caller
 // can still push its site so the rejected callee reports the whole chain.
-void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
+void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro,
+                           uint64_t tag) {
   Request req{ir, request};
   auto *depth = req.read(Depth);
   Request caller{
@@ -1869,18 +1912,19 @@ void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro) {
                        req.at(macro ? unsigned(SyntaxWords) : unsigned(Trace)),
                        ir.CreateMul(depth, ir.getInt64(3)))};
   caller.set(0, owner);
-  caller.set(1, block);
+  caller.set(1, block | tag);
   caller.set(2, op);
   req.write(Depth, ir.CreateAdd(depth, ir.getInt64(1)));
 }
-// Recipe traversal contributes one logical level per selected object.
-// Only a source call can fail inside another body. Keep that entire path
-// in the bounded trace while the body runs, using its single drop site.
+// As in the evaluator, a cleanup is one call level below its caller
+// whatever subobject it reaches: the objects a recipe selects are data,
+// bounded by the recipe itself, not calls. Only a source call can fail
+// inside another body; the trace keeps its single drop site.
 void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op,
-                                   size_t level) {
+                                   size_t) {
   Request req{ir, request};
   debit(block, op, 1, ValueBudget);
-  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(level + 1)),
+  stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(1)),
                           req.read(DepthLimit)),
          block, op, CleanupDepthBudget);
 }
@@ -1935,10 +1979,13 @@ void ProceduralFrame::pushDestructor(MirBlockId block, MirInstructionId op,
     req.write(Steps, ir.CreateAdd(steps, length));
   }
   ir.CreateStore(path, ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()));
-  // Reserve instruction zero for implicit recipe levels, so repeated
-  // calls through a recursive destructor cannot coalesce into one edge.
-  for (size_t i = 0; i <= level; ++i)
-    push(block, 0, true);
+  // The cleanup's own level: instruction zero marks it, and its block word
+  // carries the recipe level of the destructor (the decoder checks that a
+  // destructor is reached there), so repeated calls through a recursive
+  // destructor cannot coalesce into one edge.
+  if (block > UINT32_MAX || level > UINT32_MAX)
+    throw std::logic_error("procedural cleanup marker out of range");
+  push(block, 0, true, uint64_t(level) << 32);
   push(block, op, true);
 }
 void ProceduralFrame::pop() {
@@ -1948,12 +1995,12 @@ void ProceduralFrame::pop() {
 
 llvm::Value *ProceduralFrame::storage(macro_abi::Storage kind, MirBlockId block,
                                       MirInstructionId op, llvm::Value *value,
-                                      uint64_t type) {
+                                      uint64_t type, llvm::Value *aux) {
   llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(kind)),
                          value ? ir.CreatePtrToInt(value, ir.getInt64Ty())
                                : ir.getInt64(0),
                          ir.getInt64(type)};
-  llvm::Value *length = nullptr;
+  llvm::Value *length = aux;
   if (kind == macro_abi::Storage::Local || kind == macro_abi::Storage::Static ||
       kind == macro_abi::Storage::Derive) {
     auto *scratch =
