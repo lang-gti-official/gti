@@ -8,3 +8,6 @@ Writes, mutable methods, mutable reborrows, moves and passing the carrier to a
 `mut` parameter while the shared reference is live are still rejected. A
 read-only result of a `mut` method, or a reference derived from it, is not a
 shared reference here: while it is live the carrier still admits no reads.
+This does not yet hold when the only reference into such a result is stored in
+a by-value carrier or a container, such as `Pack p{Keep(lens.items()[0])}`:
+a shared reborrow of the carrier is then still accepted.
