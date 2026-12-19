@@ -1,0 +1,21 @@
+// Views read through one mutex guard in both operands of && end with the
+// scalar left operand.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+import std.vector;
+
+struct Mail {
+  mut std::string text{};
+  mut std::vector<int> items{};
+  Mail() = default;
+};
+bool check(std::mutex<Mail>& box) {
+  auto lock = box.lock();
+  return lock.get().text.view() == "d" && lock.get().items.size() == 1;
+}
+int main() {
+  std::mutex<Mail> box{Mail()};
+  return check(box) ? 1 : 0;
+}

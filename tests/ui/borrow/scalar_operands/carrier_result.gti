@@ -1,0 +1,27 @@
+// A left operand whose result is the borrow carrier keeps its loan through
+// the operator, so the right operand cannot mutate or move the owner.
+import std.utility;
+
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int operator+(int other) { return this.source + other; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+int take(Mail m) { return m.items; }
+int mutated(mut Mail& m) { return m.text_view() + m.grow(); }  //~ ERROR GTI-S2017
+int moved(Mail m) { return m.text_view() + take(std::move(m)); }  //~ ERROR GTI-S2017
+int main() {
+  mut Mail m{};
+  return mutated(m) + moved(Mail()) == 7 ? 0 : 1;
+}

@@ -925,8 +925,12 @@ dependencies on its external owners, and the immediate receiver borrow of its ow
 storage. The receiver borrow ends after invocation. The carrier is destroyed
 at the full-expression boundary, then its stored owner dependencies end. The
 same ordering applies to argument failure, method failure, and propagated
-errors. Consequently, a later argument or operand cannot read an exclusively
-borrowed owner merely because the immediate service method already returned.
+errors. Consequently, a later argument of the same call cannot read an
+exclusively borrowed owner merely because the immediate service method already
+returned, and neither can a later operand while the carrier's cleanup runs code
+that may use the dependency. A sequenced operand that completes to a built-in
+scalar ends the dependencies of a carrier whose cleanup runs no code, as the
+scalar-operand rule later in this section describes.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
 
@@ -1150,8 +1154,39 @@ An unretained call-result loan ends at its enclosing full-expression. When its
 only use is as the receiver of a member call whose result does not borrow from
 that receiver, it ends immediately after that call instead. Independent scalar
 reads such as `rows[0].first() == rows[1].second()` therefore execute in source
-order without retaining the first subscript loan across the second. A result
-retained in a mutable local reference remains live to its lexical scope boundary, so a
+order without retaining the first subscript loan across the second.
+
+A sequenced operand whose value is a built-in scalar (an integer, floating-point
+value, `bool` or `char`) also ends its temporaries' loans when it completes,
+provided each temporary carrier holding one runs no code when it is destroyed.
+This covers the left operand of `&&`, `||` and the other binary operators, and
+the condition of `?:`. In
+`guard.get().text_view().size() == 1 && guard.get().grow() == 3`, the `Span`
+returned by `text_view()` is still destroyed at the end of the full expression,
+but its destruction cannot read the field it borrows, so the right operand may
+use the owner again. A carrier that keeps its loan until the full expression
+ends, so that a conflicting later operand is still rejected, is one that:
+
+- has a destructor, or an owned field or base with one;
+- is lifecycle-bound, such as a lock guard;
+- is a closure;
+- has a type still open over a template parameter.
+
+The operand also keeps every loan it created when any temporary it leaves runs
+code when destroyed and has a type that could hold a borrow, even when no
+recorded dependency links that temporary to the borrow. In
+`make_guards(o.get().n).size() == 1 && o.set(4) == 4`, where `make_guards`
+returns a `std::vector` of guards that read the referenced field when
+destroyed, the right operand is rejected. A `std::vector<int>` returned the
+same way holds no borrow, so it does not keep the loan.
+
+A borrow the operand stores in a binding, container or other storage lives as
+long as that storage, and an operand whose result is itself the carrier keeps
+its loan through the operator. The arguments of an ordinary call are not
+covered: an earlier argument's carrier still keeps its loan across the later
+arguments.
+
+A result retained in a mutable local reference remains live to its lexical scope boundary, so a
 second overlapping mutable borrow is rejected even when the first carrier is
 otherwise unused. A nested block is the explicit way to end such a retained
 global borrow earlier. The concurrent execution profile does not admit this

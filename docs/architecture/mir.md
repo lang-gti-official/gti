@@ -7053,6 +7053,39 @@ ordinary returned/stored carriers keep their independently verified transfer
 rules. Program verification checks the exact ordinary producer and selected
 non-borrowing method, and the backend consumes this same verified schedule.
 
+The exception is a carrier whose drop obligation has no active cleanup and whose
+group is not lifecycle-bound. Its drop runs no code, so the dependency set need
+only outlive the loans on the carrier's shell, which loan flow already orders.
+Program verification checks the obligation's `requiresActiveCleanup` against
+its exact type. Lowering uses this for a sequenced operand: the left operand of
+`&&`, `||` or a binary `Compute`, and the condition of `?:`. When such an
+operand completes to a built-in scalar, `retireCompletedScalarOperandLoans`
+ends the loans it created that are no longer needed, child first, before the
+next operand. It ends only:
+
+- `CallResult` loans;
+- the stored groups of fresh class, `std::string_view` or C-string temporaries
+  that need no active cleanup and are neither lifecycle-bound nor observing.
+  A composed carrier's group ends with all its additional dependencies.
+
+It keeps any loan that is carried, escaping, an entry, lifecycle-bound,
+two-phase, conditionally retained or reachable from the operand's result, and
+any ancestor of a loan that stays live. It retires nothing at all when any
+temporary drop registered during the operand has active cleanup
+(`requiresActiveCleanup`) and a type that `typeMayHoldBorrow` cannot prove
+borrow-free. That query is structural: built-in scalars and `void` hold no
+borrow; classes and enums recurse into their type arguments, bases, fields and
+payloads, and a class that records borrowed state, is a lifecycle-bound or
+mutex-guard carrier or an opaque C handle, or is not described by the program
+may hold one; arrays, unique and shared owners and raw pointers recurse into
+their arguments; null pointers and function values hold none; every other
+kind may hold one. MIR does not model every borrow such a temporary holds as a
+`Stored` loan (the elements of a `std::vector` of guards built from
+`o.get().n` read `o.n` in their destructors with no dependency edge to the
+call's loan), so the absence of a hanging loan is no evidence that the
+cleanup cannot use one. The temporaries themselves are still destroyed at the
+end of the full expression.
+
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
 hidden slot. The verifier reconstructs the possible shared groups from the
