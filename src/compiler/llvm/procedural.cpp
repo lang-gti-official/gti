@@ -1515,6 +1515,14 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   // before any operand: an unstorable one charges nothing more (refusal).
   if (plan.unstorable(row))
     return;
+  // One reaching through a null-only pointer fails at the pointer. Locating
+  // the place charges its first projection, the pointer's, first; an object
+  // destroyed at the pointer is resolved with no step more.
+  if (plan.designatesNothing(row)) {
+    if (row.intrinsic != IntrinsicKind::ObjectDestroy)
+      budget.debit(block, op, 1, ValueBudget);
+    return;
+  }
   if (procedural::indexGuard(body, row)) {
     guardRead = true;
     read(row.operands.front());
@@ -1900,6 +1908,14 @@ void ProceduralWork::finish(const MirBlock &bb) {
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
+  // The evaluator fails at a place it cannot hold or that no object stands
+  // behind; only the failing edge is emitted, and the terminator with it.
+  if (const auto failure = plan.refusesTerminator(body, bb)) {
+    if (*failure == ConstantEvaluationFailure::NonConstantReference)
+      budget.debit(block, op, 1, ValueBudget);
+    budget.refuseCall(block, op, *failure);
+    return;
+  }
   const auto &term = bb.terminator;
   if (term.value) {
     read(*term.value);

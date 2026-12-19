@@ -63,5 +63,13 @@ try:
     compare("loan", "mut int r = 0; for (mut int i = 0; i < 4; i += 1) { r += i; } if (r == 6) { Held h = Held::none; Held& s = h; } return true;", 2, 2, "checked loans")
     # Named, and made only on a path that is not taken.
     compare("unreached", "mut int a = 3; if (a == 4) { Held h = Held::cell(Cell(a), 2); return take(make(a)) == 1; } return a == 3;", 44)
+    # A pointer to a type it cannot hold is only ever null: what is reached
+    # through one fails there, and a container of such a type that never
+    # holds an element runs.
+    compare("null-read", "unsafe { Node* q = nullptr; return q->v == 1; }", 8, 3)
+    compare("null-write", "unsafe { mut Node* q = nullptr; q->v = 3; return true; }", 9, 3)
+    compare("null-switch", "unsafe { Held* q = nullptr; switch (*q) { case Held::pair(auto& x, auto& y): return x == 1; default: return false; } }", 8, 2)
+    compare("null-unreached", "mut int a = 3; unsafe { Node* q = nullptr; if (a == 4) { return q->v == 1; } } return a == 3;", 46)
+    compare("empty-vector", "mut std::vector<Held> e{}; return e.size() == 0u64;", 608)
 finally:
     library.write_text(original)

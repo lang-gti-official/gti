@@ -694,7 +694,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   auto local = [&](const SemanticType &t) { return supported(t, plan); };
   // A place or value of a type constant execution cannot store at all: the
   // evaluator fails at whatever instruction would produce it (refusal).
-  std::set<std::size_t> guardedPlaces, guardedValues;
+  std::set<std::size_t> guardedPlaces, guardedValues, nothing;
   auto guard = [&](const SemanticType &t, std::set<std::size_t> &into,
                    std::size_t id) {
     if (!plan.isMacro() || evaluatorObserves(t, plan) ||
@@ -787,6 +787,12 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
     // Guarded storage is never reached (below), whatever its shape.
     if (guard(place.type, guardedPlaces, place.id))
       continue;
+    // A place designated through a null-only pointer is never reached: the
+    // evaluator fails at the pointer (designatesNothing).
+    if (plan.designatesNothing(body, place)) {
+      nothing.insert(place.id);
+      continue;
+    }
     if (plan.isMacro() && place.root == MirPlaceRootKind::Binding &&
         !place.foreignStorage) {
       if (place.projections.empty() &&
@@ -903,6 +909,18 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
             a.root == MirPlaceRootKind::Temporary ||
             a.root == MirPlaceRootKind::Value);
   };
+  // An instruction using a place no object stands behind fails there (a
+  // terminator too: refusesTerminator).
+  const auto nowhere = [&](const MirOperand &arg) {
+    return arg.place && nothing.contains(arg.place);
+  };
+  if (!nothing.empty())
+    for (const auto &block : body.blocks)
+      for (const auto &op : block.instructions)
+        if (std::ranges::any_of(op.operands, nowhere) ||
+            (op.receiver && nowhere(*op.receiver)) ||
+            (op.destination && nothing.contains(*op.destination)))
+          plan.markDesignatesNothing(op);
   if (!guardedPlaces.empty())
     for (const auto &place : body.places)
       if (!place.projections.empty() &&
@@ -920,8 +938,8 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
           reject("fills storage constant execution cannot hold");
   // A guarded place reached through a raw pointer needs no fill: the
   // evaluator reaches it and fails later, inside the operation. Anything
-  // but an instruction refused by its own type that uses one refuses the
-  // unit.
+  // but an instruction refused where it is reached that uses one refuses
+  // the unit.
   const auto raw = [&](const MirOperand &arg) {
     const auto *place =
         arg.place && guardedPlaces.contains(arg.place) ? body.findPlace(arg.place)
@@ -934,14 +952,15 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
   if (entered && !guardedPlaces.empty())
     for (const auto &block : body.blocks) {
       for (const auto &op : block.instructions)
-        if (!plan.refusesType(op) &&
+        if (!plan.refusal(op) &&
             (std::ranges::any_of(op.operands, raw) ||
              (op.receiver && raw(*op.receiver))))
           reject("reads storage constant execution cannot hold");
       const auto &end = block.terminator;
-      if ((end.value && raw(*end.value)) ||
+      if (!plan.refusesTerminator(body, block) &&
+          ((end.value && raw(*end.value)) ||
           std::ranges::any_of(end.targetArguments, raw) ||
-          std::ranges::any_of(end.elseArguments, raw))
+          std::ranges::any_of(end.elseArguments, raw)))
         reject("reads storage constant execution cannot hold");
     }
   for (const auto &block : body.blocks) {
@@ -985,8 +1004,9 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       reject("unsupported terminator");
     }
     for (const auto &op : block.instructions) {
-      // A refused unstorable instruction emits only its failing edge.
-      if (!plan.unstorable(op))
+      // A refused unstorable instruction, or one reaching through a
+      // null-only pointer, emits only its failing edge.
+      if (!plan.unstorable(op) && !plan.designatesNothing(op))
         admit(op, plan, body);
       if (op.intrinsic == IntrinsicKind::TextViewFromAddress ||
           op.intrinsic == IntrinsicKind::TextViewNarrow ||
@@ -1350,7 +1370,64 @@ ProceduralLowering::refusal(const MirInstruction &op) const {
     return ConstantEvaluationFailure::UnsupportedExpression;
   if (unstorable(op))
     return ConstantEvaluationFailure::UnsupportedType;
+  if (designatesNothing(op))
+    return ConstantEvaluationFailure::NonConstantReference;
   return std::nullopt;
+}
+bool ProceduralLowering::nullOnly(const SemanticType &pointer) const {
+  return isMacro() && pointer.kind == SemanticType::RawPointer &&
+         pointer.arguments.size() == 1 &&
+         pointer.arguments[0] != SemanticType::Void &&
+         !evaluatorStorage(pointer.arguments[0], *this) &&
+         !elementKey(pointer.arguments[0]);
+}
+bool ProceduralLowering::designatesNothing(const MirBody &body,
+                                           const MirPlace &place) const {
+  if (!isMacro() || place.root != MirPlaceRootKind::Value ||
+      place.projections.empty() || place.foreignStorage ||
+      (place.projections.front().kind != MirProjectionKind::RawDereference &&
+       place.projections.front().kind != MirProjectionKind::RawIndex))
+    return false;
+  const auto *source = body.findValue(place.value);
+  return source && nullOnly(source->info.type);
+}
+std::optional<ConstantEvaluationFailure>
+ProceduralLowering::refusesTerminator(const MirBody &body,
+                                      const MirBlock &block) const {
+  if (!isMacro())
+    return std::nullopt;
+  std::optional<ConstantEvaluationFailure> failure;
+  const auto check = [&](const MirOperand &arg) {
+    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    if (failure || !place)
+      return;
+    const auto &observed = place->type.kind == SemanticType::Reference &&
+                                   place->type.arguments.size() == 1
+                               ? place->type.arguments.front()
+                               : place->type;
+    if (!evaluatorObserves(place->type, *this) && !erasedObject(observed))
+      failure = ConstantEvaluationFailure::UnsupportedType;
+    else if (designatesNothing(body, *place))
+      failure = ConstantEvaluationFailure::NonConstantReference;
+  };
+  const auto &end = block.terminator;
+  if (end.value)
+    check(*end.value);
+  for (const auto &arg : end.targetArguments)
+    check(arg);
+  for (const auto &arg : end.elseArguments)
+    check(arg);
+  return failure;
+}
+bool ProceduralLowering::designatesNothing(const MirInstruction &op) const {
+  if (!isMacro())
+    return false;
+  if (nothing_.contains(&op))
+    return true;
+  // The evaluator resolves the pointer before anything else it does here.
+  return op.kind == MirInstructionKind::Call && !op.functionTarget &&
+         !op.receiver && op.intrinsic == IntrinsicKind::ObjectDestroy &&
+         op.operands.size() == 1 && nullOnly(op.operands[0].type);
 }
 // The evaluator checks the type of each instruction it executes right after
 // the instruction's own step, before its operands, and fails with
@@ -1635,7 +1712,7 @@ ProceduralLowering::ProceduralLowering(
             std::ranges::find(referents_, referent(op)) == referents_.end())
           referents_.push_back(referent(op));
         // A refused unstorable instruction never runs what it names.
-        if (macro && unstorable(op))
+        if (macro && (unstorable(op) || designatesNothing(op)))
           continue;
         if (op.elementCleanup && op.elementCleanup->requiresActiveCleanup)
           for (auto target : mirDropDestructorTargets(*op.elementCleanup))

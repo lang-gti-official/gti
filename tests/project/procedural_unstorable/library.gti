@@ -1,12 +1,15 @@
 export module library;
 import std.syntax;
 import std.memory;
+import std.vector;
 
 // A record that stores a reference, and payload enums and records around it.
 export class Cell { public: int& r; constexpr Cell(int& z) : r(z) {} };
 export enum class Held { none, cell(Cell c, int n), pair(int x, int y) };
 export enum class Plain { none, pair(int x, int y) };
 export class Box { public: mut Held h = Held::pair(1, 2); constexpr Box() {} };
+// A node that owns another of its kind: constant execution holds none.
+export class Node { public: mut int v = 1; mut std::unique_ptr<Node> next = nullptr; };
 export class PlainBox { public: mut Plain p = Plain::pair(1, 2); constexpr PlainBox() {} };
 export constexpr int take(Held h) { return 1; }
 export constexpr Held make(int& a) { return Held::cell(Cell(a), 2); }

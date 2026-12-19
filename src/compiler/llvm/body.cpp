@@ -2909,10 +2909,12 @@ private:
     stage = &instruction;
     if (instruction.tombstone)
       return;
-    // An instruction holding a type constant execution cannot store fails
-    // where it is reached; only its failing edge is emitted.
+    // An instruction holding a type constant execution cannot store, or
+    // reaching through a pointer it holds only as null, fails where it is
+    // reached; only its failing edge is emitted.
     if (const auto *plan = session.procedural();
-        plan && plan->unstorable(instruction)) {
+        plan && (plan->unstorable(instruction) ||
+                 plan->designatesNothing(instruction))) {
       auto *refusal = refusedValue(instruction);
       if (instruction.result && refusal)
         values.at(*instruction.result) = refusal;

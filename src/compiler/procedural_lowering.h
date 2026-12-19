@@ -373,6 +373,26 @@ public:
   // one could produce the value or fill the local it uses. Emitted as the
   // same failing edge; its callees are not part of the unit.
   bool unstorable(const MirInstruction &) const;
+  // A pointer constant execution can hold only as null: one to a type it
+  // cannot hold (storageType) and the host has no element for. No object of
+  // the type is ever alive and no region is ever typed with it (a raw
+  // conversion to it refuses the unit), so every such pointer is null.
+  bool nullOnly(const SemanticType &pointer) const;
+  // An instruction that reaches through a null-only pointer: a place it
+  // designates, or an object destroyed at it. The evaluator fails right
+  // after its step, at the pointer, with NonConstantReference.
+  bool designatesNothing(const MirInstruction &) const;
+  // A place designated through a null-only pointer.
+  bool designatesNothing(const MirBody &, const MirPlace &) const;
+  // The failure the evaluator meets at a block's terminator, right after
+  // its step, as it reads a place: one it cannot hold (UnsupportedType,
+  // before any charge), or one designated through a null-only pointer
+  // (NonConstantReference, after the pointer's projection).
+  std::optional<ConstantEvaluationFailure>
+  refusesTerminator(const MirBody &, const MirBlock &) const;
+  void markDesignatesNothing(const MirInstruction &op) const {
+    nothing_.insert(&op);
+  }
   bool refusesConstruction(MirBodyAddress) const;
   // Whether the body binds a parameter pack with a reference element. The
   // evaluator keeps no storage for one: entering the body fails at its
@@ -462,6 +482,7 @@ private:
   std::vector<SemanticType> movedWhole_;
   // Byte-value types in the order their keys were first formed.
   mutable std::vector<SemanticType> byteTypes_;
+  mutable std::set<const MirInstruction *> nothing_;
   std::vector<SemanticType> movedElements_;
   std::vector<SemanticType> movedFields_;
   std::vector<ServiceSite> services_;

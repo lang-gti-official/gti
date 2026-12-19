@@ -539,6 +539,27 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
       invalid();
     result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (const auto *body = findMirBody(plan.mir(), result.body);
+             !origin && !req[Instruction] && body &&
+             body->findBlock(req[Block]) &&
+             plan.refusesTerminator(*body, *body->findBlock(req[Block])) ==
+                 static_cast<ConstantEvaluationFailure>(req[Failure])) {
+    // Refused at a terminator, right after its step
+    // (ProceduralLowering::refusesTerminator).
+    if (req[Site] || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = static_cast<ConstantEvaluationFailure>(req[Failure]);
+  } else if (req[Failure] ==
+                 static_cast<unsigned>(
+                     ConstantEvaluationFailure::NonConstantReference) &&
+             origin && plan.designatesNothing(*origin)) {
+    // Reached through a pointer constant execution holds only as null
+    // (ProceduralLowering::designatesNothing).
+    if (req[Site] || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::NonConstantReference;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
              plan.refusesEntry(result.body)) {
