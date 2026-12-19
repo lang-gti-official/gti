@@ -1635,6 +1635,28 @@ private:
     objectMemory.transfer(result, source, type);
     return load(result, type);
   }
+  // A procedural operation refused when reached: emit only the failing edge,
+  // without declaring or referencing an application symbol or an unsupported
+  // representation in the host library.
+  [[nodiscard]] bool refused(const MirInstruction &instruction) const {
+    const auto *plan = session.procedural();
+    return plan && plan->refusal(instruction);
+  }
+  // Keep a detached insertion point so the remaining verified SSA uses retain
+  // their types.
+  [[nodiscard]] llvm::Value *refusedValue(const MirInstruction &instruction) {
+    const auto *plan = session.procedural();
+    ProceduralFrame(ir, failureDestination, plan->frame(address))
+        .refuseCall(current->id, instruction.id, *plan->refusal(instruction));
+    ir.SetInsertPoint(llvm::BasicBlock::Create(
+        session.context(), "runtime.unreachable", &function));
+    if (!instruction.result)
+      return nullptr;
+    auto &type = instruction.info.type;
+    return llvm::PoisonValue::get(addressValue(session.mir(), type)
+                                      ? ir.getPtrTy()
+                                      : session.layouts().get(type).value);
+  }
   [[nodiscard]] llvm::Value *call(const MirInstruction &instruction,
                                   llvm::Value *constructed = nullptr) {
     llvm::Value *placement = nullptr, *staleConstruct = nullptr;
@@ -1773,23 +1795,8 @@ private:
       }
       return nullptr;
     }
-    if (const auto *plan = session.procedural();
-        plan && plan->refusal(instruction)) {
-      // Refused when reached: do not declare or reference an application
-      // symbol or an unsupported representation in the host library. Only
-      // the failing edge is live. Keep a detached insertion point so the
-      // remaining verified SSA uses retain their types.
-      ProceduralFrame(ir, failureDestination, plan->frame(address))
-          .refuseCall(current->id, instruction.id, *plan->refusal(instruction));
-      ir.SetInsertPoint(llvm::BasicBlock::Create(
-          session.context(), "runtime.unreachable", &function));
-      if (!instruction.result)
-        return nullptr;
-      auto &type = instruction.info.type;
-      return llvm::PoisonValue::get(addressValue(session.mir(), type)
-                                        ? ir.getPtrTy()
-                                        : session.layouts().get(type).value);
-    }
+    if (refused(instruction))
+      return refusedValue(instruction);
     if (const auto location = hostedSourceLiteral(instruction))
       return scalars.literal(*location, instruction.info.type);
     if (const auto *plan = session.procedural();
@@ -3561,6 +3568,10 @@ private:
       break;
     }
     case MirInstructionKind::Construct: {
+      if (refused(instruction)) {
+        result = refusedValue(instruction);
+        break;
+      }
       if (isFreshHierarchyTransferProducer(instruction) &&
           needsHierarchyTransfer(session.mir(), instruction.info.type)) {
         result = freshTransfer(instruction);

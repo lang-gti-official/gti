@@ -224,8 +224,6 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
         !supported(owner->type, plan) || op.receiver->type != owner->type)
       reject("unsupported method receiver");
   }
-  if (op.kind == MirInstructionKind::Construct && !op.constructorTarget)
-    reject("missing constructor target");
   const bool move = plan.isMacro() && op.kind == MirInstructionKind::Move &&
                     op.intrinsic == IntrinsicKind::Move;
   // A verified full-expression boundary inherits its source unsafe marker
@@ -1179,6 +1177,11 @@ ProceduralLowering::refusal(const MirInstruction &op) const {
            : (op.info.type.kind != SemanticType::UniqueOwner ||
               op.info.type.arguments.size() != 1 || op.operands.size() > 1 ||
               op.info.type.arguments.front().kind == SemanticType::Class)))
+    return ConstantEvaluationFailure::UnsupportedExpression;
+  // The evaluator constructs only through a selected constructor with no
+  // receiver; any other construction fails where it is reached.
+  if (isMacro() && op.kind == MirInstructionKind::Construct &&
+      (!op.constructorTarget || op.receiver))
     return ConstantEvaluationFailure::UnsupportedExpression;
   return std::nullopt;
 }
