@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "base": "266a615f2ba123f067b7ca60cd883cba43dd92a9",
+  "members": [
+    {
+      "pr": 1158,
+      "head": "5c6ed7e255dba69778afc5bd95ca70228838e50c",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1158: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "mir_backend_owned_lifecycle_runtime",
+          "mir_backend_first_family_runtime",
+          "mir_verifier_hardening",
+          "mir_field_determinism",
+          "text_address_bridge_contract",
+          "cleanup_bound_borrow_mutations",
+          "mir_associative_determinism",
+          "source_sparse_storage_contract",
+          "mir_backend_scalar_failure_callgraph",
+          "mir_backend_scalar_cfg",
+          "mir_backend_first_family",
+          "mir_backend_class_default_cleanup",
+          "mir_backend_scalar_direct_call",
+          "mir_program_initialization",
+          "mir_thread_local",
+          "mir_loan_normalization",
+          "mir_class_value_lifecycle_runtime",
+          "reference_parameter_pack_mir",
+          "mir_backend_scalar_cfg_runtime",
+          "mir_census_profile_controls",
+          "mir_header_boundary",
+          "mir_header_self_containment",
+          "mir_backend_scalar_direct_call_runtime",
+          "cut_release_policy",
+          "mir_backend_class_default_cleanup_runtime",
+          "mir_backend_scalar_failure_callgraph_runtime_1of3",
+          "mir_backend_scalar_failure_callgraph_runtime_2of3",
+          "mir_backend_scalar_failure_callgraph_runtime_3of3",
+          "release_version_policy",
+          "mir_cutover_corpus_oracle"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1158; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "mir_backend_owned_lifecycle_runtime",
+          "mir_backend_first_family_runtime",
+          "mir_verifier_hardening",
+          "mir_field_determinism",
+          "text_address_bridge_contract",
+          "cleanup_bound_borrow_mutations",
+          "mir_associative_determinism",
+          "source_sparse_storage_contract",
+          "mir_backend_scalar_failure_callgraph",
+          "mir_backend_scalar_cfg",
+          "mir_backend_first_family",
+          "mir_backend_class_default_cleanup",
+          "mir_backend_scalar_direct_call",
+          "mir_program_initialization",
+          "mir_thread_local",
+          "mir_loan_normalization",
+          "mir_class_value_lifecycle_runtime",
+          "reference_parameter_pack_mir",
+          "mir_backend_scalar_cfg_runtime",
+          "mir_census_profile_controls",
+          "mir_header_boundary",
+          "mir_header_self_containment",
+          "mir_backend_scalar_direct_call_runtime",
+          "cut_release_policy",
+          "mir_backend_class_default_cleanup_runtime",
+          "mir_backend_scalar_failure_callgraph_runtime_1of3",
+          "mir_backend_scalar_failure_callgraph_runtime_2of3",
+          "mir_backend_scalar_failure_callgraph_runtime_3of3",
+          "release_version_policy",
+          "mir_cutover_corpus_oracle"
+        ]
+      }
+    },
+    {
+      "pr": 1160,
+      "head": "f61eb863ad281cd7e9fe44b356704da8cbde9cb9",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1160: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "text_address_bridge_contract",
+          "source_sparse_storage_contract",
+          "cleanup_bound_borrow_mutations",
+          "cut_release_policy",
+          "release_version_policy",
+          "mir_header_boundary",
+          "mir_header_self_containment",
+          "mir_thread_local",
+          "mir_program_initialization",
+          "mir_backend_first_family",
+          "mir_backend_scalar_cfg",
+          "mir_backend_scalar_direct_call",
+          "mir_backend_class_default_cleanup",
+          "mir_backend_scalar_failure_callgraph",
+          "mir_census_profile_controls",
+          "mir_field_determinism",
+          "mir_associative_determinism",
+          "mir_backend_first_family_runtime",
+          "mir_backend_scalar_cfg_runtime",
+          "mir_backend_scalar_direct_call_runtime",
+          "mir_backend_class_default_cleanup_runtime",
+          "mir_backend_owned_lifecycle_runtime",
+          "mir_class_value_lifecycle_runtime",
+          "mir_backend_scalar_failure_callgraph_runtime_1of3",
+          "mir_backend_scalar_failure_callgraph_runtime_2of3",
+          "mir_backend_scalar_failure_callgraph_runtime_3of3",
+          "reference_parameter_pack_mir"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1160; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "text_address_bridge_contract",
+          "source_sparse_storage_contract",
+          "cleanup_bound_borrow_mutations",
+          "cut_release_policy",
+          "release_version_policy",
+          "mir_header_boundary",
+          "mir_header_self_containment",
+          "mir_thread_local",
+          "mir_program_initialization",
+          "mir_backend_first_family",
+          "mir_backend_scalar_cfg",
+          "mir_backend_scalar_direct_call",
+          "mir_backend_class_default_cleanup",
+          "mir_backend_scalar_failure_callgraph",
+          "mir_census_profile_controls",
+          "mir_field_determinism",
+          "mir_associative_determinism",
+          "mir_backend_first_family_runtime",
+          "mir_backend_scalar_cfg_runtime",
+          "mir_backend_scalar_direct_call_runtime",
+          "mir_backend_class_default_cleanup_runtime",
+          "mir_backend_owned_lifecycle_runtime",
+          "mir_class_value_lifecycle_runtime",
+          "mir_backend_scalar_failure_callgraph_runtime_1of3",
+          "mir_backend_scalar_failure_callgraph_runtime_2of3",
+          "mir_backend_scalar_failure_callgraph_runtime_3of3",
+          "reference_parameter_pack_mir"
+        ]
+      }
+    }
+  ]
+}
