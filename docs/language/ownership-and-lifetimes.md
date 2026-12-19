@@ -925,8 +925,12 @@ dependencies on its external owners, and the immediate receiver borrow of its ow
 storage. The receiver borrow ends after invocation. The carrier is destroyed
 at the full-expression boundary, then its stored owner dependencies end. The
 same ordering applies to argument failure, method failure, and propagated
-errors. Consequently, a later argument or operand cannot read an exclusively
-borrowed owner merely because the immediate service method already returned.
+errors. Consequently, a later argument of the same call cannot read an
+exclusively borrowed owner merely because the immediate service method already
+returned, and neither can a later operand while the carrier's cleanup runs code
+that may use the dependency. A sequenced operand that completes to a built-in
+scalar ends the dependencies of a carrier whose cleanup runs no code, as the
+scalar-operand rule later in this section describes.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
 
@@ -1167,6 +1171,14 @@ ends, so that a conflicting later operand is still rejected, is one that:
 - is lifecycle-bound, such as a lock guard;
 - is a closure;
 - has a type still open over a template parameter.
+
+The operand also keeps every loan it created when any temporary it leaves runs
+code when destroyed and has a type that could hold a borrow, even when no
+recorded dependency links that temporary to the borrow. In
+`make_guards(o.get().n).size() == 1 && o.set(4) == 4`, where `make_guards`
+returns a `std::vector` of guards that read the referenced field when
+destroyed, the right operand is rejected. A `std::vector<int>` returned the
+same way holds no borrow, so it does not keep the loan.
 
 A borrow the operand stores in a binding, container or other storage lives as
 long as that storage, and an operand whose result is itself the carrier keeps

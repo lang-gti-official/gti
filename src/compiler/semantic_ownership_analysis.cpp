@@ -10671,6 +10671,9 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
   if (auto production = transientBorrowProduction(expression)) {
     appendProduction(std::move(*production));
   }
+  if (transientCleanupProbe != nullptr && !*transientCleanupProbe)
+    *transientCleanupProbe =
+        temporaryMayRetainBorrowForCleanup(expression.get());
   const ExpressionInfo *info = semanticModel.findExpression(*expression);
   if (info != nullptr && info->category == ValueCategory::Value &&
       info->traits.containsBorrowedState) {
@@ -10864,7 +10867,10 @@ auto SemanticVisitor::Impl::validateSequencedTransientLoans(
     const ExprPtr &left, const ExprPtr &right, const Token &location) -> void {
   std::vector<SemanticLoanPlace> leftReads;
   std::vector<TransientBorrowProduction> productions;
+  bool borrowingCleanup = false;
+  transientCleanupProbe = &borrowingCleanup;
   appendTransientReadPlaces(left, leftReads, productions);
+  transientCleanupProbe = nullptr;
   if (productions.empty()) {
     return;
   }
@@ -10875,7 +10881,10 @@ auto SemanticVisitor::Impl::validateSequencedTransientLoans(
   appendTransientMutationPlaces(right, rightMutations);
   // An earlier operand that completes to a built-in scalar holds no borrow in
   // its value, so a temporary carrier inside it is unreachable once it ends.
-  const bool scalarOperand = completesToBorrowFreeScalar(left);
+  // That holds only while no temporary of the operand can still use a borrow
+  // in its cleanup, whether or not a production records that borrow.
+  const bool scalarOperand =
+      completesToBorrowFreeScalar(left) && !borrowingCleanup;
   for (const auto &production : productions) {
     // A scalar read through a temporary reference ends that read's loan.
     // A returned carrier, even after projecting a copied scalar from it,
@@ -10940,6 +10949,52 @@ auto SemanticVisitor::Impl::temporaryCleanupMayUseLoan(
   // releases.
   return unresolved(unresolved, type) || requiresActiveCleanupFor(type) ||
          lifecycleBoundBorrowCarrierFor(type);
+}
+
+auto SemanticVisitor::Impl::temporaryMayRetainBorrowForCleanup(
+    const Expr *expression) const -> bool {
+  const ExpressionInfo *info = expression == nullptr
+                                   ? nullptr
+                                   : semanticModel.findExpression(*expression);
+  if (info == nullptr)
+    return true;
+  if (info->category != ValueCategory::Value ||
+      info->type.kind == SemanticType::Void)
+    return false;
+  switch (info->type.kind) {
+  case SemanticType::Int8:
+  case SemanticType::Int16:
+  case SemanticType::Int32:
+  case SemanticType::Int64:
+  case SemanticType::UInt8:
+  case SemanticType::UInt16:
+  case SemanticType::UInt32:
+  case SemanticType::UInt64:
+  case SemanticType::Float:
+  case SemanticType::Double:
+  case SemanticType::Bool:
+  case SemanticType::Char:
+    return false;
+  default:
+    break;
+  }
+  const auto unresolved = [](const auto &self,
+                             const SemanticType &part) -> bool {
+    return part.kind == SemanticType::Unknown ||
+           part.kind == SemanticType::TypeParameter ||
+           part.kind == SemanticType::TypePack ||
+           part.kind == SemanticType::TypeName ||
+           std::any_of(part.arguments.begin(), part.arguments.end(),
+                       [&](const SemanticType &argument) {
+                         return self(self, argument);
+                       });
+  };
+  if (unresolved(unresolved, info->type))
+    return true;
+  return (requiresActiveCleanupFor(info->type) ||
+          lifecycleBoundBorrowCarrierFor(info->type)) &&
+         (info->traits.containsBorrowedState ||
+          typeTraits(info->type).containsBorrowedState);
 }
 
 auto SemanticVisitor::Impl::completesToBorrowFreeScalar(

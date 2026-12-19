@@ -1,0 +1,27 @@
+// A guard of a global owner whose destructor reads it keeps its loan until
+// the full expression ends, so the right operand cannot change the global.
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  mut int n = 0;
+  Owner() : text("d") {}
+};
+class Guard {
+  Owner& owner;
+public:
+  Guard(Owner& owner) : owner(owner) {}
+  ~Guard() { int seen = this.owner.n + int(this.owner.text.size()); }
+  int read() { return this.owner.n; }
+};
+mut Owner g{};
+bool clear(mut Owner& o) {
+  o.text.clear();
+  o.text.shrink_to_fit();
+  return true;
+}
+int main() {
+  bool r = Guard(g).read() == 0 && clear(g);  //~ ERROR GTI-S2017
+  return r ? 0 : 1;
+}

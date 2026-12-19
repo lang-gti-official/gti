@@ -3738,6 +3738,15 @@ private:
   // no reference, view or other borrow.
   [[nodiscard]] bool
   completesToBorrowFreeScalar(const ExprPtr &expression) const;
+  // Whether the temporary `expression` produces may keep a borrow that its
+  // own cleanup uses: its cleanup runs code and its type could hold a
+  // borrow. A temporary whose borrow no production records still counts, so
+  // an unresolved or still-generic type does.
+  [[nodiscard]] bool
+  temporaryMayRetainBorrowForCleanup(const Expr *expression) const;
+  // Set while appendTransientReadPlaces collects an operand whose
+  // temporaries are probed with temporaryMayRetainBorrowForCleanup.
+  bool *transientCleanupProbe = nullptr;
 
   [[nodiscard]] bool validateForeignStorageBorrow(const ExprPtr &expression);
   // A checked reference to a raw pointer borrows a GTI pointer slot. An

@@ -1,0 +1,36 @@
+// An awaited scalar or a view compared to a scalar completes the left operand
+// of && or the condition of ?:, so its carrier's loan ends before the right
+// operand, even when that operand itself awaits a mutable method.
+import std.async;
+import std.string;
+
+class Box {
+public:
+  mut int32_t value;
+  mut std::string text;
+  Box(int32_t value) : value(value), text("d") {}
+  int32_t set(int32_t next) mut {
+    this.value = next;
+    return next;
+  }
+  async int32_t count() { return this.value; }
+  async std::string_view view() { return this.text.view(); }
+  async int32_t aset(int32_t next) mut {
+    this.value = next;
+    return next;
+  }
+  std::string_view sview() { return this.text.view(); }
+};
+async bool awaited_scalar(mut Box& box) {
+  return await box.count() == 0 && box.set(2) == 2;
+}
+async bool awaited_view(mut Box& box) {
+  return await box.view() == "d" && box.set(2) == 2;
+}
+async bool view_then_await(mut Box& box) {
+  return box.sview() == "d" && await box.aset(2) == 2;
+}
+async int32_t view_condition(mut Box& box) {
+  return box.sview() == "d" ? await box.aset(2) : 3;
+}
+int main() { return 0; }
