@@ -734,6 +734,18 @@ private:
             .detail = std::move(detail)};
   }
 
+  // Locating an operand charges the path it follows through loans and
+  // references. A resource limit reached there, such as the step limit,
+  // reports as itself wherever the operation reports `otherwise` for an
+  // operand it cannot use, so the limit is never hidden as another failure.
+  MirConstantEvaluation operandFailure(const Frame &frame,
+                                       ConstantEvaluationFailure located,
+                                       ConstantEvaluationFailure otherwise) {
+    return fail(frame, located == ConstantEvaluationFailure::ResourceLimit
+                           ? located
+                           : otherwise);
+  }
+
   MirConstantEvaluation stepLimitFailure(const Frame &frame) {
     auto result = fail(frame, ConstantEvaluationFailure::ResourceLimit,
                        "Constant MIR execution-step limit exceeded.");
@@ -3211,8 +3223,14 @@ private:
         const auto a = locateOperand(frame, instruction.operands[0], left);
         const auto b = locateOperand(frame, instruction.operands[1], right);
         if (a.failure != ConstantEvaluationFailure::None ||
-            b.failure != ConstantEvaluationFailure::None ||
-            left.access != AccessMode::Mutable ||
+            b.failure != ConstantEvaluationFailure::None)
+          return operandFailure(
+              frame,
+              a.failure == ConstantEvaluationFailure::ResourceLimit
+                  ? a.failure
+                  : b.failure,
+              ConstantEvaluationFailure::InvalidOperands);
+        if (left.access != AccessMode::Mutable ||
             right.access != AccessMode::Mutable)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         const auto l = writeLocation(left, arguments[1]);
@@ -3229,8 +3247,10 @@ private:
         Location view;
         const auto located =
             locateOperand(frame, instruction.operands[0], view);
-        if (located.failure != ConstantEvaluationFailure::None ||
-            view.access != AccessMode::Mutable)
+        if (located.failure != ConstantEvaluationFailure::None)
+          return operandFailure(frame, located.failure,
+                                ConstantEvaluationFailure::InvalidOperands);
+        if (view.access != AccessMode::Mutable)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         const auto current = readLocation(view);
         if (!current)
