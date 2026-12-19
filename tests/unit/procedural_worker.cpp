@@ -28,6 +28,32 @@ std::uint32_t storageRequest(std::uint64_t *p, std::uint64_t) {
   return service(p, abi::SyntaxWords);
 }
 
+// Allocates an 8-byte region, types it with the given element, and
+// constructs into its first slot. A slot of an opaque element (a type
+// constant execution cannot hold) is never filled: the host refuses it.
+template <std::uint64_t Element>
+std::uint32_t fillRegion(std::uint64_t *p, std::uint64_t) {
+  auto service = reinterpret_cast<abi::Service>(p[abi::Callback]);
+  const auto call = [&](abi::Storage operation, std::uint64_t value,
+                        std::uint64_t type, std::uint64_t aux) {
+    p[abi::ServiceSite] = 0;
+    p[abi::First] = static_cast<std::uint64_t>(operation);
+    p[abi::Second] = value;
+    p[abi::Third] = type;
+    p[abi::TextSize] = aux;
+    p[abi::RootToken] = 0;
+    return service(p, abi::SyntaxWords);
+  };
+  if (auto status = call(abi::Storage::Allocate, 8, 8, 0);
+      status != abi::Success)
+    return status;
+  if (auto status = call(abi::Storage::Type, p[abi::Answer], Element,
+                         8 | std::uint64_t{8} << 32);
+      status != abi::Success)
+    return status;
+  return call(abi::Storage::Construct, p[abi::Answer], Element, 7);
+}
+
 template <class F> void refuses(F operation) {
   try {
     operation();
@@ -306,6 +332,15 @@ GTI_UNIT_TEST(procedural_worker) {
   {
     auto reply = execute(q, storageRequest<abi::Storage::Resolve, whole>);
     require(reply.status == abi::Failed && reply.error.empty());
+  }
+  // An opaque element's slot is never filled; an ordinary one is.
+  served(fillRegion<abi::opaqueTag>,
+         "invalid procedural worker contract (driver/procedural_protocol.cpp:");
+  {
+    auto reply = execute(
+        q, fillRegion<static_cast<std::uint64_t>(SemanticType::Int64)>);
+    require(reply.error.find("invalid procedural worker contract") ==
+            std::string::npos);
   }
   // A worker exchange past its deadline is a host that could not run the
   // request, never a refusal by the image.

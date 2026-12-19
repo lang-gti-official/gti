@@ -71,5 +71,11 @@ try:
     compare("null-switch", "unsafe { Held* q = nullptr; switch (*q) { case Held::pair(auto& x, auto& y): return x == 1; default: return false; } }", 8, 2)
     compare("null-unreached", "mut int a = 3; unsafe { Node* q = nullptr; if (a == 4) { return q->v == 1; } } return a == 3;", 46)
     compare("empty-vector", "mut std::vector<Held> e{}; return e.size() == 0u64;", 608)
+    # Storage for such a type is typed and resized like any other, but no
+    # element of it is ever made: making one fails there.
+    compare("reserve", "mut std::vector<Held> e{}; e.reserve(4u64); return e.capacity() == 4u64;", 2629)
+    compare("reserve-node", "mut std::vector<Node> e{}; e.reserve(4u64); return e.capacity() == 4u64;", 2685)
+    compare("regrow", "mut std::vector<Node> e{}; e.reserve(2u64); e.reserve(8u64); return e.capacity() == 8u64;", 4759)
+    compare("emplace", "mut std::vector<Node> e{}; e.emplace_back(); return true;", 187, 2)
 finally:
     library.write_text(original)
