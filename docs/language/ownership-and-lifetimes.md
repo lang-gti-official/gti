@@ -538,7 +538,10 @@ by reference or as a carrier like `View<a> take() &&`: it outlives the
 consumed receiver, as Rust's `fn take(self) -> View<'a>` does. A read-only
 result may come from an exclusive stored reference (`mut Box&<a>`): the
 caller's owner then stays exclusively borrowed while the result is live, so
-writing or re-borrowing it mutably is GTI-S2017. A class whose cleanup uses
+any other access to it, reads included, is GTI-S2017. When the result comes
+from a `mut` method, the carrier it was obtained through stays exclusively
+borrowed too; a consuming method leaves no carrier behind. A class whose
+cleanup uses
 its stored references cannot lend an exclusive one this way, since that
 cleanup runs after the result exists (GTI-S2022); Rust likewise forbids moving
 a field out of a `Drop` type.
@@ -1239,6 +1242,41 @@ places are known to be disjoint. Ending a child reactivates exclusive access
 through its parent only when no other active child
 remains, so the whole parent may be used again after the final child's proven
 endpoint. Nested children end from the inside out.
+
+A result produced through exclusive access is an exclusive child even when it
+is read-only. A call or construction produces its result that way when the
+result borrows a source read-only from a `mut` receiver, or from an argument
+passed to a `mut T&` parameter. While the result, or anything derived from it,
+is live, every other access to that source is rejected with GTI-S2017, reads
+included, as is any access to a carrier the result was reached through. This
+is Rust's rule: `fn items(&mut self) -> &Vec<i32>` keeps `self` mutably
+borrowed for as long as the returned reference is used. The rule matters
+because a shared method may still change what it reaches. In
+
+```gti
+std::vector<int>& items() mut { return this.cell.get_mut(); }
+void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+
+auto& items = store.items();
+store.reset();  // GTI-S2017: `items` still points into the replaced vector
+```
+
+the shared `reset()` replaces the `std::ref_cell` value and frees the storage
+`items` refers to. A result whose last use comes before the next access ends
+first, so that access is accepted, and a scalar result borrows nothing.
+
+The fact is attached to the whole result. A source the result borrows only
+through a shared input stays shared when the result borrows no other source
+read-only through an exclusive one: in `Mixed m{a, b}` with `Mixed(int& read,
+mut int& write)`, `a` stays readable while `m` is live. A result that borrows
+one source read-only through an exclusive input and another through a shared
+input keeps both exclusive. A `mut T&` argument passed to a `T&` parameter is
+reborrowed shared. A consuming (`&&`) call borrows nothing from its receiver;
+its result keeps exclusive only a borrow the receiver held exclusively, such
+as one relayed from a stored `mut Box&<a>`. When the compiler cannot tell
+which input supplied a source, every input it may have come from counts, and
+a consumed receiver whose held borrows it cannot find counts as exclusive when
+its type holds borrowed state.
 
 This exclusive-reborrow slice applies only when the compiler can retain a
 stable place: a local or parameter root (including the method receiver), named

@@ -90,8 +90,8 @@ public:
 //     designatedFields and conditions (that primary dependency's place, field
 //     path and alternative conditions). Other loans keep their source: it is
 //     the place their own Borrow names. Loan id, kind, access, carriers,
-//     storedField, lifecycleBound, twoPhase, entry, escapes and the rest of
-//     referenceSelection stay compared.
+//     storedField, lifecycleBound, twoPhase, exclusiveSource, entry, escapes
+//     and the rest of referenceSelection stay compared.
 //   MirValue::borrowDependencies: the set's contents; whether a set is
 //     recorded at all stays compared.
 //   Call, Construct and CallBody instructions: borrowOrigin, borrowArgument,

@@ -1,0 +1,74 @@
+// A result that relays a borrow through a carrier's stored `mut` reference
+// keeps exclusive both the referent and the carrier it was obtained through:
+// a `mut` method on the carrier, a free function given the owner as
+// `mut T&`, or a consuming method on a carrier that holds a `mut T&`.
+struct Box {
+  mut int value;
+  Box(int v) : value(v) {}
+};
+class Cursor<lifetime o> {
+  mut Box&<o> box;
+  int count = 3;
+public:
+  Cursor(mut Box&<o> b) : box(b) {}
+  int&<o> value() mut { return this.box.value; }
+  int& own_count() { return this.count; }
+  int peek() { return this.box.value; }
+};
+class Holder<lifetime owner> {
+  mut Box&<owner> direct;
+public:
+  Holder(mut Box&<owner> direct) : direct(direct) {}
+  int&<owner> consumed() && { return this.direct.value; }
+};
+int&<a> returned<lifetime a>(mut Box&<a> mine) {
+  return Holder(mine).consumed();
+}
+int&<a> choose<lifetime a>(mut Box&<a> box, mut int&<a> other, bool first) {
+  if (first) {
+    return box.value;
+  }
+  return other;
+}
+int carrier_method(mut Box& b) {
+  mut Cursor c = Cursor(b);
+  int& v = c.value();
+  int seen = c.peek();  //~ ERROR GTI-S2017
+  return v + seen;
+}
+int carrier_field(mut Box& b) {
+  mut Cursor c = Cursor(b);
+  int& v = c.value();
+  int k = c.own_count();  //~ ERROR GTI-S2017
+  return v + k;
+}
+int carrier_referent(mut Box& b) {
+  mut Cursor c = Cursor(b);
+  int& v = c.value();
+  int seen = b.value;  //~ ERROR GTI-S2017
+  return v + seen;
+}
+int consumed_holder(mut Box& mine) {
+  int& kept = Holder(mine).consumed();
+  int seen = mine.value;  //~ ERROR GTI-S2017
+  return kept + seen;
+}
+int returned_relay(mut Box& mine) {
+  int& relayed = returned(mine);
+  int read = mine.value;  //~ ERROR GTI-S2017
+  return relayed + read;
+}
+int chosen(mut Box& box, mut int& other) {
+  int& selected = choose(box, other, true);
+  int observed = box.value + other;  //~ ERROR GTI-S2017
+  return selected + observed;
+}
+int main() {
+  mut Box b{1};
+  mut int other = 2;
+  return carrier_method(b) + carrier_field(b) + carrier_referent(b) +
+                 consumed_holder(b) + returned_relay(b) + chosen(b, other) >
+             0
+             ? 0
+             : 1;
+}

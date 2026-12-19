@@ -433,8 +433,25 @@ struct MirLoan {
   // Reads may overlap the reservation; writes, raw invalidation, escape, and
   // activation with a live overlapping loan are rejected by MIR verification.
   bool twoPhase = false;
+  // Produced through exclusive access to what it borrows: a call or
+  // construction that lends a read-only source of its result from a `mut`
+  // receiver or a `mut T&` argument (mirCallBorrowsExclusiveInput). That
+  // exclusive access lasts while this loan or anything derived from it is
+  // live, so every other access to its sources conflicts with it, reads
+  // included. The fact covers the loan, not one source: a loan that also
+  // borrows another source read-only from a shared input keeps that source
+  // exclusive too. `access` still bounds what the loan itself permits: a
+  // `T&` result stays read-only.
+  bool exclusiveSource = false;
   bool entry = false;
   bool escapes = false;
+
+  // Whether every other access to this loan's sources conflicts with it
+  // while it is live: it grants mutable access or was produced through
+  // exclusive access. This is a conflict mode, not a permission.
+  [[nodiscard]] bool excludesOtherAccess() const {
+    return access == AccessMode::Mutable || exclusiveSource;
+  }
 
   [[nodiscard]] bool protectsSource(MirPlaceId place) const {
     if (source == place)
@@ -1374,6 +1391,23 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 // independent input authorities retained by composed stored dependencies.
 [[nodiscard]] bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,
                                             MirLoanId dependency);
+
+// Whether the loan a Call or Construct produces borrows some source
+// read-only from an input the operation took with exclusive access: a `mut`
+// receiver, or an argument passed to a `mut T&` parameter. Each read-only
+// source (the loan's own when its access is read-only, and each read-only
+// additional dependency) is matched to the suppliers the operation records
+// for its designated field path; a path with no recorded supplier may come
+// from any named supplier, or from any input when none is named. Mutable
+// sources need no such fact. Lowering records the answer as
+// MirLoan::exclusiveSource and loan verification checks it.
+[[nodiscard]] bool mirCallBorrowsExclusiveInput(const MirBody &body,
+                                                const MirInstruction &call);
+
+// Whether other shared accesses to a live loan's sources may proceed beside
+// it: it grants read-only access through its primary source and every
+// composed dependency, and was not produced through exclusive access.
+[[nodiscard]] bool mirLoanAdmitsSharedAccess(const MirLoan &loan);
 
 [[nodiscard]] bool supportsMirFailureControlFlow(MirBodyKind kind);
 // Body-level refinement: a constructor whose lowering silently transferred a
