@@ -10,6 +10,7 @@ export enum class Plain { none, pair(int x, int y) };
 export class Box { public: mut Held h = Held::pair(1, 2); constexpr Box() {} };
 // A node that owns another of its kind: constant execution holds none.
 export class Node { public: mut int v = 1; mut std::unique_ptr<Node> next = nullptr; };
+export class Nodes { public: mut Node*[2] p = {nullptr, nullptr}; mut int n = 4; constexpr Nodes() {} };
 export class PlainBox { public: mut Plain p = Plain::pair(1, 2); constexpr PlainBox() {} };
 export constexpr int take(Held h) { return 1; }
 export constexpr Held make(int& a) { return Held::cell(Cell(a), 2); }

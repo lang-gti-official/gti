@@ -376,6 +376,12 @@ public:
   // evaluator can complete.
   std::optional<ConstantEvaluationFailure>
   refusal(const MirInstruction &) const;
+  // An array aggregate the evaluator builds from constants (arrayValue)
+  // fails right after charging its length when a given element is a
+  // request-local pointer, owner or syntax handle: its constant conversion
+  // (convertConstantToType) takes only a nullptr_t value into a read-only
+  // pointer. refusal() reports it (UnsupportedType).
+  bool refusesAggregate(const MirInstruction &) const;
   // Whether the evaluator refuses the instruction by its own type
   // (storageType), right after its step: UnsupportedType.
   bool refusesType(const MirInstruction &) const;

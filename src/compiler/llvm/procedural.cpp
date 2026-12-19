@@ -1890,6 +1890,14 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
         next = ir.CreateSelect(ir.CreateIsNull(length), ir.getInt64(0), next);
       budget.debit(id, row.id, next, PathBudget);
     }
+  // The evaluator converts an aggregate's elements once its operands and
+  // length are charged; a refused one fails there (refusesAggregate).
+  if (plan.refusesAggregate(row)) {
+    budget.refuseCall(id, row.id, ConstantEvaluationFailure::UnsupportedType);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(
+        ir.getContext(), "aggregate.refused",
+        ir.GetInsertBlock()->getParent()));
+  }
 }
 void ProceduralWork::finish(const MirBlock &bb) {
   block = bb.id;

@@ -1358,6 +1358,24 @@ bool ProceduralLowering::refusesPackBinding(MirBodyAddress address) const {
                   });
          });
 }
+bool ProceduralLowering::refusesAggregate(const MirInstruction &op) const {
+  if (!isMacro() || op.operation != MirOperation::Aggregate ||
+      op.info.type.kind != SemanticType::Array ||
+      op.info.type.arguments.size() != 1 || op.operands.empty() ||
+      unstorable(op))
+    return false;
+  const auto &element = op.info.type.arguments.front();
+  if (element.kind == SemanticType::UniqueOwner || isHandle(element))
+    return true;
+  if (element.kind != SemanticType::RawPointer)
+    return false;
+  // Only a nullptr_t value is the evaluator's null constant; a pointer
+  // value, null or not, is request-local (pointerValue).
+  return std::ranges::any_of(op.operands, [&](const MirOperand &value) {
+    return element.pointerAccess != AccessMode::ReadOnly ||
+           value.type != SemanticType::NullPtr;
+  });
+}
 std::optional<ConstantEvaluationFailure>
 ProceduralLowering::refusal(const MirInstruction &op) const {
   // The evaluator allocates an owned class object only by running its
@@ -1377,7 +1395,7 @@ ProceduralLowering::refusal(const MirInstruction &op) const {
   if (isMacro() && op.kind == MirInstructionKind::Construct &&
       (!op.constructorTarget || op.receiver))
     return ConstantEvaluationFailure::UnsupportedExpression;
-  if (unstorable(op))
+  if (unstorable(op) || refusesAggregate(op))
     return ConstantEvaluationFailure::UnsupportedType;
   // The evaluator checks a call's types and arguments before it finds the
   // callee cannot run during compilation.

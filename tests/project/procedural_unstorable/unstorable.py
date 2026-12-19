@@ -77,5 +77,11 @@ try:
     compare("reserve-node", "mut std::vector<Node> e{}; e.reserve(4u64); return e.capacity() == 4u64;", 2685)
     compare("regrow", "mut std::vector<Node> e{}; e.reserve(2u64); e.reserve(8u64); return e.capacity() == 8u64;", 4759)
     compare("emplace", "mut std::vector<Node> e{}; e.emplace_back(); return true;", 187, 2)
+    # An array built from values converts each as a constant: a request-local
+    # pointer is none, and only a nullptr_t value fits a read-only pointer.
+    compare("pointer-array", "unsafe { int*[2] t = {nullptr, nullptr}; } return true;", 7, 2)
+    compare("const-null-array", "unsafe { const int*[2] t = {nullptr, nullptr}; return t[1] == nullptr; }", 46)
+    compare("const-pointer-array", "mut int a = 3; unsafe { const int*[2] t = {&a, nullptr}; } return true;", 11, 2)
+    compare("pointer-array-member", "Nodes h = Nodes(); return h.n == 4;", 8, 2)
 finally:
     library.write_text(original)

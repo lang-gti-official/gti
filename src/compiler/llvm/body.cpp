@@ -1653,6 +1653,9 @@ private:
         .refuseCall(current->id, instruction.id, *plan->refusal(instruction));
     ir.SetInsertPoint(llvm::BasicBlock::Create(
         session.context(), "runtime.unreachable", &function));
+    return placeholder(instruction);
+  }
+  [[nodiscard]] llvm::Value *placeholder(const MirInstruction &instruction) {
     if (!instruction.result)
       return nullptr;
     auto &type = instruction.info.type;
@@ -2911,9 +2914,15 @@ private:
       return;
     // An instruction holding a type constant execution cannot store fails
     // where it is reached; only its failing edge is emitted.
+    //
+    // A refused aggregate fails only after its operands and length are
+    // charged, which ProceduralWork::after() does: here it only has a value.
     if (const auto *plan = session.procedural();
-        plan && plan->unstorable(instruction)) {
-      auto *refusal = refusedValue(instruction);
+        plan && (plan->unstorable(instruction) ||
+                 plan->refusesAggregate(instruction))) {
+      auto *refusal = plan->refusesAggregate(instruction) && work
+                          ? placeholder(instruction)
+                          : refusedValue(instruction);
       if (instruction.result && refusal)
         values.at(*instruction.result) = refusal;
       return;

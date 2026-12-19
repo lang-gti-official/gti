@@ -532,7 +532,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
-             origin && plan.unstorable(*origin)) {
+             origin && (plan.unstorable(*origin) ||
+                        plan.refusesAggregate(*origin))) {
     // A type constant execution cannot store, refused where it is reached
     // (ProceduralLowering::unstorable).
     if (req[Site] || req[Detail] || !result.steps ||
