@@ -1,0 +1,96 @@
+// A reference reached through a receiver field's stored `mut` reference
+// keeps that reference borrowed. A mutable use of the field or of the whole
+// receiver, such as passing `this.o` to code that can grow the vector, or a
+// `mut` method of either, could reach and reallocate the referent, so it is
+// rejected while the reference is live. A read of either conflicts beside an
+// exclusive reborrow.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+  void bump() mut { this.v.h.items.push_back(4); }
+  int32_t count() { return int32_t(this.v.h.items.size()); }
+};
+void grow(mut Outer& o) {
+  for (mut int32_t i = 0; i < 1000; i += 1) {
+    o.v.h.items.push_back(i);
+  }
+}
+void grow_view(mut View& v) { v.h.items.push_back(9); }
+int32_t count_of(Outer& o) { return int32_t(o.v.h.items.size()); }
+
+struct Wrap {
+  mut Outer o;
+  mut int32_t tally = 0;
+  Wrap(mut View& v) : o(Outer(v)) {}
+  void helper() mut { grow(this.o); }
+  int32_t total() { return this.tally; }
+
+  int32_t pass_field() mut {
+    auto& e = this.o.v.get().items[0];
+    grow(this.o);  //~ ERROR GTI-S2017
+    return e;
+  }
+
+  int32_t mut_method_of_receiver() mut {
+    auto& e = this.o.v.get().items[0];
+    this.helper();  //~ ERROR GTI-S2017
+    return e;
+  }
+
+  int32_t mut_method_of_field() mut {
+    auto& e = this.o.v.get().items[0];
+    this.o.bump();  //~ ERROR GTI-S2017
+    return e;
+  }
+
+  int32_t field_chain_then_pass_field() mut {
+    auto& e = this.o.v.h.items[0];
+    grow(this.o);  //~ ERROR GTI-S2017
+    return e;
+  }
+
+  int32_t through_accessor_push() mut {
+    auto& e = this.o.v.get().items[0];
+    this.o.v.get().items.push_back(2);  //~ ERROR GTI-S2017
+    return e;
+  }
+
+  int32_t pass_view() mut {
+    auto& e = this.o.v.get().items[0];
+    grow_view(this.o.v);  //~ ERROR GTI-S2017
+    return e;
+  }
+
+  // `get` took the view exclusively; Rust also rejects these reads.
+  int32_t read_field_beside_exclusive() mut {
+    auto& h = this.o.v.get();
+    int32_t n = count_of(this.o);  //~ ERROR GTI-S2017
+    return n + int32_t(h.items.size());
+  }
+
+  int32_t const_method_beside_exclusive() mut {
+    auto& h = this.o.v.get();
+    int32_t n = this.o.count();  //~ ERROR GTI-S2017
+    return n + int32_t(h.items.size());
+  }
+
+  int32_t receiver_read_beside_exclusive() mut {
+    auto& h = this.o.v.get();
+    int32_t t = this.total();  //~ ERROR GTI-S2017
+    return t + int32_t(h.items.size());
+  }
+};
+
+int main() { return 0; }

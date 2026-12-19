@@ -103,6 +103,45 @@ its parent; the suspended formal shell is the reborrow's ancestor rather than
 a competing sibling. The reborrow never selects it for an exclusive result,
 and the formal itself stays suspended until the result ends.
 
+A loan reached through a local carrier's stored reference field reborrows that
+field's `Stored` group. For example, `o.v.get()`, with `mut Outer o{view}`
+holding `mut View& v`, records `o`'s group as its stored dependency, and its
+source `o.v.*` canonicalizes to `view` through that group. Using such a loan
+does not conflict with the group it was reached through, and neither do its
+own reborrows, the same way a child does not conflict with its parent. The
+loan also borrows the carrier field itself (`o.v`, from the group's carriers
+and designated fields), so a write or move of the carrier, or a call that
+mutates it, conflicts with the loan while it is live. A direct use of the
+referent or its owner (`view`, `holder`) still conflicts with the group, which
+stays live. MIR does not yet record whether producing such a loan needed
+exclusive access, so a read of the carrier or through the group conflicts with
+every live loan reached through a mutable stored reference. That includes a
+shared result such as `o.v.peek()`. Reads of a carrier whose stored reference
+is read-only stay shared.
+
+A call on such a result borrows the result, not the carrier field. In
+`o.v.get().items[0]`, or `items[0]` after `auto& items = o.v.get().items`, the
+element loan is a child of the `get()` result loan and is rooted at the place
+the call borrowed (`o.v.*`). The same holds for a call result passed as an
+argument: in `first(o.v.get().items)` the returned reference is derived from the
+`get()` result loan. Lowering never replaces a call result's owner with the
+storage that a carrier field currently names, because the result does not lie in
+that storage. Only a shared call whose receiver is read through a read-only
+local carrier's reference field, such as `o.v.peek()` with `Outer o{view}`,
+borrows that field's current referent (`view`), as program verification replays
+it. A `mut` method's receiver, or a carrier that may be replaced, keeps its
+selected place.
+
+A receiver's field carrier, such as `this.o` in a method of a class holding
+`mut Outer o`, has no local `Stored` group. Its reference is represented by the
+receiver's abstract entry group, which designates `this.o.v`. A use of storage
+enclosing that reference (`this.o` or `this`) does not otherwise reach the
+external referent, so it is independent of loans of that referent. Through a
+`mut` stored reference, however, the use reaches the referent: a mutable use,
+such as `grow(this.o)` or a `mut` method of `this.o` or `this`, conflicts with
+every live loan of the referent, and any use conflicts with a live mutable loan
+of it. Through a read-only stored reference, shell uses stay independent.
+
 A returned carrier assembled from independent reference-returning calls keeps
 the parent of each additional input separately. Its second input is not a child
 of the first input's unrelated storage. Field-mapped return verification also

@@ -557,9 +557,14 @@ related spans, and what intentional alternatives remain through hints:
   Parent-use rejections retain the live child identified by verification, so
   the related origin points to that reborrow rather than the original parent
   or an ended sibling. Later-use witnesses follow MIR continuations after the
-  rejected instruction and stop when the loan ends. A reachable use earlier
-  in source order is explained as a possible later loop iteration; source
-  order alone is not evidence that a use follows the conflicting access.
+  rejected instruction and stop when the loan ends. A witness is explained as
+  a possible later loop iteration only when the path to it crosses the back
+  edge (an edge to a block that dominates its source) of a loop that contains
+  both the rejected access and the witness. A use after that loop, reached
+  through `break` or the loop's exit, or after an inner loop in the same outer
+  iteration, is a later use of the same pass. Source order is not evidence
+  either way: a use later in the same statement may start before the
+  conflicting access in source.
 - Ambiguous result-lifetime elision relates each eligible input parameter and
   asks the author to declare the intended result/input relationship. It does
   not guess a lifetime annotation. A rejected explicit return-region relation

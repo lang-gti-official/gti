@@ -4898,6 +4898,58 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       }
       return requireStoredDependency(loan, context, instruction, sharedRead);
     };
+    // An accessor called through a local carrier's stored reference, as in
+    // `o.v.get()` with `o` storing `mut View& v`, reaches its receiver
+    // through that stored loan, and its result names the loan as its stored
+    // dependency. The result, and every reborrow of it, is then derived from
+    // the stored loan as a child of it is: storage reached through them is
+    // reached under the stored loan's own authority. Other loans that depend
+    // on the same stored group remain competing dependents.
+    const auto storedReaches = [&](MirLoanId from) {
+      std::vector<MirLoanId> stores;
+      std::unordered_set<MirLoanId> visited;
+      for (MirLoanId current = from;
+           current != 0 && visited.insert(current).second;
+           current = body.loans[current - 1].parent) {
+        const auto &through = body.loans[current - 1];
+        const MirLoanId stored = through.storedDependency;
+        if (stored != 0 && body.loans[stored - 1].kind == MirLoanKind::Stored &&
+            canonicalPlace(body, through.source, bindingLoans, active)
+                    .throughLoan == stored)
+          stores.push_back(stored);
+      }
+      return stores;
+    };
+    const auto reachedThroughStored = [&](MirLoanId stored, MirLoanId from) {
+      const auto stores = storedReaches(from);
+      return stored != 0 &&
+             std::find(stores.begin(), stores.end(), stored) != stores.end();
+    };
+    // Such a loan also borrows the stored reference in its carrier, as
+    // `o.v.get()` borrows `o.v`, so a write or move of the carrier conflicts
+    // with it. MIR does not record whether producing the loan needed
+    // exclusive access through a mutable stored reference, so a read of the
+    // carrier conflicts with it too. Nothing reached through a read-only
+    // stored reference holds exclusive access, so reads of it are shared.
+    const auto carrierFieldOverlap = [&](const MirCanonicalPlace &accessed,
+                                         MirLoanId loan, bool write) {
+      for (const MirLoanId stored : storedReaches(loan)) {
+        const MirLoan &group = body.loans[stored - 1];
+        if (!write && group.access != AccessMode::Mutable)
+          continue;
+        // Without a designated field path, the whole carrier stands for it.
+        std::vector<MirPlaceProjection> fields;
+        for (const SymbolId field : group.designatedFields)
+          fields.push_back({.kind = MirProjectionKind::Field, .field = field});
+        for (const HirBindingId carrier : group.carriers)
+          if (canonicalPlacesOverlap(accessed,
+                                     {.root = MirPlaceRootKind::Binding,
+                                      .binding = carrier,
+                                      .projections = fields}))
+            return true;
+      }
+      return false;
+    };
     // Loans a payload extraction's sibling fields selected (see the operand
     // check below); disjoint from the field this extraction reads.
     std::unordered_set<MirLoanId> siblingPayloadLoans;
@@ -5257,8 +5309,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               derived.storedDependency != place.throughLoan ||
               isLoanAncestor(body, id, place.throughLoan) ||
               isLoanAncestor(body, place.throughLoan, id) ||
-              (!write && (derived.access != AccessMode::Mutable ||
-                          derivedState == MirLoanFlowState::Reserved)))
+              (!write &&
+               (derived.access != AccessMode::Mutable ||
+                derivedState == MirLoanFlowState::Reserved) &&
+               (body.loans[place.throughLoan - 1].access !=
+                    AccessMode::Mutable ||
+                !reachedThroughStored(place.throughLoan, id))))
             continue;
           MirVerificationResult rejected = failure(
               body, owner,
@@ -5297,6 +5353,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             passedElement(loan.id, place.throughLoan, instruction) ||
             (place.throughLoan != 0 &&
              isLoanAncestor(body, loan.id, place.throughLoan)) ||
+            reachedThroughStored(loan.id, place.throughLoan) ||
             abstractAccesses.contains(loan.id) ||
             opaqueBorrowCarrierAccess(loan)) {
           continue;
@@ -5318,9 +5375,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               continue;
             const auto borrowed = abstractStoredAccess(entry, referent);
             const auto accessed = abstractStoredAccess(entry, place);
+            // Through a mutable stored reference, though, a use of the shell
+            // reaches the referent: a mutable use, as `grow(this.o)` or a
+            // `mut` method of `this`, can write it, and any use can read it
+            // beside a mutable loan. The conflict test below applies.
             if (borrowed.referent && !borrowed.invalidReferentProjection &&
                 !accessed.referent && !accessed.referenceStorage &&
-                !accessed.invalidReferentProjection)
+                !accessed.invalidReferentProjection &&
+                !borrowed.mutableReferent)
               return false;
           }
           return canonicalPlacesOverlap(place, referent);
@@ -5337,7 +5399,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             !staticCarrierRootLoan(body, loan) &&
             overlapsProtected(protectedPlace) &&
             (write || loan.access == AccessMode::Mutable);
-        if (!primaryConflict && !additionalConflict) {
+        if (!primaryConflict && !additionalConflict &&
+            !carrierFieldOverlap(place, loan.id, write)) {
           continue;
         }
         if (loanState == MirLoanFlowState::Reserved && !write) {
@@ -6808,6 +6871,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           }
           const MirCanonicalPlace otherPlace =
               canonicalPlace(body, other.source, bindingLoans, active);
+          // A stored group the parent was reached through is the child's
+          // authority, not a sibling, when it grants the child's access.
+          if (reachedThroughStored(other.id, parent) &&
+              (other.access == AccessMode::Mutable ||
+               body.loans[loan - 1].access == AccessMode::ReadOnly) &&
+              !childPlace.ambiguous && !otherPlace.ambiguous &&
+              sameCanonicalRoot(childPlace, otherPlace))
+            continue;
           // A by-value carrier formal's entry Stored group is the external
           // dependency its shell holds. A reborrow of that shell which names
           // the group as its stored dependency is derived from it, not a
@@ -8156,6 +8227,14 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             }
             const MirCanonicalPlace otherPlace =
                 canonicalPlace(body, other.source, bindingLoans, active);
+            // As for a direct child: a stored group the parent was reached
+            // through is the result's authority when it grants its access.
+            if (reachedThroughStored(other.id, parent) &&
+                (other.access == AccessMode::Mutable ||
+                 body.loans[loan - 1].access == AccessMode::ReadOnly) &&
+                !childPlace.ambiguous && !otherPlace.ambiguous &&
+                sameCanonicalRoot(childPlace, otherPlace))
+              continue;
             if (abstractStoredEntry(body, other) &&
                 sameCanonicalRoot(childPlace, otherPlace) &&
                 !abstractStoredAccess(other, childPlace).overlaps)
