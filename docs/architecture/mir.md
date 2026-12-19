@@ -6643,6 +6643,36 @@ inconsistent active/suspended state at a CFG join. The precise place model for
 this slice is limited to stable roots with named-field and checked-dereference
 projections; it does not claim indexed, raw, or opaque provenance.
 
+`MirLoan::exclusiveSource` marks a read-only loan produced through exclusive
+access: the call or construction that produced it borrows a source read-only
+from a `mut` receiver or from an argument bound to a `mut T&` parameter.
+`excludesOtherAccess()` is true for a mutable loan or one with this flag, and
+every rule above that lets shared children coexist uses it instead of the
+loan's access, so such a loan admits no overlapping read and no shared
+sibling, and its own access stays read-only. Lowering sets the flag from
+`mirCallBorrowsExclusiveInput`, re-run to a fixed point over the body, and the
+verifier recomputes the query for every producer and rejects a loan whose flag
+disagrees. The query matches each read-only source the result borrows, by
+designated field path, to the inputs that may have supplied it
+(`BorrowedFieldOrigin` entries whose result fields overlap that path, else
+every possible supplier). It counts a receiver as exclusive when the callee's
+receiver is `mut`, and an argument by its parameter type when that is a
+reference (otherwise by the operand's own mutable borrow). A consuming (`&&`)
+receiver is exclusive only when a loan it holds, and whose fields the call
+relays, excludes other access; a consumed receiver whose held loans cannot be
+traced counts as exclusive when its type contains borrowed state. Unknown
+inputs count as exclusive. A flagged loan also protects the whole-binding
+places of the carriers of its `Stored` ancestors, so a shared method on the
+carrier a `mut` method was called through conflicts with the result.
+`mirLoanAdmitsSharedAccess(loan)` is the per-loan shared-only query for other
+checks: it is true only for an unflagged read-only loan whose additional
+dependencies are all read-only. It inspects that loan alone; a caller that
+reasons about a chain applies it to each ancestor.
+Carrier-flow shared-dependency matching (`mirPlainSharedDependency`) excludes
+flagged loans. These conflicts report `MirBorrowRejection::exclusiveLoan`,
+which the frontend words as access to storage "while a reference obtained
+through a mutable borrow of it may still be live".
+
 Scalar-initialization dataflow covers integral, boolean, character,
 floating-point, raw-pointer and null-pointer local storage. A checked local
 `Borrow`, load, move or call input requires definite initialization, even when

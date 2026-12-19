@@ -1711,8 +1711,9 @@ private:
       borrowConditions(dependency.conditions);
       output << '}';
     }
-    output << ']' << " two-phase=" << value.twoPhase << " entry=" << value.entry
-           << " escapes=" << value.escapes << '\n';
+    output << ']' << " two-phase=" << value.twoPhase
+           << " exclusive-source=" << value.exclusiveSource
+           << " entry=" << value.entry << " escapes=" << value.escapes << '\n';
   }
 
   void value(const MirValue &value) {
