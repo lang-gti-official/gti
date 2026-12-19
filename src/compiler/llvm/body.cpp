@@ -2152,8 +2152,8 @@ private:
         auto *place = operand(instruction.operands.at(0));
         llvm::Value *view = load(place, SemanticType::StringView);
         if (auto *plan = session.procedural()) {
-          // The checked service validates the slice and charges its bytes
-          // before forming any pointer. The same derivation lets the parent
+          // The checked service validates the slice before forming any
+          // pointer; like the interpreter, it charges no step per byte. The same derivation lets the parent
           // resolve later syntax arguments without trusting worker addresses.
           auto &site = plan->serviceSite(plan->frame(address), instruction.id);
           std::array<llvm::Value *, 3> args{

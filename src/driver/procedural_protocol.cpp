@@ -446,9 +446,9 @@ struct Graph {
         failure.failure = ConstantEvaluationFailure::InvalidOperands;
         return 0;
       }
-      if (!debit(count))
-        throw SyntaxLimitError(&CompileLimits::constexprSteps,
-                               "Constant MIR execution-step limit exceeded.");
+      // Narrowing changes a view's range over its immutable bytes, so, as
+      // in the interpreter, only the ordinary instruction charge applies:
+      // no step is charged per byte of the result.
       return intern(value.substr(offset, count));
     }
     if (intrinsicTerminalFailureOutcome(i->kind)) {

@@ -1,0 +1,2 @@
+// Narrowing a text view costs the same steps in both macro engines, whatever its length.
+$ python3 narrow.py "$GTI"
