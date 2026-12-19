@@ -2909,6 +2909,15 @@ private:
     stage = &instruction;
     if (instruction.tombstone)
       return;
+    // An instruction holding a type constant execution cannot store fails
+    // where it is reached; only its failing edge is emitted.
+    if (const auto *plan = session.procedural();
+        plan && plan->unstorable(instruction)) {
+      auto *refusal = refusedValue(instruction);
+      if (instruction.result && refusal)
+        values.at(*instruction.result) = refusal;
+      return;
+    }
     // A fresh object produced directly in a tracked local begins the local's
     // new lifetime before its producer runs, since the producer (a callee
     // constructing its result there) can form addresses into it. So does

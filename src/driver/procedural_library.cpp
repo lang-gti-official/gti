@@ -532,6 +532,27 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
+             origin && plan.unstorable(*origin)) {
+    // A type constant execution cannot store, refused where it is reached
+    // (ProceduralLowering::unstorable).
+    if (req[Site] || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
+             plan.refusesEntry(result.body)) {
+    // The evaluator refused the body as it entered it, before any argument
+    // (the macro's own body is entered before any step).
+    if (req[Depth] >= req[DepthLimit] ||
+        result.steps > req[StepLimit] || req[Site] || req[Detail] ||
+        req[Instruction] ||
+        req[Block] != findMirBody(plan.mir(), result.body)->entry)
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+    result.detail = plan.refusesEntry(result.body);
+  } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
              plan.refusesPackBinding(result.body)) {
     // The evaluator found no storage for a pack of references when it bound
     // the body's parameters, at its entry.

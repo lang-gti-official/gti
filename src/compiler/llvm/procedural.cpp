@@ -328,6 +328,15 @@ void ProceduralWork::enter(const FunctionAbi &abi,
                                  ir.GetInsertBlock()->getParent()));
   }
   budget.enter(body.entry);
+  // The evaluator refuses some bodies as it enters them, before any
+  // argument (ProceduralLowering::refusesEntry).
+  if (plan.refusesEntry(address)) {
+    budget.refuseCall(body.entry, 0,
+                      ConstantEvaluationFailure::UnsupportedType);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(
+        ir.getContext(), "entry.unreachable",
+        ir.GetInsertBlock()->getParent()));
+  }
   auto *fn = ir.GetInsertBlock()->getParent();
   llvm::Value *units = ir.getInt64(0);
   for (size_t i = 0; i < abi.parameters.size(); ++i) {
@@ -1501,6 +1510,10 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   markedReferents.clear();
   budget.charge(block, op);
   if (!plan.isMacro())
+    return;
+  // The evaluator checks an instruction's type right after its own step,
+  // before any operand: an unstorable one charges nothing more (refusal).
+  if (plan.unstorable(row))
     return;
   if (procedural::indexGuard(body, row)) {
     guardRead = true;

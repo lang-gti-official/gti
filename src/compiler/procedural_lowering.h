@@ -366,11 +366,23 @@ public:
   // evaluator can complete.
   std::optional<ConstantEvaluationFailure>
   refusal(const MirInstruction &) const;
+  // Whether the evaluator refuses the instruction by its own type
+  // (storageType), right after its step: UnsupportedType.
+  bool refusesType(const MirInstruction &) const;
+  // refusesType, or an instruction never reached because only a refused
+  // one could produce the value or fill the local it uses. Emitted as the
+  // same failing edge; its callees are not part of the unit.
+  bool unstorable(const MirInstruction &) const;
   bool refusesConstruction(MirBodyAddress) const;
   // Whether the body binds a parameter pack with a reference element. The
   // evaluator keeps no storage for one: entering the body fails at its
   // entry, after the arguments are checked and before the pack is bound.
   bool refusesPackBinding(MirBodyAddress) const;
+  // The detail the evaluator fails with (UnsupportedType) as it enters the
+  // body, after the depth check and before any argument: a cleanup
+  // obligation of a type it cannot hold, then a loan of a place it cannot
+  // hold or one bound to a carrier's cleanup. Null when it enters.
+  const char *refusesEntry(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
   // Whether a reference into a payload enum's variant can outlive that
   // variant: the unit borrows a variant's field and accesses memory through
