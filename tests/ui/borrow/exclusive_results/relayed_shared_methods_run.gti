@@ -1,0 +1,47 @@
+// A carrier holding a shared stored reference relays it shared, so the
+// source stays readable beside the result. A result relayed from a `mut`
+// stored reference by a shared method leaves the carrier shared, so its other
+// fields and shared methods stay usable beside the result, and the result
+// ends at its last use, after which the source is used again.
+//@ run-pass
+import std.vector;
+
+class Reader<lifetime o> {
+  std::vector<int>&<o> v;
+public:
+  Reader(std::vector<int>&<o> v) : v(v) {}
+  int&<o> first() { return this.v[0u64]; }
+};
+class Cursor<lifetime o> {
+  mut std::vector<int>&<o> v;
+public:
+  int count = 2;
+  Cursor(mut std::vector<int>&<o> v) : v(v) {}
+  int&<o> first() { return this.v[0u64]; }
+  int tally() { return this.count; }
+};
+int shared_relay(mut std::vector<int>& v) {
+  int& r = Reader(v).first();
+  int k = int(v.size());
+  return r + k;
+}
+int mut_relay_last_use_first(mut std::vector<int>& v) {
+  int& r = Cursor(v).first();
+  int seen = r;
+  v.push_back(seen);
+  return int(v.size());
+}
+int named_carrier(mut std::vector<int>& v) {
+  Cursor c{v};
+  int& r = c.first();
+  int n = c.count + c.tally();
+  return r + n;
+}
+int main() {
+  mut std::vector<int> v{};
+  v.push_back(4);
+  int a = shared_relay(v);
+  int b = mut_relay_last_use_first(v);
+  int c = named_carrier(v);
+  return a == 5 && b == 2 && c == 8 && v[1u64] == 4 ? 0 : 1;
+}

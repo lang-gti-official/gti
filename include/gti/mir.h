@@ -1394,15 +1394,21 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 
 // Whether the loan a Call or Construct produces borrows some source
 // read-only from an input the operation took with exclusive access: a `mut`
-// receiver, or an argument passed to a `mut T&` parameter. Each read-only
+// receiver, an argument passed to a `mut T&` parameter, or an input that
+// passes on a loan taken exclusively that the result does not descend from.
+// With `includeSharedRelays`, a shared receiver that relays such a loan it
+// holds (a stored `mut T&` region) counts too; without it, the answer says
+// whether the call took exclusive access itself, which is what keeps the
+// carrier the result was obtained through exclusively borrowed. Each read-only
 // source (the loan's own when its access is read-only, and each read-only
 // additional dependency) is matched to the suppliers the operation records
 // for its designated field path; a path with no recorded supplier may come
 // from any named supplier, or from any input when none is named. Mutable
 // sources need no such fact. Lowering records the answer as
 // MirLoan::exclusiveSource and loan verification checks it.
-[[nodiscard]] bool mirCallBorrowsExclusiveInput(const MirBody &body,
-                                                const MirInstruction &call);
+[[nodiscard]] bool
+mirCallBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
+                             bool includeSharedRelays = true);
 
 // Whether other shared accesses to a live loan's sources may proceed beside
 // it: it grants read-only access through its primary source and every
