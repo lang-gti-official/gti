@@ -1,0 +1,56 @@
+// A carrier that holds a borrow taken through exclusive access keeps its
+// own loan exclusive (not only the borrow it was built from), so every route
+// back to the source is rejected while the carrier is live: a shared alias
+// of the owner, a shared reborrow of one of its fields, and passing the owner
+// to a function that takes it shared.
+import std.ref_cell;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+struct Lens {
+  mut Store& s;
+  Lens(mut Store& s) : s(s) {}
+  std::vector<int>& items() mut { return this.s.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.s.cell.replace(std::vector<int>()); }
+};
+struct Keep {
+  int& r;
+  Keep(int& r) : r(r) {}
+};
+struct Pack {
+  Keep k;
+  Pack(Keep k) : k(k) {}
+};
+int reset_through(Lens& l) {
+  l.reset();
+  return 0;
+}
+int shell_alias(mut Lens& lens) {
+  Pack p{Keep(lens.items()[0])};
+  Lens& shell = lens;  //~ ERROR GTI-S2017
+  shell.reset();
+  return p.k.r;
+}
+int field_reborrow(mut Lens& lens) {
+  Pack p{Keep(lens.items()[0])};
+  Store& q = lens.s;  //~ ERROR GTI-S2017
+  q.reset();
+  return p.k.r;
+}
+int vector_shell_alias(mut Lens& lens) {
+  mut std::vector<Keep> ks{};
+  ks.push_back(Keep(lens.items()[0]));
+  Lens& shell = lens;  //~ ERROR GTI-S2017
+  shell.reset();
+  return ks[0].r;
+}
+int shared_parameter(mut Lens& lens) {
+  Pack p{Keep(lens.items()[0])};
+  int c = reset_through(lens);  //~ ERROR GTI-S2017
+  return p.k.r + c;
+}
+int main() { return 0; }

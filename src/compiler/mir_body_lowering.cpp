@@ -767,6 +767,7 @@ public:
     forgetReplacedDependencies();
     reconcileRetainedNormalEndpoints();
     retainReachedProgramConstants();
+    recordExclusiveSources();
     // Only loans attached to a binding or an entry can gain a statement or
     // region endpoint. Temporaries still end at their full expression.
     // A failure cleanup only ends previously created loans and drops values.
@@ -4250,6 +4251,34 @@ private:
             {.kind = PlannedCleanupStep::Kind::EndBorrow, .loan = id});
         std::erase(plan.residualLoans, id);
       }
+    }
+  }
+
+  // A result produced through exclusive access to an input keeps that input
+  // exclusively borrowed while the result is live, even when the result
+  // itself is read-only. Each producing call records this from its own
+  // staged inputs when it is emitted, so later lowering sees it; loan
+  // verification recomputes the same fact.
+  void recordExclusiveSource(const MirInstruction &producer) {
+    if (mirCallBorrowsExclusiveInput(output, producer))
+      output.loans[*producer.loan - 1].exclusiveSource = true;
+  }
+  // The final record replaces the provisional one: carriers and stored
+  // groups may be completed after a call is emitted. A consuming call reads
+  // the record of the loans its receiver held, so the facts are recomputed
+  // until none changes; each pass only adds facts.
+  void recordExclusiveSources() {
+    for (MirLoan &loan : output.loans)
+      loan.exclusiveSource = false;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const MirBlock &block : output.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (mirCallBorrowsExclusiveInput(output, instruction) &&
+              !output.loans[*instruction.loan - 1].exclusiveSource) {
+            output.loans[*instruction.loan - 1].exclusiveSource = true;
+            changed = true;
+          }
     }
   }
 
@@ -8886,28 +8915,20 @@ private:
       // that carrier's referent.  Retain the owner loan as provenance and,
       // when the HIR place is an exact referent-typed place, carry that place
       // alongside it for backend publication.
-      MirPlaceId runtimePlace = placeForValue(id);
+      const MirPlaceId runtimePlace = placeForValue(id);
       const MirPlace *resolved = output.findPlace(runtimePlace);
-      // A reference of a base or interface type to a borrowed carrier
-      // designates the same carrier object.
-      const bool upcastCarrier =
-          parameter.arguments.size() == 1 && resolved != nullptr &&
-          resolved->type != parameter.arguments.front() &&
-          resolved->traits.containsBorrowedState &&
-          hasBase(resolved->type, parameter.arguments.front());
-      if (!upcastCarrier &&
-          (parameter.arguments.size() != 1 || resolved == nullptr ||
-           resolved->type != parameter.arguments.front())) {
-        runtimePlace = 0;
-      }
+      const bool typedPlace =
+          resolved != nullptr && parameter.arguments.size() == 1;
+      const bool exactPlace =
+          typedPlace && resolved->type == parameter.arguments.front();
       if (const MirLoan *loan = output.findLoan(existing);
-          loan != nullptr && loan->kind == MirLoanKind::Stored &&
-          runtimePlace != 0) {
-        // Pass the shell's checked address. Its binding retains the separate
-        // Stored authority; passing that loan as the reference itself would
-        // substitute the external referent for the source object. This also
-        // applies to owners whose dependency was acquired through a checked
-        // retaining store rather than represented by a borrowed field.
+          loan != nullptr && loan->kind == MirLoanKind::Stored && typedPlace &&
+          (exactPlace ||
+           hasBase(resolved->type, parameter.arguments.front()))) {
+        // Pass the selected object's checked address. A Stored loan can
+        // protect either a carrier's owner or a guard enclosing the selected
+        // object. The place supplies the address in both cases, including
+        // when a base or interface parameter needs a subobject adjustment.
         return {.kind = parameter.referenceAccess == AccessMode::Mutable
                             ? MirOperandKind::BorrowWrite
                             : MirOperandKind::BorrowRead,
@@ -8915,7 +8936,7 @@ private:
                 .type = parameter};
       }
       return {.kind = MirOperandKind::Loan,
-              .place = upcastCarrier ? 0 : runtimePlace,
+              .place = exactPlace ? runtimePlace : 0,
               .loan = existing,
               .type = parameter};
     }
@@ -14232,6 +14253,7 @@ private:
         return mirLoanRetainsDependency(output, *call.loan, input);
       });
     const auto consumedPreparedLoans = transferredPreparedParameterLoans(call);
+    recordExclusiveSource(call);
     (void)appendInstruction(std::move(call), true, true, !deferredUnreachable);
     for (const auto loan : movedArgumentLoans) {
       if (const auto shared = sharedMovedCarriers.find(loan);
@@ -14769,6 +14791,7 @@ private:
     } else {
       (void)initializeValueLifecycle(construct, value);
     }
+    recordExclusiveSource(construct);
     (void)appendInstruction(std::move(construct));
   }
 

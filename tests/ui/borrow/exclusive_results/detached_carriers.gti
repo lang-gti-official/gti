@@ -1,0 +1,80 @@
+// A carrier passed by value, or a reference stored into a carrier that a
+// container or another carrier then holds, is rooted afresh on its source.
+// What it holds was still obtained through exclusive access, so the source
+// stays exclusive while the outer carrier is live: shared calls and reads of
+// the source are rejected for a nested carrier, a vector of carriers, a
+// carrier returned from a function that took a writer by value, and a
+// reference from a `mut T&` result.
+import std.ref_cell;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  mut int n = 0;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+struct Keep<lifetime a> {
+  int&<a> e;
+  Keep(int&<a> e) : e(e) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Pair {
+  mut int32_t first;
+  mut int32_t second;
+};
+class Reader {
+public:
+  Pair& pair;
+  Reader(Pair& pair) : pair(pair) {}
+  int32_t& first() { return this.pair.first; }
+};
+class Writer {
+public:
+  mut Pair& pair;
+  Writer(mut Pair& pair) : pair(pair) {}
+};
+Reader finish(Writer writer) { return Reader(writer.pair); }
+int nested_reset(mut Store& s) {
+  Pack p{Keep(s.items()[0u64])};
+  s.reset();  //~ ERROR GTI-S2017
+  return p.inner.e;
+}
+int nested_read(mut Store& s) {
+  Pack p{Keep(s.items()[0u64])};
+  int k = s.n;  //~ ERROR GTI-S2017
+  return p.inner.e + k;
+}
+int vector_reset(mut Store& s) {
+  mut std::vector<Keep<_>> list{};
+  list.push_back(Keep(s.items()[0u64]));
+  s.reset();  //~ ERROR GTI-S2017
+  return list[0u64].e;
+}
+int vector_read(mut Store& s) {
+  mut std::vector<Keep<_>> list{};
+  list.push_back(Keep(s.items()[0u64]));
+  int k = s.n;  //~ ERROR GTI-S2017
+  return list[0u64].e + k;
+}
+int32_t writer_by_value() {
+  mut Pair pair{.first = 4, .second = 1};
+  Reader reader = finish(Writer(pair));
+  int32_t k = pair.second;  //~ ERROR GTI-S2017
+  return reader.first() + k;
+}
+int plain_mut_result(mut Store& s) {
+  Pack p{Keep(s.cell.get_mut()[0u64])};
+  s.reset();  //~ ERROR GTI-S2017
+  return p.inner.e;
+}
+int main() {
+  mut Store s{};
+  int total = nested_reset(s) + nested_read(s) + vector_reset(s) +
+              vector_read(s) + int(writer_by_value()) + plain_mut_result(s);
+  return total > 0 ? 0 : 1;
+}

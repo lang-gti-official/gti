@@ -3249,6 +3249,20 @@ projectProvenance(const lang::driver::ProjectBuildPlan &plan) {
           .modelIdentity = plan.projectModelIdentity()};
 }
 
+lang::driver::CompilationRequest
+projectBuildCompilation(const lang::driver::ProjectBuildPlan &plan,
+                        const lang::driver::ToolchainLayout &toolchain) {
+  return lang::driver::CompilationRequest(
+             plan.entry(), toolchain.standardLibrary, plan.target(),
+             plan.optimization(), plan.cppStandard(), plan.packageSources(),
+             plan.configurationFlags(), {}, plan.warnings(), plan.debugInfo(),
+             plan.packageWarnings(), plan.rawPointerAudit(),
+             plan.programRequest(), plan.declaredConfigurationFlags(),
+             plan.rawPointerAuditLibraryFindings())
+      .withBackend(plan.backend())
+      .withCompileLimits(plan.compileLimits());
+}
+
 int buildProjectPlan(
     const lang::driver::ProjectBuildPlan &plan, const ProjectOptions &options,
     const lang::driver::ToolchainLayout &toolchain,
@@ -3452,18 +3466,9 @@ int buildProjectPlan(
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
-              lang::driver::CompilationRequest(
-                  plan.entry(), toolchain.standardLibrary, plan.target(),
-                  plan.optimization(), plan.cppStandard(),
-                  plan.packageSources(), plan.configurationFlags(), {},
-                  plan.warnings(), plan.debugInfo(), plan.packageWarnings(),
-                  plan.rawPointerAudit(), plan.programRequest(),
-                  plan.declaredConfigurationFlags(),
-                  plan.rawPointerAuditLibraryFindings())
-                  .withBackend(plan.backend())
+              projectBuildCompilation(plan, toolchain)
                   .withMirLoweringJobs(bodyJobs)
-                  .withLlvmCodegenUnits(codegen)
-                  .withCompileLimits(plan.compileLimits()),
+                  .withLlvmCodegenUnits(codegen),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
               nativeInputs, plan.keepCpp(), true, options.verbose,
               lang::driver::ManagedOutputPolicy{
@@ -4391,9 +4396,24 @@ int runProjectTests(const ProjectOptions &options, const char *driver) {
   const auto toolchain = cliToolchainLayout(driver);
   DiagnosticSummary diagnosticSummary;
   std::vector<lang::driver::TestSuiteCommand> suites;
+  lang::driver::TestSuiteDiscovery discovery;
+  // Avoid a second source load when there is only one suite to build.
+  const bool preselect = resolution.plans.size() > 1 &&
+                         (options.test.filter || !options.test.skips.empty());
   for (const auto &plan : resolution.plans) {
     if (options.verbose)
       reportProjectPlan(plan, ProjectCommand::Test);
+    if (preselect) {
+      if (auto excluded =
+              discovery.excludedSuite(projectBuildCompilation(plan, toolchain),
+                                      plan.targetName(), options.test)) {
+        if (options.verbose)
+          std::cerr << "Skipping test " << plan.targetName()
+                    << " (no selected cases)\n";
+        suites.push_back(std::move(*excluded));
+        continue;
+      }
+    }
     std::cerr << terminalStyle.code(std::cerr, Style::Note) << "Building test"
               << terminalStyle.code(std::cerr, Style::Reset) << ' '
               << plan.targetName() << '\n';

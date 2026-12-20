@@ -18,6 +18,7 @@
 #include "gti/source_owner.h"
 #include "gti/support.h"
 #include "gti/syntax_capture.h"
+#include "gti/test_case.h"
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
 #include "mir_body_verification_key.h"
@@ -47,6 +48,47 @@
 
 namespace lang {
 namespace {
+std::string testCaseName(const std::string &scope, const FunctionDecl &function,
+                         const FunctionAttribute &attribute) {
+  auto name = scope + function.name().lexeme;
+  if (attribute.argument)
+    name += "/" + std::get<std::string>(attribute.argument->literal);
+  return name;
+}
+
+// Only namespace functions can be tests. Follow the same active branches
+// as declaration registration. This walk must never evaluate test arguments
+// or expand a procedural call just to decide whether to build a suite.
+bool collectWrittenTests(const StmtList &statements, const std::string &scope,
+                         const TargetInfo &target, bool entry, bool &hasMain,
+                         std::vector<std::string> &names) {
+  for (const auto &statement : statements) {
+    if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
+      if (!collectWrittenTests(space->declarations(),
+                               scope + space->name().lexeme + "::", target,
+                               entry, hasMain, names))
+        return false;
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(statement.get())) {
+      if (const auto *branch = conditional->activeBranch(target))
+        if (!collectWrittenTests(*branch, scope, target, entry, hasMain, names))
+          return false;
+    } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
+      if (entry && scope.empty() && function->name().lexeme == "main")
+        hasMain = true;
+      for (const auto &attribute : function->functionAttributes()) {
+        if (attribute.name.lexeme != "test")
+          continue;
+        if (function->definitionOwner() || !function->body() ||
+            (attribute.argument && !validTestCaseLabel(std::get<std::string>(
+                                       attribute.argument->literal))))
+          return false;
+        names.push_back(testCaseName(scope, *function, attribute));
+      }
+    }
+  }
+  return true;
+}
 
 // Desugar named cases to ordinary zero-argument functions in the declaration's
 // own source unit and namespace. Parsed/cache-owned AST stays immutable. All
@@ -147,10 +189,8 @@ StmtList expandNamedTestCases(const StmtList &written, const std::string &scope,
           TypeRef(voidToken), name, std::vector<GenericParameter>{},
           std::vector<Parameter>{},
           std::make_unique<BlockStmt>(std::move(body)));
-      wrapper->markGeneratedTestCase(
-          scope + function->name().lexeme + "/" +
-              std::get<std::string>(attribute.argument->literal),
-          function);
+      wrapper->markGeneratedTestCase(testCaseName(scope, *function, attribute),
+                                     function);
       result.push_back(std::move(wrapper));
     }
   }
@@ -393,6 +433,10 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
   if (borrow.kind == MirBorrowRejectionKind::ParentUse)
     return "Cannot use a parent loan while an overlapping child reborrow may "
            "still be live.";
+  if (borrow.instruction == MirInstructionKind::Borrow && !borrow.write &&
+      borrow.exclusiveLoan)
+    return "Cannot borrow storage while a reference obtained through a "
+           "mutable borrow of it may still be live.";
   if (borrow.instruction == MirInstructionKind::Borrow)
     return borrow.write || borrow.loanAccess == AccessMode::ReadOnly
                ? "Cannot create a mutable borrow while an overlapping borrow "
@@ -411,6 +455,9 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
   if (borrow.write)
     return "Cannot assign to storage while an overlapping borrow may still "
            "be live.";
+  if (borrow.exclusiveLoan)
+    return "Cannot read storage while a reference obtained through a mutable "
+           "borrow of it may still be live.";
   return "Cannot read storage while an overlapping mutable borrow may still "
          "be live.";
 }
@@ -1495,6 +1542,39 @@ std::size_t estimatedTokenBytes(const std::vector<Token> &tokens) {
 }
 
 } // namespace
+
+std::optional<std::vector<std::string>>
+writtenTestCases(const SourceGraph &graph, const SourceManager &sources,
+                 const TargetInfo &target) {
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry)
+    return std::nullopt;
+  bool hasMain = false;
+  std::vector<std::string> names;
+  for (const auto id : graph.compilationOrder()) {
+    const auto *unit = graph.findUnit(id);
+    if (!unit)
+      return std::nullopt;
+    if (graph.isCompilerTrusted(id) ||
+        unit->packageIdentity != entry->packageIdentity)
+      continue;
+    const auto *source = sources.find(unit->path.string());
+    if (!source || !unit->tokens || unit->compiledTemplate)
+      return std::nullopt;
+    Parser parser(*unit->tokens, *source);
+    parser.setErrorLimit(1);
+    auto parsed = parser.parse();
+    if (parser.hadError() ||
+        !collectWrittenTests(parsed.declarations(), "", target, unit == entry,
+                             hasMain, names))
+      return std::nullopt;
+  }
+  std::sort(names.begin(), names.end());
+  if (hasMain != names.empty() ||
+      std::adjacent_find(names.begin(), names.end()) != names.end())
+    return std::nullopt;
+  return names;
+}
 
 std::string frontendCacheContext(const FrontendOptions &options) {
   // Lexical and parsed cache rows are keyed by the syntax identity alone.

@@ -68,6 +68,9 @@ struct MirBorrowRejection {
   bool write = false;
   // Conflict: the access of the live loan it overlaps.
   AccessMode loanAccess = AccessMode::ReadOnly;
+  // Conflict: that loan is read-only but was produced through exclusive
+  // access, so it excludes reads as well (MirLoan::exclusiveSource).
+  bool exclusiveLoan = false;
   MirLoanId loan = 0;
   // Conflict: the rejected instruction's kind (a Borrow creates a loan).
   MirInstructionKind instruction = MirInstructionKind::Compute;
