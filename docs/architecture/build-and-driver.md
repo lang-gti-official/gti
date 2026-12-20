@@ -4461,8 +4461,14 @@ calls and accesses, including cycles, and emits an entry only if the summary
 covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
-the package's sources instead, which say which part of the storage is used. The
-application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
+the package's sources instead, which say which part of the storage is used.
+An artifact build can first lower those source bodies from its current semantic
+analysis. Concrete instance discovery must complete every body it needs
+through ordinary late demand, and the source MIR must pass the full verifier.
+If demand cannot be completed or the source retry reports a diagnostic, the
+frontend repeats semantic analysis with complete body coverage. Builds using
+partial application records go directly to that complete retry.
+The application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
 location, so writes from either side are visible to the other. A missing
 or ambiguous root, or storage without a name of its own, such as a static member
 or an internal global, prevents reuse of the affected closure.
