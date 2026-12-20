@@ -26,6 +26,14 @@ constexpr int member_past(int n) {
   mut int i = n;
   unsafe { mut W* p = &w; mut int& r = p->s.v[i]; r = 9; return w.s.v[2]; }
 }
+// Through a pointer index into an array of records, whose referent has a
+// path of its own: the borrow's designation never runs, so the failed read
+// charges that path too.
+constexpr int index_past(int n) {
+  mut S[2] a = {S(), S()};
+  mut int i = n;
+  unsafe { mut S* p = &a[0]; mut int& r = p[1].v[i]; return r; }
+}
 constexpr int call_past(int n) {
   mut S s{};
   mut int i = n;
@@ -46,6 +54,12 @@ export #macro(proc) std::syntax::expr m_member_past(std::syntax::tokens input) {
 }
 export #macro(proc) std::syntax::expr m_member_last(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, member_past(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_index_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, index_past(4) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_index_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, index_past(2) == 6 ? 2u64 : 1u64));
 }
 export #macro(proc) std::syntax::expr m_call_past(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, call_past(3) == 1 ? 2u64 : 1u64));

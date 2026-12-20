@@ -1,8 +1,9 @@
 """A reference to an element below a pointer reads the element before it
 forms the reference; an index past its fixed array fails after that read's
 charge. Both macro engines stop alike at every budget, through a pointer to
-a local and a member below it, mutable and read-only; an element inside the
-array and an argument passed by reference are controls."""
+a local, a member below it and a pointer index into an array of records,
+mutable and read-only; elements inside the array and an argument passed by
+reference are controls."""
 import os
 import re
 import subprocess
@@ -33,9 +34,10 @@ def run(engine, main, steps=total):
 
 # (main, exit status, the macro's failure: 5 invalid operands, every budget)
 cases = (('ref_past.gti', 65, 5, True), ('ref_past_read.gti', 65, 5, True),
-         ('member_past.gti', 65, 5, True), ('call_past.gti', 65, 5, True),
+         ('member_past.gti', 65, 5, True), ('index_past.gti', 65, 5, True),
+         ('call_past.gti', 65, 5, True), ('index_last.gti', 0, 0, False),
          ('ref_last.gti', 0, 0, False), ('member_last.gti', 0, 0, False))
-with ThreadPoolExecutor(4) as pool:
+with ThreadPoolExecutor(2) as pool:
     for main, status, failure, sweep in cases:
         interpreter, native = run("interpreter", main), run("aot", main)
         assert interpreter[:3] == native[:3], (main, interpreter, native)

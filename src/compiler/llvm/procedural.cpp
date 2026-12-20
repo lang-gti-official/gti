@@ -1032,10 +1032,21 @@ void ProceduralWork::read(const MirOperand &arg) {
     // An index past its fixed array below the referent: the evaluator
     // reads the part (readPlace) and charges the read before it finds the
     // element missing, which the address below then reports. The resolve
-    // has charged the referent's path (an index below never defers it).
+    // has charged the referent's path (an index below never defers it),
+    // except a borrow instruction's, whose designation charges it and is
+    // never reached: charge it here (a resolve with no flags charges only
+    // the path).
     branchPast(
         pastArrays(*part, true),
         [&](const MirPlace &) {
+          if (designating) {
+            const auto &pointer = body.findValue(part->value)->info.type;
+            llvm::Value *args[] = {
+                ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+                referentPointer(*part),
+                ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
+            budget.service(0, args, ir.getInt64(0), nullptr, block, op);
+          }
           budget.debit(block, op, projectionCost(arg, work), ValueBudget);
         },
         [] {});
