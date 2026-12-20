@@ -2,6 +2,9 @@
 #include "abi.h"
 #include "gti/compiled_interface_names.h"
 #include "placement.h"
+#include <llvm/ADT/DenseMapInfo.h>
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
@@ -125,10 +128,12 @@ bool callbackOwner(const llvm::GlobalVariable &global) {
 // locations): a private copy in the package object means the same as the
 // consumer's copy. Data with an identity must be a shared constant.
 // Mutable storage may be a shared root, which joins those touched.
-bool portableConstant(const llvm::Value &v, const Constants &shared,
-                      const Roots &roots,
-                      std::unordered_set<const llvm::GlobalVariable *> &touched,
-                      std::unordered_set<const llvm::Value *> &visiting) {
+// Visit each nontrivial constant once per operand. Its descendants contribute
+// a set of roots, and encountering any forbidden descendant rejects the walk.
+bool portableConstant(
+    const llvm::Value &v, const Constants &shared, const Roots &roots,
+    llvm::SmallPtrSetImpl<const llvm::GlobalVariable *> &touched,
+    llvm::SmallPtrSetImpl<const llvm::Value *> &visited) {
   if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(&v)) {
     if (shared.contains(global))
       return true;
@@ -140,16 +145,17 @@ bool portableConstant(const llvm::Value &v, const Constants &shared,
         !global->hasInitializer() || !global->hasLocalLinkage() ||
         global->isThreadLocal() || global->hasSection() || global->hasComdat())
       return false;
-    return !visiting.insert(global).second ||
+    return !visited.insert(global).second ||
            portableConstant(*global->getInitializer(), shared, roots, touched,
-                            visiting);
+                            visited);
   }
   if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
     return false;
   const auto *constant = llvm::dyn_cast<llvm::Constant>(&v);
-  return !constant ||
+  return !constant || constant->getNumOperands() == 0 ||
+         !visited.insert(constant).second ||
          std::ranges::all_of(constant->operands(), [&](const llvm::Use &u) {
-           return portableConstant(*u, shared, roots, touched, visiting);
+           return portableConstant(*u, shared, roots, touched, visited);
          });
 }
 
@@ -165,8 +171,74 @@ bool directService(const llvm::Function &callee,
 }
 
 using Effects = std::map<std::string, bool>;
-bool portableDefinition(llvm::Function &fn, const Roots &roots,
-                        const Constants &shared, Effects &observed) {
+
+// An operand starts with an empty visited set. Reuse only complete operand
+// results, since a recursive result can depend on what its caller visited.
+// This pass does not modify the source module or either storage classification.
+class OperandPortability final {
+public:
+  OperandPortability(const Constants &shared, const Roots &roots)
+      : shared(shared), roots(roots), results(4096) {}
+
+  bool observe(const llvm::Value &operand, const llvm::Instruction &inst,
+               Effects &observed) {
+    if (!llvm::isa<llvm::Constant, llvm::InlineAsm>(operand))
+      return true;
+    if (const auto *value = llvm::dyn_cast<llvm::Constant>(&operand);
+        value && !llvm::isa<llvm::GlobalValue, llvm::BlockAddress>(*value) &&
+        value->getNumOperands() == 0)
+      return true;
+
+    auto &entry = results[llvm::DenseMapInfo<const llvm::Value *>::getHashValue(
+                              &operand) %
+                          results.size()];
+    if (entry.operand == &operand) {
+      if (entry.portable)
+        record(entry.touched, inst, observed);
+      return entry.portable;
+    }
+
+    llvm::SmallPtrSet<const llvm::GlobalVariable *, 4> touched;
+    llvm::SmallPtrSet<const llvm::Value *, 16> visited;
+    const bool portable =
+        portableConstant(operand, shared, roots, touched, visited);
+    if (portable)
+      record(touched, inst, observed);
+    // A path touching many shared roots still gets its full effect. Keep the
+    // reuse table bounded in both number of operands and data per operand.
+    if (!portable || touched.size() <= maxCachedRoots) {
+      entry.operand = &operand;
+      entry.portable = portable;
+      entry.touched.clear();
+      if (portable)
+        entry.touched.append(touched.begin(), touched.end());
+    }
+    return portable;
+  }
+
+private:
+  void record(const auto &touched, const llvm::Instruction &inst,
+              Effects &observed) const {
+    const auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
+    for (const auto *global : touched)
+      observed[roots.at(global).name] |=
+          !load || !load->isSimple() || load->getPointerOperand() != global;
+  }
+
+  static constexpr std::size_t maxCachedRoots = 4;
+  struct Entry {
+    const llvm::Value *operand = nullptr;
+    llvm::SmallVector<const llvm::GlobalVariable *, maxCachedRoots> touched;
+    bool portable = false;
+  };
+
+  const Constants &shared;
+  const Roots &roots;
+  std::vector<Entry> results;
+};
+
+bool portableDefinition(llvm::Function &fn, OperandPortability &operands,
+                        Effects &observed) {
   const bool deferred = fn.hasFnAttribute(deferredAdapter);
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
       (fn.hasPersonalityFn() && !deferred) || fn.hasPrefixData() ||
@@ -221,15 +293,8 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
       for (auto &use : inst.operands()) {
         if ((call && call->isCallee(&use)) || pointerAdapterUse(*use))
           continue;
-        std::unordered_set<const llvm::GlobalVariable *> touched;
-        std::unordered_set<const llvm::Value *> visiting;
-        if (!portableConstant(*use, shared, roots, touched, visiting))
+        if (!operands.observe(*use, inst, observed))
           return false;
-        for (const auto *global : touched) {
-          const auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
-          observed[roots.at(global).name] |=
-              !load || !load->isSimple() || load->getPointerOperand() != global;
-        }
       }
     }
   }
@@ -314,10 +379,11 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   std::unordered_map<Fn, std::vector<Fn>> callers, callees;
   std::unordered_set<Fn> excluded;
   std::vector<Fn> pending;
+  OperandPortability operands(constants, storage);
   for (auto &fn : module) {
     if (service(fn))
       continue;
-    if (!portableDefinition(fn, storage, constants, accessed[&fn])) {
+    if (!portableDefinition(fn, operands, accessed[&fn])) {
       pending.push_back(&fn);
       continue;
     }

@@ -4331,6 +4331,12 @@ can put its already checked instances in a package object alongside the source i
 available for new consumer instantiations. Explicit recipe targets and the
 installed standard library retain their distribution formats.
 
+When LLVM selects entries for the package object, it visits each constant at
+most once per operand. A bounded table can reuse the complete portability
+result and the shared storage roots found for the exact same LLVM operand
+within that selection pass. Each use still checks the current instruction
+before classifying access to those roots.
+
 A registered interface at `<source-root>/lib.gti` supplies the default GTI
 library. The target takes the package name, or the package name with a
 `-lib` suffix when the executable already uses it. With no target table, a
