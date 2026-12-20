@@ -1,0 +1,4 @@
+// A reference to an element below a pointer reads the element first; an
+// index past its fixed array fails after that read's charge. Both macro
+// engines stop alike at every budget.
+$ python3 run.py "$GTI"
