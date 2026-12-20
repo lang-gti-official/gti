@@ -18507,16 +18507,22 @@ completeBorrowSourcePath(const MirProgram &program,
           completeBorrowSetHasTypedShape(program, target->type, projected))
         return projected;
       // Evidence for a narrowed result claim may take an unconditional
-      // field's own part of a known carrier: the dependencies that carrier
-      // designates beneath that field are exactly what the field holds.
+      // field's own part of a known carrier: what the carrier designates
+      // beneath that field, and anything designated over all of it. Only a
+      // dependency designated at a sibling path is left out.
       if (preciseParts && target &&
           state.places[index]->possibleAlternatives.empty()) {
         MirBorrowDependencySet part;
         bool unconditional = true;
         for (auto dependency : state.places[index]->dependencies) {
           unconditional &= dependency.conditions.empty();
-          if (strip(dependency.designatedFields))
-            part.dependencies.push_back(std::move(dependency));
+          auto &fields = dependency.designatedFields;
+          if (fields.size() < prefix.size() &&
+              std::equal(fields.begin(), fields.end(), prefix.begin()))
+            fields.clear();
+          else if (!strip(fields))
+            continue;
+          part.dependencies.push_back(std::move(dependency));
         }
         if (unconditional &&
             completeBorrowSetHasTypedShape(program, target->type, part))
@@ -18837,8 +18843,8 @@ completeBorrowSourcePath(const MirProgram &program,
     }
     // For evidence of a narrowed result claim, the referent behind a stored
     // reference of a carrier whose complete set is known (`m.first` of
-    // `Pair<a, b> m = gid(q);`) is owned by exactly the dependencies that
-    // set designates at that field path.
+    // `Pair<a, b> m = gid(q);`) is owned by the dependencies that set
+    // designates at that field path or over it.
     if (preciseParts && place->root == MirPlaceRootKind::Binding &&
         place->projections.size() >= 2 &&
         place->projections.back().kind == MirProjectionKind::Dereference &&
@@ -18865,11 +18871,20 @@ completeBorrowSourcePath(const MirProgram &program,
           MirBorrowDependencySet referent;
           bool exact = true;
           for (const auto &dependency : carrier->dependencies) {
-            if (!dependency.conditions.empty()) {
+            const auto &designated = dependency.designatedFields;
+            const auto common = std::min(designated.size(), fields.size());
+            if (!dependency.conditions.empty() ||
+                (designated.size() > fields.size() &&
+                 std::equal(fields.begin(), fields.end(),
+                            designated.begin()))) {
               exact = false;
               break;
             }
-            if (dependency.designatedFields != fields)
+            // A dependency designated at a sibling path owns another
+            // reference; one designated at or over this field may own its
+            // referent.
+            if (!std::equal(designated.begin(), designated.begin() + common,
+                            fields.begin()))
               continue;
             if (place->access == AccessMode::Mutable &&
                 dependency.access != AccessMode::Mutable) {
