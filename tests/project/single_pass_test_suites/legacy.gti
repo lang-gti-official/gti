@@ -1,0 +1,2 @@
+// A legacy suite still runs its written main.
+int main() { return 0; }
