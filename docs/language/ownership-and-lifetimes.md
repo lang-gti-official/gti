@@ -844,10 +844,14 @@ Some constructor stores are still refused:
 - Such an object cannot yet go into a container through a call whose
   stores the borrow checker cannot follow, because its borrows would end
   there: `v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` and
-  `v.insert(0, Idx<_>(x));` are GTI-S2045. This lifts once a value moved
-  into a container hands its borrows to the container. Assigning it to an
-  existing element (`v[0] = Idx<_>(x);`) is accepted, and the container
-  keeps the borrow.
+  `v.insert(0, Idx<_>(x));` are GTI-S2045. So is assigning it to an
+  existing element or to a field reached through one (`v[0] = Idx<_>(x);`,
+  `o.value() = Idx<_>(x);`), or passing it to a `mut` reference parameter
+  (`std::swap(t, v[0]);`), because `std::exchange` or `std::swap` can then
+  move it out of the container without its borrows. Allocating it
+  (`std::make_unique<Idx<_>>(x)`, `std::make_shared<Idx<_>>(x)`) is
+  GTI-S2045 too. This lifts once a value moved into a container hands its
+  borrows to the container.
 
 This does not yet cover parameter packs, or operations whose stores the
 borrow checker does not model. A call of unknown effect is refused
@@ -877,12 +881,12 @@ accepts are still rejected, never the reverse:
   (`int&<b> f(Pair<a, b> p)`); a temporary receiver keeps only the selected
   region's owner.
 - A result naming several regions is rejected when it is relayed through a
-  generic by-value function (`return id(Pair<a, b>(x, y));`, GTI-S2127),
-  wrapped in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`,
-  GTI-S2127), or relayed through a recursive call or a virtual call
-  (`return m.make(x, y);`, GTI-S2127): MIR has no summary of the self-call
-  or of the dispatched call to check the result's parts against. The virtual
-  method itself is accepted. A method result naming its class's region
+  recursive call or a virtual call (`return m.make(x, y);`, GTI-S2127): MIR
+  has no summary of the self-call or of the dispatched call to check the
+  result's parts against. The virtual method itself is accepted. Relaying
+  it through a generic by-value function (`return id(Pair<a, b>(x, y));`)
+  or wrapping it in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`) is
+  accepted: MIR follows each part through the callee's own shown flow. A method result naming its class's region
   beside one of its own (`Pair<a, b> both<lifetime b>(int&<b> y)` in `C<a>`)
   is rejected too (GTI-S2085), and so is a result whose `mut` reference
   fields have different regions (`MutPair<a, b>`).

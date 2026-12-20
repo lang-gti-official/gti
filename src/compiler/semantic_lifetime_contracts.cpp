@@ -2730,10 +2730,11 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
       if (lifetime.classBinder)
         storedRegion = lifetime.region;
     }
-  // A result naming several regions (`Pair<a, b>`) is supplied path by path:
-  // a stored reference written in one region comes only from the parameters
-  // of that region. A path whose region the walk cannot name may come from
-  // any named supplier.
+  // A by-value result's written regions (`Pair<a, b>`, `Pair<a, a>`) supply
+  // it path by path: a stored reference written in one region comes only
+  // from the parameters of that region, and within a by-value parameter
+  // only from a stored path whose written region outlives it. A path whose
+  // region the walk cannot name may come from any named supplier.
   const FunctionDecl *resultSyntax = function.bodyDeclaration();
   std::vector<std::pair<std::string, std::vector<std::size_t>>> regionSuppliers;
   if (resultSyntax != nullptr && function.explicitReturnBorrowOrigin &&
@@ -2743,8 +2744,6 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
         explicitLifetimeResult(*resultSyntax, function.parameterTypes,
                                function.staticMember ? 0 : function.ownerClass)
             .regionParameters;
-  if (regionSuppliers.size() < 2)
-    regionSuppliers.clear();
   const auto supplierRelations =
       resultSyntax != nullptr && !regionSuppliers.empty()
           ? declaredOutlivesAlternatives(resultSyntax->requiresClause())
@@ -3793,6 +3792,37 @@ auto SemanticVisitor::Impl::validateWrittenReturnRegions(const ExprPtr &value)
              "', which is not declared to outlive the result's region '" +
              failure->second + "'.",
          "GTI-S2127");
+}
+
+auto SemanticVisitor::Impl::constructionKeepsArgumentReferent(
+    const Expr &call) const -> bool {
+  const ResolvedConstructionInfo *construction =
+      semanticModel.findConstruction(call);
+  if (construction == nullptr || construction->declaration == nullptr)
+    return false;
+  const ConstructorInfo *constructor =
+      semanticModel.findConstructor(*construction->declaration);
+  if (constructor == nullptr && instanceBaseModel != nullptr)
+    constructor =
+        instanceBaseModel->findConstructor(*construction->declaration);
+  return constructor != nullptr &&
+         std::any_of(constructor->declaredStores.begin(),
+                     constructor->declaredStores.end(),
+                     [](const DeclaredStore &store) {
+                       return store.referent && store.destination == 0 &&
+                              store.source != 0;
+                     });
+}
+
+auto SemanticVisitor::Impl::reportAllocatedConstructorStore(const Token &at)
+    -> void {
+  report(at,
+         "This allocates an object whose constructor keeps a borrow of an "
+         "argument's referent in it. The allocation's owner would not keep "
+         "that borrow's owner unchanged.",
+         "GTI-S2045");
+  diagnostics.back().hints.emplace_back(
+      "Keep the object in a local while its borrows are needed.");
 }
 
 } // namespace lang

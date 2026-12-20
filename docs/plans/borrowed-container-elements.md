@@ -137,8 +137,12 @@ part A and covers:
 - Such an object fails closed at a container: passing it to a `mut` method
   whose stores the analysis cannot follow (`push_back`, `insert`) is
   GTI-S2045. This lifts once part A's transfer (#1202) moves a value's
-  borrow groups into the container it is stored in. Element assignment
-  already keeps the borrow in the container. Part A also owns the same loss
+  borrow groups into the container it is stored in. Assigning it to an
+  element or a field reached through one, passing it to a `mut` reference
+  parameter (`std::swap(t, v[0])`) and allocating it
+  (`std::make_unique`, `std::make_shared`) are GTI-S2045 for the same
+  reason: `std::exchange` or `std::swap` could move it back out of the
+  element without its borrow. Part A also owns the same loss
   for a `mut` method's store (`Idx2<_> i{}; i.add(x);
   v.push_back(std::move(i));`), which main accepts.
 - A borrow read through an element such an object stores also fails closed
@@ -149,7 +153,10 @@ part A and covers:
   returned values must outlive the destination's written regions
   (GTI-S2127). This checks the element a constructor stores, and each part
   of a by-value parameter with several regions, which now supplies only its
-  own region's result parts. Before this change both were unchecked:
+  own region's result parts, including through an inferred, typed or
+  reference local, a getter or a generic relay (`T gid<T>(T)`): MIR follows
+  each part to the owner it came from, using a callee's own shown flow when
+  its contract is wider. Before this change both were unchecked:
   `swap_parts(Pair<a, b> p)` returning `Pair<a, b>(p.second, p.first)` was
   accepted and could leave a dangling reference.
 
@@ -161,9 +168,9 @@ integrated. It covers aggregate, nested and by-value container results, a
 container moved through a by-value parameter and returned, and container
 results with several regions. The following are still rejected:
 
-- Results with several regions that are wrapped in another constructor or
-  relayed through a generic by-value function, a recursive call or a virtual
-  call.
+- Results with several regions that are relayed through a recursive call
+  or a virtual call. B1 accepts those wrapped in another constructor or
+  relayed through a generic by-value function.
 - Method results that mix a class region with a region of their own.
 - Constructor stores of `mut` references, or of elements whose destructor
   reads the borrow.

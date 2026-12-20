@@ -3583,6 +3583,12 @@ private:
   void validateWrittenRegionFlow(const Expr &expression);
   void validateWrittenDeclarationRegions(const VariableDecl &declaration);
   void validateWrittenReturnRegions(const ExprPtr &value);
+  // Whether the construction recorded for this expression selects a
+  // constructor that keeps an argument's referent in the new object through
+  // a declared store, as `Idx(int&<a> x) { this.items.push_back(...); }`.
+  [[nodiscard]] bool constructionKeepsArgumentReferent(const Expr &call) const;
+  // Reports allocating or raw-constructing such an object (GTI-S2045).
+  void reportAllocatedConstructorStore(const Token &at);
   // A receiver written with class lifetime arguments substitutes them into
   // the selected method's parameter regions.
   void validateReceiverCallRegions(const Expr &receiver,

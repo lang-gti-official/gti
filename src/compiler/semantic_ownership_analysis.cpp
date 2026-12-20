@@ -15038,6 +15038,12 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
               expr, element.classId, element.arguments, element.valueArguments,
               constructorArguments, expr.paren(), false, false, nullptr, false,
               ownedConstruction);
+        if (!ownedConstruction && element.kind == SemanticType::Class &&
+            constructionKeepsArgumentReferent(expr)) {
+          reportAllocatedConstructorStore(expr.paren());
+          currentType = SemanticType::Unknown;
+          return;
+        }
         // An argument pack holds copies that last for the call, so the object
         // cannot keep a reference to one.
         const auto *construction =
@@ -16148,6 +16154,11 @@ auto SemanticVisitor::Impl::analyzeUniqueOwnerIntrinsicCall(
         analyzeConstructorCallArguments(
             expr, pointeeType.classId, pointeeType.arguments,
             pointeeType.valueArguments, *arguments, expr.paren());
+        if (constructionKeepsArgumentReferent(expr)) {
+          reportAllocatedConstructorStore(expr.paren());
+          currentType = SemanticType::Unknown;
+          return;
+        }
       }
     }
 

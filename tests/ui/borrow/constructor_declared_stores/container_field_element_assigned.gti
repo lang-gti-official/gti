@@ -1,6 +1,7 @@
-// An object holding a borrow its constructor stored may be assigned to a
-// container's element: the container keeps the borrow, as in Rust, so the
-// argument cannot change while the container is used.
+// An object holding a borrow its constructor stored cannot be assigned to a
+// container's element. The element can later leave the container through
+// `std::exchange`, `std::swap` or a container operation that moves it,
+// which would drop the borrow (#1202 tracks keeping it there).
 import std.vector;
 class View<lifetime a> {
   int&<a> value;
@@ -19,7 +20,7 @@ int assigned_then_written() {
   mut int x = 1;
   mut std::vector<Idx<_>> v{};
   v.push_back(Idx<_>());
-  v[0] = Idx<_>(x);
+  v[0] = Idx<_>(x);  //~ ERROR GTI-S2045
   x = 3;  //~ ERROR GTI-S2017
   return v[0].first();
 }
@@ -28,7 +29,7 @@ int assigned_in_scope() {
   v.push_back(Idx<_>());
   {
     int y = 2;
-    v[0] = Idx<_>(y);
+    v[0] = Idx<_>(y);  //~ ERROR GTI-S2045
   }
   return v[0].first();  //~ ERROR GTI-S2017
 }
@@ -36,7 +37,7 @@ int assigned_then_read() {
   int x = 1;
   mut std::vector<Idx<_>> v{};
   v.push_back(Idx<_>());
-  v[0] = Idx<_>(x);
+  v[0] = Idx<_>(x);  //~ ERROR GTI-S2045
   return v[0].first();
 }
 int main() { return assigned_then_written() + assigned_in_scope() + assigned_then_read(); }

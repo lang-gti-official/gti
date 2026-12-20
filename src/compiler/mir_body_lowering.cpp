@@ -11626,6 +11626,26 @@ private:
                                 ? FailurePropagationKind::VirtualCall
                                 : FailurePropagationKind::DirectCall;
     }
+    // An allocation or placement construction (`std::make_unique`,
+    // `std::make_shared`, `std::construct_at`) keeps the new object in
+    // storage that records no borrow. A constructor that keeps an argument's
+    // referent in the object would lose that borrow there: refuse it, as for
+    // a container's `mut` method.
+    if ((value.intrinsic == IntrinsicKind::AllocateUniqueOwner ||
+         value.intrinsic == IntrinsicKind::ObjectConstruct ||
+         value.intrinsic == IntrinsicKind::ObjectConstructOwned) &&
+        value.constructorTarget)
+      if (const auto *built =
+              program.findConstructorInstance(*value.constructorTarget);
+          built != nullptr && std::any_of(built->declaredStores.begin(),
+                                          built->declaredStores.end(),
+                                          [](const DeclaredStore &store) {
+                                            return store.referent &&
+                                                   store.destination == 0 &&
+                                                   store.source != 0;
+                                          }))
+        rejectSource(value.id,
+                     MirBorrowRejectionKind::ContainedConstructorStore);
     if ((value.intrinsic == IntrinsicKind::ObjectConstruct ||
          value.intrinsic == IntrinsicKind::ObjectConstructOwned) &&
         failure.propagation == FailurePropagationKind::Constructor &&
@@ -17454,6 +17474,20 @@ private:
                         const std::vector<HirValueId> &arguments) {
     if (!retainingProgram)
       return;
+    // A call given `mut` access to an object holding a borrow its
+    // constructor stored can move that object somewhere the borrow is not
+    // followed, as `std::swap(t, v[0])` puts it in a container's element.
+    // Refuse it as for a container's `mut` method. The object's own methods
+    // receive it as their receiver, not as an argument.
+    if (value.callPlan)
+      for (const HirCallArgument &argument : value.callPlan->arguments)
+        if ((argument.kind == HirCallInputKind::MutableBorrow ||
+             argument.kind == HirCallInputKind::MutableTemporaryBorrow) &&
+            constructorStoreValue(argument.value)) {
+          rejectSource(argument.value,
+                       MirBorrowRejectionKind::ContainedConstructorStore);
+          return;
+        }
     if (value.lambdaTarget && value.dispatch == CallDispatch::Static)
       if (const auto *target =
               retainingProgram->findLambda(*value.lambdaTarget))
@@ -17778,6 +17812,24 @@ private:
         operands.push_back(valueOperand(sourceValue));
         sourceObligation = dropObligationForValue(sourceValue);
       }
+      // An object holding a borrow its constructor stored, assigned through
+      // a reference into storage the analysis does not own here (a
+      // container's element, `v[0] = Idx<_>(x);`), can leave that storage
+      // again by a swap or exchange that does not carry the borrow. Refuse
+      // it, as for a container's `mut` method, until containers record what
+      // their elements borrow.
+      if (!value->operands.empty() && destination != 0 &&
+          constructorStoreValue(value->operands.back()))
+        if (const MirPlace *target = output.findPlace(destination);
+            target != nullptr &&
+            (target->root == MirPlaceRootKind::Loan ||
+             target->root == MirPlaceRootKind::Value ||
+             std::any_of(target->projections.begin(), target->projections.end(),
+                         [](const auto &step) {
+                           return step.kind != MirProjectionKind::Field;
+                         })))
+          rejectSource(value->operands.back(),
+                       MirBorrowRejectionKind::ContainedConstructorStore);
       const MirOperation pointerCompoundOperation =
           assignOperation == MirOperation::AddAssign
               ? MirOperation::PointerAdd
