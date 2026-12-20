@@ -2621,7 +2621,15 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   callee keeps its text input only where one of its own unknown-effect
   instructions reads it (`keepsTextInput`), through static callees and
   through virtual calls, whose overrides keep only what the named method
-  declares. Assumed writes take text inputs' loans, and a callee whose
+  declares. An unknown read cannot involve a by-value text input before
+  its first possible use. The check follows binding and loan accesses,
+  including the current operation and incoming paths through failure edges
+  and loop back edges. Known entry dependencies always count. Once the
+  input may have been used, unknown reads remain conservative.
+  For a static call forwarding text, an argument prepared before that
+  first use is independent when only loads and argument staging intervene
+  from first use to invocation. Later writes could change a staged referent.
+  Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
   When checking an override's static helper, an incomplete source mapping
   with no known retaining writes can still have a complete, empty set of
