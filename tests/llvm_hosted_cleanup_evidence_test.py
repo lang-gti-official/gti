@@ -19,6 +19,7 @@ import tempfile
 
 import llvm_coverage_evidence_test as audit
 import llvm_readiness_collect as collector
+from sanitizer_support import scaled_timeout
 
 
 SCHEMA = "gti.llvm.hosted-cleanup-source-contract/v1"
@@ -328,7 +329,7 @@ def main() -> None:
             saved = os.environ.get("GTI_STDLIB_PATH")
             os.environ["GTI_STDLIB_PATH"] = str(library)
             try:
-                observed = collector.run_probe(command, root, work, timeout=120)
+                observed = collector.run_probe(command, root, work, timeout=scaled_timeout(120))
             finally:
                 if saved is None:
                     os.environ.pop("GTI_STDLIB_PATH", None)
