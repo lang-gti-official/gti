@@ -1,0 +1,28 @@
+// A member initializer cannot bind a borrowed field to a by-value parameter.
+//@ check-fail
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Parameter<lifetime a> {
+public:
+  View<a> item;
+  Parameter(int&<a> x, int t) : item(View<a>(t)) {}  //~ ERROR GTI-S2045 Every constructor of a nested stored-reference class
+};
+
+class Reference<lifetime a> {
+public:
+  int&<a> value;
+  Reference(int&<a> x, int t) : value(t) {}  //~ ERROR GTI-S2045 Stored reference field 'value'
+};
+
+int main() {
+  int x = 1;
+  Parameter<_> parameter{x, 3};  //~ ERROR GTI-S2045 Construction of a stored-reference carrier
+  Reference<_> reference{x, 3};  //~ ERROR GTI-S2045 Construction of a stored-reference carrier
+  return parameter.item.get() + reference.value;
+}

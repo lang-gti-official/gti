@@ -765,6 +765,13 @@ What the list then holds stays tied to that owner. Moving the list, or an
 element of it, into a global, a capture, the caller's storage or the receiver is
 refused (`GTI-S2045`) unless the caller's own lifetimes declare that store.
 
+A constructor may set its object's fields from what its reference parameters
+refer to, or from what a by-value parameter it leaves unchanged carries,
+because its caller sees those borrows. A field cannot keep a borrow of the
+constructor's own local or of a by-value parameter itself (`GTI-S2045`): that
+storage ends when the constructor returns. Using such a borrow only while the
+constructor runs is allowed.
+
 An override may keep what it is passed, or a borrow of what a reference
 argument refers to, only if its own lifetimes and those of every base method
 that can reach it declare that store.

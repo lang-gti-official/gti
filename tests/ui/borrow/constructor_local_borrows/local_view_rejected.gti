@@ -1,0 +1,86 @@
+// A constructor cannot leave its object borrowing one of its own locals.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+// The view is made in a local first.
+class Stored<lifetime a> {
+public:
+  mut View<a> item;
+  Stored(int&<a> x) : item(View<a>(x)) {
+    int t = 3;
+    View<a> v = View<a>(t);
+    this.item = v;  //~ ERROR GTI-S2045 This stores a reference in something that outlives this function
+  }
+};
+
+// The view is made where it is stored.
+class Direct<lifetime a> {
+public:
+  mut View<a> item;
+  Direct(int&<a> x) : item(View<a>(x)) {
+    int t = 3;
+    this.item = View<a>(t);  //~ ERROR GTI-S2045
+  }
+};
+
+// A reference local still refers to the constructor's own storage.
+class Referenced<lifetime a> {
+public:
+  mut View<a> item;
+  Referenced(int&<a> x) : item(View<a>(x)) {
+    int t = 3;
+    int&<a> r = t;
+    this.item = View<a>(r);  //~ ERROR GTI-S2045
+  }
+};
+
+// A reference a local view holds still refers to the constructor's storage.
+class ThroughView<lifetime a> {
+public:
+  mut View<a> item;
+  ThroughView(int&<a> x) : item(View<a>(x)) {
+    int t = 3;
+    View<a> v = View<a>(t);
+    View<a> w = v;
+    this.item = View<a>(w.value);  //~ ERROR GTI-S2045
+  }
+};
+
+// Storing on only one path is still a store.
+class Conditional<lifetime a> {
+public:
+  mut View<a> item;
+  Conditional(int&<a> x, bool flag) : item(View<a>(x)) {
+    int t = 3;
+    if (flag) {
+      this.item = View<a>(t);  //~ ERROR GTI-S2045
+    }
+  }
+};
+
+// A by-value parameter belongs to the constructor too.
+class Parameter<lifetime a> {
+public:
+  mut View<a> item;
+  Parameter(int&<a> x, int t) : item(View<a>(x)) {
+    this.item = View<a>(t);  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  int x = 1;
+  Stored<_> stored{x};
+  Direct<_> direct{x};
+  Referenced<_> referenced{x};
+  ThroughView<_> throughView{x};
+  Conditional<_> conditional{x, true};
+  Parameter<_> parameter{x, 3};
+  return stored.item.get() + direct.item.get() + referenced.item.get() +
+         throughView.item.get() + conditional.item.get() +
+         parameter.item.get();
+}
