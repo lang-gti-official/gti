@@ -1,0 +1,17 @@
+// A procedural signature's innermost namespace directive determines its grammar.
+// --- main.gti
+import "library.gti";
+int main() { return controls::view! { Café {42} } - 42; }
+// --- library.gti
+export module library;
+import std.syntax;
+namespace raw { using Input = std::syntax::tokens; }
+namespace text { using Input = std::syntax::source; }
+using namespace raw;
+namespace controls {
+using namespace text;
+export #macro(proc) std::syntax::expr view(Input input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, 2u64));
+}
+}

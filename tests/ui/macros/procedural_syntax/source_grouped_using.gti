@@ -1,0 +1,16 @@
+// A grouped using supplies the grammar of a selected procedural macro.
+// --- main.gti
+import "library.gti";
+using controls::async::{view, padding,};
+int main() { return view! { Café {42} } - padding(); }
+// --- library.gti
+export module library;
+import std.syntax;
+using std::syntax::{expr, source};
+export namespace controls::async {
+int padding() { return 42; }
+#macro(proc) expr view(source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, 2u64));
+}
+}

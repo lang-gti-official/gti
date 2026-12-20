@@ -1,0 +1,16 @@
+// The element reference keeps its owner mutably borrowed through the
+// reference it was formed from.
+class S {
+public:
+  mut int[3] v = {4, 5, 6};
+  constexpr S() {}
+};
+int main() {
+  mut S t{};
+  mut S& s = t;
+  int k = 1;
+  mut int& z = s.v[k];
+  int w = t.v[0]; //~ ERROR GTI-S2017 Cannot read storage while an overlapping mutable borrow may still be live.
+  z = 9;
+  return w;
+}

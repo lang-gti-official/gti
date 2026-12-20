@@ -112,6 +112,10 @@ identifier as a later segment of a path, so the RFC's `import std.async;` and
   always reaches it through a prefix, so the standard library's
   `export module async;` is imported as `std.async`.
 
+In a grouped declaration, the parser treats each member as a later path
+segment. For example, `using lib::{async, run};` selects `lib::async` and
+`lib::run`. This does not permit a bare `async` as the start of a path.
+
 Everywhere else `async` stays the keyword: an unqualified `async` used as a
 variable, function, type, field or parameter name, the first segment of a
 path (`async::x`, `import async;`), a namespace declared without a path

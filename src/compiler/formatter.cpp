@@ -256,6 +256,7 @@ public:
         if (requiresLayout[index] != RequiresBrace::Body) {
           state.endRequiresClause();
         }
+        const bool usingGroup = isUsingGroupBrace(lexemes, index);
         const bool directInitializer = isDirectInitializerBrace(lexemes, index);
         const bool doBody = previous != nullptr &&
                             previous->kind == Kind::Word &&
@@ -267,8 +268,8 @@ public:
             (previous != nullptr && previous->kind == Kind::Comma) ||
             (previous != nullptr && previous->kind == Kind::Word &&
              previous->text == "return") ||
-            directInitializer) {
-          if (directInitializer) {
+            directInitializer || usingGroup) {
+          if (directInitializer || usingGroup) {
             state.trimSpaces();
           } else if (previous != nullptr &&
                      previous->kind == Kind::RightParen) {
@@ -1653,6 +1654,23 @@ private:
       }
     }
     return false;
+  }
+
+  static bool isUsingGroupBrace(const std::vector<Lexeme> &lexemes,
+                                std::size_t brace) {
+    const Lexeme *scope = previousSyntaxLexeme(lexemes, brace);
+    if (scope == nullptr || scope->kind != Kind::Scope)
+      return false;
+    do {
+      const Lexeme *segment = previousSyntaxLexeme(
+          lexemes, static_cast<std::size_t>(scope - lexemes.data()));
+      if (segment == nullptr || segment->kind != Kind::Word)
+        return false;
+      scope = previousSyntaxLexeme(
+          lexemes, static_cast<std::size_t>(segment - lexemes.data()));
+    } while (scope != nullptr && scope->kind == Kind::Scope);
+    return scope != nullptr && scope->kind == Kind::Word &&
+           scope->text == "using";
   }
 
   static bool isDirectInitializerBrace(const std::vector<Lexeme> &lexemes,

@@ -1,0 +1,11 @@
+// Macro body and argument names use the namespace directives of their respective source units.
+// --- main.gti
+import "library.gti";
+namespace caller { constexpr int measure(bool pick) { return pick ? 1 : 0; } }
+using namespace caller;
+int main() { return combine!(measure(true)) - 43; }
+// --- library.gti
+export module library;
+namespace provider { constexpr int measure() { return 42; } }
+using namespace provider;
+export #macro int combine(int argument) { return measure() + argument; }

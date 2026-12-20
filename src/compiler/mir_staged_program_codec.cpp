@@ -15,7 +15,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-4\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-5\n";
 struct BadArchive {};
 enum class Shape {
   Record,

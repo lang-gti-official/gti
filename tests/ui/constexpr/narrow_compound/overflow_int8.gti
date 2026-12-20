@@ -1,0 +1,37 @@
+// Compound assignment that leaves the int8_t range fails at its checked conversion, through a pointer as for a named place.
+
+class Tadd { public: mut int8_t c = int8_t(124); constexpr Tadd() {} };
+constexpr int add_pointer() { mut Tadd t{}; unsafe { mut Tadd* p = &t; p->c += int8_t(10); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int add_pointer_value = add_pointer();
+constexpr int add_deref() { mut Tadd t{}; unsafe { int8_t* p = &t.c; *p += int8_t(10); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int add_deref_value = add_deref();
+constexpr int add_named() { mut Tadd t{}; t.c += int8_t(10); return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int add_named_value = add_named();
+class Tsub { public: mut int8_t c = int8_t(-125); constexpr Tsub() {} };
+constexpr int sub_pointer() { mut Tsub t{}; unsafe { mut Tsub* p = &t; p->c -= int8_t(10); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int sub_pointer_value = sub_pointer();
+constexpr int sub_deref() { mut Tsub t{}; unsafe { int8_t* p = &t.c; *p -= int8_t(10); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int sub_deref_value = sub_deref();
+constexpr int sub_named() { mut Tsub t{}; t.c -= int8_t(10); return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int sub_named_value = sub_named();
+class Tmul { public: mut int8_t c = int8_t(124); constexpr Tmul() {} };
+constexpr int mul_pointer() { mut Tmul t{}; unsafe { mut Tmul* p = &t; p->c *= int8_t(2); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int mul_pointer_value = mul_pointer();
+constexpr int mul_deref() { mut Tmul t{}; unsafe { int8_t* p = &t.c; *p *= int8_t(2); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int mul_deref_value = mul_deref();
+constexpr int mul_named() { mut Tmul t{}; t.c *= int8_t(2); return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int mul_named_value = mul_named();
+class Tshl { public: mut int8_t c = int8_t(124); constexpr Tshl() {} };
+constexpr int shl_pointer() { mut Tshl t{}; unsafe { mut Tshl* p = &t; p->c <<= int8_t(9); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int shl_pointer_value = shl_pointer();
+constexpr int shl_deref() { mut Tshl t{}; unsafe { int8_t* p = &t.c; *p <<= int8_t(9); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int shl_deref_value = shl_deref();
+constexpr int shl_named() { mut Tshl t{}; t.c <<= int8_t(9); return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int shl_named_value = shl_named();
+class Tdiv { public: mut int8_t c = int8_t(-128); constexpr Tdiv() {} };
+constexpr int div_pointer() { mut Tdiv t{}; unsafe { mut Tdiv* p = &t; p->c /= int8_t(-1); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int div_pointer_value = div_pointer();
+constexpr int div_deref() { mut Tdiv t{}; unsafe { int8_t* p = &t.c; *p /= int8_t(-1); } return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int div_deref_value = div_deref();
+constexpr int div_named() { mut Tdiv t{}; t.c /= int8_t(-1); return int(t.c); }  //~ ERROR GTI-S2057 A constexpr integer conversion is outside the target type's range
+constexpr int div_named_value = div_named();

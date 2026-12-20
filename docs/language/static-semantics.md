@@ -386,12 +386,18 @@ namespace exports its nested declarations under the ordinary module rules.
 shorthand, qualification, and alias spelling.
 
 A selective declaration such as `using ui::button;` makes a visible direct
-namespace member available to unqualified lookup. It may appear at source-unit
-scope, in a namespace body, or in a compound block. `using namespace ui;` may
-appear only in a compound block, where it makes the target namespace's visible
-direct members available. The directives apply after their declaration, stay
-within the enclosing lexical scope and source unit, and cannot be exported.
-The target namespace and its members use the normal module visibility rules.
+namespace member available to unqualified lookup. A group such as
+`using ui::controls::{Button, Card};` selects each listed member as if named
+in a separate declaration with the same prefix. A group requires at least one
+direct member name and permits a trailing comma. `using namespace ui;` makes
+all visible direct members of the target namespace available.
+
+Both forms may appear at source-unit scope, in a namespace body, or in a
+compound block. They apply after the complete declaration, including in later
+openings of the same namespace in the same source unit. A block binding ends
+with the block. Neither form can be exported or makes names available in
+another source unit. The target namespace and its members use the normal
+module visibility rules.
 
 Ordinary declarations take precedence. When using lookup is needed, the
 innermost contributing scope wins. Multiple directives that name the same

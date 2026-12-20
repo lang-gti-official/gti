@@ -836,18 +836,40 @@ bool referenceParameterReturnPublication(const MirBody &body,
         return self(self, address, *initializeBlock, *initialize, depth + 1,
                     reached);
       }
+      if (pastStoredReference || address->root != MirPlaceRootKind::Loan ||
+          !address->projections.empty())
+        return false;
+      // A named result can be reached through several accessors before
+      // initialization. The address is still the last result, but its
+      // authority has to reach this exact formal through every call.
       const auto *resultLoan = body.findLoan(address->loan);
-      return !pastStoredReference && address->root == MirPlaceRootKind::Loan &&
-             address->projections.empty() && resultLoan != nullptr &&
-             resultLoan->kind == MirLoanKind::CallResult &&
-             resultLoan->parent == retained->id &&
-             (resultLoan->source == retained->source ||
-              mir_detail::referenceParameterContainsPlace(
-                  body, *retained, resultLoan->source)) &&
-             resultLoan->storedDependency == retained->storedDependency &&
-             resultLoan->producedBy != 0 &&
-             (runtime->access == AccessMode::ReadOnly ||
-              resultLoan->access == AccessMode::Mutable);
+      const bool nested = resultLoan && resultLoan->parent != retained->id;
+      while (resultLoan) {
+        if (resultLoan->kind != MirLoanKind::CallResult ||
+            resultLoan->producedBy == 0 ||
+            resultLoan->storedDependency != retained->storedDependency ||
+            (runtime->access == AccessMode::Mutable &&
+             resultLoan->access != AccessMode::Mutable) ||
+            (resultLoan->source != retained->source &&
+             !mir_detail::referenceParameterContainsPlace(body, *retained,
+                                                          resultLoan->source)))
+          return false;
+        // The direct proof above also supports selected results. Do not
+        // discard extra owners or selection conditions on an indirect path.
+        if (nested &&
+            (resultLoan->entry || resultLoan->escapes || resultLoan->twoPhase ||
+             resultLoan->lifecycleBound || resultLoan->referenceSelection ||
+             !resultLoan->conditions.empty() ||
+             !resultLoan->additionalDependencies.empty() ||
+             !resultLoan->designatedFields.empty()))
+          return false;
+        if (resultLoan->parent == retained->id)
+          return true;
+        if (!resultLoan->parent || resultLoan->parent >= resultLoan->id)
+          return false;
+        resultLoan = body.findLoan(resultLoan->parent);
+      }
+      return false;
     };
     // A by-value local carrier whose only supplier is this parameter (its
     // single initialization stores a call result whose Stored loan is sourced

@@ -3612,6 +3612,19 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
                              .end = span.end,
                              .line = span.line});
   };
+  const auto addIndexFailure = [&](const ExprPtr &object,
+                                   const Token &bracket) {
+    const SemanticType objectType = semanticModel.typeOf(*object);
+    if (objectType.kind == SemanticType::Array) {
+      anchor(bracket);
+      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
+                        DefinedFailureDetail::FixedArray);
+    } else if (objectType.kind == SemanticType::StringView) {
+      anchor(bracket);
+      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
+                        DefinedFailureDetail::StringView);
+    }
+  };
   const auto selectedConstructor = [&] {
     const auto *construction = semanticModel.findConstruction(expr);
     if (construction == nullptr ||
@@ -3645,6 +3658,13 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
     if (resolved->function != 0 &&
         (!assignmentExpression || loweredAssignmentCall)) {
       operation.propagation = failurePropagation(resolved->dispatch);
+    }
+    // An element assignment call first selects its receiver element, with
+    // the same bounds check as a built-in element store. HIR gives this
+    // check to the selected receiver, ahead of the call.
+    if (loweredAssignmentCall && kind == ExprKind::IndexSet) {
+      const auto *set = static_cast<const IndexSet *>(&expr);
+      addIndexFailure(set->object(), set->bracket());
     }
     return operation;
   }
@@ -4003,19 +4023,6 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
     return operation;
   }
 
-  const auto addIndexFailure = [&](const ExprPtr &object,
-                                   const Token &bracket) {
-    const SemanticType objectType = semanticModel.typeOf(*object);
-    if (objectType.kind == SemanticType::Array) {
-      anchor(bracket);
-      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
-                        DefinedFailureDetail::FixedArray);
-    } else if (objectType.kind == SemanticType::StringView) {
-      anchor(bracket);
-      addFailureOutcome(operation, DefinedFailureCode::IndexOutOfBounds,
-                        DefinedFailureDetail::StringView);
-    }
-  };
   if (kind == ExprKind::Index) {
     const auto *index = static_cast<const Index *>(&expr);
     addIndexFailure(index->object(), index->bracket());
@@ -7270,11 +7277,13 @@ auto SemanticVisitor::Impl::usingQualifiedName(
 
   std::optional<std::string> found;
   bool conflict = false;
-  const auto consider = [&](const UsingBinding &binding) {
+  const auto consider = [&](const UsingBinding &binding,
+                            std::optional<std::size_t> definitionOffset = {}) {
     const auto &decl = *binding.declaration;
     const auto declarationEnd =
         decl.extent() ? decl.extent()->end : decl.target().last().position;
-    if (decl.keyword().source != use.source || use.position < declarationEnd ||
+    if ((!definitionOffset && decl.keyword().source != use.source) ||
+        definitionOffset.value_or(use.position) < declarationEnd ||
         (!decl.opensNamespace() && decl.target().last().lexeme != use.lexeme))
       return;
     const auto key = binding.targetNamespace + "::" + use.lexeme;
@@ -7304,12 +7313,18 @@ auto SemanticVisitor::Impl::usingQualifiedName(
     }
   }
   if (namespaceBindings != catalog.namespaceUsingDeclarations.end()) {
+    // Generated definition-owned names carry the caller's diagnostic span.
+    // Their using directives take effect at the definition's lexical point.
+    const auto definitionOffset =
+        macro && macro->definition && use.generated
+            ? std::optional<std::size_t>(macro->definitionOffset)
+            : std::nullopt;
     for (std::size_t depth = scope.size() + 1; depth > 0; --depth) {
       for (const auto &binding : namespaceBindings->second)
         if (binding.declarationScope.size() == depth - 1 &&
             std::equal(binding.declarationScope.begin(),
                        binding.declarationScope.end(), scope.begin()))
-          consider(binding);
+          consider(binding, definitionOffset);
       if (found)
         return result();
     }

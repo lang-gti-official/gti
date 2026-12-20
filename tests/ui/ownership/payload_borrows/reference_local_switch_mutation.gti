@@ -1,0 +1,23 @@
+// A payload reference bound through a mutable reference local keeps the enum
+// borrowed: assigning through that local conflicts with it.
+class Shape {
+public:
+  int side;
+  constexpr Shape(int side) : side(side) {}
+};
+
+enum class Item { none, count(int n), shape(Shape s) };
+
+int side_after_reset() {
+  mut Item item = Item::shape(Shape(3));
+  mut Item& ref = item;
+  switch (ref) {
+  case Item::shape(auto& s): {
+    ref = Item::count(1); //~ ERROR GTI-S2017
+    return s.side;
+  }
+  default: return 0;
+  }
+}
+
+int main() { return side_after_reset(); }

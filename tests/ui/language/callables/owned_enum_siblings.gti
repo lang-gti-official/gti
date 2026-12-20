@@ -1,0 +1,43 @@
+// A consuming switch relocates both owning callbacks and reads the scalar between them, dropping each capture once.
+//@ run-pass
+//@ stdout: 11
+//@ stdout: 1
+//@ stdout: 2
+//@ stdout: 14
+//@ stdout: 4
+//@ stdout: 3
+import std.functional;
+import std.utility;
+import std.vector;
+
+class Token {
+public:
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { std::println(this.id); }
+};
+
+using Action = std::move_only_function<void() &&>;
+enum Item { Choose(Action left, bool first, Action right), Empty };
+
+int main() {
+  mut std::vector<Item> items{};
+  auto a = [held = Token(1)]() { std::println(held.id + 10); };
+  auto b = [held = Token(2)]() { std::println(held.id + 10); };
+  auto c = [held = Token(3)]() { std::println(held.id + 10); };
+  auto d = [held = Token(4)]() { std::println(held.id + 10); };
+  items.push_back(Item::Choose(Action(std::move(a)), true, Action(std::move(b))));
+  items.push_back(Item::Choose(Action(std::move(c)), false, Action(std::move(d))));
+  for (mut auto item : std::move(items).into_range()) {
+    switch (std::move(item)) {
+      case Item::Choose(left, first, right):
+        if (first) std::move(left)();
+        else std::move(right)();
+        break;
+      case Item::Empty: return 1;
+    }
+  }
+  return 0;
+}

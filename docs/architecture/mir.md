@@ -265,6 +265,25 @@ projections share one canonical root cell; writes replace the immutable array
 along the selected path, preserving independent copies. Array materialization,
 projection traversal, and backing-vector copies consume the shared step budget
 before allocation. Index bounds fail at the executing MIR instruction.
+A staged index check validates the selected place even if one of its fields
+has been moved. Reads still check whether the value they access is live.
+Conditional temporaries publish their values into the hidden slot selected by
+the MIR cleanup obligation. A consuming call through a retained receiver
+retires the original place so cleanup skips values the call moved out.
+`GTI_TRACE_MACRO_STEPS=1` writes each step-charging evaluation's record to
+stderr: a `macro-step-begin` line with its step limit, one `macro-step` line
+per charge, and a `macro-step-end` line with the (steps, failure, message,
+function, block, instruction) tuple the evaluation reported. `message=` names
+the failure's detail text from one table in the evaluator; a procedural macro
+prints that text as its diagnostic, and other constant contexts print their
+bounded-limit text. Each charge line carries the tuple the evaluation would
+report if that charge were the first to overrun, so the outcome at every
+smaller limit k is the first line with `before + amount > k`, or the end tuple
+when none overruns. Where a caller sets a failed charge aside, the charge that
+then reports the limit adds nothing and overruns at the same count, so the
+set-aside charge carries that report's failure and message. The record is
+observational: it charges nothing and changes no result, and a traced
+procedural request runs whole rather than replaying a staged prefix.
 Passive structural records also admit by-value parameters, local copies,
 field/index projection composition, field mutation, and returned values. Their
 exact class instance supplies field-symbol/type identity; external constant
@@ -2368,9 +2387,12 @@ Read-only structural range elements retain the exact iterator dereference
 a range reached through a borrowed-success carrier and reference accessor.
 Source-defined iterators can carry that exact owner through a separate
 `storedDependency` rather than a parent reborrow; both relations retain their
-independent identity and child-first endpoint checks. When the range is a
-reference formal's referent, the range loan is the formal's entry loan, which
-no local binding carries: the cursor keeps its `begin()` `Stored` loan directly
+independent identity and child-first endpoint checks. A structural traversal
+through a read-only formal with an opaque, single stored entry group gives
+the hidden range reference a loop-local reborrow below the formal. That
+loan names the selected range storage and keeps the external dependency
+separate, even when another accessor also uses the formal. When the range
+loan is the formal's entry loan, the cursor keeps its `begin()` `Stored` loan directly
 below the entry, and the staged element owner and element alias carry the
 element access `CallResult` whose `storedDependency` is that cursor. The
 program verifier
@@ -2477,6 +2499,13 @@ keeps the accessor result's external dependency separately from the physical
 referent address. This applies to `Construct` as well as function calls;
 verification checks the exact constructor input and dependency before either
 backend can use the carrier.
+
+When a call stages a temporary guard by value, its stored dependency can
+lead through a local alias. That alias protects the underlying owner. The
+receiver is still the guard, including when short-circuit evaluation places
+it in a hidden slot. Verification checks the exact producer, materialization
+and drop before accepting the reference. A local loan found through the
+guard does not by itself identify a range cursor.
 
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
@@ -2864,6 +2893,12 @@ fallible carrier whose external owner matches the parameter. Matching types or
 carrier membership alone do not establish the address. Parameter publication
 of a referent cannot fall back to the weaker complete-carrier transfer rule;
 forwarding an entire carrier still preserves its existing runtime value.
+The initializer may receive that exact address through a chain of ordinary
+call-result loans, as in a recursive tree search. Verification walks every
+strictly older parent back to the same parameter authority. Each intermediate
+result must preserve its source, stored dependency and access, and cannot add a
+selection, condition, owner dependency, lifecycle obligation or two-phase
+reservation.
 Direct field addresses use the same proof, including fields reached through a
 previously initialized reference alias. Each alias initialization must dominate
 its consumer; its declared reference referent is checked separately from any
@@ -3666,9 +3701,13 @@ boundary. This closes effects only; dispatch, failure edges, cleanup and argumen
 scheduling stay unchanged, and a readonly receiver does not imply a pure callee.
 For an exact persistent-storage reference input, the independently verified
 `CallInput` checkpoint also starts protection before later inputs execute.
-Its unique consuming invocation (or an interrupted invocation's terminal
-boundary) ends that explicit scheduling interval. The verifier walks that
-interval through the existing CFG and uses the same canonical overlap rules,
+The interval includes the consuming invocation and the evaluation of every
+later input. If a later input fails, the verified failure edge cannot resume
+a normal invocation. The staged reference's only use is then unreachable,
+so its scheduling interval ends on that edge before cleanup. Without a
+known normal consumer the interval still extends to the terminal boundary.
+Independent loans and prepared owners keep their own cleanup obligations.
+The verifier walks this interval through the CFG using canonical overlap rules,
 including hidden callee effects; it does not infer another NLL lifetime or
 invent a temporary borrow that an otherwise legal returned reference would
 need to outlive. Already-loaned inputs retain their ordinary loan proof.
@@ -4626,8 +4665,12 @@ semantic loan places.
 
 A reference bound to an enum payload borrows the extracted field. Through a
 reference carrier it reborrows the carrier's loan and keeps that loan's stored
-dependency; from a local enum it has no parent, and through a reference
-result it keeps that result's stored dependency. A stored-reference extraction
+dependency, never naming that loan as both parent and dependency. An object's
+reference field is such a carrier when the object's Stored group names that
+field; under a group with no field path (a plain read-only group keeps its
+bare shape) the payload borrows the object's storage with no parent and
+depends on the group. From a local enum it has no parent, and through a
+reference result it keeps that result's stored dependency. A stored-reference extraction
 instead records a reference selection from its MIR instruction: the payload's
 path and type in the carrier's instantiated enum, guarded by the extracted
 alternative, transferring the carrier value's group when the extraction

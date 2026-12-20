@@ -1,0 +1,39 @@
+// A view method on a view field reached through a smart pointer borrows the
+// text's owner, not the pointer.
+//@ run-pass
+import std.string;
+import std.memory;
+class Hv {
+public:
+  mut std::string_view v = "";
+  constexpr Hv() {}
+};
+int direct() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  return int(h->v.substr(0, 3).size());
+}
+int kept() {
+  std::string s = std::string("abcdef");
+  mut auto h = std::make_unique<Hv>();
+  h->v = s.view();
+  std::string_view k = h->v.substr(1, 2);
+  return int(k.size()) + (k[0] == 'b' ? 0 : 10);
+}
+int outlives_holder() {
+  std::string s = std::string("abcdef");
+  mut std::string_view k = "";
+  {
+    mut auto h = std::make_unique<Hv>();
+    h->v = s.view();
+    k = h->v.substr(2, 4);
+  }
+  return int(k.size()) + (k[0] == 'c' ? 0 : 10);
+}
+int main() {
+  if (direct() != 3) return 1;
+  if (kept() != 2) return 2;
+  if (outlives_holder() != 4) return 3;
+  return 0;
+}

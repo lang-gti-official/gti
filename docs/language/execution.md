@@ -202,8 +202,10 @@ constexpr std::syntax::expr expand<G>(G generator, std::syntax::tokens input)
 }
 ```
 
-Generated identifiers resolve in
-the definition context. Spliced caller tokens preserve caller lookup.
+Generated identifiers resolve in the definition context, including the
+using declarations and namespace directives in effect at the definition.
+A caller span supplied for diagnostics does not change that lookup point.
+Spliced caller tokens preserve caller lookup.
 For a named call, the callee determines lookup even when the parentheses
 come from a different context. For example, a macro can append `()` to a
 caller-supplied `ui::Card` without importing `ui` itself. Supplying just the
@@ -884,7 +886,8 @@ on failure paths.
 
 This does not permit runtime ownership in `constexpr` program storage or
 stored borrowed state in globals. The concurrent profile still requires
-immutable, share-capable globals. Compiler-private unique-owner bindings retain
+immutable globals under the [sharing policy](ownership-and-lifetimes.md),
+including the constant text exception. Compiler-private unique-owner bindings retain
 their separate storage restrictions. Restricted persistent embedding contracts
 that disallow active-cleanup program storage remain restricted; hosted shutdown
 does not implicitly define an embedding/unload lifetime.

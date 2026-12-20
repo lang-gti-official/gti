@@ -3846,7 +3846,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   };
   std::unordered_map<MirInstructionId, std::vector<StagedStorageInput>> staged;
   if (query != nullptr) {
-    std::unordered_map<MirValueId, MirInstructionId> inputConsumers;
+    struct InputConsumer {
+      MirInstructionId id = 0;
+      bool normal = false;
+    };
+    std::unordered_map<MirValueId, InputConsumer> inputConsumers;
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
         if (instruction.tombstone || !orderedInvocation(instruction))
@@ -3879,7 +3883,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           retainDirect(operand);
         const auto retain = [&](const MirOperand &operand) {
           if (operand.kind == MirOperandKind::Value)
-            inputConsumers.emplace(operand.value, instruction.id);
+            inputConsumers.emplace(
+                operand.value,
+                InputConsumer{instruction.id, block.activeFailure == 0});
         };
         if (instruction.receiver)
           retain(*instruction.receiver);
@@ -3914,10 +3920,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                         }))
           continue;
         const auto foundConsumer = inputConsumers.find(*input.result);
-        const MirInstructionId consumer =
-            foundConsumer == inputConsumers.end() ? 0 : foundConsumer->second;
-        // An interrupted invocation has no consumer; its already bound inputs
-        // remain protected until the verified terminal failure boundary.
+        const auto consumer = foundConsumer == inputConsumers.end()
+                                  ? InputConsumer{}
+                                  : foundConsumer->second;
         std::vector<std::pair<MirBlockId, std::size_t>> pending{
             {inputBlock.id, start + 1}};
         std::set<std::pair<MirBlockId, std::size_t>> visited;
@@ -3946,15 +3951,27 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                      input.callInputKind == HirCallInputKind::MutableBorrow
                          ? AccessMode::Mutable
                          : AccessMode::ReadOnly,
-                 .consumer = consumer});
-            if (instruction.id == consumer) {
+                 .consumer = consumer.id});
+            if (instruction.id == consumer.id) {
               consumed = true;
               break;
             }
           }
-          if (!consumed)
-            for (const auto successor : successors(current->terminator))
-              pending.emplace_back(successor, 0);
+          if (consumed)
+            continue;
+          // The failure edge of a later argument cannot return to a normal
+          // invocation. Its staged reference has no other use. Keep checking
+          // the producer itself, all ordinary loans and the cleanup of any
+          // prepared owners. Without a known normal consumer, stay
+          // conservative.
+          const auto &term = current->terminator;
+          if (consumer.normal && current->activeFailure == 0 &&
+              term.kind == MirTerminatorKind::Invoke) {
+            pending.emplace_back(term.target, 0);
+            continue;
+          }
+          for (const auto successor : successors(term))
+            pending.emplace_back(successor, 0);
         }
       }
     }
@@ -5220,6 +5237,47 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                          "read-only loan " + std::to_string(place.throughLoan) +
                              " is used for a write in " + context,
                          block.id, instruction);
+        }
+      }
+
+      // A loan that depends on a stored group without reborrowing from it,
+      // such as what `view.get()` returns, borrows the carrier and yet may
+      // refer into the group's referent. Reaching that referent again
+      // through the carrier's own reference, as in `view.h.items`, is a
+      // second path to storage the loan lends, which its source (the
+      // carrier) does not show. Reborrows of the group are checked exactly
+      // above and below.
+      if (place.throughLoan != 0 &&
+          body.loans[place.throughLoan - 1].kind == MirLoanKind::Stored) {
+        for (const auto id : liveLoanIds()) {
+          const auto &derived = body.loans[id - 1];
+          const MirLoanFlowState derivedState = active[id - 1];
+          if (derivedState == MirLoanFlowState::Inactive ||
+              isParkedLoan(derivedState) || id == exemptLoan ||
+              derived.storedDependency != place.throughLoan ||
+              isLoanAncestor(body, id, place.throughLoan) ||
+              isLoanAncestor(body, place.throughLoan, id) ||
+              (!write && (derived.access != AccessMode::Mutable ||
+                          derivedState == MirLoanFlowState::Reserved)))
+            continue;
+          MirVerificationResult rejected = failure(
+              body, owner,
+              std::string(write ? "write" : "read") + " through stored loan " +
+                  std::to_string(place.throughLoan) +
+                  " conflicts with active dependent loan " +
+                  std::to_string(id) + " in " + context,
+              block.id, instruction);
+          MirInstructionKind rejectedKind = MirInstructionKind::Compute;
+          for (const MirInstruction &candidate : block.instructions)
+            if (candidate.id == instruction)
+              rejectedKind = candidate.kind;
+          rejected.errors.back().borrow = {.kind =
+                                               MirBorrowRejectionKind::Conflict,
+                                           .write = write,
+                                           .loanAccess = derived.access,
+                                           .loan = id,
+                                           .instruction = rejectedKind};
+          return rejected;
         }
       }
 
@@ -10949,11 +11007,14 @@ bool requiresMirFailureControlFlow(const MirInstruction &instruction) {
   // Forming a checked reference evaluates its indexed place without loading
   // the referent. Failure must propagate before any reference is published;
   // it is not a terminal containment boundary merely because it is a Borrow.
+  // A reborrow through a reference (a Loan operand) selects its element the
+  // same way.
   if (instruction.kind == MirInstructionKind::Borrow && instruction.loan &&
       instruction.operands.size() == 1 && instruction.lifecycle.empty() &&
       !instruction.result && !instruction.destination &&
       (instruction.operands.front().kind == MirOperandKind::BorrowRead ||
-       instruction.operands.front().kind == MirOperandKind::BorrowWrite) &&
+       instruction.operands.front().kind == MirOperandKind::BorrowWrite ||
+       instruction.operands.front().kind == MirOperandKind::Loan) &&
       instruction.info.category == ValueCategory::Place &&
       instruction.definedFailure.propagation == FailurePropagationKind::None &&
       !instruction.definedFailure.localOrigins.empty() &&

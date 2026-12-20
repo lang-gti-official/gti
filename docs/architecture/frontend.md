@@ -48,7 +48,11 @@ once, following their re-exports. A per-load `ProceduralInputs` index reads
 the providers’ declaration syntax, including inactive branches. Only
 compiler-bound types from the trusted syntax module establish a grammar.
 Aliases, namespace scopes and earlier using declarations contribute possible
-bindings. A conditional binding leaves its fallback in consideration.
+bindings. The prefix scanner records a grouped selection only after the
+closing brace and semicolon, with one binding per member. Ordinary
+declarations take precedence. Selective and whole-namespace bindings
+contribute together at the innermost matching scope. A conditional binding
+leaves its fallback in consideration.
 Conflicting grammars produce GTI-S2124 before the suffix can supply imports.
 An unavailable grammar leaves ordinary token scanning in force.
 
@@ -467,6 +471,15 @@ The parser rejects the obsolete `[[unsafe]]` spelling with a
 spelling-only migration diagnostic while retaining a recovered declaration
 for tooling. Neither syntax form grants implicit permission to the body;
 semantics owns the caller contract and each lexical unsafe operation.
+
+A grouped using declaration (`using ui::{Button, Card};`) expands into one
+ordinary `UsingDecl` per member in the enclosing statement list. The nodes
+share the full declaration extent and retain separate member tokens for
+diagnostics and navigation. The braces introduce no lexical scope. Before
+expansion, the parser and procedural prefix scanner apply the same 1 MiB
+budget for repeated prefixes. Each member after the first costs the prefix
+spelling including the trailing `::`, plus 128 bytes per prefix segment.
+Splitting a large selection into smaller declarations avoids this limit.
 
 Qualified namespace declarations (`namespace outer::inner { ... }`) expand
 directly into the same nested `NamespaceDecl` nodes as explicit blocks. Each

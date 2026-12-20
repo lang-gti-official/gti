@@ -1,0 +1,64 @@
+// A user compound-assignment operator applies to a field reached through a
+// raw pointer, as it does to the same field reached through `(*p).field`.
+//@ run-pass
+class Counter {
+public:
+  mut int value = 1;
+  Counter() {}
+  void operator+=(int k) mut { this.value = this.value + k; }
+  void operator-=(int k) mut { this.value = this.value - k; }
+};
+
+class Holder {
+public:
+  mut Counter counter{};
+  mut Counter[2] pair = {Counter(), Counter()};
+  Holder() {}
+};
+
+// A void compound operator on a member read back through the same pointer.
+class Offset {
+public:
+  mut int v = 40;
+  constexpr Offset() {}
+  constexpr void operator+=(int k) mut { this.v = this.v + k; }
+};
+
+class OffsetHolder {
+public:
+  mut int z = 1;
+  mut Offset o{};
+  constexpr OffsetHolder() {}
+};
+
+int offset_through_pointer() {
+  mut OffsetHolder h{};
+  unsafe {
+    mut OffsetHolder* p = &h;
+    p->o += 2;
+    return p->o.v;
+  }
+}
+
+void add_through(mut Holder* holder, int k) {
+  unsafe { holder->counter += k; }
+}
+
+int main() {
+  mut Holder holder{};
+  unsafe {
+    mut Holder* p = &holder;
+    p->counter += 4;
+    p->counter -= 2;
+    (*p).counter += 10;
+    p->pair[1] += 6;
+  }
+  add_through(&holder, 5);
+  if (holder.counter.value != 18)
+    return 1;
+  if (holder.pair[1].value != 7)
+    return 2;
+  if (offset_through_pointer() != 42)
+    return 3;
+  return 0;
+}

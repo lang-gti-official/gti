@@ -1,0 +1,78 @@
+// A member moved out of an object in a unique_ptr leaves the object live:
+// constant evaluation reaches its other members through the owner, restores
+// the moved one, and destroys the rest once, as the program does at run time.
+//@ run-pass
+import std.memory;
+class U {
+public:
+  mut std::unique_ptr<int> p = std::make_unique<int>(4);
+  mut int n = 1;
+  constexpr U() {}
+};
+class S {
+public:
+  mut int a = 1;
+  mut int[3] v = {4, 5, 6};
+  constexpr S() {}
+};
+class Q {
+public:
+  mut U u{};
+  mut S s{};
+  constexpr Q() {}
+};
+constexpr int eat(U u) { return u.n + *u.p; }
+constexpr int read_sibling() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  int k = eat(std::move(t->u));
+  return t->s.v[1] * 10 + k;
+}
+constexpr int write_sibling() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  int k = eat(std::move(t->u));
+  t->s.a = 7;
+  return t->s.a * 10 + k;
+}
+constexpr int write_sibling_through_pointer() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  unsafe {
+    mut Q* p = &*t;
+    int k = eat(std::move(t->u));
+    p->s.v[1] = 6;
+    return t->s.v[1] * 10 + k;
+  }
+}
+constexpr int restore() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  int k = eat(std::move(t->u));
+  t->u = U();
+  t->u.n = 3;
+  return t->u.n * 10 + k;
+}
+constexpr int replace_owner() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  int k = eat(std::move(t->u));
+  t = std::make_unique<Q>();
+  return *t->u.p * 10 + k;
+}
+constexpr int reset_owner() {
+  mut std::unique_ptr<Q> t = std::make_unique<Q>();
+  int k = eat(std::move(t->u));
+  t.reset();
+  return k;
+}
+constexpr int a = read_sibling();
+constexpr int b = write_sibling();
+constexpr int c = write_sibling_through_pointer();
+constexpr int d = restore();
+constexpr int e = replace_owner();
+constexpr int f = reset_owner();
+int main() {
+  if (a != 55 || read_sibling() != a) return 1;
+  if (b != 75 || write_sibling() != b) return 2;
+  if (c != 65 || write_sibling_through_pointer() != c) return 3;
+  if (d != 35 || restore() != d) return 4;
+  if (e != 45 || replace_owner() != e) return 5;
+  if (f != 5 || reset_owner() != f) return 6;
+  return 0;
+}

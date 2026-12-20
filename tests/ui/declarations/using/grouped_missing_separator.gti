@@ -1,0 +1,9 @@
+// A missing separator in a using group recovers without ending the block.
+namespace ui {
+int first() { return 1; }
+int second() { return 2; }
+}
+int main() {
+  using ui::{first second};  //~ ERROR GTI-P0001 Expect ',' or '}'
+  return 0;
+}

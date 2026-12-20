@@ -1,0 +1,19 @@
+// Constant evaluation refuses taking a field out of a record in a heap slot.
+import std.memory;
+import std.vector;
+class Pair {
+public:
+  mut int x = 0;
+  mut int y = 0;
+  constexpr Pair() {}
+};
+constexpr int take() {
+  mut std::vector<Pair> v{};
+  Pair q{};
+  v.push_back(q);
+  unsafe {
+    auto n = std::take_at(&v[0].x);
+    return n;
+  }
+}
+constexpr int value = take();  //~ ERROR GTI-S2057 Constant evaluation cannot take an element or field out of its enclosing object

@@ -2485,6 +2485,79 @@ int main() {
   expect(
       checkedPublication,
       "accessor-chain return should publish a fresh capability from its child");
+  const auto recursiveReference = lang::Frontend().analyze(
+      "recursive-reference-result.gti", R"(
+import std.vector;
+struct Node {
+  int value;
+  std::vector<Node> children;
+  Node(int value) : value(value), children(std::vector<Node>()) {}
+  Node& child_at(uint64_t index) { return this.children[index]; }
+  uint64_t child_count() { return this.children.size(); }
+};
+Node& find(Node& root, int value) {
+  if (root.value == value) { return root; }
+  for (mut uint64_t index = 0; index < root.child_count(); index++) {
+    auto& match = find(root.child_at(index), value);
+    if (match.value == value) { return match; }
+  }
+  return root;
+}
+int main() {
+  Node root{1};
+  return find(root, 1).value - 1;
+}
+)",
+      {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
+  expect(recursiveReference.canGenerateCode() &&
+             lang::verifyMirProgram(recursiveReference.mir).valid(),
+         "recursive accessor results should retain one exact parameter "
+         "authority through every call-result parent");
+  bool checkedRecursiveChain = false;
+  for (const auto &function : recursiveReference.mir.functionInstances()) {
+    if (checkedRecursiveChain)
+      break;
+    for (const auto &child : function.body.loans) {
+      const auto *parent = function.body.findLoan(child.parent);
+      if (child.kind != lang::MirLoanKind::CallResult || !parent ||
+          parent->kind != lang::MirLoanKind::CallResult)
+        continue;
+      checkedRecursiveChain = true;
+
+      auto brokenParent = recursiveReference.mir;
+      auto *parentBody = &const_cast<lang::MirFunctionInstance *>(
+                              brokenParent.findFunctionInstance(function.id))
+                              ->body;
+      parentBody->loans[child.id - 1].parent = 0;
+      expect(!lang::verifyMirProgram(brokenParent).valid(),
+             "recursive return publication must reject a missing "
+             "intermediate call-result parent");
+
+      auto brokenDependency = recursiveReference.mir;
+      auto *dependencyBody =
+          &const_cast<lang::MirFunctionInstance *>(
+               brokenDependency.findFunctionInstance(function.id))
+               ->body;
+      dependencyBody->loans[parent->id - 1].storedDependency = 0;
+      expect(!lang::verifyMirProgram(brokenDependency).valid(),
+             "recursive return publication must reject an intermediate "
+             "call result with different owner authority");
+
+      auto weakenedAccess = recursiveReference.mir;
+      auto *accessBody = &const_cast<lang::MirFunctionInstance *>(
+                              weakenedAccess.findFunctionInstance(function.id))
+                              ->body;
+      accessBody->loans[parent->id - 1].access = lang::AccessMode::ReadOnly;
+      accessBody->loans[child.id - 1].access = lang::AccessMode::Mutable;
+      expect(!lang::verifyMirProgram(weakenedAccess).valid(),
+             "recursive return publication must reject an access increase "
+             "across an intermediate call result");
+      break;
+    }
+  }
+  expect(checkedRecursiveChain,
+         "recursive reference return should contain a nested call-result "
+         "authority chain");
   expect(rejects(R"(
 class Cell {
 public:

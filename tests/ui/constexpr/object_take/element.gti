@@ -1,0 +1,13 @@
+// Constant evaluation refuses taking one fixed-array element out of its array.
+import std.memory;
+constexpr int pull(mut int[2]& a) {
+  unsafe {
+    auto n = std::take_at(&a[1]);
+    return n;
+  }
+}
+constexpr int take() {
+  mut int[2] a = {1, 42};
+  return pull(a);
+}
+constexpr int value = take();  //~ ERROR GTI-S2057 Constant evaluation cannot take an element or field out of its enclosing object

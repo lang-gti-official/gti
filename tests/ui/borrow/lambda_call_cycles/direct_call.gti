@@ -1,0 +1,31 @@
+// Control for through_lambda.gti: the same recursive group without the lambda
+// keeps the store.
+import std.string;
+struct Holder {
+  mut std::string_view value;
+  Holder(std::string_view v) : value(v) {}
+  void put(std::string_view input) mut { this.value = input; }
+};
+void g(mut Holder& holder, std::string_view value, int depth) {
+  if (depth == 0) {
+    holder.put(value);
+    return;
+  }
+  f(holder, value, depth);
+}
+void f(mut Holder& holder, std::string_view value, int depth) {
+  g(holder, value, depth - 1);
+}
+void user(mut Holder& holder) {
+  g(holder, "literal", 0);
+  {
+    std::string owner{"a heap text that is long enough to allocate"};
+    f(holder, owner.view(), 1);  //~ ERROR GTI-S2017
+  }
+  std::println(holder.value);
+}
+int main() {
+  mut Holder holder{"literal"};
+  user(holder);
+  return 0;
+}
