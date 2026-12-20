@@ -1,0 +1,24 @@
+// A reference a mutable accessor returned keeps the carrier's referent
+// exclusively borrowed: writing it through the carrier's own reference field
+// while an element reference is live would let the vector reallocate under it.
+//@ execution-profile: concurrent
+import std.vector;
+struct Holder {
+  mut std::vector<int> items{};
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+};
+int main() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut auto& h = view.get();
+  auto& e = h.items[0];
+  view.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}

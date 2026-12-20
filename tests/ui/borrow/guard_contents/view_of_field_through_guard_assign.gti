@@ -1,0 +1,20 @@
+// A guarded string cannot be replaced while a view of it through the guard accessor is live.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+
+struct Frame {
+  mut std::string title{};
+  Frame() = default;
+};
+
+bool retitle(std::mutex<Frame>& box) {
+  mut auto guard = box.lock();
+  mut auto& frame = guard.get();
+  auto title = frame.title.view();
+  frame.title = std::string("a longer replacement title"); //~ ERROR GTI-S2017
+  return title == "old";
+}
+
+int main() { return 0; }
