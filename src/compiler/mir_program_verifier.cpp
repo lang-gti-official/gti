@@ -1717,7 +1717,11 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
         seen.push_back(type);
         switch (type.kind) {
         case SemanticType::Reference:
-          if (type.arguments.size() != 1)
+          // A type-erased referent (`std::erased_object`, behind a span,
+          // `function_ref` or `erase_ref`) may be any object: unknown.
+          if (type.arguments.size() != 1 ||
+              exactMirCapabilityClass(program, type.arguments.front(),
+                                      CompilerCapabilityTypeKind::ErasedObject))
             known = false;
           else
             referents.push_back(type.arguments.front());
@@ -1741,6 +1745,11 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
           return;
         case SemanticType::Class:
         case SemanticType::Enum: {
+          if (exactMirCapabilityClass(
+                  program, type, CompilerCapabilityTypeKind::ErasedObject)) {
+            known = false;
+            return;
+          }
           const auto parts = mirNominalParts(program, type);
           if (!parts.found) {
             known = false;
@@ -6799,10 +6808,38 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             canonicalBorrowOrigin(body, read->id, bindingLoans, shellResult),
             actualPlace);
       };
+      // RFC 0003 M6: a result holding borrows only in its elements, supplied
+      // by a carrier formal passed by value, names a referent the formal's
+      // entry group designates: the place behind one of its reference fields,
+      // which the caller owns. The formal's own storage ends with the body.
+      const auto entryDesignatedReferent = [&] {
+        if (!expectedSource || loan->kind != MirLoanKind::Stored ||
+            instruction.kind != MirInstructionKind::Call ||
+            !opaqueBorrowResult(program, instruction.info.type))
+          return false;
+        const MirPlace *formal = body.findPlace(*expectedSource);
+        const MirPlace *referent = body.findPlace(loan->source);
+        return formal != nullptr && referent != nullptr &&
+               formal->root == MirPlaceRootKind::Binding &&
+               referent->root == MirPlaceRootKind::Binding &&
+               formal->type.kind != SemanticType::Reference &&
+               referent->binding == formal->binding &&
+               referent->projections.size() > formal->projections.size() &&
+               std::equal(formal->projections.begin(),
+                          formal->projections.end(),
+                          referent->projections.begin()) &&
+               std::all_of(
+                   formal->projections.begin(), formal->projections.end(),
+                   [](const MirPlaceProjection &projection) {
+                     return projection.kind == MirProjectionKind::PackElement;
+                   }) &&
+               loan->access == AccessMode::ReadOnly &&
+               mir_detail::entryDesignatedReferent(body, loan->source);
+      };
       if (!exactSource && !sameCanonicalPlace(expectedPlace, actualPlace) &&
           !selectedTextField() && !storedReferentOfReceiver() &&
           !freshClosureValue() && !capturedOwner && !accessorHeldText() &&
-          !rawPointee()) {
+          !rawPointee() && !entryDesignatedReferent()) {
         const std::string expected =
             expectedSource ? std::to_string(*expectedSource) : "unresolved";
         return verificationFailure(
@@ -7208,6 +7245,10 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
       }
       {
         std::vector<MirLoanDependency> expectedSources;
+        const bool opaqueResultLoan =
+            loan->kind == MirLoanKind::Stored &&
+            instruction.kind == MirInstructionKind::Call &&
+            opaqueBorrowResult(program, instruction.info.type);
         // Carrier shells a task's reference arguments lend (draft RFC 0015):
         // physical places, compared without resolving them to the external
         // referents their carriers hold.
@@ -7277,6 +7318,65 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             for (auto &source : sources)
               source.access = primary ? instruction.borrowAccess
                                       : parameter->referenceAccess;
+          // RFC 0003 M6: a result holding borrows only in its elements borrows
+          // a reference supplier whose referent holds them the same way as
+          // that referent's own storage. What the referent holds travels with
+          // the result's contents, never as its loan's owner. A read-only
+          // result lends every supplier shared, as its primary one; a
+          // mutable one keeps each reference's access.
+          if (opaqueResultLoan && parameter != nullptr &&
+              parameter->kind == SemanticType::Reference &&
+              parameter->arguments.size() == 1 &&
+              opaqueBorrowResult(program, parameter->arguments.front()))
+            if (const auto place = stagedOperand(operand).place; place != 0)
+              sources = {{.source = place,
+                          .access = primary || instruction.borrowAccess ==
+                                                   AccessMode::ReadOnly
+                                        ? instruction.borrowAccess
+                                        : parameter->referenceAccess}};
+          // A carrier formal passed by value lends the referents its entry
+          // group designates, each named by the place behind that reference
+          // field, as the result has no field of its own to name the path.
+          if (opaqueResultLoan && parameter != nullptr &&
+              parameter->kind != SemanticType::Reference)
+            for (auto &source : sources) {
+              const MirPlace *formal = body.findPlace(source.source);
+              if (formal == nullptr || source.designatedFields.empty() ||
+                  !source.conditions.empty() || source.parent != 0 ||
+                  formal->root != MirPlaceRootKind::Binding ||
+                  formal->projections.size() > 1 ||
+                  (formal->projections.size() == 1 &&
+                   formal->projections.front().kind !=
+                       MirProjectionKind::PackElement))
+                continue;
+              const std::size_t lane = formal->projections.size();
+              for (const MirPlace &candidate : body.places) {
+                if (candidate.root != MirPlaceRootKind::Binding ||
+                    candidate.binding != formal->binding || candidate.capture ||
+                    candidate.projections.size() !=
+                        lane + source.designatedFields.size() + 1 ||
+                    candidate.projections.back().kind !=
+                        MirProjectionKind::Dereference ||
+                    !std::equal(formal->projections.begin(),
+                                formal->projections.end(),
+                                candidate.projections.begin()) ||
+                    !mir_detail::entryDesignatedReferent(body, candidate.id))
+                  continue;
+                bool matches = true;
+                for (std::size_t index = 0;
+                     index < source.designatedFields.size(); ++index)
+                  matches &= candidate.projections[lane + index].kind ==
+                                 MirProjectionKind::Field &&
+                             candidate.projections[lane + index].field ==
+                                 source.designatedFields[index];
+                if (!matches)
+                  continue;
+                source.source = candidate.id;
+                source.designatedFields.clear();
+                source.access = AccessMode::ReadOnly;
+                break;
+              }
+            }
           expectedSources.insert(expectedSources.end(), sources.begin(),
                                  sources.end());
           if (taskCarrierReference) {
@@ -9723,7 +9823,8 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
     bool ownedText = false,
     const std::map<MirBlockId, std::optional<MirReturnedContents>> *contents =
         nullptr,
-    bool callerContentsSupplied = false, bool opaqueContents = false) {
+    bool callerContentsSupplied = false, bool opaqueContents = false,
+    const std::vector<std::size_t> *relayedReferences = nullptr) {
   const MirBody &body = instance.body;
   const bool member = instance.owner && !instance.staticMember;
   const bool receiver =
@@ -9904,9 +10005,15 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
           suppliers.end())
         return Origin::Supplied;
       // A reference formal no supplier names may lend its referent's
-      // contents, never its storage.
+      // contents, never its storage, and only where the return relation
+      // names it: its callers relay those contents from that relation, and
+      // an unknown one relays nothing.
       return reference && formal.arguments.size() == 1 &&
-                     contentsOnly(loan, place, formal.arguments.front())
+                     contentsOnly(loan, place, formal.arguments.front()) &&
+                     (relayedReferences == nullptr ||
+                      std::find(relayedReferences->begin(),
+                                relayedReferences->end(),
+                                *parameter) != relayedReferences->end())
                  ? Origin::Supplied
                  : Origin::OtherInput;
     }
@@ -10223,6 +10330,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
            !mayReferenceInto(program, instance.returnType,
                              type.arguments.front(), true);
   };
+  // The reference formals the return relation names.
+  std::vector<std::size_t> relayedReferences;
   if (effects.complete && effects.returnedOrigins) {
     for (const MirCarrierRoot &root : *effects.returnedOrigins) {
       const auto index =
@@ -10230,6 +10339,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
               ? mirRetainingParameterIndex(body, instance.parameterTypes,
                                            instance.parameterBindings, root)
               : std::nullopt;
+      if (index)
+        relayedReferences.push_back(*index);
       if (root.kind == MirPlaceRootKind::This
               ? !receiver
               : !index || *index >= instance.parameterTypes.size() ||
@@ -10257,7 +10368,7 @@ verifyMirOpaqueReturn(const MirProgram &program,
   return verifyMirReturnedLoans(
       program, instance, suppliers,
       "returned value borrows more than its contract names", false, &returned,
-      callerContentsSupplied, relayed);
+      callerContentsSupplied, relayed, &relayedReferences);
 }
 
 [[nodiscard]] MirVerificationResult verifyMirFunctionBorrowSummary(

@@ -4072,6 +4072,35 @@ parameter. When it returns nothing from it, the caller keeps the referent
 borrowed, as the signature says. When the result's type can refer to the
 referent's storage, the caller keeps the referent borrowed too.
 
+Sometimes the callee's body does not show which input the result came from.
+The body
+`std::vector<Plain<a>> take<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v)`
+returning `std::exchange(v[0], std::vector<Plain<a>>())` is one example. The
+caller then keeps every supplier borrowed. The result also carries what each
+reference supplier's referent holds, so after `auto r = take(v);` the owners of
+`v`'s elements stay borrowed while `r`, or anything `r` moves into, is live.
+An unknown origin never counts as an empty one. The callee may relay a
+reference parameter's contents in this way only when its result region names
+that parameter's contents. In the elided
+`std::vector<Plain> take(mut std::vector<std::vector<Plain>>& v)` the
+reference itself is the only eligible input, so the same body is rejected
+(GTI-S2085). Rust rejects the elided form too (E0106). A method with no
+other input relays what its receiver holds in the same way: after
+`auto r = h.take();`, where `take() mut` in `Holder<lifetime a>` returns
+`std::exchange(this.items[0], std::vector<View<a>>())`, `r` keeps the owners
+of the taken elements borrowed and `h` may change.
+
+A function may forward a borrowing input to another function that returns
+such a container. The input may be a by-value carrier parameter, as in
+`outer(Plain p) { return inner(p); }`, one lane of a parameter pack, as in
+`return emplaced(args...);`, or a generic `T t` instantiated with a borrowing
+type. The forwarded result holds what that input holds, and the outer caller
+keeps the same owners borrowed. A container taken out of a local's element
+with `std::exchange(v[0], ...)` holds what that element held, so it keeps the
+element's owners borrowed, not `v`. A carrier built from a shared reborrow of
+an owner's element, as in `int& x = owner[0];` followed by `wrap(Plain(x))`,
+keeps `owner` borrowed while the result is live.
+
 The body may return such a value only when every element dependency comes
 from a named supplier. An element that borrows a local, or an input the
 region does not name, is rejected (GTI-S2017), whether or not its destructor
@@ -4132,7 +4161,10 @@ their elements without tracked storage, currently `std::deque`, `std::list`,
 even while their owners stay unchanged. `std::map` and `std::ref_cell` also
 reject them, for a separate reason. `std::unique_ptr` keeps them:
 `std::make_unique<std::vector<View>>(std::move(inner))` holds `inner`'s
-borrows as `inner` did.
+borrows as `inner` did. A lambda that moves such a value into a container it
+captures by reference, as in `[mut &outer](std::vector<View> in) -> void {
+outer.push_back(std::move(in)); }`, makes the captured container keep those
+borrows, as a direct `outer.push_back` would.
 
 A method result of this kind cannot yet borrow the receiver's own fields
 (`std::vector<Plain> view()` storing `Plain(this.x)` is rejected,

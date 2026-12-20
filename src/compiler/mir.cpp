@@ -1151,6 +1151,30 @@ std::optional<HirBindingId> mirReferentFormal(const MirBody &body,
   return formal;
 }
 
+// RFC 0003 M6: a shared borrow of the referents an immutable by-value
+// carrier formal's entry group designates, each reached through exactly the
+// group's reference-field path. Those referents are the caller's and outlive
+// the call; the formal only holds copies of the references to them.
+bool mirEntryReferentLoan(const MirBody &body, MirLoanId id) {
+  const auto *loan = body.findLoan(id);
+  if (!loan || loan->kind != MirLoanKind::Stored ||
+      loan->access != AccessMode::ReadOnly || loan->entry || loan->escapes ||
+      loan->parent || loan->storedDependency || loan->lifecycleBound ||
+      loan->twoPhase || !loan->conditions.empty())
+    return false;
+  const auto referent = [&](MirPlaceId place, AccessMode access) {
+    return access == AccessMode::ReadOnly &&
+           mir_detail::entryDesignatedReferent(body, place);
+  };
+  return referent(loan->source, loan->access) &&
+         std::all_of(loan->additionalDependencies.begin(),
+                     loan->additionalDependencies.end(),
+                     [&](const MirLoanDependency &part) {
+                       return !part.parent && part.conditions.empty() &&
+                              referent(part.source, part.access);
+                     });
+}
+
 bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
                               MirLoanId loan) {
   if (body.referentStores.empty())
@@ -6005,6 +6029,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
                 instruction.loan != loan && !mirReferentFormal(body, loan) &&
+                !mirEntryReferentLoan(body, loan) &&
                 !viewOfFormal(viewOfFormal, loan, 8) &&
                 !immutableDataLoan(loan)) {
               auto rejected =

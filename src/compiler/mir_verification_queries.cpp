@@ -114,6 +114,66 @@ bool callerOwnedTextContents(const MirBody &body, const MirLoan &loan) {
       });
 }
 
+bool entryDesignatedReferent(const MirBody &body, MirPlaceId id) {
+  const auto *source = body.findPlace(id);
+  if (!source || source->root != MirPlaceRootKind::Binding || source->capture ||
+      source->projections.size() < 2 ||
+      source->projections.back().kind != MirProjectionKind::Dereference)
+    return false;
+  // One lane of a by-value pack formal is a formal of its own.
+  const std::size_t lane =
+      source->projections.front().kind == MirProjectionKind::PackElement ? 1
+                                                                         : 0;
+  std::vector<SymbolId> path;
+  for (std::size_t index = lane; index + 1 < source->projections.size();
+       ++index) {
+    if (source->projections[index].kind != MirProjectionKind::Field)
+      return false;
+    path.push_back(source->projections[index].field);
+  }
+  if (path.empty())
+    return false;
+  // The formal itself: initially available, by value, and never assigned,
+  // so the path names the same reference for the whole body.
+  const auto formal = [&](MirPlaceId candidate) {
+    const auto *place = body.findPlace(candidate);
+    return place && place->root == MirPlaceRootKind::Binding &&
+           place->binding == source->binding && !place->capture &&
+           place->projections.size() == lane &&
+           (lane == 0 || (place->projections.front().kind ==
+                              MirProjectionKind::PackElement &&
+                          place->projections.front().constantIndex ==
+                              source->projections.front().constantIndex)) &&
+           place->type.kind != SemanticType::Reference &&
+           std::any_of(body.places.begin(), body.places.end(),
+                       [&](const MirPlace &whole) {
+                         return whole.root == MirPlaceRootKind::Binding &&
+                                whole.binding == source->binding &&
+                                !whole.capture && whole.projections.empty() &&
+                                whole.initiallyAvailable &&
+                                whole.access == AccessMode::ReadOnly &&
+                                whole.type.kind != SemanticType::Reference;
+                       });
+  };
+  return std::any_of(
+      body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
+        if (entry.kind != MirLoanKind::Stored || !entry.entry || entry.parent ||
+            entry.storedDependency || entry.escapes ||
+            !entry.conditions.empty() || !formal(entry.source) ||
+            std::find(entry.carriers.begin(), entry.carriers.end(),
+                      source->binding) == entry.carriers.end())
+          return false;
+        return entry.designatedFields == path ||
+               std::any_of(entry.additionalDependencies.begin(),
+                           entry.additionalDependencies.end(),
+                           [&](const MirLoanDependency &part) {
+                             return part.source == entry.source &&
+                                    !part.parent && part.conditions.empty() &&
+                                    part.designatedFields == path;
+                           });
+      });
+}
+
 bool callerOwnedSharedContents(const MirBody &body, const MirLoan &loan) {
   if (loan.kind != MirLoanKind::Stored || loan.access != AccessMode::ReadOnly ||
       loan.entry || loan.escapes || loan.parent || loan.storedDependency ||
@@ -146,6 +206,8 @@ bool callerOwnedOpaqueContents(const MirBody &body, const MirLoan &loan) {
       loan.twoPhase || loan.storedField || !loan.conditions.empty())
     return false;
   const auto callerReferent = [&](MirPlaceId id, AccessMode access) {
+    if (access == AccessMode::ReadOnly && entryDesignatedReferent(body, id))
+      return true;
     const auto *source = body.findPlace(id);
     if (!source || source->root != MirPlaceRootKind::Binding ||
         !source->initiallyAvailable || !source->projections.empty() ||

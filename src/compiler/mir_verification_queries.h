@@ -367,6 +367,12 @@ opaqueResultLendsReferentContents(const MirProgram &program,
                                   const SemanticType &parameter);
 [[nodiscard]] bool callerOwnedSharedContents(const MirBody &body,
                                              const MirLoan &loan);
+// RFC 0003 M6: whether `place` is a referent an immutable by-value carrier
+// formal's entry group designates: the formal, then exactly one of the group's
+// reference-field paths, then the dereference of that reference. The caller
+// owns that referent; the formal holds only a copy of the reference.
+[[nodiscard]] bool entryDesignatedReferent(const MirBody &body,
+                                           MirPlaceId place);
 // RFC 0003 M6: the same proof for every path of a multi-path capability, each
 // at its own access. The opaque-return proof checks each path's supplier.
 [[nodiscard]] bool callerOwnedOpaqueContents(const MirBody &body,

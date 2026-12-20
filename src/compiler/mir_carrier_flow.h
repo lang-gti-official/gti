@@ -25,6 +25,11 @@ mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
                                             bool allowLifecycleBound = false);
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+// RFC 0003 M6: a shared stored borrow of an owner named directly, such as
+// `Plain(x)` with `int& x = owner[0]`, whose parent only reborrows. An
+// independent shared loan of the same owner protects all it protects.
+[[nodiscard]] bool mirReborrowedOwnerDependency(const MirBody &body,
+                                                const MirLoan *loan);
 
 // Unlike a carrier from a single call, a joined text temporary need not
 // have a unique stored loan. A read-only argument aliases this exact slot,
@@ -360,6 +365,8 @@ public:
   // mirCallerReach. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   functionTargets(HirFunctionInstanceId function);
+  // A lambda's targets may name its captures, as symbol roots: storage its
+  // closure reaches.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
   // Whether a call of this lambda returns at most what its closure and

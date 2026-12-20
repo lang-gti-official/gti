@@ -7463,13 +7463,17 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
   }
   // An open pack's lanes are unknown until a call names them, so the
   // declaration decides no supplier: each instance takes its contract from
-  // its concrete lanes above. Unknown is never taken for none.
-  if (opaqueResult && std::any_of(parameterTypes.begin(), parameterTypes.end(),
-                                  [](const SemanticType &parameter) {
-                                    return parameter.kind ==
-                                               SemanticType::TypePack &&
-                                           !parameter.concretePack;
-                                  }))
+  // its concrete lanes above. So is whether an input of an open type holds
+  // borrows: `outer<T>(int& x, T t)` made with a carrier `T` is supplied by
+  // `t` too, as every eligible input supplies an elided result. Unknown is
+  // never taken for none.
+  if (opaqueResult &&
+      std::any_of(parameterTypes.begin(), parameterTypes.end(),
+                  [&](const SemanticType &parameter) {
+                    return (parameter.kind == SemanticType::TypePack &&
+                            !parameter.concretePack) ||
+                           containsOpenTypeParameter(parameter);
+                  }))
     return FunctionReturnBorrowSummary{.access =
                                            resultBorrowAccess(returnType)};
   const auto readOnlyDependency = [&](const SemanticType &parameter) {
