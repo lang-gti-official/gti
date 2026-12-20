@@ -3952,7 +3952,18 @@ verifier reconstructs this source from the staged input's flow and concrete
 field inventory, independently of the returned loan; a previous owner's live,
 type-correct place is still rejected as the wrong source. The flow records
 this reconstruction (`referencePaths`) for each staged input and for a
-receiver the call borrows in place without one. An entry loan on the way ends
+receiver the call borrows in place without one. Such a receiver names the
+reconstructed place itself, so only the result's own ancestry keeps the
+carriers' loans live while it is, and the verifier accepts the reconstruction
+for it only when the result's parent chain has the loans it needs. Reborrowing
+what the last carrier holds exclusively (`c1.r.items[0]`, with `c1` storing
+`mut Holder& r`) needs every carrier loan the replay went through: through
+`c2.r.r.items[0]`, with `c2` storing `C1& r`, `c2`'s loan on `c1` keeps `c1`
+unchanged. A shared read needs the last carrier's loan when that loan
+protects more than the result names, as `c1`'s loan on all of `holder` does
+for `c1.r.items[0]` with `c1` storing `Holder& r`, the way a reference
+binding's loan does. A result without that ancestry keeps the verifier's other
+source checks. An entry loan on the way ends
 the walk at the parameter's storage rather than leaving the input
 unreconstructed, so a chain of carriers that reaches storage behind a
 reference parameter (`Pack p{Keep(s.data)}` with `s` a `Store&`) still names
@@ -4619,7 +4630,18 @@ it lends the shell as an owned local, with no parent, and adds each owner that
 loan protects, prefixed by the capture's environment field and parented by
 that loan, as a reference to the shell keeps it as its stored dependency. The
 loan itself is evidence even when structural traits omit references stored in
-dynamic contents, such as a vector of views. The program verifier derives the
+dynamic contents, such as a vector of views. Taking such a capture uses each
+owner's parent loan as a borrow of the shell does (`mut C1& rc = c1`): while a
+child reborrow suspends that loan (`auto& e = c1.r.items[0]` through the
+stored `mut Holder& r`), the capture is a parent use (`GTI-S2017`), whether or
+not the closure is ever called. Only a read-only lend under a shared
+suspension proceeds: the capture's own access, which a read-only capture of a
+stored `mut T&` also has (shared access to the shell cannot write through
+it), and every live descendant shared as `mirLoanAdmitsSharedAccess` defines.
+Such a closure can only read what the children read, so the children's
+referents stay unchanged while they are live. Before, the check accepted a
+suspended parent, so `[mut &c1]` writing `c1.get().n` compiled while `auto& e
+= c1.r.n` was live. The program verifier derives the
 owner list from the binding's own loan. A copied
 reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment

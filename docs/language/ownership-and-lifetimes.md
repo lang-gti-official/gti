@@ -1728,6 +1728,16 @@ b.v[0];`) keeps the rows borrowed until its own last use, even when `name`
 was declared in an inner block or a branch that has ended. Views collected
 through an ordinary reference, such as the element of a `for` loop, stay
 usable after the loop as long as their source is not changed.
+A lambda that captures a carrier by `mut&` borrows it mutably, as `mut C1& rc
+= c1` does, together with what its stored references refer to. With `C1`
+storing `mut Holder& r`, the capture `[mut &c1]` is therefore rejected
+(`GTI-S2017`) while a reference read through `c1.r`, such as `auto& e =
+c1.r.items[0]` or `auto& e = c1.r.n`, is still used, whatever the lambda does
+and whether or not it is called. A read-only capture `[&c1]` can only read
+through `c1.r`, so it is valid while such a shared reference is live, but not
+while a mutable one such as `mut int& m = c1.r.n` is. While a reference read
+through a second carrier is live (`c2.r.r.items[0]`, with `c2` storing
+`C1& r`), the read-only capture is still rejected.
 A read-only method may expose a shared reference through a mutable reference
 field without granting the caller mutable access.
 

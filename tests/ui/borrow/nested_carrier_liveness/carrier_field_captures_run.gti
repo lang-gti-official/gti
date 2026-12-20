@@ -1,0 +1,74 @@
+// A read-only capture of a carrier reads through its stored `mut&` only, so
+// it may run while a reference read through that reference is live, and
+// once a mutable reborrow through it is no longer used. A `mut&` capture may
+// run once the reference is no longer used. A carrier
+// storing a read-only reference lends its owner read-only even to a `mut&`
+// capture, which may then write the carrier's own fields while a reference
+// read through it is live.
+//@ run-pass
+import std.vector;
+
+struct Holder {
+  mut int n = 1;
+  mut std::vector<int> items{};
+  Holder() = default;
+};
+struct C1 {
+  mut Holder& r;
+  mut int tag = 0;
+  C1(mut Holder& r) : r(r) {}
+  mut Holder& get() mut { return this.r; }
+};
+struct S1 {
+  Holder& r;
+  mut int tag = 0;
+  S1(Holder& r) : r(r) {}
+};
+
+int read_capture_while_live() {
+  mut Holder holder{};
+  holder.items.push_back(7);
+  C1 c1{holder};
+  auto& e = c1.r.items[0];
+  auto f = [&c1]() -> int { return c1.r.n + int(c1.r.items.size()); };
+  int k = f();
+  return e + k;
+}
+
+int mutable_capture_after_last_use() {
+  mut Holder holder{};
+  holder.items.push_back(7);
+  mut C1 c1{holder};
+  auto& e = c1.r.items[0];
+  int before = e;
+  mut auto f = [mut &c1]() -> void { c1.get().items.push_back(2); };
+  f();
+  return before + int(c1.r.items.size());
+}
+
+int shared_carrier_own_field() {
+  mut Holder holder{};
+  holder.n = 4;
+  mut S1 s1{holder};
+  auto& e = s1.r.n;
+  mut auto f = [mut &s1]() -> void { s1.tag = 5; };
+  f();
+  return e + s1.tag;
+}
+
+int read_capture_after_mutable_reborrow() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut int& m = c1.r.n;
+  m = 9;
+  auto f = [&c1]() -> int { return c1.r.n; };
+  return f();
+}
+
+int main() {
+  int a = read_capture_while_live();
+  int b = mutable_capture_after_last_use();
+  int c = shared_carrier_own_field();
+  int d = read_capture_after_mutable_reborrow();
+  return a == 9 && b == 9 && c == 9 && d == 9 ? 0 : 1;
+}

@@ -5854,6 +5854,10 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         MirPlace named = *selected;
         bool resolved = false;
         bool exclusive = false;
+        // The loans of the carriers the replay goes through, and whether the
+        // last of them lends exclusively.
+        std::vector<MirLoanId> traversed;
+        bool exclusiveHop = false;
         for (std::size_t depth = 0; depth <= body.loans.size() && !exclusive;
              ++depth) {
           const auto indirection =
@@ -5936,6 +5940,8 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           if (!referent || referent->root != MirPlaceRootKind::Binding ||
               referent->type != referentType)
             break;
+          traversed.push_back(held->id);
+          exclusiveHop = exclusive;
           auto projections = referent->projections;
           projections.insert(projections.end(), indirection + 1,
                              named.projections.end());
@@ -5951,6 +5957,38 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             });
         if (!resolved || source == body.places.end())
           return std::nullopt;
+        // A receiver borrowed in place names the reconstructed place itself,
+        // so only the result's own ancestry keeps the carriers' loans live
+        // while it is. Reborrowing what the last carrier holds exclusively
+        // (`c1.r.items[0]` with `c1` storing `mut Holder& r`) needs every
+        // carrier's loan on the way: through `c2.r.r.items[0]`, with `c2`
+        // storing `C1& r`, `c2`'s loan on `c1` keeps `c1` unchanged. A shared
+        // read needs the last carrier's loan when it protects more than the
+        // result names: `c1`'s loan on all of `holder` for `c1.r.items[0]`
+        // with `c1` storing `Holder& r`, as a reference binding's loan does.
+        // A result without that ancestry keeps the other source checks.
+        if (directReceiver && !traversed.empty()) {
+          std::vector<MirLoanId> required;
+          if (exclusiveHop)
+            required = traversed;
+          else if (const auto *last = body.findLoan(traversed.back());
+                   !last || last->source != loan->source)
+            required.push_back(traversed.back());
+          const auto reborrowedFrom = [&](MirLoanId ancestor) {
+            std::set<MirLoanId> seen;
+            for (MirLoanId current = loan->parent; current != 0;) {
+              if (current == ancestor)
+                return true;
+              const auto *next = body.findLoan(current);
+              if (!next || !seen.insert(current).second)
+                return false;
+              current = next->parent;
+            }
+            return false;
+          };
+          if (!std::all_of(required.begin(), required.end(), reborrowedFrom))
+            return std::nullopt;
+        }
         return source->id;
       };
       std::optional<MirPlaceId> expectedSource;

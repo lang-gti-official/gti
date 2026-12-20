@@ -23,3 +23,14 @@ the rows, now compiles when the rows belong to a local as well as to a
 reference parameter. When the source is behind a reference parameter,
 the one-level form `Keep k{s.data}; Keep b{k.v};` no longer stops with an
 internal compiler error (`GTI-B0001`).
+
+A lambda that captures a carrier by `mut&` now conflicts with a reference
+read through a reference the carrier stores. With `C1` storing `mut Holder&
+r`, `auto& e = c1.r.n;` followed by a lambda `[mut &c1]` that sets
+`c1.get().n = 5` compiled, and the call changed `e`'s value while `e` was
+still in use, although writing `c1.get().n` directly, or through `mut C1& rc =
+c1`, was rejected. GTI now rejects the capture with `GTI-S2017`, whether the
+lambda is called directly, moved and called later, passed to a function,
+wrapped in a `std::function_ref` or called from another lambda. A read-only
+capture `[&c1]` stays valid while such a reference read through `c1` is
+live, unless that reference is mutable.

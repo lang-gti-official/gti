@@ -1,0 +1,185 @@
+// A lambda that captures a carrier by `mut&` borrows it mutably, as
+// `mut C1& rc = c1` does, and with it the owner its stored reference lends.
+// While a reference read through that stored reference is live, the capture
+// conflicts, whether the lambda is called directly, later through a moved
+// copy, by a function it is passed to, through a `function_ref` or from
+// another lambda, or never: it may push to or clear the vector an element
+// reference points into, write the field a field reference names, or change
+// the carrier. The same holds when the reference was read through an outer
+// carrier storing a read-only reference to the first, and for a read-only
+// capture while a mutable reborrow through the carrier is live. Rust rejects
+// each of these programs too. A lambda nested in the first cannot borrow its
+// by-reference capture either.
+import std.functional;
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut int n = 1;
+  mut std::vector<int> items{};
+  Holder() = default;
+};
+struct C1 {
+  mut Holder& r;
+  mut int tag = 0;
+  C1(mut Holder& r) : r(r) {}
+  mut Holder& get() mut { return this.r; }
+};
+struct C2 {
+  C1& r;
+  C2(C1& r) : r(r) {}
+};
+void call_through<F>(mut F& f) { f(); }
+void call_owned<F>(mut F f) { f(); }
+
+// Pushing may reallocate the vector the element reference points into.
+int push_through_field() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  auto& e = c1.r.items[0];
+  mut auto f = [mut &c1]() -> void { c1.r.items.push_back(2); };  //~ ERROR GTI-S2017
+  f();
+  return e;
+}
+
+int push_through_getter() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  auto& e = c1.r.items[0];
+  mut auto f = [mut &c1]() -> void { c1.get().items.push_back(2); };  //~ ERROR GTI-S2017
+  f();
+  return e;
+}
+
+int clear_through_field() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  auto& e = c1.r.items[0];
+  mut auto f = [mut &c1]() -> void { c1.r.items.clear(); };  //~ ERROR GTI-S2017
+  f();
+  return e;
+}
+
+int capture_never_called() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  auto& e = c1.r.items[0];
+  mut auto f = [mut &c1]() -> void { c1.r.items.clear(); };  //~ ERROR GTI-S2017
+  return e;
+}
+
+int through_outer_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  C2 c2{c1};
+  auto& e = c2.r.r.items[0];
+  mut auto f = [mut &c1]() -> void { c1.get().items.push_back(2); };  //~ ERROR GTI-S2017
+  f();
+  return e;
+}
+
+// A write under a live shared borrow: `e` would observe it.
+int write_through_getter() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2017
+  f();
+  return e - 1;
+}
+
+int write_through_field() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void { c1.r.n = 5; };  //~ ERROR GTI-S2017
+  f();
+  return e;
+}
+
+int capture_for_own_field() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void { c1.tag = 5; };  //~ ERROR GTI-S2017
+  f();
+  return e;
+}
+
+int moved_and_called_later() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2017
+  mut auto g = std::move(f);
+  int before = e;
+  g();
+  return before + e;
+}
+
+int passed_by_reference() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2017
+  call_through(f);
+  return e;
+}
+
+int passed_by_value() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  call_owned([mut &c1]() -> void { c1.get().n = 5; });  //~ ERROR GTI-S2017
+  return e;
+}
+
+int through_function_ref() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2017
+  mut std::function_ref<void() mut> h{f};
+  h();
+  return e;
+}
+
+int called_from_another_lambda() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto g = [mut &c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2017
+  mut auto f = [mut &g]() -> void { g(); };
+  f();
+  return e;
+}
+
+int nested_in_another_lambda() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  mut auto f = [mut &c1]() -> void {  //~ ERROR GTI-S2017
+    mut auto g = [mut &c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2045
+    g();
+  };
+  f();
+  return e;
+}
+
+// A read while a mutable reborrow through the carrier is live.
+int read_capture_under_mutable_reborrow() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut int& m = c1.r.n;
+  auto f = [&c1]() -> int { return c1.r.n; };  //~ ERROR GTI-S2017
+  int k = f();
+  m = 3;
+  return k;
+}
+
+int main() { return 0; }

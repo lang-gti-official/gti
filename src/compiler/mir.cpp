@@ -5429,6 +5429,25 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       }
       return true;
     };
+    // The access a composed loan's dependency lends. A closure that captures
+    // a carrier by reference lends what the carrier's stored loan protects
+    // only as far as the capture does: through a read-only capture, its
+    // stored `mut T&` is read-only too.
+    const auto lentAccess = [](const MirLoan &composed,
+                               const MirLoanDependency &dependency) {
+      if (dependency.access == AccessMode::ReadOnly ||
+          dependency.designatedFields.empty())
+        return dependency.access;
+      const SymbolId field = dependency.designatedFields.front();
+      if (composed.designatedFields.size() == 1 &&
+          composed.designatedFields.front() == field)
+        return composed.access;
+      for (const auto &other : composed.additionalDependencies)
+        if (other.designatedFields.size() == 1 &&
+            other.designatedFields.front() == field)
+          return other.access;
+      return dependency.access;
+    };
     // The live descendants that suspend a stored dependency, if every one
     // of them is a shared reborrow.
     const auto sharedSuspension = [&](MirLoanId dependency) {
@@ -7430,6 +7449,36 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                            "composed loan dependency lacks a live input "
                            "authority with the required access",
                            block.id, instruction.id);
+          // A composed loan uses its authority as a borrow through that
+          // carrier does (`mut C1& rc = c1`). Capturing `c1` by `mut&` while
+          // a reborrow of `c1`'s stored loan is live (`c1.r.items[0]`) lends
+          // the loan's owner mutably under that child: a source borrow
+          // conflict, unless both only read.
+          if (active[authority - 1] == MirLoanFlowState::Suspended &&
+              !(lentAccess(produced, dependency) == AccessMode::ReadOnly &&
+                sharedSuspension(authority))) {
+            const auto child = std::find_if(
+                body.loans.begin(), body.loans.end(),
+                [&](const MirLoan &candidate) {
+                  return active[candidate.id - 1] !=
+                             MirLoanFlowState::Inactive &&
+                         !isParkedLoan(active[candidate.id - 1]) &&
+                         isLoanAncestor(body, authority, candidate.id);
+                });
+            MirVerificationResult rejected =
+                failure(body, owner,
+                        "composed loan " + std::to_string(*instruction.loan) +
+                            " uses loan " + std::to_string(authority) +
+                            " while a child reborrow suspends it",
+                        block.id, instruction.id);
+            if (!rejected.errors.empty())
+              rejected.errors.back().borrow = {
+                  .kind = MirBorrowRejectionKind::ParentUse,
+                  .loanAccess = body.loans[authority - 1].access,
+                  .loan = authority,
+                  .conflictingLoan = child != body.loans.end() ? child->id : 0};
+            return rejected;
+          }
           if (auto invalid = requireStoredDependency(
                   authority, "composed loan dependency", instruction.id))
             return *invalid;
