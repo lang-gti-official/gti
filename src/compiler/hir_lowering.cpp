@@ -1102,6 +1102,9 @@ private:
          .borrowAccess = construction.borrowAccess,
          .borrowParameters = summary ? construction.borrowArguments
                                      : std::vector<std::size_t>{},
+         .declaredStores = declaration != nullptr && !generatedBody
+                               ? declaration->declaredStores
+                               : std::vector<DeclaredStore>{},
          .instantiationSite = std::move(site)});
     instanceIndex.recordConstructor(identity, *owner,
                                     construction.typeArguments,

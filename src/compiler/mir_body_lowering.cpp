@@ -304,13 +304,46 @@ public:
                        ? 0
                        : function->parameterBindings[store.destination - 1],
                .source = function->parameterBindings[store.source - 1]});
+    // A constructor whose lifetimes say a read-only reference parameter
+    // lives as long as the object may keep a borrow of its referent in the
+    // object, as `Idx(int&<a> x) { this.items.push_back(View<a>(x)); }`
+    // does. Only a parameter the construction summarizes qualifies: each
+    // construction then keeps that argument borrowed for the object.
+    const auto summarizedConstructorParameter = [&](std::size_t index) {
+      if (!constructor ||
+          constructor->borrowOrigin != BorrowOriginKind::Argument ||
+          constructor->borrowAccess != AccessMode::ReadOnly)
+        return false;
+      return constructor->borrowParameters.empty()
+                 ? constructor->borrowParameter == index
+                 : std::find(constructor->borrowParameters.begin(),
+                             constructor->borrowParameters.end(),
+                             index) != constructor->borrowParameters.end();
+    };
+    if (constructor && constructor->parameterBindings.size() ==
+                           constructor->parameterTypes.size())
+      for (const auto &store : constructor->declaredStores)
+        if (store.referent && store.destination == 0 && store.source != 0 &&
+            store.source <= constructor->parameterBindings.size() &&
+            summarizedConstructorParameter(store.source - 1))
+          output.referentStores.push_back(
+              {.destination = 0,
+               .source = constructor->parameterBindings[store.source - 1]});
     if (constructor &&
         constructor->borrowOrigin == BorrowOriginKind::Argument &&
         constructor->borrowParameter < constructor->parameterBindings.size() &&
         constructor->initializers.size() == 1 &&
         constructor->initializers.front().targetType.kind ==
             SemanticType::StringView &&
-        constructor->borrowAccess == AccessMode::ReadOnly)
+        constructor->borrowAccess == AccessMode::ReadOnly &&
+        std::none_of(
+            output.referentStores.begin(), output.referentStores.end(),
+            [&](const MirReferentStore &store) {
+              return store.destination == 0 &&
+                     store.source ==
+                         constructor
+                             ->parameterBindings[constructor->borrowParameter];
+            }))
       output.referentStores.push_back(
           {.destination = 0,
            .source =

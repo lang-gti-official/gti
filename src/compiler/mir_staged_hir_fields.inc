@@ -46,8 +46,8 @@ MIR_RECEIPT_FIELDS(HirConstructorInstance, codegenAttributes, id, sourceUnit,
                    requiresUnsafe, owner, typeArguments, valueArguments,
                    parameterTypes, parameterBindings, borrowOrigin,
                    borrowParameter, borrowAccess, borrowParameters,
-                   completeBorrow, initializers, initializerValues, body,
-                   bodyOmitted, instantiationSite)
+                   completeBorrow, declaredStores, initializers,
+                   initializerValues, body, bodyOmitted, instantiationSite)
 MIR_RECEIPT_FIELDS(HirContextualConstruction, source, value, constructionProof)
 MIR_RECEIPT_FIELDS(HirDestructorInstance, codegenAttributes, id, sourceUnit,
                    source, owner, body, bodyOmitted)

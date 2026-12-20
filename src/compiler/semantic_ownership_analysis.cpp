@@ -7707,9 +7707,28 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       std::vector<SemanticType> expanded;
       for (const SemanticType &type : parameterTypes)
         SemanticType::appendExpandedArgument(expanded, type);
+      // A result naming several regions relies on its complete per-part
+      // contract. One with an unconditional mutable stored path has none
+      // (see signatureCompleteReturnBorrow), so it keeps its first region's
+      // suppliers alone, which may reject but never permits a swapped part.
+      std::vector<std::size_t> named = lifetime.parameters;
+      if (lifetime.regionParameters.size() > 1 && !reference) {
+        const auto inventory = storedReferenceInventory(returnType);
+        if (!inventory ||
+            (std::none_of(inventory->begin(), inventory->end(),
+                          [](const StoredReferencePath &path) {
+                            return !path.conditions.empty();
+                          }) &&
+             std::any_of(inventory->begin(), inventory->end(),
+                         [](const StoredReferencePath &path) {
+                           return path.reference.referenceAccess ==
+                                  AccessMode::Mutable;
+                         })))
+          named = lifetime.regionParameters.front().second;
+      }
       const auto regionSuppliers = [&] {
         std::vector<std::size_t> suppliers;
-        for (const std::size_t position : lifetime.parameters) {
+        for (const std::size_t position : named) {
           if (position >= expanded.size()) {
             suppliers.push_back(position);
             continue;

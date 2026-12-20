@@ -1,0 +1,36 @@
+// A constructor may keep a borrow of a parameter its lifetimes tie to the object.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+
+// `int&<a> x` lives as long as `Idx<a>`, so the body may push a view of it
+// into a container field, as Rust's `fn new(x: &'a i32) -> Idx<'a>` may.
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  Idx(int&<a> x, int&<a> y) {
+    this.items.push_back(View<a>(x));
+    this.items.push_back(View<a>(y));
+  }
+  int at(uint64_t index) { return this.items[index].get(); }
+};
+int main() {
+  mut int x = 40;
+  int y = 2;
+  mut int total = 0;
+  {
+    Idx<_> one{x};
+    Idx<_> two = Idx<_>(x, y);
+    total = one.at(uint64_t(0)) + two.at(uint64_t(0)) + two.at(uint64_t(1));
+  }
+  // Both objects have ended, so `x` is free again.
+  x = 1;
+  return total == 82 && x == 1 ? 0 : 1;
+}

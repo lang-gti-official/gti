@@ -3392,12 +3392,27 @@ private:
     // When none does, only the parameters written in it supply the result.
     bool classStoresRegion = false;
     // Expanded parameter positions whose written regions supply the result.
+    // For a by-value result naming several regions, the union of theirs.
     std::vector<std::size_t> parameters;
+    // Each region a by-value result names, as `Pair<a, b>` names `a` and
+    // `b`, with the expanded positions that supply that region alone. Holds
+    // only `region` when the result names one region, and also when a class
+    // binder, `this`, `static` or `_` appears among several (the first
+    // region then decides the whole contract).
+    std::vector<std::pair<std::string, std::vector<std::size_t>>>
+        regionParameters;
   };
   [[nodiscard]] ExplicitLifetimeResult
   explicitLifetimeResult(const FunctionDecl &syntax,
                          std::span<const SemanticType> parameterTypes,
                          ClassId ownerClass) const;
+  // The region, in the written result's own names, that a stored reference
+  // path of a by-value result belongs to: read through each carrier field's
+  // lifetime arguments from the class the result names. Empty when the walk
+  // cannot name it (an elided slot, a type parameter, a payload or capture).
+  [[nodiscard]] std::optional<std::string>
+  storedPathResultRegion(const TypeRef &written, const SemanticType &result,
+                         std::span<const StoredField> fields) const;
   // A result written with a region.
   [[nodiscard]] static bool
   hasExplicitBorrowContract(const FunctionDecl &syntax);
@@ -3440,6 +3455,15 @@ private:
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
+  // As above for a constructor, whose object under construction is its
+  // mutable receiver.
+  [[nodiscard]] std::vector<DeclaredStore>
+  declaredStores(const ConstructorDecl &syntax, ClassId ownerClass) const;
+  [[nodiscard]] std::vector<DeclaredStore>
+  declaredStores(std::span<const Parameter> parameters,
+                 std::span<const GenericParameter> genericParameters,
+                 const std::optional<RequiresClause> &requiresClause,
+                 ClassId ownerClass, bool receiver, bool mutableReceiver) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;

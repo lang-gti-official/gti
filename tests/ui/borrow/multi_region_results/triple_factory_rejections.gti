@@ -1,0 +1,18 @@
+// A three-region result checks the supplier of every part.
+class Triple<lifetime a, lifetime b, lifetime c> {
+  int&<a> x;
+  int&<b> y;
+  int&<c> z;
+public:
+  Triple(int&<a> x, int&<b> y, int&<c> z) : x(x), y(y), z(z) {}
+};
+Triple<a, b, c> rotated<lifetime a, lifetime b, lifetime c>(int&<a> x,
+                                                            int&<b> y,
+                                                            int&<c> z) {
+  return Triple<a, b, c>(y, z, x);  //~ ERROR GTI-S2127 regions do not name
+}
+Triple<a, b, a> outer<lifetime a, lifetime b>(int&<a> x, int&<b> y,
+                                              int&<a> z) {
+  return Triple<a, b, a>(y, y, x);  //~ ERROR GTI-S2127 regions do not name
+}
+int main() { return 0; }

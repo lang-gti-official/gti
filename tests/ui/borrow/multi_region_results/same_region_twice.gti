@@ -1,0 +1,19 @@
+// A result naming one region twice takes either part from any of its suppliers.
+//@ run-pass
+//@ exit-code: 0
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+Pair<a, a> crossed<lifetime a>(int&<a> x, int&<a> y) {
+  return Pair<a, a>(y, x);
+}
+int main() {
+  int x = 40;
+  int y = 2;
+  Pair<_, _> pair = crossed(x, y);
+  return pair.sum() == 42 ? 0 : 1;
+}

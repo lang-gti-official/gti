@@ -111,6 +111,43 @@ The explicit boundaries above remain unsupported; this does not claim the
 whole RFC is complete, or that the local implementation has been published,
 integrated or released.
 
+## M6 part B1: several result regions and constructor stores
+
+RFC 0003 slice M6 is split between returned containers (part A: the callee
+return check and caller loans for container and opaque results) and part B,
+which adds per-path precision for results with fields. B1 needs nothing from
+part A and covers:
+
+- By-value results naming several regions. Each stored-reference path of the
+  result is supplied only by its own region's parameters, so
+  `Pair<a, b> make<lifetime a, lifetime b>(int&<a>, int&<b>)` is accepted,
+  callers keep exactly the named suppliers borrowed, and swapped or unnamed
+  suppliers are GTI-S2127. MIR verifies each narrower per-path claim against
+  the reconstructed return flow. A claim it cannot reconstruct is refused
+  (GTI-S2127), not trusted. Before this change it was accepted unverified.
+- A return borrowing a parameter that no result region names, from a region
+  several parameters share, is GTI-S2127. It was an internal error.
+- Constructor declared stores into the object. A read-only reference
+  parameter in one of the class's regions may have its referent kept in the
+  object, such as in a container field's element. Each construction then
+  keeps the argument borrowed. This applies only to classes without a stored
+  reference field.
+
+The tests are in `tests/ui/borrow/multi_region_results` and
+`tests/ui/borrow/constructor_declared_stores`.
+
+Part B2 builds on part A's caller loans and stays unpublished until part A is
+integrated. It covers aggregate, nested and by-value container results, a
+container moved through a by-value parameter and returned, and container
+results with several regions. The following are still rejected:
+
+- Results with several regions that are wrapped in another constructor or
+  relayed through a generic by-value function.
+- Method results that mix a class region with a region of their own.
+- Constructor stores of `mut` references, or of elements whose destructor
+  reads the borrow.
+- Returning an object built through constructor stores.
+
 ## Integration reconciliation
 
 The local stage was completed at `248de0e9d`. Integration merges main at

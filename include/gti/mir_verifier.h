@@ -60,6 +60,12 @@ enum class MirBorrowRejectionKind {
   UnresolvedStore,
   // As CallerRetention, for an object that holds a reference.
   CallerReference,
+  // A result whose regions name different suppliers for different parts
+  // returns a value whose owner per part MIR cannot reconstruct.
+  UnprovedResultPath,
+  // A return puts in some part of the result an owner that the result's
+  // regions do not name for that part.
+  UnnamedResultSupplier,
 };
 
 struct MirBorrowRejection {

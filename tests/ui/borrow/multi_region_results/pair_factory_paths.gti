@@ -1,0 +1,51 @@
+// A two-region result may relay its parts through a helper, a local or a branch.
+//@ run-pass
+//@ exit-code: 0
+
+// Each return puts a parameter of region `a` in `first` and one of region
+// `b` in `second`; any subset of each region's suppliers may appear.
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Pair<a, b>(x, y);
+}
+Pair<a, b> via_helper<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return make(x, y);
+}
+Pair<a, b> via_local<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  Pair<a, b> local = Pair<a, b>(x, y);
+  return local;
+}
+Pair<a, b> either<lifetime a, lifetime b>(int&<a> x, int&<b> y, int&<a> z,
+                                          bool pick) {
+  if (pick) { return Pair<a, b>(x, y); }
+  return Pair<a, b>(z, y);
+}
+Pair<a, b> later<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<c> y)
+  requires outlives<c, b> {
+  return Pair<a, b>(x, y);
+}
+class Maker {
+public:
+  Maker() = default;
+  Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+    return Pair<a, b>(x, y);
+  }
+};
+int main() {
+  int x = 40;
+  int y = 2;
+  int z = 30;
+  Maker maker{};
+  Pair<_, _> p1 = via_helper(x, y);
+  Pair<_, _> p2 = via_local(x, y);
+  Pair<_, _> p3 = either(x, y, z, false);
+  Pair<_, _> p4 = later(x, y);
+  Pair<_, _> p5 = maker.make(x, y);
+  return p1.sum() + p2.sum() + p3.sum() + p4.sum() + p5.sum() == 200 ? 0 : 1;
+}

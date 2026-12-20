@@ -488,6 +488,26 @@ suppliers. An alias of a local, or of a part the reference's own region does
 not cover, supplies no named region (GTI-S2127). A method relays a stored reference or receiver
 storage through a local alias the same way.
 
+A by-value result may name several regions, as
+`Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y)` does. Each
+region supplies only the parts that the result's type stores in it: `first`
+holds `x` and `second` holds `y`, as with Rust's
+`fn make<'a, 'b>(x: &'a i32, y: &'b i32) -> Pair<'a, 'b>`. Callers keep every
+named supplier borrowed while the result is live, so writing `x` or `y` then
+is GTI-S2017. An argument for a region that the result does not name, such
+as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,
+int&<b> y, int&<c> z)`, stays free. A body may fill each part with any of
+that part's suppliers, directly, through a helper or a local, or on any
+branch. Filling a part with another region's parameter, or with a parameter
+in no result region, is GTI-S2127. MIR checks each return against the parts it
+reconstructs. When it cannot follow them, as through another constructor's
+by-value parameter (`Wrap<a, b>(Pair<a, b>(x, y))`), it refuses the return
+(GTI-S2127). Each region needs a supplier of its own: in
+`Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<a> y)` nothing
+supplies `b` (GTI-S2127). A result that names a region of its class, `this`,
+`static` or `_` beside its other regions keeps the single-region rule, as does
+a result holding a `mut` reference: its first region alone supplies it.
+
 For the same reason, returning a local reference returns whatever its
 initializer may designate. `int& k = either(keep, other); return k;` may
 return `other`, so it is checked exactly as `return either(keep, other);`:
@@ -771,8 +791,36 @@ An input written without a lifetime cannot be stored in a destination written
 with one. A destination written without lifetimes is unconstrained, and its
 callers still rely on the body.
 
-This does not yet cover constructors, parameter packs, or operations whose
-stores the borrow checker does not model. A call of unknown effect is refused
+A constructor's lifetimes declare stores into the object it constructs the
+same way:
+
+```gti
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+```
+
+`x` lives as long as the object, so the body may keep a borrow of what it
+refers to, directly or through a `mut` method with that declared store. Each
+construction keeps every such argument borrowed while the object is live,
+so writing it then is GTI-S2017, and the object cannot outlive a local it
+borrows. A parameter in another region, or with no written region, cannot be
+stored this way (GTI-S2045). Some constructor stores are still refused:
+
+- A class that holds a reference field directly takes its constructor's
+  suppliers from its field initializers, so its constructor body cannot store
+  further borrows (GTI-S2045).
+- A constructor cannot store a `mut` reference parameter.
+- A constructor cannot store an element whose destructor reads the borrow,
+  such as a `std::vector<Guard<a>>` element (GTI-S2017). A `mut` method may
+  store one.
+- A function cannot yet return such an object (`return Idx<a>(x);` is
+  GTI-S2017).
+
+This does not yet cover parameter packs, or operations whose stores the
+borrow checker does not model. A call of unknown effect is refused
 (`GTI-S2127`) only when it receives both a destination and an input that may not
 be stored there. An input naming several lifetimes is accepted if any one of
 them qualifies. For text, a call whose stores are unknown and that receives both
@@ -798,9 +846,15 @@ accepts are still rejected, never the reverse:
   owners borrowed for the result, even when the result names only one region
   (`int&<b> f(Pair<a, b> p)`); a temporary receiver keeps only the selected
   region's owner.
-- A record factory with two distinct regions
-  (`Two<f, s> make<lifetime f, lifetime s>(int&<f>, int&<s>)`) is rejected;
-  one shared region over every supplier is accepted.
+- A result naming several regions is rejected when it is relayed through a
+  generic by-value function (`return id(Pair<a, b>(x, y));`, GTI-S2127) or
+  wrapped in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`,
+  GTI-S2127). A method result naming its class's region beside one of its
+  own (`Pair<a, b> both<lifetime b>(int&<b> y)` in `C<a>`) is rejected too
+  (GTI-S2085), and so is a result whose `mut` reference fields have different
+  regions (`MutPair<a, b>`).
+- A reference taken from one part of a local carrier with several regions
+  (`int& f = pair.first_ref();`) keeps all of the carrier's owners borrowed.
 - A borrow conflict inside a generic body is reported for each concrete
   instance, not at the definition.
 

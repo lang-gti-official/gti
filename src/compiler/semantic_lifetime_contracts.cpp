@@ -180,17 +180,16 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
 
   // A region bound by the enclosing class is a stored region: the receiver's
   // fields that name it supply the result, never the receiver borrow itself.
+  std::vector<std::string> classRegions;
   if (ownerClass != 0) {
     const auto *declaration = classInfo(ownerClass).declaration;
     if (declaration != nullptr) {
       for (const auto &parameter : declaration->lifetimeParameters())
-        if (parameter.name.lexeme == name)
-          result.classBinder = true;
+        classRegions.push_back(parameter.name.lexeme);
       // A class argument pattern such as `int&<source>` binds `source`.
-      std::vector<std::string> patternRegions;
       for (const auto &pattern : declaration->genericArgumentPatterns())
-        collectRegionNames(pattern, patternRegions);
-      if (contains(patternRegions, name))
+        collectRegionNames(pattern, classRegions);
+      if (contains(classRegions, name))
         result.classBinder = true;
       if (result.classBinder) {
         result.classStoresRegion = !declaration->bases().empty();
@@ -205,8 +204,6 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
     }
   }
 
-  // Regions that outlive the result's region also supply it.
-  std::vector<std::string> suppliers{name};
   // `outlives<longer, shorter>` pairs, written directly or through a named
   // concept whose definition states them over its lifetime parameters.
   const auto regionPair = [](const ConceptApplication &requirement) {
@@ -259,7 +256,8 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
   // the result's region through a chain of relations.
   if (alternatives.empty())
     alternatives.emplace_back();
-  const auto outlivesIn = [&](const auto &relations, const std::string &from) {
+  const auto outlivesIn = [&](const auto &relations, const std::string &from,
+                              const std::string &target) {
     std::vector<std::string> reached{from};
     for (bool grew = true; grew;) {
       grew = false;
@@ -269,7 +267,7 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
           grew = true;
         }
     }
-    return contains(reached, name);
+    return contains(reached, target);
   };
   std::vector<std::string> candidates;
   for (const auto &[longer, shorter] : outlives)
@@ -277,50 +275,198 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
   for (const auto &relations : alternatives)
     for (const auto &[longer, shorter] : relations)
       candidates.push_back(longer);
-  for (const auto &candidate : candidates) {
-    if (contains(suppliers, candidate))
-      continue;
-    const bool always = std::all_of(
-        alternatives.begin(), alternatives.end(), [&](const auto &relations) {
-          auto all = outlives;
-          all.insert(all.end(), relations.begin(), relations.end());
-          return outlivesIn(all, candidate);
-        });
-    if (always)
-      suppliers.push_back(candidate);
-  }
+  // A region and the regions that outlive it supply it.
+  const auto suppliersOf = [&](const std::string &target) {
+    std::vector<std::string> suppliers{target};
+    for (const auto &candidate : candidates) {
+      if (contains(suppliers, candidate))
+        continue;
+      const bool always = std::all_of(
+          alternatives.begin(), alternatives.end(), [&](const auto &relations) {
+            auto all = outlives;
+            all.insert(all.end(), relations.begin(), relations.end());
+            return outlivesIn(all, candidate, target);
+          });
+      if (always)
+        suppliers.push_back(candidate);
+    }
+    return suppliers;
+  };
 
   // Expanded parameter positions, so the index agrees with MIR's bindings.
   std::vector<SemanticType> expanded;
   for (const SemanticType &type : parameterTypes)
     SemanticType::appendExpandedArgument(expanded, type);
   const auto &parameters = syntax.parameters();
-  std::size_t position = 0;
-  for (std::size_t index = 0;
-       index < parameters.size() && index < parameterTypes.size(); ++index) {
-    // A pack's lanes are what the fixed formals leave, whether the types
-    // arrive grouped or already expanded.
-    const std::size_t width =
-        parameters[index].pack ? expanded.size() - (parameters.size() - 1) : 1;
-    std::vector<std::string> names;
-    collectRegionNames(parameters[index].type, names);
-    const bool supplies = std::any_of(names.begin(), names.end(),
-                                      [&](const std::string &candidate) {
-                                        return contains(suppliers, candidate);
-                                      });
-    if (supplies)
-      for (std::size_t element = position;
-           element < position + width && element < expanded.size(); ++element)
-        result.parameters.push_back(element);
-    position += width;
+  const auto positionsFor = [&](const std::vector<std::string> &suppliers) {
+    std::vector<std::size_t> positions;
+    std::size_t position = 0;
+    for (std::size_t index = 0;
+         index < parameters.size() && index < parameterTypes.size(); ++index) {
+      // A pack's lanes are what the fixed formals leave, whether the types
+      // arrive grouped or already expanded.
+      const std::size_t width = parameters[index].pack
+                                    ? expanded.size() - (parameters.size() - 1)
+                                    : 1;
+      std::vector<std::string> names;
+      collectRegionNames(parameters[index].type, names);
+      const bool supplies = std::any_of(names.begin(), names.end(),
+                                        [&](const std::string &candidate) {
+                                          return contains(suppliers, candidate);
+                                        });
+      if (supplies)
+        for (std::size_t element = position;
+             element < position + width && element < expanded.size(); ++element)
+          positions.push_back(element);
+      position += width;
+    }
+    return positions;
+  };
+
+  // A by-value result may name several regions, as `Pair<a, b>` does. Each
+  // stored reference it carries is supplied by its own region, and the
+  // result as a whole by every named region: a caller keeps each of their
+  // suppliers borrowed, as Rust's `fn mk<'a, 'b>(..) -> Pair<'a, 'b>` does.
+  // A reference result names the region of the reference alone. A class
+  // binder, `this`, `static` or `_` among several regions keeps the first
+  // region's contract, which may reject but never omits a supplier the
+  // body could reach.
+  std::vector<std::string> regions{name};
+  if (!syntax.returnType().reference && !result.classBinder) {
+    std::vector<std::string> written;
+    collectRegionNames(syntax.returnType(), written);
+    for (const auto &candidate : written) {
+      if (candidate == "_" || candidate == "this" || candidate == "static" ||
+          contains(classRegions, candidate)) {
+        regions = {name};
+        break;
+      }
+      if (!contains(regions, candidate))
+        regions.push_back(candidate);
+    }
   }
+  for (const auto &each : regions) {
+    auto positions = positionsFor(suppliersOf(each));
+    for (const std::size_t position : positions)
+      if (std::find(result.parameters.begin(), result.parameters.end(),
+                    position) == result.parameters.end())
+        result.parameters.push_back(position);
+    result.regionParameters.emplace_back(each, std::move(positions));
+  }
+  std::sort(result.parameters.begin(), result.parameters.end());
   return result;
+}
+
+auto SemanticVisitor::Impl::storedPathResultRegion(
+    const TypeRef &written, const SemanticType &result,
+    std::span<const StoredField> fields) const -> std::optional<std::string> {
+  if (written.reference || written.lifetimeArguments.empty() ||
+      result.kind != SemanticType::Class || fields.empty())
+    return std::nullopt;
+  // Each binder of the class being walked, with the region of the written
+  // result it stands for (empty when the result elides it).
+  using Regions =
+      std::vector<std::pair<std::string, std::optional<std::string>>>;
+  const auto mapped = [](const Regions &map, const std::string &name) {
+    for (const auto &[from, to] : map)
+      if (from == name)
+        return to;
+    return std::optional<std::string>{};
+  };
+  const auto knownClass = [&](ClassId id) {
+    return id != 0 && id <= classes.size() &&
+           classInfo(id).declaration != nullptr;
+  };
+  const auto bind = [&](ClassId id, const std::vector<TypeRef> &arguments,
+                        const Regions *outer) {
+    Regions bound;
+    const auto binders = classInfo(id).declaration->lifetimeParameters();
+    for (std::size_t index = 0; index < binders.size(); ++index) {
+      std::optional<std::string> region;
+      if (index < arguments.size() &&
+          arguments[index].name.segments.size() == 1) {
+        const std::string &argument = arguments[index].name.last().lexeme;
+        if (argument != "_")
+          region = outer == nullptr ? std::optional{argument}
+                                    : mapped(*outer, argument);
+      }
+      bound.emplace_back(binders[index].name.lexeme, std::move(region));
+    }
+    return bound;
+  };
+  // The class (`id` or one of its bases) declaring `field`, with `map`
+  // rebound to that class's binders.
+  const auto locate = [&](const auto &self, ClassId id,
+                          const VariableDecl *field, Regions &map) -> ClassId {
+    if (!knownClass(id))
+      return 0;
+    for (const auto &member : classInfo(id).declaration->members())
+      if (stmtAs<VariableDecl>(member.get()) == field)
+        return id;
+    for (const auto &base : classInfo(id).bases) {
+      if (base.syntax == nullptr || base.type.kind != SemanticType::Class ||
+          !knownClass(base.type.classId))
+        continue;
+      Regions rebound =
+          bind(base.type.classId, base.syntax->type.lifetimeArguments, &map);
+      if (const ClassId owner = self(self, base.type.classId, field, rebound)) {
+        map = std::move(rebound);
+        return owner;
+      }
+    }
+    return 0;
+  };
+  if (!knownClass(result.classId))
+    return std::nullopt;
+  ClassId current = result.classId;
+  Regions map = bind(current, written.lifetimeArguments, nullptr);
+  for (std::size_t index = 0; index < fields.size(); ++index) {
+    const VariableDecl *field = fields[index].declaration;
+    if (field == nullptr)
+      return std::nullopt;
+    const ClassId owner = locate(locate, current, field, map);
+    if (owner == 0)
+      return std::nullopt;
+    const TypeRef &type = field->type();
+    if (type.reference) {
+      if (index + 1 != fields.size() || !type.referenceLifetime ||
+          type.referenceLifetime->name.kind != TokenKind::IDENTIFIER)
+        return std::nullopt;
+      return mapped(map, type.referenceLifetime->name.lexeme);
+    }
+    const auto member = classInfo(owner).members.find(field->name().lexeme);
+    if (member == classInfo(owner).members.end())
+      return std::nullopt;
+    const SemanticType &fieldType = member->second.symbol.type;
+    if (fieldType.kind != SemanticType::Class || !knownClass(fieldType.classId))
+      return std::nullopt;
+    map = bind(fieldType.classId, type.lifetimeArguments, &map);
+    current = fieldType.classId;
+  }
+  return std::nullopt;
 }
 
 auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
                                            ClassId ownerClass) const
     -> std::vector<DeclaredStore> {
-  const auto &parameters = syntax.parameters();
+  return declaredStores(syntax.parameters(), syntax.genericParameters(),
+                        syntax.requiresClause(), ownerClass, !syntax.isStatic(),
+                        syntax.receiverMutability() ==
+                            ReceiverMutability::Mutable);
+}
+
+auto SemanticVisitor::Impl::declaredStores(const ConstructorDecl &syntax,
+                                           ClassId ownerClass) const
+    -> std::vector<DeclaredStore> {
+  return declaredStores(syntax.parameters(), syntax.genericParameters(),
+                        syntax.requiresClause(), ownerClass, true, true);
+}
+
+auto SemanticVisitor::Impl::declaredStores(
+    std::span<const Parameter> parameters,
+    std::span<const GenericParameter> genericParameters,
+    const std::optional<RequiresClause> &requiresClause, ClassId ownerClass,
+    bool receiver, bool mutableReceiver) const -> std::vector<DeclaredStore> {
   // A pack's lanes have no fixed index here; its callee's body still answers.
   if (std::any_of(parameters.begin(), parameters.end(),
                   [](const Parameter &parameter) { return parameter.pack; }))
@@ -342,7 +488,7 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
       if (!parameter.lifetimeKeyword && !parameter.valueType)
         generic.push_back(parameter.name.lexeme);
   };
-  addGeneric(syntax.genericParameters());
+  addGeneric(genericParameters);
   if (owner != nullptr)
     addGeneric(owner->genericParameters());
   const auto typeNames = [&](const auto &self, const TypeRef &type,
@@ -354,17 +500,16 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
       self(self, argument, names);
   };
   std::vector<Input> inputs(parameters.size() + 1);
-  if (owner != nullptr && !syntax.isStatic()) {
-    Input &receiver = inputs.front();
+  if (owner != nullptr && receiver) {
+    Input &self = inputs.front();
     for (const auto &parameter : owner->lifetimeParameters())
-      receiver.held.push_back(parameter.name.lexeme);
+      self.held.push_back(parameter.name.lexeme);
     for (const auto &pattern : owner->genericArgumentPatterns())
-      collectRegionNames(pattern, receiver.held);
+      collectRegionNames(pattern, self.held);
     for (const auto &parameter : owner->genericParameters())
       if (!parameter.lifetimeKeyword && !parameter.valueType)
-        receiver.types.push_back(parameter.name.lexeme);
-    receiver.destination =
-        syntax.receiverMutability() == ReceiverMutability::Mutable;
+        self.types.push_back(parameter.name.lexeme);
+    self.destination = mutableReceiver;
   }
   for (std::size_t index = 0; index < parameters.size(); ++index) {
     Input &input = inputs[index + 1];
@@ -379,8 +524,7 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
     input.destination =
         type.reference && parameters[index].mutability == Mutability::Mutable;
   }
-  const auto alternatives =
-      declaredOutlivesAlternatives(syntax.requiresClause());
+  const auto alternatives = declaredOutlivesAlternatives(requiresClause);
   const auto covers = [&](const std::string &source, const Input &destination) {
     return std::any_of(destination.held.begin(), destination.held.end(),
                        [&](const std::string &held) {
@@ -588,6 +732,25 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
   const auto lifetime =
       explicitLifetimeResult(syntax, function.parameterTypes,
                              function.staticMember ? 0 : function.ownerClass);
+  // Each region of a result naming several supplies its own parts, so each
+  // needs a supplier of its own.
+  if (lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+      lifetime.regionParameters.size() > 1) {
+    for (const auto &[region, positions] : lifetime.regionParameters) {
+      if (!positions.empty() || !contains(bound, region))
+        continue;
+      for (const TypeRef &argument : syntax.returnType().lifetimeArguments)
+        if (argument.name.segments.size() == 1 &&
+            argument.name.last().lexeme == region) {
+          report(argument.name.last(),
+                 "No parameter supplies the result's region '" + region +
+                     "': none carries it or a region declared to outlive it.",
+                 "GTI-S2127");
+          break;
+        }
+    }
+    return;
+  }
   if (lifetime.kind != ExplicitLifetimeResult::Kind::Region ||
       lifetime.classBinder || !lifetime.parameters.empty() ||
       !contains(bound, lifetime.region))
@@ -2541,6 +2704,21 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
       if (lifetime.classBinder)
         storedRegion = lifetime.region;
     }
+  // A result naming several regions (`Pair<a, b>`) is supplied path by path:
+  // a stored reference written in one region comes only from the parameters
+  // of that region. A path whose region the walk cannot name may come from
+  // any named supplier.
+  const FunctionDecl *resultSyntax = function.bodyDeclaration();
+  std::vector<std::pair<std::string, std::vector<std::size_t>>> regionSuppliers;
+  if (resultSyntax != nullptr && function.explicitReturnBorrowOrigin &&
+      function.returnBorrowOrigin == BorrowOriginKind::Argument &&
+      !directReference)
+    regionSuppliers =
+        explicitLifetimeResult(*resultSyntax, function.parameterTypes,
+                               function.staticMember ? 0 : function.ownerClass)
+            .regionParameters;
+  if (regionSuppliers.size() < 2)
+    regionSuppliers.clear();
   const auto named = [&](std::size_t index) {
     return namedParameters.empty() ||
            std::find(namedParameters.begin(), namedParameters.end(), index) !=
@@ -2638,6 +2816,13 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     const AccessMode access = path.reference.referenceAccess;
     bool supplied = false;
     std::size_t suppliers = 0;
+    const std::vector<std::size_t> *pathSuppliers = nullptr;
+    if (!regionSuppliers.empty())
+      if (const auto region = storedPathResultRegion(resultSyntax->returnType(),
+                                                     result, path.fields))
+        for (const auto &[candidate, positions] : regionSuppliers)
+          if (candidate == *region)
+            pathSuppliers = &positions;
     // Rust elision: a borrowed receiver supplies the result whole; what it
     // stores is reached through it. Its stored regions supply a path only
     // when the receiver itself cannot (a mutable path from a read-only one).
@@ -2651,6 +2836,11 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
         });
     for (const Source &source : sources) {
       if (access == AccessMode::Mutable && source.access != AccessMode::Mutable)
+        continue;
+      if (pathSuppliers != nullptr &&
+          source.origin == BorrowOriginKind::Argument &&
+          std::find(pathSuppliers->begin(), pathSuppliers->end(),
+                    source.parameter) == pathSuppliers->end())
         continue;
       if (wholeReceiver && source.origin == BorrowOriginKind::Receiver &&
           source.reference.kind == SemanticType::Reference)

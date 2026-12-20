@@ -1,0 +1,25 @@
+// A constructor cannot keep a borrow of a parameter its lifetimes do not tie to the object.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x, int& y) { this.items.push_back(View<a>(y)); }  //~ ERROR GTI-S2045
+  Idx<lifetime b>(int&<b> x) { this.items.push_back(View<a>(x)); }  //~ ERROR GTI-S2045
+  Idx(int&<a> x, bool local) {
+    int temporary = 3;
+    this.items.push_back(View<a>(temporary));  //~ ERROR GTI-S2045
+  }
+};
+int main() {
+  int x = 1;
+  int y = 2;
+  Idx<_> first{x, y};
+  Idx<_> second{x};
+  Idx<_> third{x, true};
+  return 0;
+}

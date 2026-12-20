@@ -1,0 +1,22 @@
+// A two-region result wrapped in another constructor cannot yet show each part's owner.
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+// Rust accepts the equivalent `Wrap { p: Pair { first: x, second: y } }`.
+// MIR does not follow the parts through `Wrap`'s by-value parameter, so the
+// per-part claim has no evidence and is refused rather than trusted.
+class Wrap<lifetime a, lifetime b> {
+public:
+  Pair<a, b> p;
+  Wrap(Pair<a, b> q) : p(q) {}
+};
+Wrap<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Wrap<a, b>(Pair<a, b>(x, y));  //~ ERROR GTI-S2127 Cannot show which owner
+}
+Wrap<a, b> swapped<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Wrap<a, b>(Pair<a, b>(y, x));  //~ ERROR GTI-S2127 Cannot show which owner
+}
+int main() { return 0; }

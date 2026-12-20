@@ -1,0 +1,23 @@
+// An object holding a constructor argument's borrow cannot outlive that argument.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+int main() {
+  int x = 1;
+  mut Idx<_> outer{x};
+  {
+    int local = 3;
+    outer = Idx<_>(local);
+  }
+  return outer.first();  //~ ERROR GTI-S2017
+}

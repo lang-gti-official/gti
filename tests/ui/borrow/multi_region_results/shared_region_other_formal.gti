@@ -1,0 +1,18 @@
+// A result region shared by two parameters is not supplied by a third.
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+};
+Plain<a> named<lifetime a, lifetime c>(int&<a> x, int&<a> y, int&<c> z) {
+  return Plain<a>(z);  //~ ERROR GTI-S2127 regions do not name
+}
+Plain<a> elided<lifetime a>(int&<a> x, int&<a> y, int& z) {
+  return Plain<a>(z);  //~ ERROR GTI-S2127 regions do not name
+}
+int main() {
+  int x = 1; int y = 2; int z = 3;
+  Plain<_> first = named(x, y, z);
+  Plain<_> second = elided(x, y, z);
+  return 0;
+}

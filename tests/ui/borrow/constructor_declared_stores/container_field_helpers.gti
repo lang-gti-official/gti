@@ -1,0 +1,36 @@
+// A constructor may store a declared borrow through its own method or a field's.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Index<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Index() = default;
+  void add(int&<a> x) mut { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+class ViaMethod<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  ViaMethod(int&<a> x) { this.add(x); }
+  void add(int&<a> x) mut { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+class ViaField<lifetime a> {
+public:
+  mut Index<a> inner;
+  ViaField(int&<a> x) { this.inner.add(x); }
+  int first() { return this.inner.first(); }
+};
+int main() {
+  int x = 41;
+  ViaMethod<_> method{x};
+  ViaField<_> field{x};
+  return method.first() + field.first() == 82 ? 0 : 1;
+}
