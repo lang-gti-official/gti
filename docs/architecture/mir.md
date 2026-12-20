@@ -117,10 +117,10 @@ direct use of the referent or its owner (`view`, `holder`) still conflicts with
 the group, which stays live. Through a `mut` stored reference, the loan also
 borrows the carrier field itself (`o.v`, from the group's carriers and
 designated fields), so a write or move of the carrier, or a call that mutates
-it, conflicts with the loan while it is live. MIR does not yet record whether
-producing such a loan needed exclusive access, so a read of the carrier or
-through the group conflicts with it too. That includes a shared result such as
-`o.v.peek()`. Through a read-only stored reference, the group alone keeps the
+it, conflicts with the loan while it is live. This carrier rule does not
+consult `MirLoan::exclusiveSource`, so a read of the carrier or through the
+group conflicts with such a loan too, even when producing it needed only shared
+access. That includes a shared result such as `o.v.peek()`. Through a read-only stored reference, the group alone keeps the
 referent borrowed, as a shared reborrow does in Rust: the carrier may be read,
 moved, passed to a `mut` parameter and have its fields written while the loan
 is live. Assigning the whole carrier still conflicts with the loan, although

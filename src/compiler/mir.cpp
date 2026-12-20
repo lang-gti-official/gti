@@ -5628,11 +5628,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     };
     // Through a mutable stored reference, such a loan also borrows the stored
     // reference in its carrier, as `o.v.get()` borrows `o.v`, so a write or
-    // move of the carrier conflicts with it. MIR does not record whether
-    // producing the loan needed exclusive access, so a read of the carrier
-    // conflicts with it too. Through a read-only stored reference the group
-    // alone keeps the referent borrowed; the carrier may be read, written or
-    // moved, as Rust allows beside a reborrow through a shared reference.
+    // move of the carrier conflicts with it. This rule does not consult
+    // `exclusiveSource`, so a read of the carrier conflicts with it too, even
+    // for a shared result such as `o.v.peek()`. Through a read-only stored
+    // reference the rule adds nothing: the group alone keeps the referent
+    // borrowed, and the carrier may be read, moved or have its fields
+    // written, as Rust allows beside a reborrow through a shared reference.
     const auto carrierFieldOverlap = [&](const MirCanonicalPlace &accessed,
                                          MirLoanId loan) {
       for (const MirLoanId stored : storedReaches(loan)) {

@@ -1312,12 +1312,11 @@ such as passing `this.o` to a function or calling a non-`mut` method of
 `this`.
 
 A read-only result of a `mut` method reached through a receiver field, such as
-`auto& e = this.o.v.items_mut()[0];`, is still treated as a shared reference.
-While it is live, a non-`mut` call that mutates through shared mutability such
-as a `ref_cell`, for example `this.o.v.bump()`, `this.poke()` or `poke(this)`,
-is accepted, although Rust rejects it because the result keeps the `mut`
-receiver borrowed. Rejecting these depends on a separate change that checks
-such a result as exclusive.
+`auto& e = this.o.v.items_mut()[0];`, is an exclusive child, as described
+below. While it is live, a non-`mut` call that could mutate through shared
+mutability such as a `ref_cell`, for example `this.o.v.bump()`, `this.poke()`
+or `poke(this)`, is rejected, as in Rust, where the result keeps the `mut`
+receiver borrowed.
 
 A result produced through exclusive access is an exclusive child even when it
 is read-only. A call or construction produces its result that way when the
