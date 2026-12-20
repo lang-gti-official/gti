@@ -1,0 +1,44 @@
+// A mutex holds what its element type holds. Reading values that hold a mutex
+// of borrow-free data through a stored reference after a local borrow has
+// ended is accepted.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.memory;
+import std.vector;
+import std.mutex;
+
+struct Node {
+  mut std::shared_ptr<std::mutex<int>> lock{};
+  Node() = default;
+};
+
+struct Pass {
+  mut std::vector<Node> previous{};
+  Pass() = default;
+};
+
+thread_local mut std::vector<Pass> passes{};
+
+struct Runtime {
+  mut std::vector<Node> live{};
+  Runtime() = default;
+};
+
+class Render {
+  mut Runtime& runtime;
+
+public:
+  Render(mut Runtime& runtime) : runtime(runtime) {
+    passes.emplace_back();
+    passes.back().previous.swap(this.runtime.live);
+  }
+};
+
+int main() {
+  mut Runtime runtime{};
+  runtime.live.emplace_back();
+  {
+    Render render{runtime};
+  }
+  return int(passes.back().previous.size()) == 1 ? 0 : 1;
+}
