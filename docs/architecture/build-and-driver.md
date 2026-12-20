@@ -1036,7 +1036,8 @@ units can reuse the previous check of their unused declarations. The current
 executable roots still demand every reachable instance. A matching checked
 package entry can satisfy a demand without reconstructing its body. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
-and cache-disabled builds take the complete path.
+and cache-disabled builds skip this unit-level shortcut. A test target can
+still reuse the function records described below.
 
 HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Value labels are
@@ -1242,10 +1243,25 @@ Debug information, instrumentation, emitted LLVM IR, libraries and explicit
 
 After an edit to a program's own functions, a build compiles the functions that
 the edit affects and links them with the rest of the last complete build. This
-applies to `gti build` and `gti run` of an executable with the LLVM backend at
-`-O0`, with incremental code generation and the build cache. Debug information,
-instrumentation, test suites, build reports, `--keep-cpp` and imported
-`.gtilib` files that are not packages turn it off.
+applies to project executables and test targets built by `gti build`,
+`gti run` or `gti test` with the LLVM backend at `-O0`, incremental code
+generation and the build cache. Debug information, instrumentation, build
+reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
+
+**Test targets.** Each suite keeps its own complete build. The driver compares
+edits against the source the user wrote, before the frontend added the test
+dispatcher. The frontend checks the current inventory and the compiler
+regenerates the dispatcher and named-row wrappers. The count in `--verbose`
+refers to edited source functions. A changed inventory, incompatible call
+binding or raw-pointer audit requires a complete build. A filter chooses
+which cases run and cannot hide a compilation error in another case of a
+selected suite. Suites with a handwritten `main` use the same edit checks.
+
+A suite record includes all files its procedural macros read or found
+absent. The current observations must match the complete build. An edited
+function that reads a new file requires a complete build. When unchanged
+functions skip macro expansion, their validated file dependencies remain
+part of the executable cache key.
 
 **What a complete build leaves.** It defines each function weakly and saves a
 record under `records-v1` in the build cache (`ApplicationRecords`). For each

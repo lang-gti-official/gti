@@ -1,0 +1,11 @@
+// Rebuilding a handwritten test entry preserves its exit status after a body edit.
+env GTI_EDIT_COMPARE=1
+$ gti test manual-suite -O0 --verbose --progress never
+? 23
+stderr: Failed manual-suite (exit code 23)
+!stderr: compiled only
+$ python3 -c "from pathlib import Path; p = Path('main.gti'); p.write_text(p.read_text().replace('return 23;', 'return 29;'))"
+$ gti test manual-suite -O0 --verbose --progress never
+? 29
+stderr: compiled only 1 edited function
+stderr: Failed manual-suite (exit code 29)

@@ -1,0 +1,2 @@
+// A test target may use a handwritten entry point.
+int main() { return 23; }

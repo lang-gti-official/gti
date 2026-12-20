@@ -1390,6 +1390,9 @@ Acceptance criteria:
 - Hosted development executables can reuse verified code across edits to
   certified runtime string arguments and regenerate the corresponding data
   object before linking.
+- Development test targets can rebuild edited functions against the last
+  complete suite. Project tests exercise imported tests, named rows, changes
+  to the inventory and handwritten entry points.
 - The project regression compares an incremental function edit with an
   independent clean build under the same partition policy.
 

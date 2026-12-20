@@ -37,9 +37,10 @@ namespace {
 
 // `artifact` is set when the result is compiled. `check` reports every
 // declaration's diagnostics, so it lowers library declarations completely.
-FrontendResult analyze(const CompilationRequest &request,
-                       CompilationInputs inputs, ProgressObserver *progress,
-                       bool artifact, bool reachedCodeOnly = false) {
+FrontendResult
+analyze(const CompilationRequest &request, CompilationInputs inputs,
+        ProgressObserver *progress, bool artifact, bool reachedCodeOnly = false,
+        std::shared_ptr<const CheckedPackageEntries> application = {}) {
   // Compilation and `check` consume diagnostics, semantics, and symbols; only
   // editor position queries read the occurrence table, so it is not built on
   // this path.
@@ -150,6 +151,11 @@ FrontendResult analyze(const CompilationRequest &request,
     options.rawPointerAudit = RawPointerAuditMode::Off;
     options.reportLibraryAuditFindings = false;
   }
+  // Test artifacts clear imported receipts before installing the proof for
+  // this edit. A complete application-body request or audit still uses source.
+  if (application && !request.applicationBodies() &&
+      request.rawPointerAudit() == RawPointerAuditMode::Off)
+    inputs.sourceGraph.attachApplicationEntries(std::move(application));
   auto parseOptions = options;
   if (inputs.unitQueries)
     parseOptions.stopAfter = FrontendPhase::Parsing;
@@ -195,11 +201,13 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
 
 } // namespace
 
-FrontendResult detail::analyzeForArtifact(const CompilationRequest &request,
-                                          CompilationInputs inputs,
-                                          ProgressObserver *progress) {
+FrontendResult detail::analyzeForArtifact(
+    const CompilationRequest &request, CompilationInputs inputs,
+    ProgressObserver *progress,
+    std::shared_ptr<const CheckedPackageEntries> application) {
   return analyze(request, std::move(inputs), progress, true,
-                 request.backend() == BackendKind::Llvm);
+                 request.backend() == BackendKind::Llvm,
+                 std::move(application));
 }
 
 CompilationResult detail::generateArtifact(const CompilationRequest &request,
@@ -707,6 +715,13 @@ compileToSelectedBackend(const CompilationRequest &request,
               detail::compileEdited(compile, inputs, progress, *records))
         return std::move(*result);
     }
+    std::optional<std::string> writtenEntry;
+    if (compile.program().testSuite) {
+      const auto &graph = inputs.sourceGraph;
+      if (const auto *entry = graph.findUnit(graph.entryUnit()))
+        if (const auto *source = inputs.sources.find(entry->path.string()))
+          writtenEntry = *source;
+    }
     auto frontend =
         detail::analyzeForArtifact(compile, std::move(inputs), progress);
     LlvmBaseDefinitions definitions;
@@ -721,7 +736,7 @@ compileToSelectedBackend(const CompilationRequest &request,
     if (result.succeeded() && !definitions.bodies.empty()) {
       const PhaseTimeScope timeScope("gti-save-records");
       records->save(built, definitions, result.diagnostics,
-                    result.artifact->objects);
+                    result.artifact->objects, result.testCases, writtenEntry);
     }
     return result;
   }
@@ -739,20 +754,14 @@ detail::compileEdited(const CompilationRequest &request,
   const auto packageCode = inputs.packageCode;
   FrontendResult frontend;
   std::optional<LlvmReplacement> replacement;
-  CompilationInputs current;
+  std::shared_ptr<const CheckedPackageEntries> application;
   // Each change to what the callers of a function rely on adds them.
   for (int round = 0; !replacement; ++round) {
     if (round == 4)
       return records.miss("too many functions depend on the edited ones"),
              std::nullopt;
-    current = inputs;
-    current.sourceGraph.attachApplicationEntries(records.entries());
-    // Kept only for the comparison of an accepted edit.
-    frontend =
-        analyzeForArtifact(request,
-                           detail::compareEdits() ? CompilationInputs(current)
-                                                  : std::move(current),
-                           progress);
+    application = records.entries();
+    frontend = analyzeForArtifact(request, inputs, progress, application);
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
       return records.miss("an edited function has errors or other warnings"),
@@ -774,8 +783,8 @@ detail::compileEdited(const CompilationRequest &request,
            std::nullopt;
   result.diagnostics = records.warnings(std::move(result.diagnostics));
   if (detail::compareEdits())
-    detail::compareAcceptedEdit(request, inputs, current, *replacement,
-                                result.diagnostics, progress);
+    detail::compareAcceptedEdit(request, inputs, std::move(application),
+                                *replacement, result.diagnostics, progress);
   result.artifact->objects =
       records.link(std::move(result.artifact->objects.front()));
   return result;
