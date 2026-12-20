@@ -1,0 +1,73 @@
+// A read-only outermost carrier over a further `mut` carrier can be moved into
+// a mutable binding, which can then mutate the owner through both stored
+// references. A reference read through the read-only carrier therefore cannot
+// outlive such a move: each program below is rejected.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct C1 {
+  mut Holder& r;
+  C1(mut Holder& r) : r(r) {}
+  Holder& peek() { return this.r; }
+  mut Holder& get() mut { return this.r; }
+};
+struct C2 {
+  mut C1& r;
+  C2(mut C1& r) : r(r) {}
+};
+struct C3 {
+  mut C2& r;
+  C3(mut C2& r) : r(r) {}
+};
+
+void grow3(mut C3& c) {
+  for (mut int32_t i = 0; i < 1000; i += 1) {
+    c.r.r.get().items.push_back(i);
+  }
+}
+
+// The reduced reproducer: an element read through the read-only carrier, then
+// growth of the vector through the carrier moved into a mutable binding.
+int32_t element_then_moved_grow() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  mut C2 c2{c1};
+  C3 c3{c2};
+  auto& e = c3.r.r.peek().items[0];  //~ ERROR GTI-S2017
+  mut C3 moved = std::move(c3);
+  grow3(moved);
+  return e - 1;
+}
+
+// A reference to the vector itself, used after the growth.
+int32_t vector_then_moved_grow() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut C1 c1{holder};
+  mut C2 c2{c1};
+  C3 c3{c2};
+  auto& e = c3.r.r.peek().items;
+  mut C3 moved = std::move(c3);
+  grow3(moved);
+  return e[0] - 1;  //~ ERROR GTI-S2017
+}
+
+// A field reference, then a write through the moved carrier.
+int32_t field_then_moved_write() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut C2 c2{c1};
+  C3 c3{c2};
+  auto& e = c3.r.r.peek().n;
+  mut C3 moved = std::move(c3);
+  moved.r.r.get().n = 5;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int main() { return 0; }
