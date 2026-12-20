@@ -303,7 +303,11 @@ class RemoteRunner(unittest.TestCase):
             "normalization collision": [("\u00e9", None), ("e\u0301", None)],
             "link case collision": [("d/x", None), ("L", "d"), ("l/evil", None)],
             "directory case collision": [("Dir/x", None), ("dir/y", None)],
-            "overlong target": [("f", None), ("a", "./" * 600 + "f")],
+            "overlong target": [("f", None), ("a", "./" * 511 + "xf")],  # 1024 bytes
+            # Unassigned in this Python's Unicode 16 tables; APFS folds the pair.
+            "unassigned directories": [("\ua7ce/x", None), ("\ua7cf/y", None)],
+            "unassigned files": [("\ua7ce", None), ("\ua7cf", None)],
+            "unassigned target": [("x", None), ("a", "\ua7cf/../x")],
             "chain too long": [("l0", None), *((f"l{i}", f"l{i - 1}") for i in range(1, 34))],
         }
         for label, rows in cases.items():
@@ -321,6 +325,12 @@ class RemoteRunner(unittest.TestCase):
         with self.assertRaises(runner.RunnerError):
             runner.extract(self.directory / "hard.tar", self.directory / "out-hard", 1000, links=True)
         contained = self.forge([("top", "d/up/d"), ("l", "d/f"), ("d/f", None), ("d/up", "..")])
+        # The longest target the host accepts (1023 bytes) extracts and resolves.
+        longest = self.directory / "out-longest"
+        longest.mkdir()
+        runner.extract(self.forge([("f", None), ("a", "./" * 511 + "f")]), longest, 1000, links=True)
+        self.assertEqual(len(os.readlink(longest / "a")), 1023)
+        self.assertEqual((longest / "a").read_bytes(), b"data\n")
         # The longest chain the host follows (32 links) extracts and opens.
         chain = self.directory / "out-chain"
         chain.mkdir()
@@ -388,6 +398,31 @@ class RemoteRunner(unittest.TestCase):
             with self.subTest(folded=folded):
                 with self.assertRaisesRegex(runner.RunnerError, "one name"):
                     runner.resolve_links({folded, plain}, {})
+        # APFS folds U+A7CE/U+A7CF; a Python whose tables lack them must refuse
+        # them (unassigned) and one that has them sees a collision.
+        for rows in ({"\ua7ce/x", "\ua7cf/y"}, {"\ua7ce", "\ua7cf"}):
+            with self.subTest(rows=rows):
+                with self.assertRaises(runner.RunnerError):
+                    runner.resolve_links(rows, {})
+        # APFS rejects code points unassigned in its own tables (EILSEQ); use
+        # one this Python lacks but the host accepts, if there is one.
+        for code in (0xA7CE, 0xA7D2, 0x0378):
+            odd = chr(code)
+            if __import__("unicodedata").category(odd) != "Cn":
+                continue
+            try:
+                (self.repo / (odd + ".txt")).write_text("odd\n")
+            except OSError:
+                continue
+            with self.subTest(code=hex(code)):
+                with self.assertRaisesRegex(runner.RunnerError, "unassigned code point"):
+                    self.snapshot_of()
+                (self.repo / (odd + ".txt")).unlink()
+                (self.repo / "odd-link").symlink_to(odd + "/x")
+                with self.assertRaisesRegex(runner.RunnerError, "unassigned code point"):
+                    self.snapshot_of()
+                (self.repo / "odd-link").unlink()
+            break
 
     def test_pass_and_failure_retrieve_results_and_remove(self):
         for code, expected in (("print('success')", 0), ("print('failed output');raise SystemExit(7)", 7)):

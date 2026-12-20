@@ -561,10 +561,12 @@ sent as a symlink with its original relative target, never as a copy, when
 that target resolves inside the snapshot to a file or a directory of snapshot
 files. Resolution follows chained links before any `..`, over the snapshot's
 own entries. Absolute, escaping, dangling and ignored/excluded targets are
-rejected, as are targets over 1024 bytes, loops and chains longer than the
-32 links macOS follows. Entries reached through a symlinked directory and
-names that fold together on such a filesystem (`A`/`a`, composed and decomposed
-accents) are rejected too. Each link's target is part of the snapshot hash. The
+rejected, as are targets over 1023 bytes, loops and chains longer than the
+32 links macOS follows. Also rejected are entries reached through a symlinked
+directory, names that fold together on such a filesystem (`A`/`a`, composed and
+decomposed accents), and names or targets with code points that the running
+Python's Unicode database does not assign. A newer filesystem's case tables may
+fold those code points together. Each link's target is part of the snapshot hash. The
 worker accepts symlink entries only in the source archive. It applies the same
 checks to every entry before writing, and refuses any `.git` or `.env` spelling. It
 creates links after all files, so nothing is written through one. It then confirms

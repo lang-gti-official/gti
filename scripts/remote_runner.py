@@ -56,7 +56,7 @@ TERMINAL = {"passed", "failed", "cancelled", "timed-out", "interrupted"}
 # One lookup may traverse at most 32 symlinks on macOS (MAXSYMLINKS; Linux
 # allows 40). The link itself counts, so a model chain allows 31 more hops.
 LINK_HOPS = 31
-LINK_TARGET_BYTES = 1024  # macOS PATH_MAX; a longer target cannot resolve
+LINK_TARGET_BYTES = 1023  # macOS PATH_MAX (1024) includes the terminating NUL
 # Code points HFS+ ignores in names (Git's core.protectHFS list), so
 # ".g\u200cit" is ".git" there. APFS and exFAT also ignore case.
 HFS_IGNORABLE = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
@@ -353,6 +353,15 @@ def folded(component):
     return unicodedata.normalize("NFD", canonical.casefold())
 
 
+def unassigned(text):
+    """A code point this Python's Unicode database does not know yet.
+
+    A host with newer case tables may fold it with another name (APFS merges
+    U+A7CE/U+A7CF, unassigned in Unicode 16), so `folded()` cannot vouch for it.
+    """
+    return next((c for c in text if not c.isascii() and unicodedata.category(c) == "Cn"), None)
+
+
 def reserved(component):
     """Git metadata or an excluded `.env` file, under any spelling a host may fold."""
     name = folded(component)
@@ -368,6 +377,9 @@ def link_text(name, target):
                           f"{LINK_TARGET_BYTES} bytes, not {target[:80]!r}")
     if any(reserved(part) for part in target.split("/")):
         raise RunnerError(f"symlink {name!r} -> {target!r} names Git metadata or an excluded .env file")
+    if unassigned(target):
+        raise RunnerError(f"symlink {name!r} -> {target!r} contains unassigned code point "
+                          f"U+{ord(unassigned(target)):04X}; a host may fold it with another name")
     return target
 
 
@@ -386,12 +398,18 @@ def resolve_links(files, links):
     a plain file or link, no member may lie beyond a link, and no two spellings
     may fold to one name on a case- or normalization-insensitive filesystem, so
     the exact-spelling model is also what such a host resolves and writes never
-    pass through a link. Returns each link's resolved member path ("" is root).
+    pass through a link. Names and targets with code points unassigned in this
+    Python's Unicode database are refused, since their folding is unknown.
+    Returns each link's resolved member path ("" is root).
     """
     directories = {""}
     for name in (*files, *links):
         parts = PurePosixPath(name).parts
         directories.update("/".join(parts[:count]) for count in range(1, len(parts)))
+    for name in (*files, *links):
+        if unassigned(name):
+            raise RunnerError(f"snapshot entry {name!r} contains unassigned code point "
+                              f"U+{ord(unassigned(name)):04X}; a host may fold it with another name")
     spellings = {}
     for name in (*directories, *files, *links):
         key = "/".join(folded(part) for part in name.split("/"))
