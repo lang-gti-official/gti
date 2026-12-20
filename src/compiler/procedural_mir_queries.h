@@ -241,15 +241,81 @@ inline bool carrierFormedLoan(const MirBody &body, MirLoanId id) {
            });
          });
 }
-// An operand reading an indexed place through such a loan.
+// The fixed array each indexed projection of a place selects from, as a
+// place of the body (nullptr where none is): what an index past its array
+// is checked against.
+inline std::vector<const MirPlace *> indexedArrays(const MirBody &body,
+                                                   const MirPlace &place) {
+  std::vector<const MirPlace *> arrays;
+  for (size_t at = 0; at < place.projections.size(); ++at) {
+    const auto &part = place.projections[at];
+    if (part.kind != MirProjectionKind::Index || !part.index)
+      continue;
+    const auto found = std::ranges::find_if(body.places, [&](const auto &p) {
+      return p.root == place.root && p.binding == place.binding &&
+             p.loan == place.loan && p.value == place.value &&
+             p.temporary == place.temporary && p.symbol == place.symbol &&
+             p.projections.size() == at &&
+             std::equal(p.projections.begin(), p.projections.end(),
+                        place.projections.begin()) &&
+             p.type.kind == SemanticType::Array;
+    });
+    arrays.push_back(found == body.places.end() ? nullptr : &*found);
+  }
+  return arrays;
+}
+// An operand naming an indexed place through a carrier-formed loan.
 inline bool carrierIndexedRead(const MirBody &body, const MirOperand &arg) {
   if (arg.kind != MirOperandKind::Loan || !arg.place ||
       !carrierFormedLoan(body, arg.loan))
     return false;
   const auto *place = body.findPlace(arg.place);
-  return place && std::ranges::any_of(place->projections, [](const auto &p) {
-           return p.kind == MirProjectionKind::Index && p.index;
-         });
+  return place && !indexedArrays(body, *place).empty();
+}
+// The loan's own address is never read: every use of a carrier-formed loan
+// names a place of its own, addressed from its own root (no place is rooted
+// at the loan, no loan borrows from it, no operand passes it on without a
+// place), and every index of such a place has a known array. Only then may
+// the loan's address be formed unchecked. A use whose place has an index
+// checks it (ProceduralWork::read): MIR records the failure at the borrow,
+// so that place's ordinary guard is not authorized; a use without an index
+// reaches only what an earlier checked use bound.
+inline bool carrierLoanReadsOnly(const MirBody &body, MirLoanId id) {
+  if (!carrierFormedLoan(body, id) ||
+      std::ranges::any_of(body.places, [&](const auto &place) {
+        return place.root == MirPlaceRootKind::Loan && place.loan == id;
+      }) ||
+      std::ranges::any_of(body.loans, [&](const auto &child) {
+        return child.parent == id && child.id != id;
+      }))
+    return false;
+  const auto fine = [&](const MirOperand &arg) {
+    if (arg.kind != MirOperandKind::Loan || arg.loan != id)
+      return true;
+    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
+    if (!place)
+      return false;
+    const auto arrays = indexedArrays(body, *place);
+    return std::ranges::find(arrays, nullptr) == arrays.end();
+  };
+  for (const auto &bb : body.blocks) {
+    for (const auto &op : bb.instructions) {
+      if (op.tombstone)
+        continue;
+      if (!std::ranges::all_of(op.operands, fine) ||
+          (op.receiver && !fine(*op.receiver)))
+        return false;
+    }
+    const auto &term = bb.terminator;
+    if ((term.value && !fine(*term.value)) ||
+        !std::ranges::all_of(term.targetArguments, fine) ||
+        !std::ranges::all_of(term.elseArguments, fine) ||
+        !std::ranges::all_of(term.switchTargets, [&](const auto &target) {
+          return std::ranges::all_of(target.arguments, fine);
+        }))
+      return false;
+  }
+  return true;
 }
 // A pointer's referent or a part of it: *p or p[i], then members and
 // elements below it.

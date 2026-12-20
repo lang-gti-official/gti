@@ -1063,18 +1063,16 @@ void ProceduralWork::read(const MirOperand &arg) {
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
   // A loan formed from carrier provenance alone (carrierBorrowSource): the
   // evaluator's borrow took the provenance's location without locating the
-  // loan's source (body.cpp forms its address unchecked), so an index past
-  // its array fails where a place is first located and read through the
-  // loan: after the read's charges, before any check of the address. MIR
-  // records the failure at the borrow, so the ordinary index guard here is
-  // not authorized: fail explicitly.
-  if (plan.isMacro() && place && arg.kind == MirOperandKind::Loan) {
-    // The borrow formed the loan from carrier provenance, as body.cpp
-    // addresses (carrierBorrowSource): the place read through it (written
-    // from the binding or from the parent loan) was never located before.
+  // loan's source, and body.cpp forms its address unchecked when that
+  // address is never read (carrierLoanReadsOnly). A place read through the
+  // loan is then first located here: an index past its array fails after
+  // the read's charges, before any check or access of its address. MIR
+  // records the failure at the borrow, so this place's ordinary index guard
+  // is not authorized: fail explicitly.
+  if (plan.isMacro() && place && procedural::carrierIndexedRead(body, arg) &&
+      procedural::carrierLoanReadsOnly(body, arg.loan)) {
     const auto *loan = body.findLoan(arg.loan);
     const bool carried =
-        procedural::carrierIndexedRead(body, arg) &&
         std::ranges::any_of(body.blocks, [&](const auto &bb) {
           return std::ranges::any_of(bb.instructions, [&](const auto &stage) {
             return !stage.tombstone && stage.loan == arg.loan &&
@@ -1082,9 +1080,13 @@ void ProceduralWork::read(const MirOperand &arg) {
                    carrierBorrowSource(body, stage.operands.front(), *loan);
           });
         });
+    const auto past = pastArrays(*place);
+    if (carried &&
+        past.size() != procedural::indexedArrays(body, *place).size())
+      throw std::logic_error("procedural carrier loan lost an array check");
     if (carried)
       branchPast(
-          pastArrays(*place),
+          past,
           [&](const MirPlace &) {
             budget.debit(block, op, projectionCost(arg, work), ValueBudget);
             budget.refuseCall(block, op,

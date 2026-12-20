@@ -39,7 +39,8 @@ cases = (('ref_past.gti', 65, 5, True), ('ref_past_read.gti', 65, 5, True),
          ('member_past.gti', 65, 5, True), ('index_past.gti', 65, 5, True),
          ('ref_local_past.gti', 65, 5, True), ('param_past.gti', 65, 5, True),
          ('call_past.gti', 65, 5, True), ('index_last.gti', 0, 0, False),
-         ('ref_local_last.gti', 0, 0, False),
+         ('ref_uses_past.gti', 65, 5, True), ('ref_local_last.gti', 0, 0, False),
+         ('ref_uses_last.gti', 0, 0, False),
          ('ref_last.gti', 0, 0, False), ('member_last.gti', 0, 0, False))
 with ThreadPoolExecutor(2) as pool:
     for main, status, failure, sweep in cases:

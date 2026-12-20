@@ -3700,10 +3700,15 @@ private:
                      carrierBorrowSource(input, borrowed, loan)) {
         // A procedural macro's evaluator forms such a borrow from the
         // provenance loan without locating its source: an index past its
-        // array fails where the produced loan's place is first used, which
-        // addresses it again, checked.
+        // array fails where a place is first read through the produced loan
+        // (ProceduralWork::read). Unchecked only when every use is such a
+        // read, which locates its place afresh: the address itself is then
+        // never accessed.
         const auto *plan = session.procedural();
-        result = memory.address(referent->id, !(plan && plan->isMacro()));
+        result = memory.address(
+            referent->id,
+            !(plan && plan->isMacro() && !publication.matched() &&
+              procedural::carrierLoanReadsOnly(input, loan.id)));
       } else {
         result = memory.selected(instruction.operands.at(0));
       }
