@@ -369,12 +369,12 @@ outlived the owner its elements referred to.
 - Containers that keep elements without tracked storage (`std::deque`,
   `std::list`, `std::forward_list`, `std::unordered_map`) reject elements
   holding opaque borrows under the fail-closed rule, even while the owners
-  stay unchanged. The parent accepted them, including when the owner was
+  stay unchanged (#1207). The parent accepted them, including when the owner was
   then cleared, a use-after-free under guard malloc (`std::unordered_map`
   reached the "one exact stored dependency" internal error instead).
 - `std::map` and `std::ref_cell` of such values are rejected at their
   internal node or cell construction, as on the parent, whether or not the
-  owner changes. `std::unique_ptr` of such a value, which the parent also
+  owner changes (#1206). `std::unique_ptr` of such a value, which the parent also
   rejected, is now accepted and keeps the owner borrowed.
 - Calls through lambdas, virtual dispatch and stores through references
   inside inputs (`mirCallerReach`) are outside the fail-closed rule, as
