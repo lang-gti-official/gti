@@ -3424,10 +3424,11 @@ The current key includes:
   and a missing asset cannot reuse the last successful executable;
 - the files procedural macros read through `std.macro` (RFC 0018) in this
   target's previous build, each as its package root, package-relative path and
-  current state: its content digest, or that the case-exact path is absent.
+  current state, either the SHA-256 of the observed bytes or an explicit
+  absence for the case-exact path.
   Such files are not known before semantic analysis, so after each successful
   compile the driver records the set the build observed in
-  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  `macro-inputs-v2/<output identity>` under the cache root. A build whose
   observed set differs from the one its keys covered publishes nothing under
   those keys (the whole-program entry, the compiled-object entry and the
   verified-unit queries) and records the new set; the next build is keyed by

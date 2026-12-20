@@ -9,6 +9,7 @@ $ sh -c "printf first > theme.css"
 $ gti run --verbose --progress=never
 stdout: first
 !stderr: reused compiled GTI object
+$ python3 check_digest.py
 $ sh -c "printf second > theme.css"
 $ gti run --verbose --progress=never
 stdout: second

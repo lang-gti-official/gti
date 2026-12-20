@@ -5190,7 +5190,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (request.cache() && request.managedOutput()) {
     IdentityBuilder name;
     name.add("output", request.output().string());
-    const auto file = request.cache()->root / "macro-inputs-v1" / name.finish();
+    const auto file = request.cache()->root / "macro-inputs-v2" / name.finish();
     if (!managedPathDiagnostic(*request.managedOutput(), file, true)) {
       macroInputRecord = file;
       std::error_code missing;

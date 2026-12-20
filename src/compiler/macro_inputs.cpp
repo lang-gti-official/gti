@@ -4,6 +4,9 @@
 #include "gti/source_graph.h"
 #include "gti/source_owner.h"
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/SHA256.h>
+
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
@@ -13,6 +16,12 @@
 
 namespace lang {
 namespace {
+
+std::string hostFileDigest(std::string_view bytes) {
+  const auto hash =
+      llvm::SHA256::hash(llvm::arrayRefFromStringRef(llvm::StringRef(bytes)));
+  return llvm::toHex(hash, /*LowerCase=*/true);
+}
 
 std::shared_ptr<const MacroPackage>
 describe(const SourceOwnerDescriptor &owner) {
@@ -226,7 +235,7 @@ MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
   hostInputs_.insert({.root = package.root,
                       .path = std::string(path),
                       .kind = MacroObservation::Kind::File,
-                      .digest = digest});
+                      .digest = hostFileDigest(*bytes)});
   return remember(
       {.status = MacroFileRead::Status::Found,
        .contents = std::make_shared<const std::string>(std::move(*bytes)),
@@ -255,11 +264,11 @@ currentMacroHostInput(const std::filesystem::path &root,
   return MacroHostInput{.root = root,
                         .path = std::string(path),
                         .kind = MacroObservation::Kind::File,
-                        .digest = sourceTextDigest(*bytes)};
+                        .digest = hostFileDigest(*bytes)};
 }
 
 namespace {
-constexpr std::string_view hostInputsFormat = "gti-macro-inputs-v1";
+constexpr std::string_view hostInputsFormat = "gti-macro-inputs-v2";
 } // namespace
 
 std::string renderMacroHostInputs(const std::vector<MacroHostInput> &inputs) {
@@ -267,8 +276,9 @@ std::string renderMacroHostInputs(const std::vector<MacroHostInput> &inputs) {
   text << hostInputsFormat << '\n';
   for (const auto &input : inputs) {
     text << (input.kind == MacroObservation::Kind::File ? "file " : "absent ")
-         << input.digest << ' ' << std::quoted(input.root.generic_string())
-         << ' ' << std::quoted(input.path) << '\n';
+         << std::quoted(input.digest) << ' '
+         << std::quoted(input.root.generic_string()) << ' '
+         << std::quoted(input.path) << '\n';
   }
   return text.str();
 }
@@ -285,12 +295,20 @@ parseMacroHostInputs(std::string_view text) {
     MacroHostInput entry;
     std::string root;
     if ((kind != "file" && kind != "absent") ||
-        !(input >> entry.digest >> std::quoted(root) >>
+        !(input >> std::quoted(entry.digest) >> std::quoted(root) >>
           std::quoted(entry.path)) ||
         !macroPathError(entry.path).empty() || root.empty())
       return std::nullopt;
     entry.kind = kind == "file" ? MacroObservation::Kind::File
                                 : MacroObservation::Kind::Absent;
+    if (entry.kind == MacroObservation::Kind::File) {
+      if (entry.digest.size() != 64 ||
+          entry.digest.find_first_not_of("0123456789abcdef") !=
+              std::string::npos)
+        return std::nullopt;
+    } else if (!entry.digest.empty()) {
+      return std::nullopt;
+    }
     entry.root = root;
     if (!result.empty() && !(result.back() < entry))
       return std::nullopt;
