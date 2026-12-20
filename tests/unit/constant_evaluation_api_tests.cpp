@@ -1949,7 +1949,7 @@ void testConstantEvaluationReuse() {
 
   // Exhaustion at the generated cursor operation must still locate the
   // range colon after the generic instance and its temporary HIR are gone.
-  const auto cursor = both(R"(class Source {
+  const std::string cursorProgram = R"(class Source {
   mut int count = 0;
   int limit;
 public:
@@ -1964,11 +1964,29 @@ consteval int sum<T>(int n) {
 }
 int ok() { return sum<int>(1); }
 int fail() { return sum<int>(80); }
-)",
-                           190);
-  expect(cursor.first.metrics.constexprClosureReuses > 0 &&
-             hasDiagnostic(cursor.first.result.diagnostics,
-                           "execution-step limit"),
+int main() { return 0; }
+)";
+  const auto cursor = [&](bool reuse) {
+    Observed run;
+    auto options = stepLimited(190);
+    options.reuseConstantEvaluations = reuse;
+    options.workMetrics = &run.metrics;
+    run.result =
+        lang::Frontend(std::move(options))
+            .analyze("cursor.gti", cursorProgram, {standardLibraryPrelude()},
+                     {}, {standardLibraryRoot()});
+    return run;
+  };
+  const auto reused = cursor(true);
+  const auto fresh = cursor(false);
+  const auto errors = errorsOf(reused.result.diagnostics);
+  expect(reused.metrics.constexprClosureReuses > 0 &&
+             sameDiagnostics(reused.result.diagnostics,
+                             fresh.result.diagnostics) &&
+             errors.size() == 1 && errors.front().code == "GTI-S2057" &&
+             !errors.front().related.empty() &&
+             errors.front().related.front().span.start ==
+                 cursorProgram.find(": Source"),
          "the generated range calls keep their source owner across reuse");
 
   // Failures are never recorded as successes: each failing call reports.
