@@ -1,0 +1,30 @@
+// A conditional store through a helper keeps the stored input borrowed at its caller.
+struct Value {
+  mut int number;
+  Value(int number) : number(number) {}
+};
+
+struct View<lifetime source> {
+  Value&<source> saved;
+  View(Value&<source> input) : saved(input) {}
+};
+
+void replace<lifetime source>(mut View<source>& view, Value&<source> input) {
+  view = View(input);
+}
+
+void replace_if<lifetime source>(mut View<source>& view,
+                                  Value&<source> input, bool replace_now) {
+  if (replace_now) {
+    replace(view, input);
+  }
+}
+
+int main() {
+  Value initial{0};
+  mut Value next{1};
+  mut View view{initial};
+  replace_if(view, next, true);
+  next = Value(2);  //~ ERROR GTI-S2017
+  return view.saved.number;
+}
