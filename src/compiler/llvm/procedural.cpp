@@ -1891,15 +1891,21 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       // own (none for a heap object's) with those members, plus one, in
       // ONE charge: a budget short of it stops before any of it. The host
       // adds the referent's path to the count (movedRetire).
-      if (const auto *place = body.findPlace(arg.place);
-          plan.isMacro() && place && procedural::rawMember(*place)) {
+      //
+      // A refused row (refusal()) fails at its refusal edge before any
+      // operand, and before() reads none: it retires nothing, and what
+      // follows is lowered into the unreachable block past that edge. A
+      // refused aggregate reads its operands first, so it still retires.
+      const auto *place = body.findPlace(arg.place);
+      auto referent = std::ranges::find(
+          retiredReferents, arg.place,
+          &std::pair<MirPlaceId, llvm::Value *>::first);
+      if (plan.isMacro() && place && procedural::rawMember(*place) &&
+          (referent != retiredReferents.end() || !plan.refusal(row))) {
         const uint64_t members = place->projections.size() - 1;
         if (members + 1 > macro_abi::movedRetireCountMask)
           throw BackendUnsupportedError("procedural moved member too deep");
         budget.debit(id, row.id, members, ValueBudget);
-        auto referent = std::ranges::find(
-            retiredReferents, place->id,
-            &std::pair<MirPlaceId, llvm::Value *>::first);
         if (referent == retiredReferents.end())
           throw std::logic_error("procedural retire without its read");
         llvm::Value *args[] = {
