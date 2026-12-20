@@ -1,0 +1,44 @@
+// A consuming call on a record field moves out of the owner's own field.
+//@ run-pass
+//@ slow
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class S { public: mut std::string s{}; mut int b = 5; constexpr S() { s.append("abc"); } };
+class Q { public: mut S s{}; mut int b = 5;
+  constexpr Q() {}
+  constexpr int take() && { S t = std::move(s); return int(t.s.size()) + t.b; } };
+class W { public: mut Q q{}; mut int c = 2; constexpr W() {}
+  constexpr int use() && { return std::move(q).take(); } };
+constexpr int f(bool c) { Q q = Q(); if (c) { return std::move(q).take(); } return q.b; }
+constexpr int g(Q q) { return std::move(q).take(); }
+constexpr int fw(bool c) { W w = W(); if (c) { return std::move(w).use(); } return w.c; }
+constexpr int c_loop_cond() { mut int t = 0; mut int i = 0; while (i < 4) { Q q = Q(); if (i % 2 == 0) { t = t + std::move(q).take(); } else { t = t + q.b; } i = i + 1; } return t; }
+constexpr int c_scopes() { mut int t = 0; { Q a = Q(); t = t + std::move(a).take(); } { Q b = Q(); t = t + b.b; } { Q d = Q(); t = t + d.b; } return t; }
+constexpr int c_frames() { return f(true) + f(false) + f(true) + f(false) + f(false); }
+constexpr int c_param() { mut int t = 0; t = t + g(Q()); { Q z = Q(); t = t + z.b; } t = t + g(Q()); return t; }
+constexpr int c_param_then_local() { return g(Q()) + f(false) + g(Q()) + f(false); }
+constexpr int c_nested_field() { return fw(true) + fw(false) + fw(true) + fw(false); }
+constexpr int c_vec_after() { mut int t = f(true); mut std::vector<Q> v{}; v.push_back(Q()); v.push_back(Q()); v.push_back(Q()); t = t + v[std::size_t(2)].b; return t; }
+constexpr int c_vec_grow_after() { mut int t = 0; mut std::vector<Q> v{}; mut int i = 0; while (i < 5) { t = t + f(i % 2 == 0); v.push_back(Q()); i = i + 1; } return t + int(v.size()); }
+constexpr int c_loop_cond_value = c_loop_cond();
+constexpr int c_scopes_value = c_scopes();
+constexpr int c_frames_value = c_frames();
+constexpr int c_param_value = c_param();
+constexpr int c_param_then_local_value = c_param_then_local();
+constexpr int c_nested_field_value = c_nested_field();
+constexpr int c_vec_after_value = c_vec_after();
+constexpr int c_vec_grow_after_value = c_vec_grow_after();
+int main() {
+  if (c_loop_cond_value != c_loop_cond() || c_loop_cond_value != 26) return 1;
+  if (c_scopes_value != c_scopes() || c_scopes_value != 18) return 2;
+  if (c_frames_value != c_frames() || c_frames_value != 31) return 3;
+  if (c_param_value != c_param() || c_param_value != 21) return 4;
+  if (c_param_then_local_value != c_param_then_local() || c_param_then_local_value != 26) return 5;
+  if (c_nested_field_value != c_nested_field() || c_nested_field_value != 20) return 6;
+  if (c_vec_after_value != c_vec_after() || c_vec_after_value != 13) return 7;
+  if (c_vec_grow_after_value != c_vec_grow_after() || c_vec_grow_after_value != 39) return 8;
+  return 0;
+}

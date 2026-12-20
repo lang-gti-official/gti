@@ -538,8 +538,13 @@ by reference or as a carrier like `View<a> take() &&`: it outlives the
 consumed receiver, as Rust's `fn take(self) -> View<'a>` does. A read-only
 result may come from an exclusive stored reference (`mut Box&<a>`): the
 caller's owner then stays exclusively borrowed while the result is live, so
-writing or re-borrowing it mutably is GTI-S2017. A class whose cleanup uses
-its stored references cannot lend an exclusive one this way, since that
+any other access to it, reads included, is GTI-S2017. This holds whatever
+the method's receiver mode: a shared method such as `int&<a> first()` over
+`mut std::vector<int>&<a> v` still relays the exclusive reference. A `mut`
+method also keeps the carrier it was called on exclusively borrowed; a
+shared method leaves the carrier shared, so its other fields and shared
+methods stay usable beside the result; a consuming method leaves no carrier
+behind. A class whose cleanup uses its stored references cannot lend an exclusive one this way, since that
 cleanup runs after the result exists (GTI-S2022); Rust likewise forbids moving
 a field out of a `Drop` type.
 
@@ -925,8 +930,12 @@ dependencies on its external owners, and the immediate receiver borrow of its ow
 storage. The receiver borrow ends after invocation. The carrier is destroyed
 at the full-expression boundary, then its stored owner dependencies end. The
 same ordering applies to argument failure, method failure, and propagated
-errors. Consequently, a later argument or operand cannot read an exclusively
-borrowed owner merely because the immediate service method already returned.
+errors. Consequently, a later argument of the same call cannot read an
+exclusively borrowed owner merely because the immediate service method already
+returned, and neither can a later operand while the carrier's cleanup runs code
+that may use the dependency. A sequenced operand that completes to a built-in
+scalar ends the dependencies of a carrier whose cleanup runs no code, as the
+scalar-operand rule later in this section describes.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
 
@@ -1150,8 +1159,39 @@ An unretained call-result loan ends at its enclosing full-expression. When its
 only use is as the receiver of a member call whose result does not borrow from
 that receiver, it ends immediately after that call instead. Independent scalar
 reads such as `rows[0].first() == rows[1].second()` therefore execute in source
-order without retaining the first subscript loan across the second. A result
-retained in a mutable local reference remains live to its lexical scope boundary, so a
+order without retaining the first subscript loan across the second.
+
+A sequenced operand whose value is a built-in scalar (an integer, floating-point
+value, `bool` or `char`) also ends its temporaries' loans when it completes,
+provided each temporary carrier holding one runs no code when it is destroyed.
+This covers the left operand of `&&`, `||` and the other binary operators, and
+the condition of `?:`. In
+`guard.get().text_view().size() == 1 && guard.get().grow() == 3`, the `Span`
+returned by `text_view()` is still destroyed at the end of the full expression,
+but its destruction cannot read the field it borrows, so the right operand may
+use the owner again. A carrier that keeps its loan until the full expression
+ends, so that a conflicting later operand is still rejected, is one that:
+
+- has a destructor, or an owned field or base with one;
+- is lifecycle-bound, such as a lock guard;
+- is a closure;
+- has a type still open over a template parameter.
+
+The operand also keeps every loan it created when any temporary it leaves runs
+code when destroyed and has a type that could hold a borrow, even when no
+recorded dependency links that temporary to the borrow. In
+`make_guards(o.get().n).size() == 1 && o.set(4) == 4`, where `make_guards`
+returns a `std::vector` of guards that read the referenced field when
+destroyed, the right operand is rejected. A `std::vector<int>` returned the
+same way holds no borrow, so it does not keep the loan.
+
+A borrow the operand stores in a binding, container or other storage lives as
+long as that storage, and an operand whose result is itself the carrier keeps
+its loan through the operator. The arguments of an ordinary call are not
+covered: an earlier argument's carrier still keeps its loan across the later
+arguments.
+
+A result retained in a mutable local reference remains live to its lexical scope boundary, so a
 second overlapping mutable borrow is rejected even when the first carrier is
 otherwise unused. A nested block is the explicit way to end such a retained
 global borrow earlier. The concurrent execution profile does not admit this
@@ -1239,6 +1279,105 @@ places are known to be disjoint. Ending a child reactivates exclusive access
 through its parent only when no other active child
 remains, so the whole parent may be used again after the final child's proven
 endpoint. Nested children end from the inside out.
+
+A result produced through exclusive access is an exclusive child even when it
+is read-only. A call or construction produces its result that way when the
+result borrows a source read-only from a `mut` receiver, or from an argument
+passed to a `mut T&` parameter. While the result, or anything derived from it,
+is live, every other access to that source is rejected with GTI-S2017, reads
+included, as is any access to a carrier the result was reached through. This
+is Rust's rule: `fn items(&mut self) -> &Vec<i32>` keeps `self` mutably
+borrowed for as long as the returned reference is used. The rule matters
+because a shared method may still change what it reaches. In
+
+```gti
+std::vector<int>& items() mut { return this.cell.get_mut(); }
+void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+
+auto& items = store.items();
+store.reset();  // GTI-S2017: `items` still points into the replaced vector
+```
+
+the shared `reset()` replaces the `std::ref_cell` value and frees the storage
+`items` refers to. A result whose last use comes before the next access ends
+first, so that access is accepted, and a scalar result borrows nothing.
+
+The fact is attached to the whole result. A source the result borrows only
+through a shared input stays shared when the result borrows no other source
+read-only through an exclusive one: in `Mixed m{a, b}` with `Mixed(int& read,
+mut int& write)`, `a` stays readable while `m` is live. A result that borrows
+one source read-only through an exclusive input and another through a shared
+input keeps both exclusive. A `mut T&` argument passed to a `T&` parameter is
+reborrowed shared. A consuming (`&&`) call borrows nothing from its receiver;
+its result keeps exclusive only a borrow the receiver held exclusively, such
+as one relayed from a stored `mut Box&<a>`.
+
+A carrier keeps exclusive what it borrowed through exclusive access when it
+is passed on: passed by value, stored into another carrier, or inserted into
+a container. The outer carrier or container then keeps that source exclusive
+while it is live, against every route back to it: the owner itself, a shared
+alias of it, a shared reborrow of one of its fields, or passing it to a
+function that takes it shared. With `items()` and `reset()` as above:
+
+```gti
+struct Keep<lifetime a> { int&<a> e; Keep(int&<a> e) : e(e) {} };
+struct Pack<lifetime a> { Keep<a> inner; Pack(Keep<a> k) : inner(k) {} };
+
+Pack p{Keep(store.items()[0u64])};
+store.reset();  // GTI-S2017: `p` still holds the element
+
+mut std::vector<Keep<_>> list{};
+list.push_back(Keep(store.items()[0u64]));
+store.reset();  // GTI-S2017: so does `list`
+```
+
+The same holds for a shared call made on, or passed, what exclusive access
+returned when its result is assigned, inserted into a container or copied
+rather than bound to a new name:
+
+```gti
+mut std::string_view sv = "lit";
+sv = words.text().view();  // `text()` is a `mut` method
+words.reset();             // GTI-S2017: `sv` still points into the text
+
+mut std::vector<std::string_view> views{};
+for (Word& w : shelf.words())  // `words()` is a `mut` method
+  views.push_back(w.view());
+shelf.reset();             // GTI-S2017: so does `views`
+```
+
+Such a result is a shared reborrow of the exclusive borrow it came through.
+Other shared reborrows of that borrow stay usable beside it, as two shared
+reborrows of one `&mut` do in Rust: the loop above may keep reading `w` and
+advancing, and `std::vector<Word>& ws = shelf.words(); last = ws[0u64].view();`
+may read `ws` again. Writing through that borrow, or using the source any
+other way, is still rejected while the result is live.
+
+A borrow counts as taken through exclusive access when exclusive access
+produced it, or produced a borrow it derives from: a `mut` method or a
+`mut T&` argument, or a stored `mut T&` the carrier holds. A `mut T&`
+parameter, or a named `mut` reference, lent to a `T&` parameter or a shared
+method is reborrowed shared, as in Rust, so neither its own access nor the
+reborrow made through it counts: `kept = Ref(reference.get())` with a shared
+`get()` leaves `reference` usable beside `kept`, and `k = wrap(v)` with
+`Keep<a> wrap(std::vector<int>&<a> v)` leaves a `mut std::vector<int>& v`
+parameter readable beside `k`. When a result borrows several sources, each
+read-only source is matched to the inputs that hold a borrow of it, so in
+`forward(bump(x), peek(y))` only `x` stays exclusive.
+
+A carrier's reference field reaches outside the carrier. Writing or reading
+the carrier's other fields does not touch the referent, but lending the
+carrier, or a field that contains the reference, lends the referent too,
+with the access the reference grants. So while a result obtained through a
+`mut` method on `this.o.v` is live, `this.tally = 2` and `this.o.tag = 3` are
+accepted, and `this.poke()`, `helper(this)` and `helper(this.o)` are rejected
+when `v` is a `mut View&`.
+
+When the compiler cannot tell which input supplied a source, every input it
+may have come from counts. An input passed by value whose held borrows it
+cannot find counts as exclusive unless its type is a built-in scalar, which
+holds none; a consumed receiver is treated the same way. A literal holds no
+borrow, and a variable holds what was stored into it.
 
 This exclusive-reborrow slice applies only when the compiler can retain a
 stable place: a local or parameter root (including the method receiver), named
@@ -4365,11 +4504,15 @@ kept = parsed.error();                // GTI-S2045
 
 Alternatives that hold no dynamic text, like `return 0;` or `std::nullopt`,
 may sit beside the dependent return, and a function may return such a call
-of its own parameter. The owner must be one read-only reference parameter.
-A local, a by-value or `mut` parameter, a second owner parameter, a
-method's receiver, and a temporary argument are each `GTI-S2045`, as is an
-implicit conversion inside a constructor initializer. A return that would
-need two implicit conversions is not supported.
+of its own parameter. When the result borrows storage owned by a parameter,
+that owner must be one read-only reference parameter. A local, a by-value or
+`mut` owner parameter, a second owner parameter, a method's receiver, and a
+temporary argument are each `GTI-S2045`, as is an implicit conversion inside
+a constructor initializer. A return that would need two implicit conversions
+is not supported. A by-value `std::string_view` parameter already borrows
+caller-owned storage. Returning it in an `std::optional<std::string_view>`
+preserves that dependency. Returning the resulting optional past the owner's
+lifetime is diagnosed as `GTI-S2017`.
 
 #### Nested values
 

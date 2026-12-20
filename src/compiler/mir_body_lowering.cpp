@@ -767,6 +767,7 @@ public:
     forgetReplacedDependencies();
     reconcileRetainedNormalEndpoints();
     retainReachedProgramConstants();
+    recordExclusiveSources();
     // Only loans attached to a binding or an entry can gain a statement or
     // region endpoint. Temporaries still end at their full expression.
     // A failure cleanup only ends previously created loans and drops values.
@@ -4250,6 +4251,34 @@ private:
             {.kind = PlannedCleanupStep::Kind::EndBorrow, .loan = id});
         std::erase(plan.residualLoans, id);
       }
+    }
+  }
+
+  // A result produced through exclusive access to an input keeps that input
+  // exclusively borrowed while the result is live, even when the result
+  // itself is read-only. Each producing call records this from its own
+  // staged inputs when it is emitted, so later lowering sees it; loan
+  // verification recomputes the same fact.
+  void recordExclusiveSource(const MirInstruction &producer) {
+    if (mirCallBorrowsExclusiveInput(output, producer))
+      output.loans[*producer.loan - 1].exclusiveSource = true;
+  }
+  // The final record replaces the provisional one: carriers and stored
+  // groups may be completed after a call is emitted. A consuming call reads
+  // the record of the loans its receiver held, so the facts are recomputed
+  // until none changes; each pass only adds facts.
+  void recordExclusiveSources() {
+    for (MirLoan &loan : output.loans)
+      loan.exclusiveSource = false;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const MirBlock &block : output.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (mirCallBorrowsExclusiveInput(output, instruction) &&
+              !output.loans[*instruction.loan - 1].exclusiveSource) {
+            output.loans[*instruction.loan - 1].exclusiveSource = true;
+            changed = true;
+          }
     }
   }
 
@@ -8886,28 +8915,20 @@ private:
       // that carrier's referent.  Retain the owner loan as provenance and,
       // when the HIR place is an exact referent-typed place, carry that place
       // alongside it for backend publication.
-      MirPlaceId runtimePlace = placeForValue(id);
+      const MirPlaceId runtimePlace = placeForValue(id);
       const MirPlace *resolved = output.findPlace(runtimePlace);
-      // A reference of a base or interface type to a borrowed carrier
-      // designates the same carrier object.
-      const bool upcastCarrier =
-          parameter.arguments.size() == 1 && resolved != nullptr &&
-          resolved->type != parameter.arguments.front() &&
-          resolved->traits.containsBorrowedState &&
-          hasBase(resolved->type, parameter.arguments.front());
-      if (!upcastCarrier &&
-          (parameter.arguments.size() != 1 || resolved == nullptr ||
-           resolved->type != parameter.arguments.front())) {
-        runtimePlace = 0;
-      }
+      const bool typedPlace =
+          resolved != nullptr && parameter.arguments.size() == 1;
+      const bool exactPlace =
+          typedPlace && resolved->type == parameter.arguments.front();
       if (const MirLoan *loan = output.findLoan(existing);
-          loan != nullptr && loan->kind == MirLoanKind::Stored &&
-          runtimePlace != 0) {
-        // Pass the shell's checked address. Its binding retains the separate
-        // Stored authority; passing that loan as the reference itself would
-        // substitute the external referent for the source object. This also
-        // applies to owners whose dependency was acquired through a checked
-        // retaining store rather than represented by a borrowed field.
+          loan != nullptr && loan->kind == MirLoanKind::Stored && typedPlace &&
+          (exactPlace ||
+           hasBase(resolved->type, parameter.arguments.front()))) {
+        // Pass the selected object's checked address. A Stored loan can
+        // protect either a carrier's owner or a guard enclosing the selected
+        // object. The place supplies the address in both cases, including
+        // when a base or interface parameter needs a subobject adjustment.
         return {.kind = parameter.referenceAccess == AccessMode::Mutable
                             ? MirOperandKind::BorrowWrite
                             : MirOperandKind::BorrowRead,
@@ -8915,7 +8936,7 @@ private:
                 .type = parameter};
       }
       return {.kind = MirOperandKind::Loan,
-              .place = upcastCarrier ? 0 : runtimePlace,
+              .place = exactPlace ? runtimePlace : 0,
               .loan = existing,
               .type = parameter};
     }
@@ -14232,6 +14253,7 @@ private:
         return mirLoanRetainsDependency(output, *call.loan, input);
       });
     const auto consumedPreparedLoans = transferredPreparedParameterLoans(call);
+    recordExclusiveSource(call);
     (void)appendInstruction(std::move(call), true, true, !deferredUnreachable);
     for (const auto loan : movedArgumentLoans) {
       if (const auto shared = sharedMovedCarriers.find(loan);
@@ -14769,6 +14791,7 @@ private:
     } else {
       (void)initializeValueLifecycle(construct, value);
     }
+    recordExclusiveSource(construct);
     (void)appendInstruction(std::move(construct));
   }
 
@@ -15241,6 +15264,243 @@ private:
         continue;
       (void)appendInstruction({.kind = MirInstructionKind::EndBorrow,
                                .hirValue = source.id,
+                               .loan = loan});
+      removeLoanFromState(loan, scopes, bindingLoans);
+    }
+  }
+
+  [[nodiscard]] static bool borrowFreeScalar(const ExpressionInfo &info) {
+    if (info.category != ValueCategory::Value)
+      return false;
+    switch (info.type.kind) {
+    case SemanticType::Int8:
+    case SemanticType::Int16:
+    case SemanticType::Int32:
+    case SemanticType::Int64:
+    case SemanticType::UInt8:
+    case SemanticType::UInt16:
+    case SemanticType::UInt32:
+    case SemanticType::UInt64:
+    case SemanticType::Float:
+    case SemanticType::Double:
+    case SemanticType::Bool:
+    case SemanticType::Char:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  // Whether `loan` is the stored group of a fresh temporary carrier whose
+  // cleanup runs no code, so the cleanup cannot use the group. Only a value
+  // the producing operation created qualifies; a composed carrier's group,
+  // with every owner it depends on, ends as one unit. A carrier with active
+  // cleanup (a destructor, or an owned field or base that has one), a
+  // lifecycle-bound or observing carrier, or one whose instance this program
+  // does not describe keeps its group until it is destroyed.
+  [[nodiscard]] bool inertTemporaryCarrierGroup(const MirLoan &loan) const {
+    if (loan.kind != MirLoanKind::Stored || loan.producedBy == 0 ||
+        loan.storedField != 0)
+      return false;
+    const HirValue *producer = findValue(loan.producedBy);
+    if (producer == nullptr ||
+        producer->info.category != ValueCategory::Value ||
+        !producer->info.traits.containsBorrowedState)
+      return false;
+    const SemanticType &type = producer->info.type;
+    switch (type.kind) {
+    case SemanticType::StringView:
+    case SemanticType::CString:
+      break;
+    case SemanticType::Class: {
+      const auto instance = program.findClassByType(type);
+      if (instance == program.classInstances().end() ||
+          instance->requiresActiveCleanup)
+        return false;
+      break;
+    }
+    default:
+      return false;
+    }
+    // The program verifier checks each obligation's cleanup descriptor
+    // against its exact type.
+    if (std::any_of(output.dropObligations.begin(),
+                    output.dropObligations.end(),
+                    [&](const MirDropObligation &drop) {
+                      return drop.value == loan.producedBy &&
+                             drop.dropType.requiresActiveCleanup;
+                    }))
+      return false;
+    return !lifecycleBoundCarrier(type) && !observingCarrier(type);
+  }
+
+  // Whether a value of `type` could hold a borrow anywhere in its structure:
+  // a reference or view, or a class, array, owner or payload enum that may
+  // contain one, including through its type arguments. Only built-in scalars
+  // and types this program fully describes without one answer no.
+  [[nodiscard]] bool
+  typeMayHoldBorrow(const SemanticType &type,
+                    std::unordered_set<HirClassInstanceId> &visiting) const {
+    if (borrowFreeScalar({.type = type, .category = ValueCategory::Value}))
+      return false;
+    switch (type.kind) {
+    case SemanticType::Void:
+      return false;
+    case SemanticType::Class: {
+      for (const SemanticType &argument : type.arguments)
+        if (typeMayHoldBorrow(argument, visiting))
+          return true;
+      const auto instance = program.findClassByType(type);
+      if (instance == program.classInstances().end())
+        return true;
+      if (!visiting.insert(instance->id).second)
+        return false;
+      if (instance->traits.containsBorrowedState ||
+          instance->lifecycleBoundBorrowCarrier ||
+          instance->mutexGuardBorrowCarrier || instance->cOpaqueHandle)
+        return true;
+      for (const SemanticType &argument : instance->typeArguments)
+        if (typeMayHoldBorrow(argument, visiting))
+          return true;
+      for (const HirBaseInstance &base : instance->bases)
+        if (typeMayHoldBorrow(base.type, visiting))
+          return true;
+      for (const HirClassField &field : instance->fields)
+        if (typeMayHoldBorrow(field.info.type, visiting))
+          return true;
+      return false;
+    }
+    case SemanticType::Enum: {
+      for (const SemanticType &argument : type.arguments)
+        if (typeMayHoldBorrow(argument, visiting))
+          return true;
+      const auto enumeration = std::find_if(
+          program.enumDeclarations().begin(), program.enumDeclarations().end(),
+          [&](const auto &candidate) { return candidate.type == type; });
+      if (enumeration == program.enumDeclarations().end())
+        return true;
+      for (const auto &variant : enumeration->enumerators)
+        for (const SemanticType &payload : variant.payloadTypes)
+          if (typeMayHoldBorrow(payload, visiting))
+            return true;
+      return false;
+    }
+    // A raw pointer carries no checked borrow in this model: storage owners
+    // such as a vector's buffer hold their elements through one, so the
+    // pointee decides.
+    case SemanticType::Array:
+    case SemanticType::UniqueOwner:
+    case SemanticType::SharedPointer:
+    case SemanticType::RawPointer:
+      if (type.arguments.empty())
+        return true;
+      for (const SemanticType &argument : type.arguments)
+        if (typeMayHoldBorrow(argument, visiting))
+          return true;
+      return false;
+    case SemanticType::NullPtr:
+    case SemanticType::FunctionItem:
+    case SemanticType::NativeFunction:
+      return false;
+    default:
+      return true;
+    }
+  }
+
+  // A sequenced operand that completes to a built-in scalar keeps no borrow
+  // in its value: nothing it created is reachable afterwards except through
+  // the cleanup of its own temporaries. A temporary carrier whose cleanup
+  // reads nothing it holds therefore has no further use of its stored group,
+  // and neither have the transient call-result links that only it and the
+  // operand's completed reads depended on. Retire them, child first, before
+  // the next operand runs. A loan that a binding carries, that escapes, is
+  // two-phase, lifecycle-bound or conditionally retained, or that any other
+  // live loan still hangs from, keeps its ordinary endpoint.
+  //
+  // MIR does not model every borrow a temporary holds as a Stored loan (a
+  // vector of guards that a call fills from a reference argument holds them
+  // without one). So retirement never relies on the absence of such a loan:
+  // if the operand left any temporary whose cleanup runs code and whose type
+  // could hold a borrow, every loan the operand created keeps its ordinary
+  // full-expression endpoint.
+  void retireCompletedScalarOperandLoans(const std::vector<Scope> &baseline,
+                                         std::size_t baselineDrops,
+                                         HirValueId operand,
+                                         const MirOperand &result) {
+    const HirValue *value = findValue(operand);
+    if (value == nullptr || terminated() || !borrowFreeScalar(value->info) ||
+        baseline.size() != scopes.size() ||
+        baselineDrops > temporaryDrops.size())
+      return;
+    std::unordered_set<HirClassInstanceId> visiting;
+    for (std::size_t index = baselineDrops; index < temporaryDrops.size();
+         ++index) {
+      const MirDropObligation *drop =
+          output.findDropObligation(temporaryDrops[index].obligation);
+      if (drop == nullptr || (drop->dropType.requiresActiveCleanup &&
+                              typeMayHoldBorrow(drop->dropType.type, visiting)))
+        return;
+    }
+    // The completed operand may still be read through a place; keep the
+    // loan chain that place hangs from.
+    std::unordered_set<MirLoanId> read;
+    const auto keepChain = [&](MirLoanId loan) {
+      while (loan != 0 && read.insert(loan).second) {
+        const MirLoan *record = output.findLoan(loan);
+        loan = record == nullptr ? 0 : record->parent;
+      }
+    };
+    if (const MirPlace *place = output.findPlace(result.place);
+        place != nullptr && place->root == MirPlaceRootKind::Loan)
+      keepChain(place->loan);
+    keepChain(result.loan);
+    std::vector<MirLoanId> completed;
+    for (std::size_t depth = 0; depth < scopes.size(); ++depth)
+      for (const MirLoanId id : scopes[depth].loans) {
+        const MirLoan *loan = output.findLoan(id);
+        if (loan == nullptr || containsLoan(baseline[depth].loans, id) ||
+            read.contains(id) || !loan->carriers.empty() || loan->escapes ||
+            loan->entry || loan->lifecycleBound || loan->twoPhase ||
+            conditionalRetainedLoans.contains(id) ||
+            (loan->kind != MirLoanKind::CallResult &&
+             !inertTemporaryCarrierGroup(*loan)))
+          continue;
+        completed.push_back(id);
+      }
+    // Keep every ancestor of a live loan that is not itself retiring, until
+    // no retiring loan has such a dependent.
+    for (bool changed = !completed.empty(); changed;) {
+      changed = false;
+      std::unordered_set<MirLoanId> kept;
+      for (const Scope &scope : scopes)
+        for (const MirLoanId id : scope.loans) {
+          if (containsLoan(completed, id))
+            continue;
+          std::vector<MirLoanId> pending{id};
+          while (!pending.empty()) {
+            const MirLoanId current = pending.back();
+            pending.pop_back();
+            const MirLoan *record = output.findLoan(current);
+            if (record == nullptr)
+              continue;
+            for (const MirLoanId ancestor :
+                 {record->parent, record->storedDependency}) {
+              if (ancestor != 0 && kept.insert(ancestor).second)
+                pending.push_back(ancestor);
+            }
+            for (const auto &dependency : record->additionalDependencies)
+              if (dependency.parent != 0 &&
+                  kept.insert(dependency.parent).second)
+                pending.push_back(dependency.parent);
+          }
+        }
+      const std::size_t before = completed.size();
+      std::erase_if(completed, [&](MirLoanId id) { return kept.contains(id); });
+      changed = completed.size() != before;
+    }
+    for (const MirLoanId loan : childFirstMirLoans(completed)) {
+      (void)appendInstruction({.kind = MirInstructionKind::EndBorrow,
+                               .hirValue = operand,
                                .loan = loan});
       removeLoanFromState(loan, scopes, bindingLoans);
     }
@@ -15814,7 +16074,11 @@ private:
       return;
     }
 
+    const std::vector<Scope> beforeLeft = scopes;
+    const std::size_t beforeLeftDrops = temporaryDrops.size();
     const MirOperand left = conditionOperand(value.operands[0]);
+    retireCompletedScalarOperandLoans(beforeLeft, beforeLeftDrops,
+                                      value.operands[0], left);
     const std::vector<TemporaryDrop> leftTemporaryDrops = temporaryDrops;
     const MirPlaceId temporary = logicalTemporary(value);
     const MirDropObligationId resultObligation =
@@ -15922,7 +16186,11 @@ private:
       return;
     }
 
+    const std::vector<Scope> beforeCondition = scopes;
+    const std::size_t beforeConditionDrops = temporaryDrops.size();
     const MirOperand condition = conditionOperand(value.operands[0]);
+    retireCompletedScalarOperandLoans(beforeCondition, beforeConditionDrops,
+                                      value.operands[0], condition);
     const MirBlockId thenBlock = appendBlock();
     const MirBlockId elseBlock = appendBlock();
     const MirBlockId mergeBlock = appendBlock();
@@ -17976,9 +18244,24 @@ private:
         }
       }
     }
+    // A built-in binary operator evaluates its left operand completely before
+    // its right one.
+    const HirValue *leftOperand =
+        value->kind == HirValueKind::Binary && value->operands.size() == 2
+            ? findValue(value->operands.front())
+            : nullptr;
+    const bool sequencedBinary =
+        leftOperand != nullptr && borrowFreeScalar(leftOperand->info);
+    const std::vector<Scope> beforeLeft =
+        sequencedBinary ? scopes : std::vector<Scope>{};
+    const std::size_t beforeLeftDrops = temporaryDrops.size();
     for (std::size_t index = 0; index < value->operands.size(); ++index) {
       if (stagedPayload)
         break;
+      if (sequencedBinary && index == 1)
+        retireCompletedScalarOperandLoans(beforeLeft, beforeLeftDrops,
+                                          value->operands[0],
+                                          instruction.operands.front());
       const HirValueId operand = value->operands[index];
       if (instruction.operation == MirOperation::Closure &&
           index < instruction.closureCaptureModes.size() &&

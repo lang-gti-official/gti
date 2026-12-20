@@ -47,7 +47,9 @@ explicit empty-selection policy, bounded parallel isolated children, configurabl
 per-test deadlines, and versioned JSON Lines lifecycle reporting. Runner-owned
 completion accounting is separate from test-language assertions. Integrated
 test targets also support named parameterized cases. Whole-program cache hits
-preserve each exact row label for filtering and reporting. Coverage, benchmarking,
+preserve each exact row label for filtering and reporting. Filtered multi-target
+runs can exclude whole suites from current source declarations before building
+them, keeping their skipped identities in reports. Coverage, benchmarking,
 fuzzing and source-level ignored-test attributes remain follow-on goals.
 
 Consumer build facts now drive conditional compilation, native source
@@ -186,7 +188,7 @@ rejected before output planning or scaffolding mutates the filesystem.
 native compiler. `run` builds through the normal atomic publication path and
 then invokes the executable with inherited standard streams and the exact
 arguments after `--`. `test` selects every test target in deterministic name
-order, or one named test, and builds each root as an independent whole program.
+order, or one named test, and builds each remaining root as an independent whole program.
 Runtime failures do not prevent later tests from running; the command reports a
 summary and propagates the first failing status. `clean` resolves a valid
 workspace and removes its shared validated `build/gti` subtree; if project

@@ -1,0 +1,34 @@
+// A concrete generic instance whose concept member returns a guard with a
+// destructor keeps that guard's loan until the full expression ends.
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  mut int n = 0;
+  Owner() : text("d") {}
+};
+class Guard {
+  Owner& owner;
+public:
+  Guard(Owner& owner) : owner(owner) {}
+  ~Guard() { int seen = this.owner.n + int(this.owner.text.size()); }
+};
+bool clear(mut Owner& o) {
+  o.text.clear();
+  o.text.shrink_to_fit();
+  return true;
+}
+concept Make<T> {
+  T make(Owner& o);
+};
+for concept Make<Guard> {
+  Guard make(Owner& o) { return Guard(o); }
+};
+bool probe<C>(mut Owner& o) requires Make<C> {
+  return (Make<C>::make(o), 0) == 0 && clear(o);  //~ ERROR GTI-S2017
+}
+int main() {
+  mut Owner o{};
+  return probe<Guard>(o) ? 0 : 1;
+}

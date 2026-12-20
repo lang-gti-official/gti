@@ -1,0 +1,29 @@
+// The owner cannot be moved or freed while a carrier whose destructor reads
+// the borrow waits for the end of the full expression.
+import std.memory;
+import std.utility;
+
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int size() { return this.source; }
+  ~Span() { int seen = this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+};
+int take(Mail m) { return m.items; }
+int release(mut std::unique_ptr<Mail>& p) {
+  p.reset();
+  return 0;
+}
+bool moved(Mail m) { return m.text_view().size() == 1 && take(std::move(m)) == 2; }  //~ ERROR GTI-S2017
+bool freed(mut std::unique_ptr<Mail>& p) { return p->text_view().size() == 1 && release(p) == 0; }  //~ ERROR GTI-S2017
+int main() {
+  mut std::unique_ptr<Mail> p = std::make_unique<Mail>();
+  return moved(Mail()) && freed(p) ? 0 : 1;
+}

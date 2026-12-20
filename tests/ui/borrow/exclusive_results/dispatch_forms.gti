@@ -1,0 +1,91 @@
+// A read-only result obtained through exclusive access keeps its source
+// exclusive however the call is dispatched: a generic function, a `mut`
+// `operator[]`, an interface or virtual method, a lambda taking a
+// `mut T&` parameter, a global owner and an inherited method. Each read
+// or shared call of the source below is rejected while the result is live.
+import std.ref_cell;
+import std.vector;
+
+T&<a> first_of<lifetime a, T>(mut T&<a> v) { return v; }
+int generic_function(mut std::vector<int>& v) {
+  std::vector<int>& r = first_of(v);
+  int k = int(v.size());  //~ ERROR GTI-S2017
+  return int(r.size()) + k;
+}
+
+class Grid {
+  mut std::vector<int> cells;
+public:
+  Grid() : cells(std::vector<int>()) {}
+  int& operator[](int i) mut { return this.cells[uint64_t(i)]; }
+  int size() { return int(this.cells.size()); }
+};
+int mut_index_operator(mut Grid& g) {
+  int& c = g[0];
+  int k = g.size();  //~ ERROR GTI-S2017
+  return c + k;
+}
+
+interface Source {
+  std::vector<int>& items() mut;
+  int count();
+};
+struct Impl : public Source {
+  mut std::vector<int> data;
+  mut int n = 0;
+  Impl() : data(std::vector<int>()) {}
+  std::vector<int>& items() mut override { return this.data; }
+  int count() override { return this.n; }
+};
+int interface_method(mut Source& s) {
+  auto& r = s.items();
+  int k = s.count();  //~ ERROR GTI-S2017
+  return int(r.size()) + k;
+}
+
+class Base {
+public:
+  mut std::vector<int> data;
+  mut int n = 0;
+  Base() : data(std::vector<int>()) {}
+  virtual std::vector<int>& items() mut { return this.data; }
+  virtual int count() { return this.n; }
+};
+int virtual_method(mut Base& s) {
+  auto& r = s.items();
+  int k = s.count();  //~ ERROR GTI-S2017
+  return int(r.size()) + k;
+}
+
+int lambda_mut_parameter(mut std::vector<int>& v) {
+  auto pick = [](mut std::vector<int>& w) -> int& { return w[0u64]; };
+  int& r = pick(v);
+  int k = int(v.size());  //~ ERROR GTI-S2017
+  return r + k;
+}
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+mut Store g_store{};
+int global_owner() {
+  auto& r = g_store.items();
+  g_store.reset();  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+class Derived : public Store {
+public:
+  mut int extra = 0;
+  Derived() : Store() {}
+};
+int inherited_method(mut Derived& d) {
+  auto& r = d.items();
+  d.reset();  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int main() { return 0; }

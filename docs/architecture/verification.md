@@ -10033,6 +10033,11 @@ into the tiers of the redesign's §7:
 | Daily slow tier (`slow.yml`) | `gti_test_slow` (`tests/slow`), `gti_test_isolate` (`tests/ui`, each case in a fresh `gti` process), `gti_test_package` (`tests/ui` run cases as a precompiled library and a client, compared with the last passing run's `gti_test_package.json`) | labelled `slow`, so they run in the Linux `slow` shards and `merge-shards` proves them like any other slow test; per-case JUnit and the package report are uploaded with the shard evidence; pull-request CI runs new and modified cases with `--package` on Linux |
 | Daily sanitizers (`sanitizers.yml`) | the `gti_test_ui` entries' cases, in sixteen shards | the library partition runs `tests/runner/check.py --without-cases` (the runner's self-test and tidy) with the ASan/UBSan `gti-test` and the shards' `GTI_TEST_TIME_SCALE=50`, since at 10 an instrumented check fixture exceeded its CPU limit at four jobs (run 45453554235); the `gti-test-instrumented` job runs `check.py --shard I/16` on sixteen standard hosted runners, two cases at a time with a 64 MiB stack, with `GTI_TEST_INSTRUMENTATION=address,undefined` (programs instrumented by the Clang of the linked LLVM) and `GTI_TEST_TIME_SCALE=50`, each under a 180-minute step bound, printing failures and progress as it goes and keeping its JUnit and JSON reports; the `Sanitizer verdict` requires every shard. One runner at one case at a time did not finish the 8,362 cases in 120 minutes (run 45349335403), and eight runners at four cases at a time each ran out of memory, with over a hundred healthy cases past a 10x CPU limit (run 45410520119) |
 
+The native-macro transcript scales its child compiler deadlines with
+`GTI_TEST_TIME_SCALE`. The LLVM hosted-cleanup contract scales its ledger and
+MIR subprocess deadlines with CTest's `GTI_TEST_TIMEOUT_SCALE` and caps MIR
+probes at the evidence collector's 600-second ceiling.
+
 **Merge-queue macOS fast checks are a switch (2026-11-18).** The `fast`
 job's matrix comes from the plan (`validation_checks.py fast-matrix`,
 `fast_platforms`): Linux and macOS for a pull request and a main dispatch;

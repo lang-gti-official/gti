@@ -196,9 +196,8 @@ const std::vector<Program> &programs() {
        kMacroMain,
        kMacroLibrary,
        true,
-       {"nested", "other failure"},
-       {"mir-steps", "procedural-steps", "argument-exact", "intrinsic-argument",
-        "bounded-limit"}},
+       {"nested"},
+       {"mir-steps", "procedural-steps", "argument-exact", "bounded-limit"}},
       {"released",
        kReleasedMain,
        kReleasedLibrary,
@@ -671,8 +670,14 @@ GTI_UNIT_TEST(macro_step_trace_every_budget) {
               seen.insert("bulk");
             if (first->function != 0 && first->function != root)
               seen.insert("nested");
-            if (first->failure != kResourceLimit)
-              seen.insert("other failure");
+            // Intrinsic argument measurement charges procedural steps too.
+            // An overrun at any procedural charge must report exhaustion.
+            if (program.procedural &&
+                (evaluation.end->failure != kResourceLimit ||
+                 evaluation.end->message == "intrinsic-argument"))
+              fail(
+                  program, budget,
+                  "a procedural charge over budget must report the step limit");
             said.insert(first->message);
           }
         }

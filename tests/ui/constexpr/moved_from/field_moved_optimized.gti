@@ -1,0 +1,42 @@
+// After a field is moved out of a local or a heap object, the object stays
+// usable: its other fields, a later assignment and its scope-end drop all run
+// as at run time.
+//@ run-pass
+//@ opt: O3
+//@ reason: The constant values must not depend on the optimization level.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class I { public: mut int z = 7; constexpr I() {} constexpr I(int k) : z(k) {} };
+class L { public: mut std::unique_ptr<I> i; constexpr L(int k) : i(std::make_unique<I>(k)) {} };
+class K { public: mut std::unique_ptr<L> l; constexpr K(int k) : l(std::make_unique<L>(k)) {} };
+constexpr int take(std::unique_ptr<I> q) { return q->z; }
+constexpr int c_nested_replaced() { mut K a = K(3); std::unique_ptr<I> t = std::move(a.l->i); a.l = std::make_unique<L>(9); return t->z; }
+constexpr int c_nested_scope_end() { mut std::unique_ptr<I> t = std::make_unique<I>(1); { mut K a = K(3); t = std::move(a.l->i); } return t->z; }
+constexpr int c_one_level_scope_end() { mut std::unique_ptr<I> t = std::make_unique<I>(1); { mut L a = L(3); t = std::move(a.i); } return t->z; }
+constexpr int c_one_level_replaced() { mut L a = L(3); std::unique_ptr<I> t = std::move(a.i); a = L(9); return t->z; }
+constexpr int c_owner_replaced() { mut std::unique_ptr<L> a = std::make_unique<L>(3); std::unique_ptr<I> t = std::move(a->i); a = std::make_unique<L>(9); return t->z + a->i->z; }
+constexpr int c_owner_scope_end() { mut std::unique_ptr<I> t = std::make_unique<I>(1); { mut std::unique_ptr<L> a = std::make_unique<L>(3); t = std::move(a->i); } return t->z; }
+constexpr int c_into_call() { mut K a = K(3); int g = take(std::move(a.l->i)); a.l = std::make_unique<L>(9); return g + a.l->i->z; }
+constexpr int c_vec_item() { mut std::vector<std::unique_ptr<L>> v{}; v.push_back(std::make_unique<L>(3)); std::unique_ptr<I> t = std::move(v[0u64]->i); v.pop_back(); return t->z; }
+constexpr int c_nested_replaced_value = c_nested_replaced();
+constexpr int c_nested_scope_end_value = c_nested_scope_end();
+constexpr int c_one_level_scope_end_value = c_one_level_scope_end();
+constexpr int c_one_level_replaced_value = c_one_level_replaced();
+constexpr int c_owner_replaced_value = c_owner_replaced();
+constexpr int c_owner_scope_end_value = c_owner_scope_end();
+constexpr int c_into_call_value = c_into_call();
+constexpr int c_vec_item_value = c_vec_item();
+int main() {
+  if (c_nested_replaced_value != c_nested_replaced() || c_nested_replaced_value != 3) return 1;
+  if (c_nested_scope_end_value != c_nested_scope_end() || c_nested_scope_end_value != 3) return 2;
+  if (c_one_level_scope_end_value != c_one_level_scope_end() || c_one_level_scope_end_value != 3) return 3;
+  if (c_one_level_replaced_value != c_one_level_replaced() || c_one_level_replaced_value != 3) return 4;
+  if (c_owner_replaced_value != c_owner_replaced() || c_owner_replaced_value != 12) return 5;
+  if (c_owner_scope_end_value != c_owner_scope_end() || c_owner_scope_end_value != 3) return 6;
+  if (c_into_call_value != c_into_call() || c_into_call_value != 12) return 7;
+  if (c_vec_item_value != c_vec_item() || c_vec_item_value != 3) return 8;
+  return 0;
+}

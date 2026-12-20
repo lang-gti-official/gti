@@ -1,0 +1,87 @@
+// Sources a result borrows only through shared inputs stay readable beside
+// it: a construction that also takes `mut T&` arguments keeps its shared
+// argument shared, a consuming method on a carrier that holds only shared
+// references relays them shared, a `mut T&` argument passed to a `T&`
+// parameter is reborrowed shared, and a relayed result whose last use comes
+// first ends before the carrier is used again.
+//@ run-pass
+import std.string;
+
+struct Box {
+  mut int value;
+  Box(int v) : value(v) {}
+};
+struct Mixed {
+  int& read;
+  mut int& write;
+  Mixed(int& read, mut int& write) : read(read), write(write) {}
+  int update() mut {
+    this.write = this.read + 1;
+    return this.write;
+  }
+};
+class Pair<lifetime a, lifetime b> {
+  Box&<a> mine;
+  Box&<b> other;
+public:
+  Pair(Box&<a> m, Box&<b> o) : mine(m), other(o) {}
+  int&<b> right() && { return this.other.value; }
+};
+class View<lifetime a> {
+  Box&<a> item;
+public:
+  View(Box&<a> item) : item(item) {}
+  int&<a> take() && { return this.item.value; }
+};
+int&<a> relay<lifetime a>(mut Box&<a> item) { return View(item).take(); }
+class Cursor<lifetime o> {
+  mut Box&<o> box;
+public:
+  Cursor(mut Box&<o> b) : box(b) {}
+  int&<o> value() mut { return this.box.value; }
+  int peek() { return this.box.value; }
+};
+expected<int&, int> find(int& owner, bool missing) {
+  if (missing) {
+    return unexpected(7);
+  }
+  return owner;
+}
+int mixed_sources() {
+  int a = 1;
+  mut int b = 2;
+  mut Mixed m{a, b};
+  int seen = a;
+  return m.update() + seen;
+}
+int consumed_shared() {
+  Box x{1};
+  Box y{2};
+  int& r = Pair(x, y).right();
+  return r + y.value + x.value;
+}
+int shared_reborrow() {
+  mut Box item{11};
+  int& r = relay(item);
+  return r;
+}
+int consumed_expected() {
+  int owner = 42;
+  mut auto moved = find(owner, false);
+  int& extracted = std::move(moved).expect("present");
+  int& again = find(owner, false).expect("present");
+  return extracted + again + owner;
+}
+int relay_last_use_first() {
+  mut Box b{5};
+  mut Cursor c = Cursor(b);
+  int& v = c.value();
+  int n = v;
+  int p = c.peek();
+  return n + p + b.value;
+}
+int main() {
+  int total = mixed_sources() + consumed_shared() + shared_reborrow() +
+              consumed_expected() + relay_last_use_first();
+  return total == 3 + 5 + 11 + 126 + 15 ? 0 : 1;
+}

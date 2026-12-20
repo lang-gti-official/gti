@@ -1,0 +1,47 @@
+// A borrow that only carries the provenance of a loan reads nothing, so it runs
+// after the loan's carrier was moved; reading through the moved carrier is
+// still refused. Procedural macro form.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return choose!({0}); }
+// --- library.gti
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+export class Cm { mut int& r; public: constexpr Cm(mut int& x) : r(x) {} constexpr void add(int n) mut { r = r + n; } constexpr int get() { return r; } };
+export class Nm { mut Cm c; public: constexpr Nm(Cm x) : c(std::move(x)) {} constexpr void one() mut { c.add(1); } constexpr int g() { return c.get(); } };
+export class Om { mut Nm n; public: constexpr Om(Nm x) : n(std::move(x)) {} constexpr void one() mut { n.one(); } };
+export class Rl { int k; int m; mut int& r; public: constexpr Rl(mut int& x) : k(1), m(2), r(x) {} constexpr int get() mut { r = r + k; return r + m; } };
+export class Ro { int z; mut Rl h; public: constexpr Ro(Rl hh) : z(4), h(std::move(hh)) {} constexpr int get() mut { return z + h.get(); } };
+export class Rc { int y; mut Ro o; public: constexpr Rc(Ro oo) : y(3), o(std::move(oo)) {} constexpr int get() mut { return y + o.get(); } };
+export class Rm { int k; mut int& r; int m; public: constexpr Rm(mut int& x) : k(1), r(x), m(2) {} constexpr int get() mut { r = r + k; return r + m; } };
+export class Rn { int z; mut Rm h; int w; public: constexpr Rn(Rm hh) : z(4), h(std::move(hh)), w(6) {} constexpr int get() mut { return z + w + h.get(); } };
+constexpr int c_f31_mvref_temp() { mut int x = 1; { mut Nm n{Cm(x)}; n.one(); } return x; }
+constexpr int c_f32_mvref_named() { mut int x = 1; { Cm a{x}; mut Nm n{std::move(a)}; n.one(); n.one(); } return x; }
+constexpr int c_f33_mvref_two_temp() { mut int x = 1; { mut Om o{Nm(Cm(x))}; o.one(); } return x * 10; }
+constexpr int c_f34_mvref_two_named() { mut int x = 1; { Cm a{x}; Nm n{std::move(a)}; mut Om o{std::move(n)}; o.one(); o.one(); o.one(); } return x; }
+constexpr int c_f35_mvref_vector() { mut int x = 1; mut int y = 10; { mut std::vector<Nm> v{}; v.push_back(Nm(Cm(x))); Cm b{y}; v.push_back(Nm(std::move(b))); v[0].one(); v[1].one(); v[1].one(); } return x * 100 + y; }
+constexpr int c_f36_mvref_noop() { mut int x = 1; { Nm n{Cm(x)}; } return x; }
+constexpr int c_f37_mvref_control() { mut int x = 1; { Cm a{x}; mut Cm b = std::move(a); b.add(5); } return x; }
+constexpr int c_rf_nested() { mut int a = 5; mut Ro o = Ro(Rl(a)); int v = o.get(); return v + a; }
+constexpr int c_rf_nested_mid() { mut int a = 5; mut Rn o = Rn(Rm(a)); int v = o.get(); return v + a; }
+constexpr int c_rf_nested_chain() { mut int a = 5; mut Rc m = Rc(Ro(Rl(a))); int v = m.get(); return v + a; }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (c_f31_mvref_temp() != 2 ||
+      c_f32_mvref_named() != 3 ||
+      c_f33_mvref_two_temp() != 20 ||
+      c_f34_mvref_two_named() != 4 ||
+      c_f35_mvref_vector() != 212 ||
+      c_f36_mvref_noop() != 1 ||
+      c_f37_mvref_control() != 6 ||
+      c_rf_nested() != 18 ||
+      c_rf_nested_mid() != 24 ||
+      c_rf_nested_chain() != 21)
+    return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}
