@@ -118,7 +118,9 @@ producing such a loan needed exclusive access, so a read of the carrier or
 through the group conflicts with it too. That includes a shared result such as
 `o.v.peek()`. Through a read-only stored reference, the group alone keeps the
 referent borrowed, as a shared reborrow does in Rust: the carrier may be read,
-written or moved while the loan is live.
+moved, passed to a `mut` parameter and have its fields written while the loan
+is live. Assigning the whole carrier still conflicts with the loan, although
+Rust accepts that assignment.
 
 A read through a read-only carrier and a further reference field is the
 exception. `w.o.v.peek()`, with a read-only `Outer2 w{o}` holding

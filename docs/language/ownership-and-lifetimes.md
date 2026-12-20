@@ -1251,8 +1251,10 @@ reference, such as `o.v.peek()`, is currently treated like an exclusive one.
 A second read through `o.v` while it is live is rejected even though Rust
 accepts it. When the stored reference is shared, as in `mut Reader r{view}`
 where `Reader` holds `View& v`, only the referent and its owner stay borrowed:
-`r` may be read, written or moved while `auto& e = r.v.peek().n;` is live, as
-in Rust. A read through a read-only carrier of another carrier, such as
+`r` may be read, moved, passed to a `mut` parameter or have its fields written
+while `auto& e = r.v.peek().n;` is live, as in Rust. Assigning to `r` as a whole,
+as in `r = Reader(spare);`, is still rejected while `e` is live, although Rust
+accepts it. A read through a read-only carrier of another carrier, such as
 `w.o.v.peek().items[0]` with `Outer2 w{o}` holding `mut Outer& o`, is still
 rejected where it is made, although Rust accepts it. These rules describe a
 carrier held in a local variable.
