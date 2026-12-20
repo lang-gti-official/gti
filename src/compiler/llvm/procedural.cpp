@@ -1161,11 +1161,16 @@ void ProceduralWork::read(const MirOperand &arg) {
     budget.service(0, args, referentPointer(*place), nullptr, block, op);
     ++preResolved;
     // A member moved out through the pointer: the evaluator locates it
-    // again to retire it, charging the referent's own path once more
-    // (none for a heap object's); after() charges the members below it.
+    // again to retire it, checking it again; after() charges the retire
+    // (Storage::CheckMoved, movedRetire).
     if (arg.kind == MirOperandKind::Move && plan.isMacro() &&
         procedural::rawMember(*place)) {
-      budget.service(0, args, referentPointer(*place), nullptr, block, op);
+      llvm::Value *again[] = {
+          args[0], args[1],
+          ir.getInt64(session.layouts().get(place->type).size)};
+      auto *referent = referentPointer(*place);
+      budget.service(0, again, referent, nullptr, block, op);
+      retiredReferents.emplace_back(place->id, referent);
     }
   }
   // A borrow of a pointer's referent, or a loan naming it: the evaluator
@@ -1508,6 +1513,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                 *body.findPlace(row.operands.front().place));
   preResolved = 0;
   markedReferents.clear();
+  retiredReferents.clear();
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
@@ -1879,11 +1885,32 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
       if (row.operation == MirOperation::PayloadExtract)
         continue;
       // A member moved out through a pointer: the evaluator locates it
-      // again to retire it, selecting the members below the referent,
-      // which path() leaves to a read's resolve.
+      // again to retire it, selecting the members below the referent (one
+      // step each, after the dereference's step path() charged), then
+      // retirePlace charges the moved part's whole path, the referent's
+      // own (none for a heap object's) with those members, plus one, in
+      // ONE charge: a budget short of it stops before any of it. The host
+      // adds the referent's path to the count (movedRetire).
       if (const auto *place = body.findPlace(arg.place);
-          plan.isMacro() && place && procedural::rawMember(*place))
-        budget.debit(id, row.id, place->projections.size() - 1, ValueBudget);
+          plan.isMacro() && place && procedural::rawMember(*place)) {
+        const uint64_t members = place->projections.size() - 1;
+        if (members + 1 > macro_abi::movedRetireCountMask)
+          throw BackendUnsupportedError("procedural moved member too deep");
+        budget.debit(id, row.id, members, ValueBudget);
+        auto referent = std::ranges::find(
+            retiredReferents, place->id,
+            &std::pair<MirPlaceId, llvm::Value *>::first);
+        if (referent == retiredReferents.end())
+          throw std::logic_error("procedural retire without its read");
+        llvm::Value *args[] = {
+            ir.getInt64(static_cast<uint64_t>(Storage::CheckMoved)),
+            ir.getInt64(0),
+            ir.getInt64(macro_abi::movedChargesPath | macro_abi::movedRetire |
+                        (members + 1) << macro_abi::movedRetireShift)};
+        budget.service(0, args, referent->second, nullptr, id, row.id);
+        retiredReferents.erase(referent);
+        continue;
+      }
       auto *next = ir.CreateAdd(length, ir.getInt64(1));
       if (!receiver ||
           body.findPlace(arg.place)->root != MirPlaceRootKind::This)

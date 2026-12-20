@@ -1,5 +1,7 @@
-// A moved member of a vector element replaced through a pointer: both macro
-// engines stop alike, also one budget before the end and at the end. Split
+// A moved member of a vector element replaced through a pointer, a heap
+// member moved twice, or a member moved through a pointer to a nested
+// member: both macro engines stop alike, also one budget before the end, at
+// the end, and (the nested move) inside every charge of several steps. Split
 // from procedural_moved_pointers to keep each transcript under gti-test's CPU
 // limit.
 $ python3 run.py "$GTI"

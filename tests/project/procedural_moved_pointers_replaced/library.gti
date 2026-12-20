@@ -22,6 +22,12 @@ public:
   mut int m = 3;
   constexpr Z() {}
 };
+export class Y {
+public:
+  mut Z z{};
+  mut int y = 4;
+  constexpr Y() {}
+};
 constexpr int eat(U u) { return u.n; }
 // A member moved out through a pointer to a local's member or to a fixed
 // array's element: locating it again to retire it charges the referent's
@@ -73,6 +79,19 @@ constexpr int element_replaced() {
     *p = Q();
     return p->u.n + k;
   }
+}
+// The same below a nested member: the referent's own path has two parts,
+// which the retire charges with the member in one charge.
+constexpr int nested_pointer_move() {
+  mut Y t{};
+  unsafe {
+    mut Q* p = &t.z.q;
+    int k = eat(std::move(p->u));
+    return p->m + k;
+  }
+}
+export #macro(proc) std::syntax::expr m_nested_pointer_move(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, nested_pointer_move() == 3 ? 2u64 : 1u64));
 }
 export #macro(proc) std::syntax::expr m_field_pointer_move(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, field_pointer_move() == 3 ? 2u64 : 1u64));

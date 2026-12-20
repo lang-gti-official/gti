@@ -116,6 +116,10 @@ public:
 
 private:
   size_t preResolved = 0;
+  // The referent designators read() resolved for members moved out below
+  // a pointer, which after() charges the retire against (movedRetire):
+  // resolving them again there would check the member the move vacated.
+  std::vector<std::pair<MirPlaceId, llvm::Value *>> retiredReferents;
   // A part of a pointer's referent that path() resolved for a borrow or a
   // loan, and whether its resolve deferred the referent's path.
   std::pair<const MirPlace *, bool> borrowedPart{};
