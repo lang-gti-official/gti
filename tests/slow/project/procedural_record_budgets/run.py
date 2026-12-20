@@ -117,31 +117,23 @@ def parity(name, limit):
 
 
 # The standard library's own constant initializers consume part of
-# --constexpr-steps before the macro runs, and that part depends on the
-# modules a case imports; measure it once per prelude.
+# --constexpr-steps before the macro runs. That part depends on the case's
+# whole program, not only its prelude (rec_r9_fall and rec_r9_vec_fall share
+# one and differ by a step), so measure it for each case.
 LARGE = 1000000
 offsets = {}
 
 
 def offset(name):
-    prelude = CASES[name][0][0] if isinstance(CASES[name][0], list) else ""
-    if prelude not in offsets:
-        offsets[prelude] = LARGE - run("interpreter", LARGE)[1]
-        assert 0 < offsets[prelude] < 1000, offsets[prelude]
-    return offsets[prelude]
-
-# Known boundary differences: the case's failure needs this many more steps
-# of --constexpr-steps than its prelude's measured offset predicts.
-# rec_r9_vec_fall: on combination H ca9209fd0 the offset measured at the
-# full budget is 20 (21 before), yet budget 596 still stops at 595 on the
-# step limit and 597 reaches the failure; the start-up cost there is not
-# the same at every budget. Recorded for the owner of that change.
-BOUNDARY = {'rec_r9_vec_fall': 1}
+    if name not in offsets:
+        offsets[name] = LARGE - run("interpreter", LARGE)[1]
+        assert 0 < offsets[name] < 1000, offsets[name]
+    return offsets[name]
 
 for name, (_, expected) in CASES.items():
     select(name)
     for budget in (expected[0] - 1, expected[0]):
-        trace = parity(name, offset(name) + budget + BOUNDARY.get(name, 0))[0]
+        trace = parity(name, offset(name) + budget)[0]
         # A failure detected on its last charged step needs exactly that
         # budget; anything less stops at the budget instead.
         if expected[1]:
