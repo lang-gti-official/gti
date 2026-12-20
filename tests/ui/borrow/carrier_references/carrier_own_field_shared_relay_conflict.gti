@@ -1,4 +1,4 @@
-// Operations through a carrier stay suspended while a reborrow of its exclusive stored reference is live (#569).
+// Exclusive operations through a carrier stay suspended while a reborrow of its exclusive stored reference is live (#569).
 struct Box { mut int value = 0; mut std::string_view text = ""; public: Box() = default; };
 class Cursor<lifetime o> {
   mut Box&<o> box;
@@ -9,21 +9,10 @@ public:
   int&<o> value() { return this.box.value; }
   std::string_view&<o> text() { return this.box.text; }
   mut int&<o> slot() mut { return this.box.value; }
+  void set(int next) mut { this.box.value = next; }
   int& own_count() { return this.count; }
   std::string_view& own_name() { return this.name; }
 };
-int shared_then_method(mut Box& b) {
-  Cursor c = Cursor(b);
-  int& value = c.value();
-  int& count = c.own_count(); //~ ERROR GTI-S2017
-  return value + count;
-}
-int text_then_method(mut Box& b) {
-  Cursor c = Cursor(b);
-  std::string_view& text = c.text();
-  std::string_view& name = c.own_name(); //~ ERROR GTI-S2017
-  return int(text.size() + name.size());
-}
 int own_then_exclusive(mut Box& b) {
   mut Cursor c = Cursor(b);
   int& count = c.own_count();
@@ -31,7 +20,27 @@ int own_then_exclusive(mut Box& b) {
   value = 4;
   return value + count;
 }
+int shared_then_exclusive(mut Box& b) {
+  mut Cursor c = Cursor(b);
+  int& value = c.value();
+  mut int& slot = c.slot(); //~ ERROR GTI-S2017
+  slot = 4;
+  return value;
+}
+int shared_then_mutable_method(mut Box& b) {
+  mut Cursor c = Cursor(b);
+  std::string_view& text = c.text();
+  c.set(3); //~ ERROR GTI-S2017
+  return int(text.size());
+}
+int shared_then_move(mut Box& b) {
+  Cursor c = Cursor(b);
+  int& value = c.value();
+  Cursor moved = std::move(c); //~ ERROR GTI-S2017
+  return value;
+}
 int main() {
   mut Box b{};
-  return shared_then_method(b) + text_then_method(b) + own_then_exclusive(b);
+  return own_then_exclusive(b) + shared_then_exclusive(b) +
+         shared_then_mutable_method(b) + shared_then_move(b);
 }

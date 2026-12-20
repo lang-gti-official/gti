@@ -5400,6 +5400,35 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               dependency.access == AccessMode::Mutable);
     };
 
+    // Whether other shared accesses may proceed beside `loan`: it, and every
+    // loan it was reborrowed from below `top`, admits shared access
+    // (mirLoanAdmitsSharedAccess). A read-only reborrow of a result produced
+    // through exclusive access is not shared, because that result stays live
+    // and exclusive while its child is. With no `top`, only `loan` itself.
+    const auto sharedOnlyLoan = [&](MirLoanId loan, MirLoanId top) {
+      std::vector<MirLoanId> pending{loan};
+      std::unordered_set<MirLoanId> seen;
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        if (id == 0 || id == top || !seen.insert(id).second)
+          continue;
+        const MirLoan *current = body.findLoan(id);
+        if (current == nullptr || !mirLoanAdmitsSharedAccess(*current))
+          return false;
+        if (top == 0)
+          continue;
+        if (current->parent != 0 &&
+            (current->parent == top ||
+             isLoanAncestor(body, top, current->parent)))
+          pending.push_back(current->parent);
+        for (const MirLoanId authority :
+             additionalLoanAuthorities(body, *current))
+          if (authority == top || isLoanAncestor(body, top, authority))
+            pending.push_back(authority);
+      }
+      return true;
+    };
     // The live descendants that suspend a stored dependency, if every one
     // of them is a shared reborrow.
     const auto sharedSuspension = [&](MirLoanId dependency) {
@@ -5408,7 +5437,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             return active[child.id - 1] != MirLoanFlowState::Inactive &&
                    !isParkedLoan(active[child.id - 1]) &&
                    isLoanAncestor(body, dependency, child.id) &&
-                   child.excludesOtherAccess();
+                   !sharedOnlyLoan(child.id, dependency);
           });
     };
     const auto requireStoredDependency =
@@ -5871,12 +5900,17 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             return invalid;
           }
         } else if (throughState == MirLoanFlowState::Suspended) {
+          // A read through a suspended reference conflicts only with live
+          // descendants that exclude other access: mutable ones, and ones
+          // produced through exclusive access. This holds for a borrowed
+          // carrier's shell as for a plain reference: the
+          // requireStoredDependency check above has already proven the
+          // carrier's hidden external dependencies readable on its own, so the
+          // shell's read permission never stands in for theirs.
           const auto &parent = body.loans[place.throughLoan - 1];
           const bool sharedReferenceAccess =
-              !write &&
-              (parent.kind == MirLoanKind::Parameter ||
-               parent.kind == MirLoanKind::Local) &&
-              parent.storedDependency == 0;
+              !write && (parent.kind == MirLoanKind::Parameter ||
+                         parent.kind == MirLoanKind::Local);
           const auto overlappingDescendant = std::find_if(
               body.loans.begin(), body.loans.end(), [&](const MirLoan &loan) {
                 if (active[loan.id - 1] == MirLoanFlowState::Inactive ||
@@ -7287,9 +7321,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       }
 
       if (instruction.loan) {
+        // Producing a loan that grants only shared access reads what it
+        // borrows.
         if (auto invalid = requireStoredDependency(
                 *instruction.loan, "loan production or activation",
-                instruction.id)) {
+                instruction.id, sharedOnlyLoan(*instruction.loan, 0))) {
           return *invalid;
         }
         const auto &produced = body.loans[*instruction.loan - 1];
@@ -7577,18 +7613,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           const bool sharedEphemeralAccess =
               body.loans[loan - 1].kind == MirLoanKind::CallResult &&
               other.kind == MirLoanKind::CallResult;
+          // A shared reborrow of a reference, or of a borrowed carrier's
+          // shell, shares access with its read-only siblings. Loan production
+          // separately proves the carrier's hidden external dependencies.
           const auto &parentLoan = body.loans[parent - 1];
-          const bool plainReferenceAccess =
-              (parentLoan.kind == MirLoanKind::Parameter ||
-               parentLoan.kind == MirLoanKind::Local) &&
-              parentLoan.storedDependency == 0;
+          const bool referenceAccess =
+              parentLoan.kind == MirLoanKind::Parameter ||
+              parentLoan.kind == MirLoanKind::Local;
           // A read-only child of a parent that grants no mutation over the
           // child place shares access with every read-only sibling, whatever
           // kind of loan the parent is.
           const bool sharedReadOnlyAccess =
-              body.loans[loan - 1].access == AccessMode::ReadOnly &&
-              !otherWrites &&
-              (sharedEphemeralAccess || plainReferenceAccess ||
+              sharedOnlyLoan(loan, 0) && !otherWrites &&
+              (sharedEphemeralAccess || referenceAccess ||
                !loanPermitsPlace(body, parentLoan, childPlace,
                                  AccessMode::Mutable, bindingLoans, active));
           if (overlaps && !sharedReadOnlyAccess) {

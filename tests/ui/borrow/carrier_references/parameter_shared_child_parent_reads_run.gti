@@ -1,0 +1,88 @@
+// A shared reborrow taken through a `mut` carrier parameter stays readable
+// while the carrier and its owner are read, in a generic function too. A
+// read-only result of a `mut` method ends before a shared method replaces
+// the ref_cell value it pointed into; a shared reborrow taken after that
+// stays live across the replacement and observes it.
+//@ run-pass
+import std.ref_cell;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> items{};
+  mut int n = 0;
+  Holder() = default;
+  void add(int v) mut { this.items.push_back(v); }
+};
+struct View {
+  mut Holder& h;
+  mut int tag = 0;
+  View(mut Holder& h) : h(h) {}
+  Holder& peek() { return this.h; }
+  int count() { return int(this.h.items.size()); }
+};
+struct GView<T> {
+  mut T& h;
+  GView(mut T& h) : h(h) {}
+  T& peek() { return this.h; }
+};
+struct CHolder {
+  mut std::ref_cell<std::vector<int>> cell;
+  CHolder() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  int size() { return int(this.cell.borrow()->size()); }
+};
+struct CView {
+  mut CHolder& h;
+  CView(mut CHolder& h) : h(h) {}
+  CHolder& peek() { return this.h; }
+  std::vector<int>& items_mut() mut { return this.h.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.h.cell.replace(std::vector<int>()); }
+};
+int both<T>(T& a, T& b) { return 1; }
+
+int reads(mut View& view) {
+  auto& p = view.peek();
+  int count = int(view.h.items.size());
+  int again = view.count();
+  auto& q = view.peek();
+  return p.items[0u64] + count + again + q.n + view.tag;
+}
+int generic_reads<T>(mut GView<T>& view) {
+  auto& p = view.peek();
+  T& q = view.h;
+  auto& r = view.peek();
+  return both(p, q) + both(p, r);
+}
+int exclusive_then_reset(mut CView& view) {
+  auto& items = view.items_mut();
+  int first = items[0u64];
+  CHolder& shared = view.peek();
+  int before = shared.size();
+  view.reset();
+  return first * 100 + before * 10 + shared.size();
+}
+int main() {
+  mut Holder holder{};
+  holder.add(5);
+  holder.add(6);
+  holder.n = 3;
+  mut int a = 0;
+  {
+    mut View view{holder};
+    view.tag = 1;
+    a = reads(view);
+  }
+  mut GView<Holder> generic{holder};
+  int b = generic_reads(generic);
+  mut CHolder cells{};
+  {
+    mut auto guard = cells.cell.borrow_mut();
+    guard->push_back(7);
+    guard->push_back(8);
+  }
+  mut int c = 0;
+  {
+    mut CView cview{cells};
+    c = exclusive_then_reset(cview);
+  }
+  return a == 13 && b == 2 && c == 720 && cells.size() == 0 ? 0 : 1;
+}

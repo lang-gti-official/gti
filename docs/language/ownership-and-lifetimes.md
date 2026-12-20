@@ -1267,13 +1267,21 @@ ordinary read-only aliases of its own loan identity. A read-only loan cannot be
 upgraded into a mutable child. While any child remains active, its mutable
 parent remains live but suspended: exclusive access, moving, or replacing
 an overlapping part of the parent or owner place is rejected. An ordinary
-reference without a stored-carrier dependency can still provide read-only
-access and further shared children while every overlapping child access is
-read-only. This revises the earlier blanket suspended-parent rejection;
-an exclusive child still rejects overlapping reads. Reading a borrowed
-carrier's physical shell does not itself authorize operations on its hidden
-exclusive dependencies. Known-
-disjoint named-field projections remain usable through that parent, and
+reference, including a reference to a borrowed carrier, can still provide
+read-only access and further shared children while every overlapping child is
+shared: read-only, and neither produced through exclusive access nor derived
+from a child that was (see below). This revises the earlier blanket
+suspended-parent rejection; an exclusive child still rejects overlapping reads.
+Reading a borrowed carrier's physical shell does not itself authorize operations
+on its hidden exclusive dependencies: each one the read reaches must be readable
+on its own. With `Holder& p = view.peek();` live through `mut View& view`,
+`view.h.count()`, `view.tag` and another `view.peek()` are therefore valid,
+while `view.h.n = 1`, `view.bump()`, `mut Holder& m = view.h` or passing `view`
+to a `mut View&` parameter reports `GTI-S2017`. With `auto& v =
+view.items_mut();` live instead, where `items_mut` is a `mut` method whose
+result is read-only, even `view.tag`, `view.peek()` and `View& shell = view`
+report `GTI-S2017`, so a shared method cannot replace what `v` points into.
+Known-disjoint named-field projections remain usable through that parent, and
 multiple children may coexist when their accesses are shared or their stable
 places are known to be disjoint. Ending a child reactivates exclusive access
 through its parent only when no other active child

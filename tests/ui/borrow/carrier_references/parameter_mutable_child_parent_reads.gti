@@ -1,0 +1,53 @@
+// A mutable carrier parameter cannot be read through while a mutable reborrow taken through it is live.
+struct Holder {
+  mut int n = 0;
+  Holder() = default;
+  int count() { return this.n; }
+};
+struct View {
+  mut Holder& h;
+  mut int tag = 0;
+  View(mut Holder& h) : h(h) {}
+  Holder& peek() { return this.h; }
+  mut Holder& peekMut() mut { return this.h; }
+  int tagOf() { return this.tag; }
+};
+int readView(View& v) { return v.h.n; }
+
+int read_referent(mut View& view) {
+  mut Holder& m = view.peekMut();
+  int n = view.h.n;  //~ ERROR GTI-S2017
+  m.n = n;
+  return 0;
+}
+int referent_method(mut View& view) {
+  mut Holder& m = view.peekMut();
+  int n = view.h.count();  //~ ERROR GTI-S2017
+  m.n = n;
+  return 0;
+}
+int carrier_method(mut View& view) {
+  mut Holder& m = view.peekMut();
+  int n = view.tagOf();  //~ ERROR GTI-S2017
+  m.n = n;
+  return 0;
+}
+int shared_reborrow(mut View& view) {
+  mut Holder& m = view.h;
+  int n = view.peek().n;  //~ ERROR GTI-S2017
+  m.n = n;
+  return 0;
+}
+int shared_shell_binding(mut View& view) {
+  mut Holder& m = view.peekMut();
+  View& shell = view;  //~ ERROR GTI-S2017
+  m.n = shell.tag;
+  return 0;
+}
+int helper_read(mut View& view) {
+  mut Holder& m = view.peekMut();
+  int n = readView(view);  //~ ERROR GTI-S2017
+  m.n = n;
+  return 0;
+}
+int main() { return 0; }
