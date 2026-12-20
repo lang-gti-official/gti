@@ -1029,6 +1029,16 @@ void ProceduralWork::read(const MirOperand &arg) {
   // referent's path its resolve deferred. The access that forms the
   // borrow's address resolves again as before.
   if (const auto [part, deferred] = std::exchange(borrowedPart, {}); part) {
+    // An index past its fixed array below the referent: the evaluator
+    // reads the part (readPlace) and charges the read before it finds the
+    // element missing, which the address below then reports. The resolve
+    // has charged the referent's path (an index below never defers it).
+    branchPast(
+        pastArrays(*part, true),
+        [&](const MirPlace &) {
+          budget.debit(block, op, projectionCost(arg, work), ValueBudget);
+        },
+        [] {});
     ++preResolved;
     auto *member = memory.address(part->id);
     llvm::Value *args[] = {
