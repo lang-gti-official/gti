@@ -3828,6 +3828,22 @@ Scalar reads through checked reference fields use the carrier's current
 dependency set, rather than its declaration's historical attachments. This
 keeps exact record replacement precise without treating a scalar result as
 borrowed. Staged scalar-reference arguments retain that same current set.
+
+A place in a local carrier that passes through a reference stored in it, at any
+depth (`p.inner.v.size()` through `Pack{Keep{std::vector<int>& v}}`, or
+`oo.rk.k.v` through carriers storing references to carriers), resolves to the
+referent's storage. Reading, borrowing, copying or moving it also reads every
+loan by which the carrier reaches that storage (`storedReferenceReach`). The walk
+starts at the carrier's root and follows each held loan to its source. Another
+local binding is walked in turn. A loan root contributes its loan, and the
+source's storage roots continue the walk. Entry loans and the caller's contents
+end it. Without this, the read named only the referent's loans, so occurrence-level
+liveness ended a nested carrier's own loan at its initialization and the
+source could be cleared or replaced while the stored reference was still
+used. A root the walk cannot resolve, an unknown fact, a missing loan or
+source, or a walk longer than the body's loans and places makes the read
+unknown, which keeps conservative liveness. An unavailable read joins only
+loans that have ended, as the other reads do.
 For a local carrier with one unconditional shared-reference field, a reference
 returned from such an argument can use its exact current referent. The program
 verifier reconstructs this source from the staged input's flow and concrete

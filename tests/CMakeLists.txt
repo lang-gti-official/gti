@@ -862,6 +862,10 @@ add_test(NAME borrowed_from_equivalence
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/borrowed_from_equivalence_test.py"
     "$<TARGET_FILE:gti>" "${PROJECT_SOURCE_DIR}/stdlib")
 set_tests_properties(borrowed_from_equivalence PROPERTIES TIMEOUT 300)
+add_test(NAME nested_carrier_liveness
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/nested_carrier_liveness_test.py"
+    "$<TARGET_FILE:gti>" "${PROJECT_SOURCE_DIR}/stdlib")
+set_tests_properties(nested_carrier_liveness PROPERTIES TIMEOUT 300)
 
 
 if(TARGET gti_lsp)

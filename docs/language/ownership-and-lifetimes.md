@@ -1521,6 +1521,14 @@ wrapper aliases its owner, while moving an exclusive wrapper transfers its
 dependency. Extracting an exclusive nested field also requires a move. A
 by-value carrier may return its exact externally borrowed reference field,
 but cannot return a reference to its own shell or an ordinary owned field.
+A nested carrier keeps its source borrowed until the last use of a reference
+stored at any depth inside it. After `Pack p{Keep(s.data)};`, where `Keep`
+stores `std::vector<int>& v`, clearing, replacing or writing `s.data` before
+the last use of `p.inner.v` is rejected (`GTI-S2017`). The same applies when
+`p.inner.v` is used through a method of `p.inner`, a helper given `p`, an
+alias, a move of `p`, a lambda, a later loop iteration or an interface call.
+Changing a field that `p` does not reach, or changing `s.data` after that last
+use, is valid.
 A read-only method may expose a shared reference through a mutable reference
 field without granting the caller mutable access.
 

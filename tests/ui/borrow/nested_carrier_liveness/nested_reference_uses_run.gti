@@ -1,0 +1,137 @@
+// A nested carrier's loans end at the last use through the references
+// stored in it. After that last use the source can change; before it, a
+// disjoint field can change and the source can be read. This holds for one
+// to four carrier levels, a field past the reference, a reference chain and
+// an interface call.
+//@ run-pass
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  mut std::vector<int> other;
+  Store() : data(std::vector<int>()), other(std::vector<int>()) {}
+};
+struct Row {
+  mut std::vector<int> cells;
+  Row() : cells(std::vector<int>()) {}
+};
+struct Holder {
+  mut Row row;
+  mut int n = 0;
+  Holder() : row(Row()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct Box4<lifetime a> {
+  Box3<a> box;
+  Box4(Box3<a> b) : box(b) {}
+};
+struct RowKeep<lifetime a> {
+  Row&<a> r;
+  RowKeep(Row&<a> r) : r(r) {}
+};
+struct RowPack<lifetime a> {
+  RowKeep<a> inner;
+  RowPack(RowKeep<a> k) : inner(k) {}
+};
+struct KeepRef<lifetime a> {
+  Keep<a>&<a> k;
+  KeepRef(Keep<a>&<a> k) : k(k) {}
+};
+struct KeepRefRef<lifetime a> {
+  KeepRef<a>&<a> rk;
+  KeepRefRef(KeepRef<a>&<a> rk) : rk(rk) {}
+};
+interface Sized {
+  int size();
+};
+class SizedPack<lifetime a> : public Sized {
+  Pack<a> pack;
+public:
+  SizedPack(Pack<a> p) : pack(p) {}
+  int size() override { return int(this.pack.inner.v.size()); }
+};
+
+int size_of(std::vector<int>& v) { return int(v.size()); }
+int sized(Sized& z) { return z.size(); }
+
+// The last use comes before the change, at each depth.
+int last_use_first(mut Store& s) {
+  Keep k{s.data};
+  int one = int(k.v.size());
+  s.data.push_back(5);
+  Pack p{Keep(s.data)};
+  int two = int(p.inner.v.size());
+  s.data.push_back(6);
+  Box3 b{Pack(Keep(s.data))};
+  int three = size_of(b.pack.inner.v);
+  s.data.push_back(7);
+  Box4 c{Box3(Pack(Keep(s.data)))};
+  std::vector<int> copy = c.box.pack.inner.v.clone();
+  s.data.clear();
+  return one + two + three + int(copy.size());
+}
+
+// A disjoint field changes, and the source is read, while the carrier is live.
+int disjoint_and_shared(mut Store& s) {
+  Box4 c{Box3(Pack(Keep(s.data)))};
+  s.other.push_back(9);
+  int read = int(s.data.size());
+  return read + int(c.box.pack.inner.v.size()) + int(s.other.size());
+}
+
+// A fresh carrier after the change.
+int rebuilt(mut Store& s) {
+  Box3 b{Pack(Keep(s.data))};
+  int before = int(b.pack.inner.v.size());
+  s.data.push_back(8);
+  Box3 again{Pack(Keep(s.data))};
+  return before + int(again.pack.inner.v.size());
+}
+
+// A field past the stored reference, beside a disjoint scalar field.
+int field_past_reference(mut Holder& h) {
+  RowPack p{RowKeep(h.row)};
+  h.n = 4;
+  int cells = int(p.inner.r.cells.size());
+  h.row.cells.push_back(1);
+  return cells + h.n;
+}
+
+// A reference chain and an interface call, each used before the change.
+int chain_and_interface(mut Store& s) {
+  Keep k{s.data};
+  KeepRef o{k};
+  KeepRefRef oo{o};
+  int through = int(oo.rk.k.v.size());
+  SizedPack c{Pack(Keep(s.data))};
+  int called = sized(c);
+  s.data.clear();
+  return through + called;
+}
+
+int main() {
+  mut Store s{};
+  s.data.push_back(1);
+  int a = last_use_first(s);
+  s.data.push_back(1);
+  int b = disjoint_and_shared(s);
+  int c = rebuilt(s);
+  mut Holder h{};
+  h.row.cells.push_back(2);
+  int d = field_past_reference(h);
+  s.data.push_back(3);
+  s.data.push_back(4);
+  int e = chain_and_interface(s);
+  return a == 10 && b == 3 && c == 3 && d == 5 && e == 8 ? 0 : 1;
+}

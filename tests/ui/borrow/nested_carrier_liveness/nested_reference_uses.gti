@@ -1,0 +1,206 @@
+// A nested carrier keeps its loans in its outermost binding. A reference
+// stored one or more carrier levels down is reached through that binding, so
+// the carrier's loans stay live until the last use through it: a method, a
+// field past the reference, a copy, a helper, an alias, a move, a lambda, an
+// interface call or a later loop iteration. Changing the source before that
+// use is rejected at every depth.
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  mut std::vector<std::vector<int>> rows;
+  Store() : data(std::vector<int>()), rows(std::vector<std::vector<int>>()) {}
+  std::vector<int>& peek() { return this.data; }
+};
+struct Row {
+  mut std::vector<int> cells;
+  Row() : cells(std::vector<int>()) {}
+};
+struct Box {
+  mut int n = 0;
+  Box() = default;
+  int get() { return this.n; }
+};
+struct Holder {
+  mut Row row;
+  mut Box box;
+  Holder() : row(Row()), box(Box()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct Box4<lifetime a> {
+  Box3<a> box;
+  Box4(Box3<a> b) : box(b) {}
+};
+struct RowKeep<lifetime a> {
+  Row&<a> r;
+  RowKeep(Row&<a> r) : r(r) {}
+};
+struct RowPack<lifetime a> {
+  RowKeep<a> inner;
+  RowPack(RowKeep<a> k) : inner(k) {}
+};
+struct BoxKeep<lifetime a> {
+  Box&<a> r;
+  BoxKeep(Box&<a> r) : r(r) {}
+};
+struct BoxPack<lifetime a> {
+  BoxKeep<a> inner;
+  BoxPack(BoxKeep<a> k) : inner(k) {}
+};
+struct KeepRef<lifetime a> {
+  Keep<a>&<a> k;
+  KeepRef(Keep<a>&<a> k) : k(k) {}
+};
+struct KeepRefRef<lifetime a> {
+  KeepRef<a>&<a> rk;
+  KeepRefRef(KeepRef<a>&<a> rk) : rk(rk) {}
+};
+interface Sized {
+  int size();
+};
+class SizedPack<lifetime a> : public Sized {
+  Pack<a> pack;
+public:
+  SizedPack(Pack<a> p) : pack(p) {}
+  int size() override { return int(this.pack.inner.v.size()); }
+};
+
+int size_of(std::vector<int>& v) { return int(v.size()); }
+int sized(Sized& z) { return z.size(); }
+void wipe(mut Store& s) { s.data.clear(); }
+
+// A mutating method, then a method through the stored reference.
+int direct_clear(mut Store& s) {
+  Pack p{Keep(s.data)};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(p.inner.v.size());
+}
+
+// The source reached through a shared method's result, then assigned.
+int shared_source_assign(mut Store& s) {
+  Pack p{Keep(s.peek())};
+  s.data = std::vector<int>();  //~ ERROR GTI-S2017
+  return int(p.inner.v.size());
+}
+
+// An element of a vector of vectors, whose owner is replaced.
+int element_owner_replaced(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  s.rows = std::vector<std::vector<int>>();  //~ ERROR GTI-S2017
+  return int(p.inner.v.size());
+}
+
+// A scalar field written, then a method on the referent.
+int scalar_write_then_method(mut Holder& h) {
+  BoxPack p{BoxKeep(h.box)};
+  h.box.n = 5;  //~ ERROR GTI-S2017
+  return p.inner.r.get();
+}
+
+// A field past the stored reference.
+int field_past_reference(mut Holder& h) {
+  RowPack p{RowKeep(h.row)};
+  h.row.cells.clear();  //~ ERROR GTI-S2017
+  return int(p.inner.r.cells.size());
+}
+
+// Three and four carrier levels.
+int three_levels(mut Store& s) {
+  Box3 b{Pack(Keep(s.data))};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(b.pack.inner.v.size());
+}
+int four_levels_copy(mut Store& s) {
+  Box4 b{Box3(Pack(Keep(s.data)))};
+  s.data.push_back(1);  //~ ERROR GTI-S2017
+  std::vector<int> copy = b.box.pack.inner.v.clone();
+  return int(copy.size());
+}
+
+// A helper using the reference, and a helper changing the source.
+int helper_use(mut Store& s) {
+  Box3 b{Pack(Keep(s.data))};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return size_of(b.pack.inner.v);
+}
+int helper_change(mut Store& s) {
+  Pack p{Keep(s.data)};
+  wipe(s);  //~ ERROR GTI-S2017
+  return int(p.inner.v.size());
+}
+
+// An alias of the carrier, a moved carrier and a capturing lambda.
+int alias_use(mut Store& s) {
+  Box3 b{Pack(Keep(s.data))};
+  Box3& r = b;
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(r.pack.inner.v.size());
+}
+int moved_use(mut Store& s) {
+  Box3 b{Pack(Keep(s.data))};
+  Box3 q = std::move(b);
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(q.pack.inner.v.size());
+}
+int lambda_use(mut Store& s) {
+  Box3 b{Pack(Keep(s.data))};
+  auto g = [&b]() -> int { return int(b.pack.inner.v.size()); };
+  s.data.clear();  //~ ERROR GTI-S2017
+  return g();
+}
+
+// An interface method reading the reference.
+int interface_use(mut Store& s) {
+  SizedPack c{Pack(Keep(s.data))};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return sized(c);
+}
+
+// The next loop iteration, and a change on one branch only.
+int loop_carried(mut Store& s) {
+  Box4 b{Box3(Pack(Keep(s.data)))};
+  mut int t = 0;
+  for (mut int i = 0; i < 2; i += 1) {
+    t += int(b.box.pack.inner.v.size());
+    s.data.clear();  //~ ERROR GTI-S2017
+  }
+  return t;
+}
+int one_branch(mut Store& s, bool flag) {
+  Box3 b{Pack(Keep(s.data))};
+  if (flag) {
+    s.data.clear();  //~ ERROR GTI-S2017
+  }
+  return int(b.pack.inner.v.size());
+}
+
+// A carrier holding a reference to another carrier, two levels deep.
+int reference_chain(mut Store& s) {
+  Keep k{s.data};
+  KeepRef o{k};
+  KeepRefRef oo{o};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(oo.rk.k.v.size());
+}
+
+int main() {
+  mut Store s{};
+  mut Holder h{};
+  return direct_clear(s) + shared_source_assign(s) + element_owner_replaced(s) +
+         scalar_write_then_method(h) + field_past_reference(h) +
+         three_levels(s) + four_levels_copy(s) + helper_use(s) +
+         helper_change(s) + alias_use(s) + moved_use(s) + lambda_use(s) +
+         interface_use(s) + loop_carried(s) + one_branch(s, true) +
+         reference_chain(s);
+}

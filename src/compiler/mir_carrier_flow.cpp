@@ -1177,6 +1177,87 @@ Fact referenceFieldContents(const MirBody &body, const State &state,
   }
   return contents;
 }
+// Whether a place is reached through a reference stored in a local carrier:
+// it is rooted at a binding and dereferences past at least one of the
+// binding's own projections (`p.inner.v.size()`, `ks[0].r->n`). A leading
+// dereference alone is the binding's own reference.
+bool throughStoredReference(const MirPlace &place) {
+  if (place.foreignStorage || place.capture ||
+      place.root != MirPlaceRootKind::Binding)
+    return false;
+  for (std::size_t index = 1; index < place.projections.size(); ++index)
+    if (place.projections[index].kind == MirProjectionKind::Dereference ||
+        place.projections[index].kind == MirProjectionKind::RawDereference)
+      return true;
+  return false;
+}
+// The loans by which a local carrier reaches the storage a place names
+// through the references stored in it, at every level: what the carrier
+// holds, and in turn what the storage each of those loans borrows holds. A
+// nested carrier keeps its loans in its outermost binding, so a use through
+// `p.inner.v` must keep `p`'s loans alive however deep the reference is
+// stored. An entry loan (the caller's borrow) and the closure caller's
+// contents end the walk: their storage outlives the body, and what a store
+// put into it is in the parameter's own root, which the walk has already
+// joined. Unknown when any root or source on the way is not modeled, never
+// empty: a missing fact must not let the carrier's loans end early.
+Fact storedReferenceReach(const MirBody &body, const State &state,
+                          const MirPlace &place, bool expired) {
+  const auto &observed = expired ? state.expiredRoots : state.roots;
+  std::vector<Root> pending{{MirPlaceRootKind::Binding, place.binding}};
+  std::set<Root> reached;
+  Fact contents = empty();
+  for (std::size_t steps = 0; !pending.empty(); ++steps) {
+    if (steps > body.loans.size() + body.places.size())
+      return std::nullopt;
+    const auto root = pending.back();
+    pending.pop_back();
+    if (!reached.insert(root).second)
+      continue;
+    const auto held = state.roots.find(root);
+    const auto known = observed.find(root);
+    if (held == state.roots.end() || !held->second ||
+        known == observed.end() || !known->second)
+      return std::nullopt;
+    join(contents, known->second);
+    for (const auto id : *held->second) {
+      if (id == callerContents)
+        continue;
+      const auto *loan = body.findLoan(id);
+      if (!loan)
+        return std::nullopt;
+      if (loan->entry)
+        continue;
+      std::vector<MirPlaceId> sources{loan->source};
+      for (const auto &dependency : loan->additionalDependencies)
+        sources.push_back(dependency.source);
+      for (const auto source : sources) {
+        const auto *through = body.findPlace(source);
+        if (!through)
+          return std::nullopt;
+        // A local's own root holds the loans that reach anything inside it
+        // or behind a reference it stores.
+        if (through->root == MirPlaceRootKind::Binding &&
+            !through->foreignStorage && !through->capture) {
+          pending.push_back({MirPlaceRootKind::Binding, through->binding});
+          continue;
+        }
+        // A call result's referent is reached through the result's loan.
+        if (through->root == MirPlaceRootKind::Loan && body.findLoan(through->loan))
+          join(contents, expired && !state.unavailable.contains(through->loan)
+                             ? empty()
+                             : Fact{std::vector<MirLoanId>{through->loan}});
+        const auto owner = storage(body, state, source);
+        if (!owner)
+          return std::nullopt;
+        for (const auto &next : owner->roots)
+          if (next != callerReach)
+            pending.push_back(next);
+      }
+    }
+  }
+  return contents;
+}
 Fact operandFact(const MirBody &body, const State &state,
                  const MirOperand &operand, bool expired = false) {
   const auto &roots = expired ? state.expiredRoots : state.roots;
@@ -1217,9 +1298,23 @@ Fact operandFact(const MirBody &body, const State &state,
         held = owners;
     }
   // Access through a reference field also uses what lets the carrier reach
-  // the referent, beside anything the referent itself holds.
-  if (operand.kind == MirOperandKind::BorrowRead ||
-      operand.kind == MirOperandKind::BorrowWrite)
+  // the referent, beside anything the referent itself holds. Through a
+  // reference stored in a local carrier that reach must be known.
+  const auto *accessed = body.findPlace(operand.place);
+  if ((operand.kind == MirOperandKind::BorrowRead ||
+       operand.kind == MirOperandKind::BorrowWrite) &&
+      accessed && throughStoredReference(*accessed)) {
+    // The walk joins every root it visits, the referent's storage included,
+    // so a known reach also covers what the referent holds.
+    const auto reach = storedReferenceReach(body, state, *accessed, expired);
+    if (!reach)
+      held.reset();
+    else if (held)
+      join(held, reach);
+    else
+      held = reach;
+  } else if (operand.kind == MirOperandKind::BorrowRead ||
+             operand.kind == MirOperandKind::BorrowWrite)
     if (const auto reach =
             referenceFieldContents(body, state, operand.place, expired)) {
       if (held)
@@ -1310,6 +1405,16 @@ Fact operandRead(const MirBody &body, const State &state,
           scalarReferenceFieldOwners(body, state, operand.place, expired);
     join(read, accessed);
   }
+  // Reaching storage through a reference stored in a local carrier uses the
+  // carrier's loans at every level, whatever the value read holds: a copy, a
+  // scalar load, a receiver or an argument borrowed in place.
+  if (const auto *place = body.findPlace(operand.place);
+      place && throughStoredReference(*place) &&
+      (operand.kind == MirOperandKind::Copy ||
+       operand.kind == MirOperandKind::Move ||
+       operand.kind == MirOperandKind::BorrowRead ||
+       operand.kind == MirOperandKind::BorrowWrite))
+    join(read, storedReferenceReach(body, state, *place, expired));
   // Accessing a referent uses its physical loan even when its value is an
   // independent scalar. Apply the same rule to arguments and receivers.
   if (const auto *place = body.findPlace(operand.place);
