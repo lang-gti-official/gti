@@ -223,6 +223,34 @@ inline const MirPlace *indexGuard(const MirBody &body,
              ? place
              : nullptr;
 }
+// A loan a borrow formed from carrier provenance alone: its one operand
+// names the parent loan, not a place. The evaluator's borrow takes the
+// parent's location without locating the loan's source, so a place read
+// through the loan is first located (and an index past its array found)
+// where it is read.
+inline bool carrierFormedLoan(const MirBody &body, MirLoanId id) {
+  const auto *loan = body.findLoan(id);
+  return loan && loan->source &&
+         std::ranges::any_of(body.blocks, [&](const auto &bb) {
+           return std::ranges::any_of(bb.instructions, [&](const auto &op) {
+             return !op.tombstone && op.kind == MirInstructionKind::Borrow &&
+                    op.loan == id && op.operands.size() == 1 &&
+                    op.operands.front().kind == MirOperandKind::Loan &&
+                    op.operands.front().place == 0 &&
+                    loan->parent == op.operands.front().loan;
+           });
+         });
+}
+// An operand reading an indexed place through such a loan.
+inline bool carrierIndexedRead(const MirBody &body, const MirOperand &arg) {
+  if (arg.kind != MirOperandKind::Loan || !arg.place ||
+      !carrierFormedLoan(body, arg.loan))
+    return false;
+  const auto *place = body.findPlace(arg.place);
+  return place && std::ranges::any_of(place->projections, [](const auto &p) {
+           return p.kind == MirProjectionKind::Index && p.index;
+         });
+}
 // A pointer's referent or a part of it: *p or p[i], then members and
 // elements below it.
 inline bool referentPart(const MirPlace &place) {

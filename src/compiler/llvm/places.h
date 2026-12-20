@@ -26,8 +26,11 @@ public:
                               llvm::Value *, bool)>
       resolveRaw;
   void allocate(const std::map<SymbolId, llvm::GlobalVariable *> &globals);
-  [[nodiscard]] llvm::Value *address(MirPlaceId id);
-  [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections);
+  // checked: an index past its fixed array fails here (an ordinary access);
+  // unchecked, only the address is formed, for a use that checks it again.
+  [[nodiscard]] llvm::Value *address(MirPlaceId id, bool checked = true);
+  [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections,
+                                           bool checked = true);
   [[nodiscard]] llvm::Value *loan(MirLoanId id);
   void publish(MirLoanId id, llvm::Value *address);
   void parameter(const ParameterLane &lane, llvm::Value *argument,

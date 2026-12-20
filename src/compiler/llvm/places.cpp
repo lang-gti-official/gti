@@ -400,10 +400,11 @@ llvm::Value *Places::index(llvm::Value *address, const SemanticType &type,
   throw BackendUnsupportedError(
       "LLVM checked indexing requires an array or text view");
 }
-llvm::Value *Places::address(MirPlaceId id) {
-  return addressPrefix(id, body.findPlace(id)->projections.size());
+llvm::Value *Places::address(MirPlaceId id, bool checked) {
+  return addressPrefix(id, body.findPlace(id)->projections.size(), checked);
 }
-llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
+llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count,
+                                  bool checked) {
   const auto &place = *body.findPlace(id);
   const auto element = packElement(place);
   if (count > place.projections.size() || (element && !count))
@@ -494,7 +495,7 @@ llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
               ir.CreateGEP(session.layouts().get(type.arguments.at(0)).storage,
                            load(address, type), offset);
       } else {
-        address = index(address, type, offset, true);
+        address = index(address, type, offset, checked);
       }
       auto element = type.kind == SemanticType::StringView
                          ? SemanticType::Char

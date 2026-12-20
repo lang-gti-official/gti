@@ -506,7 +506,15 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     // An access through a reference whose path selects a variant its enum
     // no longer holds (Storage::CheckPath with the referent's address).
     const bool variant = variantAccess();
+    // A place read through a loan formed from carrier provenance whose
+    // index lies past its array: the read that first locates it fails.
+    const bool carried = std::ranges::any_of(
+        origin->operands, [&](const auto &operand) {
+          return procedural::carrierIndexedRead(
+              *findMirBody(plan.mir(), result.body), operand);
+        });
     if (!restore && !comparison && !offset && !region && !tag && !variant &&
+        !carried &&
         !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)

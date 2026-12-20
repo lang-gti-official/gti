@@ -34,6 +34,19 @@ constexpr int index_past(int n) {
   mut int i = n;
   unsafe { mut S* p = &a[0]; mut int& r = p[1].v[i]; return r; }
 }
+// Through a reference to a local and a mutable reference parameter: the
+// borrow is formed from the reference's provenance without a range check,
+// and the read of the element through it, at the next instruction, fails.
+constexpr int through_ref(int n) {
+  mut S s{};
+  mut int i = n;
+  mut S& q = s;
+  mut int& r = q.v[i];
+  r = 9;
+  return s.v[2];
+}
+constexpr int param(mut S& q, int i) { mut int& r = q.v[i]; r = 9; return q.v[i]; }
+constexpr int through_param(int n) { mut S s{}; return param(s, n); }
 constexpr int call_past(int n) {
   mut S s{};
   mut int i = n;
@@ -60,6 +73,15 @@ export #macro(proc) std::syntax::expr m_index_past(std::syntax::tokens input) {
 }
 export #macro(proc) std::syntax::expr m_index_last(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, index_past(2) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_local_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_ref(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_local_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_ref(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_param_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_param(4) == 1 ? 2u64 : 1u64));
 }
 export #macro(proc) std::syntax::expr m_call_past(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(input, 1u64, call_past(3) == 1 ? 2u64 : 1u64));

@@ -3698,7 +3698,12 @@ private:
         break;
       } else if (const auto *referent =
                      carrierBorrowSource(input, borrowed, loan)) {
-        result = memory.address(referent->id);
+        // A procedural macro's evaluator forms such a borrow from the
+        // provenance loan without locating its source: an index past its
+        // array fails where the produced loan's place is first used, which
+        // addresses it again, checked.
+        const auto *plan = session.procedural();
+        result = memory.address(referent->id, !(plan && plan->isMacro()));
       } else {
         result = memory.selected(instruction.operands.at(0));
       }
