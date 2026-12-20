@@ -1,0 +1,103 @@
+// Fields beside a reference field do not reach its referent. While a result
+// obtained through that reference is live, the receiver's other fields stay
+// writable and readable, directly, through a named reference or a helper. A
+// result obtained through shared access leaves the carrier shared, so a
+// shared method or helper may still read through it.
+//@ run-pass
+import std.ref_cell;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> items{};
+  mut std::ref_cell<std::vector<int>> cell =
+      std::ref_cell<std::vector<int>>(std::vector<int>());
+  mut int n = 0;
+  Holder() = default;
+  void grow() {
+    mut auto g = this.cell.borrow_mut();
+    for (mut int i = 0; i < 64; i += 1) {
+      g->push_back(i);
+    }
+  }
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  std::vector<int>& items_mut() mut { return this.h.cell.get_mut(); }
+  void bump() { this.h.grow(); }
+};
+struct Inner {
+  mut View& v;
+  mut int tag = 0;
+  Inner(mut View& v) : v(v) {}
+  int read_via() { return this.v.h.n; }
+};
+void tally_helper(mut int& t) { t += 1; }
+struct Wrap {
+  mut Inner o;
+  mut int tally = 0;
+  Wrap(mut View& v) : o(Inner(v)) {}
+  int tally_write() mut {
+    auto& e = this.o.v.items_mut()[0];
+    this.tally = 2;
+    return e + this.tally - 2;
+  }
+  int get_then_tally_write() mut {
+    auto& e = this.o.v.get().items[0];
+    this.tally = 3;
+    return e + this.tally - 3;
+  }
+  int get_then_tag_write() mut {
+    auto& e = this.o.v.get().items[0];
+    this.o.tag = 3;
+    return e + this.o.tag - 3;
+  }
+  int get_then_tally_helper() mut {
+    auto& e = this.o.v.get().items[0];
+    tally_helper(this.tally);
+    return e;
+  }
+  int get_then_tally_alias() mut {
+    auto& e = this.o.v.get().items[0];
+    mut int& t = this.tally;
+    t = 4;
+    return e + t - 4;
+  }
+  int get_then_tag_alias() mut {
+    auto& e = this.o.v.get().items[0];
+    mut int& t = this.o.tag;
+    t = 4;
+    return e + t - 4;
+  }
+  int get_then_tag_read() mut {
+    auto& e = this.o.v.get().items[0];
+    int t = this.o.tag;
+    return e + t;
+  }
+  int shared_then_read_via() mut {
+    auto& e = this.o.v.h.items[0];
+    int k = this.o.read_via();
+    this.tally = 2;
+    return e + k + this.tally - 2;
+  }
+  int shared_then_helper() mut {
+    auto& e = this.o.v.h.items[0];
+    int k = read_wrap(this);
+    return e + k;
+  }
+};
+int read_wrap(Wrap& w) { return int(w.o.v.h.items.size()); }
+
+int main() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  holder.grow();
+  mut View view{holder};
+  mut Wrap w{view};
+  int a = w.tally_write() + w.get_then_tally_write() + w.get_then_tag_write();
+  int b = w.get_then_tally_helper() + w.get_then_tally_alias() +
+          w.get_then_tag_alias() + w.get_then_tag_read();
+  int c = w.shared_then_read_via() + w.shared_then_helper();
+  return a == 2 && b == 8 && c == 3 && w.tally == 2 ? 0 : 1;
+}

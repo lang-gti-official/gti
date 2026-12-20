@@ -554,6 +554,14 @@ related spans, and what intentional alternatives remain through hints:
   publication reports one semantic diagnostic at the conflicting access, with
   the first result publication as its related origin. Ending the result's
   scope restores access; leaving an unused result alive does not.
+  A read-only result produced through exclusive access (a `mut` receiver or a
+  `mut T&` parameter) rejects every overlapping access, reads included, while
+  it is live. A use of the result's parent loan keeps the parent-loan wording;
+  a read or borrow of overlapping storage that a shared result would have
+  allowed says the storage is read or borrowed "while a reference obtained
+  through a mutable borrow of it may still be live", so a reader who sees only
+  `T&` learns why a read conflicts. Either way the related origin is the
+  producing call and the later use is the result's next use.
   Parent-use rejections retain the live child identified by verification, so
   the related origin points to that reborrow rather than the original parent
   or an ended sibling. Later-use witnesses follow MIR continuations after the
