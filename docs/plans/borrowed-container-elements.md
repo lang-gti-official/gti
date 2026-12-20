@@ -124,7 +124,8 @@ part A and covers:
   callers keep exactly the named suppliers borrowed, and swapped or unnamed
   suppliers are GTI-S2127. MIR verifies each narrower per-path claim against
   the reconstructed return flow. A claim it cannot reconstruct is refused
-  (GTI-S2127), not trusted. Before this change it was accepted unverified.
+  (GTI-S2127), not trusted. Every factory with two distinct regions was
+  GTI-S2085 before.
 - A return borrowing a parameter that no result region names, from a region
   several parameters share, is GTI-S2127. It was an internal error.
 - Constructor declared stores into the object. A read-only reference
