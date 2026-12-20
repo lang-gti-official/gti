@@ -2,4 +2,5 @@
 // index past its fixed array fails after that read's charge; through a
 // reference the next read fails. Both macro engines stop alike at every
 // budget.
+slow
 $ python3 run.py "$GTI"
