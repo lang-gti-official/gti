@@ -1659,7 +1659,7 @@ sources), and produces immutable `ProjectBuildPlan` values. `build`, `check`,
 stops after the frontend; `run` executes one executable target through exact
 arguments and inherited streams;
 `test` deterministically plans every test target or one named test and
-builds/runs each as an independent whole program in target-name order. A build
+builds selected suites as independent whole programs in target-name order. A build
 failure stops the command; a runtime failure is recorded while later tests
 continue, and the command returns the first failing process status after the
 summary. `build` and `check` can explicitly select either kind, while `run`
@@ -1679,6 +1679,22 @@ Test mode is a distinct cache input. The reusable `runTestSuites` driver owns
 selection, the bounded scheduler and result accounting; the CLI owns options
 and presentation. Legacy test executables with `main` and no annotated functions
 execute once, using their target name as their test identity.
+When more than one target is planned, `--filter` or `--skip` can exclude an
+entire suite before its build. After resolution and binding generation the
+driver loads the current source graph and parses declarations in the entry
+package. A bounded lexical cache lasts for this command only. It compares
+current file bytes and configuration before reusing shared inputs. Discovery
+follows active branches and namespace scopes, preserves row labels
+and uses the target name for a legacy entry point. The runner's selection rules
+apply to these names. A fully excluded suite contributes its inventory and
+skip reasons even in JSON and list modes. Its bodies are not type-checked,
+its procedural calls are not evaluated and its executable is not needed.
+Load or parse errors, ambiguous catalogs and possible matches take the
+ordinary build path. No stored catalog or previous executable can establish
+exclusion. A partially selected suite still compiles as a whole. Use unfiltered
+`gti test` to validate every suite. Single-target commands always use normal
+build discovery.
+
 In human mode these legacy programs inherit stdout and stderr, preserving their
 stream routing and existing coloured Passed/Failed target status. Their streams
 may interleave with concurrent children when `--jobs` exceeds one. JSON mode

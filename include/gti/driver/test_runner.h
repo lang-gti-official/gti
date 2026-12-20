@@ -4,11 +4,16 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace lang {
+class FrontendCache;
+}
 
 namespace lang::driver {
 struct TestRunOptions {
@@ -33,6 +38,20 @@ struct TestSuiteCommand {
   // Empty catalog represents a legacy executable, named after its target.
   std::vector<std::string> tests;
 };
+class CompilationRequest;
+
+// A result is inventory only. Every possible match or uncertain input still
+// goes through the normal suite build and its semantic test discovery.
+class TestSuiteDiscovery {
+public:
+  [[nodiscard]] std::optional<TestSuiteCommand>
+  excludedSuite(const CompilationRequest &request, const std::string &target,
+                const TestRunOptions &options);
+
+private:
+  std::shared_ptr<FrontendCache> cache;
+};
+
 struct TestRunObserver {
   std::function<void(std::string_view, std::span<const TestSelection>)>
       inventory;

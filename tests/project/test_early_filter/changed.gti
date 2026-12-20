@@ -1,0 +1,2 @@
+export module cases;
+[[test]] void focus() {}

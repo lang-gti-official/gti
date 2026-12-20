@@ -1,0 +1,10 @@
+export module cases;
+namespace widgets {
+#if target.os == "never"
+  [[test]] void focus() {}
+#else
+  [[test("café with milk", 1)]]
+  [[test("tea", 2)]]
+  void drink(int choice) {}
+#endif
+}
