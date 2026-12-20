@@ -1,0 +1,92 @@
+// A carrier built from a reference stored in another carrier, where the
+// first reference came from the mutable `operator[]` of a row vector, can be
+// indexed while it is live. The element result reborrows the carrier's
+// borrow, so reading it is a use of that same borrow. Once the element has
+// been read the rows can be replaced, whether they belong to a reference
+// parameter or to a local.
+//@ run-pass
+import std.vector;
+
+struct Store {
+  mut std::vector<std::vector<int>> rows;
+  Store() : rows(std::vector<std::vector<int>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+Keep<a> make<lifetime a>(std::vector<int>&<a> v) { return Keep(v); }
+
+void fill(mut Store& s) {
+  s.rows = std::vector<std::vector<int>>();
+  mut std::vector<int> row{};
+  row.push_back(5);
+  row.push_back(6);
+  s.rows.push_back(std::move(row));
+}
+
+int built(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  int r = b.v[0u64];
+  s.rows = std::vector<std::vector<int>>();
+  return r;
+}
+
+int made(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b = make(p.inner.v);
+  int r = b.v[0u64];
+  s.rows = std::vector<std::vector<int>>();
+  return r;
+}
+
+int repacked(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Pack b0{Keep(p.inner.v)};
+  Keep b = b0.inner;
+  int r = b.v[0u64];
+  s.rows = std::vector<std::vector<int>>();
+  return r;
+}
+
+int local_one_level() {
+  mut Store t{};
+  fill(t);
+  Keep k{t.rows[0u64]};
+  Keep b{k.v};
+  int r = b.v[0u64];
+  t.rows = std::vector<std::vector<int>>();
+  return r + int(t.rows.size());
+}
+
+int local_two_levels() {
+  mut Store t{};
+  fill(t);
+  Pack p{Keep(t.rows[0u64])};
+  Keep b{p.inner.v};
+  int r = b.v[1u64];
+  t.rows = std::vector<std::vector<int>>();
+  return r + int(t.rows.size());
+}
+
+int main() {
+  mut Store s{};
+  fill(s);
+  int a = built(s);
+  bool replaced = s.rows.empty();
+  fill(s);
+  int b = made(s);
+  fill(s);
+  int c = repacked(s);
+  int e = local_one_level();
+  int f = local_two_levels();
+  return a == 5 && b == 5 && c == 5 && e == 5 && f == 6 && replaced &&
+                 s.rows.empty()
+             ? 0
+             : 1;
+}

@@ -5803,18 +5803,31 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
       const auto currentFieldSource =
           [&](const MirOperand &operand, MirCallInputRole role,
               std::optional<std::size_t> index) -> std::optional<MirPlaceId> {
-        if (instruction.kind != MirInstructionKind::Call ||
-            !instruction.borrowFields.empty() ||
-            operand.kind != MirOperandKind::Value)
+        // A receiver the call borrows in place has no staging CallInput; the
+        // carrier flow records its reference path under the call itself.
+        const bool directReceiver =
+            instruction.kind == MirInstructionKind::Call &&
+            instruction.borrowFields.empty() &&
+            role == MirCallInputRole::Receiver && instruction.receiver &&
+            &operand == &*instruction.receiver &&
+            operand.kind == MirOperandKind::BorrowRead && operand.place != 0;
+        if (!directReceiver && (instruction.kind != MirInstructionKind::Call ||
+                                !instruction.borrowFields.empty() ||
+                                operand.kind != MirOperandKind::Value))
           return std::nullopt;
-        const auto *input = definitionFor(body, operand.value);
-        if (!input || input->kind != MirInstructionKind::CallInput ||
-            input->callInputRole != role ||
-            (index && input->callInputIndex != *index) ||
-            input->callInputKind != HirCallInputKind::ReadBorrow ||
-            input->operands.size() != 1)
+        const auto *input =
+            directReceiver ? nullptr : definitionFor(body, operand.value);
+        if (!directReceiver &&
+            (!input || input->kind != MirInstructionKind::CallInput ||
+             input->callInputRole != role ||
+             (index && input->callInputIndex != *index) ||
+             input->callInputKind != HirCallInputKind::ReadBorrow ||
+             input->operands.size() != 1))
           return std::nullopt;
-        const auto &passedInput = input->operands.front();
+        const MirInstructionId inputId =
+            directReceiver ? instruction.id : input->id;
+        const auto &passedInput =
+            directReceiver ? operand : input->operands.front();
         const auto *selected = body.findPlace(passedInput.place);
         const auto *alias = passedInput.kind == MirOperandKind::Loan
                                 ? body.findLoan(passedInput.loan)
@@ -5830,8 +5843,8 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           return std::nullopt;
         if (!carriedValues)
           carriedValues = carrierAnalysis.flow(body);
-        const auto passed = carriedValues->referencePaths.find(input->id);
-        const auto expired = carriedValues->unavailableReads.find(input->id);
+        const auto passed = carriedValues->referencePaths.find(inputId);
+        const auto expired = carriedValues->unavailableReads.find(inputId);
         if (passed == carriedValues->referencePaths.end() ||
             expired == carriedValues->unavailableReads.end() ||
             !expired->second || !expired->second->empty())
@@ -5905,8 +5918,13 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
               break;
             const auto referent =
                 mirHeldFieldReferent(*held, fields, paths->size() == 1);
-            // Only the carrier itself can lend what it holds exclusively.
-            exclusive = path->reference.referenceAccess == AccessMode::Mutable;
+            // Only the carrier itself can lend what it holds exclusively: a
+            // mutable reference, or one obtained through exclusive access
+            // (a mutable `operator[]`), whose result reborrows the carrier's
+            // loan rather than the referent.
+            exclusive =
+                path->reference.referenceAccess == AccessMode::Mutable ||
+                held->exclusiveSource;
             if (!referent ||
                 referent->second != path->reference.referenceAccess)
               break;

@@ -11,18 +11,34 @@ programs must compile: the last use before the change, a fresh carrier after
 it, a disjoint field changed or the source read while the carrier is live.
 Further families cover a field past the stored reference, carriers storing
 references to carriers, scalar and global referents, a helper that changes
-the source and an interface call. rustc 1.99 gives the same verdict for the
-Rust analog of every case.
+the source and an interface call.
+
+The `built_` family builds a carrier `b` from the reference stored one to
+three levels deep, with a constructor, a helper returning a carrier, a copy
+out of another carrier or a loop, and through an alias of the outer carrier,
+a carrier built from another built carrier or a carrier holding a reference
+to a carrier. It then uses `b` itself: by reference, by value, its method, a
+copy, a getter, a lambda capture by reference or by copy, a vector of
+carriers, another carrier built from it or a carrier reference to it. The
+source is a field of a reference parameter, a local, a global or a
+`mut std::vector<int>&` parameter. A change of the source before that use
+must be rejected; the use first, then the change, must compile.
+
+rustc 1.99 gives the same verdict for the Rust analog of every case.
 
 Not generated here:
-- a source reached through a `mut` method (`Keep(s.items())` then a shared
-  `s.reset()`): it needs the exclusive-result rule, which is separate work;
+- a source reached through a `mut` method or a mutable `operator[]`
+  (`Keep(s.items())` then a shared `s.reset()`): the exclusive-result rule
+  covers it, in `tests/ui/borrow/exclusive_results` and in
+  `tests/ui/borrow/nested_carrier_liveness/exclusive_index_results*.gti`;
 - an index through a stored reference whose source is a shared method's
   result, at two or more levels (`Pack p{Keep(s.peek())}`, `p.inner.v[0]`),
   which stops with GTI-B0001 on main as well;
 - writes through a `mut` reference stored two or more levels deep, which are
   rejected (GTI-B0001 on main): the outer carrier's loan is not derived from
-  the parameter's.
+  the parameter's;
+- the accepted `built_` programs in `BUILT_UNSUPPORTED`, which GTI rejects on
+  main as well.
 """
 
 import argparse
@@ -52,6 +68,7 @@ struct RowKeep<lifetime a> { Row&<a> r; RowKeep(Row&<a> r) : r(r) {} };
 struct RowPack<lifetime a> { RowKeep<a> inner; RowPack(RowKeep<a> k) : inner(k) {} };
 struct RowBox<lifetime a> { RowPack<a> pack; RowBox(RowPack<a> p) : pack(p) {} };
 struct KeepRef<lifetime a> { Keep<a>&<a> k; KeepRef(Keep<a>&<a> k) : k(k) {} };
+struct RefPack<lifetime a> { KeepRef<a> inner; RefPack(KeepRef<a> r) : inner(r) {} };
 struct KeepRefRef<lifetime a> { KeepRef<a>&<a> rk; KeepRefRef(KeepRef<a>&<a> rk) : rk(rk) {} };
 struct IKeep<lifetime a> { int&<a> e; IKeep(int&<a> e) : e(e) {} };
 struct IPack<lifetime a> { IKeep<a> inner; IPack(IKeep<a> k) : inner(k) {} };
@@ -70,7 +87,11 @@ int total1<lifetime a>(Keep<a>& c) { return int(c.v.size()); }
 int total2<lifetime a>(Pack<a>& c) { return int(c.inner.v.size()); }
 int total3<lifetime a>(Box3<a>& c) { return int(c.pack.inner.v.size()); }
 int total4<lifetime a>(Box4<a>& c) { return int(c.box.pack.inner.v.size()); }
+int byval1<lifetime a>(Keep<a> k) { return int(k.v.size()); }
+std::vector<int>&<a> stored<lifetime a>(Keep<a>& k) { return k.v; }
+Keep<a> make<lifetime a>(std::vector<int>&<a> v) { return Keep(v); }
 mut int g_n = 0;
+mut std::vector<int> g_v{};
 """
 MAIN = ("int main() { mut Store s{}; s.data.push_back(1); mut Store2 t{}; "
         "t.row.cells.push_back(1); return f(s, t, true) * 0; }\n")
@@ -94,6 +115,103 @@ SOURCES = {
               {"clear": "local.clear();",
                "assign": "local = std::vector<int>();"}),
 }
+
+
+# A carrier `b` built from the reference stored in carrier `k`, then used
+# whole: depth of `k`, its construction and the path to the reference.
+BUILT_DEPTH = {
+    1: ("Keep k{%s};", "k.v"),
+    2: ("Pack k{Keep(%s)};", "k.inner.v"),
+    3: ("Box3 k{Pack(Keep(%s))};", "k.pack.inner.v"),
+}
+# Source: setup, expression, change. `param` is a helper's
+# `mut std::vector<int>&` parameter.
+BUILT_SOURCES = {
+    "field": ("", "s.data", "s.data.clear();"),
+    "local": ("  mut std::vector<int> local{};\n  local.push_back(4);\n", "local", "local.clear();"),
+    "global": ("", "g_v", "g_v = std::vector<int>();"),
+    "param": ("", "v", "v.clear();"),
+}
+# How `b` is built from the stored reference.
+BUILT_MAKE = {
+    "ctor": "Keep b{%s};",
+    "make": "Keep b = make(%s);",
+    "packed": "Pack b0{Keep(%s)};\n  Keep b = b0.inner;",
+    "loop": ("std::vector<int> spare{};\n  mut Keep b{spare};\n"
+             "  for (mut int i = 0; i < 2; i += 1) { b = Keep(%s); }"),
+}
+# Whole uses of `b`: setup before the change, a statement after it, the value.
+BUILT_USES = {
+    "ref": ("", "", "total1(b)"),
+    "byval": ("", "", "byval1(b)"),
+    "method": ("", "", "b.size()"),
+    "copy": ("", "Keep b2 = b;", "total1(b2)"),
+    "getter": ("std::vector<int>& r = stored(b);", "", "int(r.size())"),
+    "lambda": ("auto h = [&b]() -> int { return b.size(); };", "", "h()"),
+    "lambda_copy": ("auto h = [b]() -> int { return int(b.v.size()); };", "", "h()"),
+    "vector": ("mut std::vector<Keep> vs{};\n  vs.push_back(b);", "", "total1(vs[0u64])"),
+    "chain": ("Keep b2{b.v};", "", "total1(b2)"),
+    "keepref": ("KeepRef o{b};", "", "int(o.k.v.size())"),
+}
+# Further ways to reach the stored reference: an alias of the carrier, a
+# carrier built from another built carrier and a carrier holding a reference
+# to the carrier.
+BUILT_SHAPES = {
+    "alias": "Pack k{Keep(%s)};\n  Pack& kr = k;\n  Keep b{kr.inner.v};",
+    "packchain": "Pack k{Keep(%s)};\n  Pack q{Keep(k.inner.v)};\n  Keep b{q.inner.v};",
+    "refpack": "Pack k{Keep(%s)};\n  RefPack q{KeepRef(k.inner)};\n  Keep b{q.inner.k.v};",
+}
+
+# Programs rustc accepts that GTI rejects on main as well; their rejected
+# counterparts are generated.
+BUILT_UNSUPPORTED = {
+    # #1201: a getter or a lambda copy of a carrier built from a carrier that
+    # stores a reference to storage behind a `mut` reference parameter
+    # (GTI-S2017 here, GTI-B0001 on main).
+    "built_d1_field_ctor_getter_ok",
+    "built_d1_field_ctor_lambda_copy_ok",
+    "built_d1_param_ctor_getter_ok",
+    "built_d1_param_ctor_lambda_copy_ok",
+    # GTI-B0001 on main and here: `make` given a reference to a global stored
+    # in a carrier, and an alias of a carrier storing a reference parameter's
+    # referent.
+    "built_d1_global_make_ref_ok",
+    "built_d1_global_make_byval_ok",
+    "built_d2_global_make_ref_ok",
+    "built_d2_global_make_byval_ok",
+    "built_d3_global_make_ref_ok",
+    "built_d3_global_make_byval_ok",
+    "built_alias_param_ok",
+}
+
+
+def built_cases(add):
+    def emit(name, source, build, use):
+        setup, expr, change = BUILT_SOURCES[source]
+        before, after, value = BUILT_USES[use]
+        for expect, suffix in (("reject", "bad"), ("accept", "ok")):
+            if f"{name}_{suffix}" in BUILT_UNSUPPORTED:
+                continue
+            if expect == "reject":
+                lines = [build % expr, before, change, after, f"return {value};"]
+            else:
+                lines = [build % expr, before, after, f"int n = {value};", change, "return n;"]
+            body = setup + "".join(f"  {line}\n" for line in lines if line)
+            helper = ""
+            if source == "param":
+                helper = "int g(mut std::vector<int>& v) {\n" + body + "}\n"
+                body = "  return g(s.data);\n"
+            add(f"{name}_{suffix}", expect, body, helper)
+
+    for depth, (carrier, path) in BUILT_DEPTH.items():
+        for source in BUILT_SOURCES:
+            for make, build in BUILT_MAKE.items():
+                for use in BUILT_USES if make == "ctor" else ("ref", "byval"):
+                    emit(f"built_d{depth}_{source}_{make}_{use}", source,
+                         carrier + "\n  " + build % path, use)
+    for shape, build in BUILT_SHAPES.items():
+        for source in BUILT_SOURCES:
+            emit(f"built_{shape}_{source}", source, build, "ref")
 
 
 def uses(depth, source):
@@ -120,8 +238,8 @@ def uses(depth, source):
 def cases():
     out = {}
 
-    def add(name, expect, body):
-        out[name] = (expect, HEAD + "int f(mut Store& s, mut Store2& t, bool flag) {\n"
+    def add(name, expect, body, helper=""):
+        out[name] = (expect, HEAD + helper + "int f(mut Store& s, mut Store2& t, bool flag) {\n"
                      + body + "}\n" + MAIN)
 
     for depth, (source, (expr, setup, changes)) in itertools.product(DEPTH, SOURCES.items()):
@@ -181,6 +299,7 @@ def cases():
         "  SizedPack c{Pack(Keep(s.data))};\n  Sized& z = c;\n  s.data.clear();\n  return z.size();\n")
     add("interface_last_use_first", "accept",
         "  SizedPack c{Pack(Keep(s.data))};\n  int n = sized(c);\n  s.data.clear();\n  return n;\n")
+    built_cases(add)
     return out
 
 

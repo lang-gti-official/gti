@@ -1,0 +1,149 @@
+// A carrier built from a reference stored in another carrier can be used
+// whole (by reference, by value, through a method, a copy, a getter, a
+// lambda, a vector, another carrier or a carrier reference) until its last
+// use, after which the source can change. Replacing the rows frees the old
+// row, so a use after the change would read freed memory.
+//@ run-pass
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  mut std::vector<std::vector<int>> rows;
+  Store() : data(std::vector<int>()), rows(std::vector<std::vector<int>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+  int size() { return int(this.v.size()); }
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct KeepRef<lifetime a> {
+  Keep<a>&<a> k;
+  KeepRef(Keep<a>&<a> k) : k(k) {}
+};
+struct RefPack<lifetime a> {
+  KeepRef<a> inner;
+  RefPack(KeepRef<a> r) : inner(r) {}
+};
+int total<lifetime a>(Keep<a>& k) { return int(k.v.size()); }
+int byval<lifetime a>(Keep<a> k) { return int(k.v.size()); }
+std::vector<int>&<a> stored<lifetime a>(Keep<a>& k) { return k.v; }
+Keep<a> make<lifetime a>(std::vector<int>&<a> v) { return Keep(v); }
+
+void fill(mut Store& s) {
+  s.data = std::vector<int>();
+  s.data.push_back(1);
+  s.data.push_back(2);
+  s.rows = std::vector<std::vector<int>>();
+  mut std::vector<int> row{};
+  row.push_back(3);
+  row.push_back(4);
+  row.push_back(5);
+  s.rows.push_back(std::move(row));
+}
+
+// Each whole use at depth 1 of a local, then the local changes.
+int local_uses() {
+  mut std::vector<int> local{};
+  local.push_back(7);
+  Keep k{local};
+  Keep b{k.v};
+  mut int n = total(b) + byval(b) + b.size();
+  Keep c = b;
+  n += total(c);
+  std::vector<int>& r = stored(b);
+  n += int(r.size());
+  auto h = [&b]() -> int { return b.size(); };
+  n += h();
+  auto copied = [b]() -> int { return int(b.v.size()); };
+  n += copied();
+  mut std::vector<Keep> keeps{};
+  keeps.push_back(b);
+  n += total(keeps[0u64]);
+  Keep d{b.v};
+  n += total(d);
+  KeepRef o{b};
+  n += int(o.k.v.size());
+  local.clear();
+  return n;
+}
+
+// The same uses at depth 2 of a row behind a reference parameter, then the
+// rows are replaced.
+int row_uses(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  mut int n = total(b) + byval(b) + b.size();
+  Keep c = b;
+  n += total(c);
+  std::vector<int>& r = stored(b);
+  n += int(r.size());
+  auto h = [&b]() -> int { return b.size(); };
+  n += h();
+  mut std::vector<Keep> keeps{};
+  keeps.push_back(b);
+  n += total(keeps[0u64]);
+  Keep d{b.v};
+  n += total(d);
+  KeepRef o{b};
+  n += int(o.k.v.size());
+  s.rows = std::vector<std::vector<int>>();
+  return n;
+}
+
+// Other ways of building the carrier, at depths 2 and 3.
+int built_forms(mut Store& s) {
+  Box3 q{Pack(Keep(s.data))};
+  Keep b3{q.pack.inner.v};
+  Pack p{Keep(s.data)};
+  Keep made_b = make(p.inner.v);
+  Pack b0{Keep(p.inner.v)};
+  Keep packed = b0.inner;
+  Pack& pr = p;
+  Keep aliased{pr.inner.v};
+  Pack chained{Keep(p.inner.v)};
+  Keep second{chained.inner.v};
+  RefPack rp{KeepRef(p.inner)};
+  Keep through{rp.inner.k.v};
+  std::vector<int> spare{};
+  mut Keep looped{spare};
+  for (mut int i = 0; i < 2; i += 1) {
+    looped = Keep(p.inner.v);
+  }
+  int n = byval(b3) + total(made_b) + total(packed) + total(aliased) +
+          total(second) + total(through) + total(looped);
+  s.data.clear();
+  return n;
+}
+
+int vector_parameter(mut std::vector<int>& v) {
+  Pack p{Keep(v)};
+  Keep b{p.inner.v};
+  int n = total(b);
+  v.clear();
+  return n;
+}
+
+int main() {
+  mut Store s{};
+  fill(s);
+  int a = local_uses();
+  int b = row_uses(s);
+  bool replaced = s.rows.empty();
+  fill(s);
+  int c = built_forms(s);
+  bool cleared = s.data.empty();
+  fill(s);
+  int d = vector_parameter(s.data);
+  return a == 10 && b == 27 && c == 14 && d == 2 && replaced && cleared &&
+                 s.data.empty()
+             ? 0
+             : 1;
+}

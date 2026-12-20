@@ -1,0 +1,128 @@
+// A carrier built from a reference stored in another carrier keeps the
+// source borrowed while it is used, whatever the depth of the reference, the
+// way the carrier is built, and whether the source is a row element, a field
+// behind a reference parameter, a `mut std::vector<int>&` parameter or a
+// global.
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  mut std::vector<std::vector<int>> rows;
+  Store() : data(std::vector<int>()), rows(std::vector<std::vector<int>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+  int size() { return int(this.v.size()); }
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct KeepRef<lifetime a> {
+  Keep<a>&<a> k;
+  KeepRef(Keep<a>&<a> k) : k(k) {}
+};
+struct RefPack<lifetime a> {
+  KeepRef<a> inner;
+  RefPack(KeepRef<a> r) : inner(r) {}
+};
+int total<lifetime a>(Keep<a>& k) { return int(k.v.size()); }
+int byval<lifetime a>(Keep<a> k) { return int(k.v.size()); }
+std::vector<int>&<a> stored<lifetime a>(Keep<a>& k) { return k.v; }
+Keep<a> make<lifetime a>(std::vector<int>&<a> v) { return Keep(v); }
+mut std::vector<int> g_v{};
+
+// Depth 2, an element replaced with the whole vector of rows.
+int row_ref(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  s.rows = std::vector<std::vector<int>>();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int row_chain(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  Keep c{b.v};
+  s.rows = std::vector<std::vector<int>>();  //~ ERROR GTI-S2017
+  return total(c);
+}
+
+// Depth 3, and other ways of building `b`.
+int depth_three(mut Store& s) {
+  Box3 q{Pack(Keep(s.data))};
+  Keep b{q.pack.inner.v};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return byval(b);
+}
+
+int made(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Keep b = make(p.inner.v);
+  s.data.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int packed_copy(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Pack b0{Keep(p.inner.v)};
+  Keep b = b0.inner;
+  s.data.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int loop_built(mut Store& s) {
+  std::vector<int> spare{};
+  mut Keep b{spare};
+  Pack p{Keep(s.data)};
+  for (mut int i = 0; i < 2; i += 1) {
+    b = Keep(p.inner.v);
+  }
+  s.data.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int alias(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Pack& pr = p;
+  Keep b{pr.inner.v};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int pack_chain(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Pack q{Keep(p.inner.v)};
+  Keep c{q.inner.v};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return total(c);
+}
+
+int ref_pack(mut Store& s) {
+  Pack p{Keep(s.data)};
+  RefPack q{KeepRef(p.inner)};
+  Keep b{q.inner.k.v};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int vector_parameter(mut std::vector<int>& v) {
+  Pack p{Keep(v)};
+  Keep b{p.inner.v};
+  v.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int global_source() {
+  Pack p{Keep(g_v)};
+  Keep b{p.inner.v};
+  g_v = std::vector<int>();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int main() { return 0; }

@@ -1,0 +1,107 @@
+// Views collected through a local reference stay usable after the reference
+// goes out of scope, whether it was declared by a loop, a branch or an inner
+// block, as long as their source is unchanged. Through a carrier built from
+// a reference stored in another carrier, the views and a closure over the
+// reference can be used, and the rows replaced once they no longer are.
+//@ run-pass
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Store {
+  mut std::vector<std::vector<std::string>> rows;
+  Store() : rows(std::vector<std::vector<std::string>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<std::string>&<a> v;
+  Keep(std::vector<std::string>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Shelf {
+  mut std::vector<std::string> names;
+  Shelf() : names(std::vector<std::string>()) {
+    this.names.push_back(std::string("one long heap allocated name"));
+  }
+};
+
+int collected_in_loop() {
+  mut std::vector<Shelf> shelves{};
+  shelves.push_back(Shelf());
+  shelves.push_back(Shelf());
+  mut std::vector<std::string_view> views{};
+  for (Shelf& shelf : shelves) { views.push_back(shelf.names[0u64].view()); }
+  mut int total = 0;
+  for (std::string_view view : views) { total += int(view.size()); }
+  return total + int(views[1u64].size());
+}
+
+int collected_in_branch(bool c) {
+  mut std::vector<Shelf> shelves{};
+  shelves.push_back(Shelf());
+  mut std::vector<std::string_view> views{};
+  if (c) {
+    Shelf& shelf = shelves[0u64];
+    views.push_back(shelf.names[0u64].view());
+  }
+  return views.empty() ? 0 : int(views[0u64].size());
+}
+
+int collected_in_block() {
+  mut std::vector<Shelf> shelves{};
+  shelves.push_back(Shelf());
+  mut std::vector<std::string_view> views{};
+  {
+    Shelf& shelf = shelves[0u64];
+    views.push_back(shelf.names[0u64].view());
+  }
+  return int(views[0u64].size());
+}
+
+void fill(mut Store& s) {
+  s.rows = std::vector<std::vector<std::string>>();
+  mut std::vector<std::string> row{};
+  row.push_back(std::string("a heap allocated element name"));
+  s.rows.push_back(std::move(row));
+}
+
+int through_carrier_in_branch(mut Store& s, bool c) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  mut std::vector<std::string_view> views{};
+  if (c) {
+    std::string& name = b.v[0u64];
+    views.push_back(name.view());
+  }
+  int n = views.empty() ? 0 : int(views[0u64].size());
+  s.rows = std::vector<std::vector<std::string>>();
+  return n;
+}
+
+int closure_before_replacement(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  std::string& name = b.v[0u64];
+  auto h = [&name]() -> int { return int(name.size()); };
+  int n = h();
+  s.rows = std::vector<std::vector<std::string>>();
+  return n;
+}
+
+int main() {
+  mut Store s{};
+  fill(s);
+  int a = collected_in_loop();
+  int b = collected_in_branch(true);
+  int c = collected_in_branch(false);
+  int d = collected_in_block();
+  int e = through_carrier_in_branch(s, true);
+  fill(s);
+  int f = closure_before_replacement(s);
+  return a == 84 && b == 28 && c == 0 && d == 28 && e == 29 && f == 29 &&
+                 s.rows.empty()
+             ? 0
+             : 1;
+}
