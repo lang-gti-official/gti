@@ -554,9 +554,18 @@ The snapshot contains tracked working files and nonignored untracked files,
 including edits and deletions. Ignored build trees and Git configuration/hooks
 are not copied; `.env` and `.env.*` working files are excluded. **Committed
 history is transferred in a Git bundle and is not redacted**: do not use this
-runner with secrets in history or other nonignored source files. Symlinks,
-submodules, special files and snapshots above 512 MiB are rejected rather than
-silently building different sources. The runner detects edits during snapshot
+runner with secrets in history or other nonignored source files. A symlink is
+sent as a symlink with its original relative target, never as a copy, when
+that target resolves inside the snapshot to a file or a directory of snapshot
+files. Resolution follows chained links before any `..`, over the snapshot's
+own entries. Absolute, escaping, dangling, looping and ignored/excluded targets
+are rejected, as are entries reached through a symlinked directory. Each link's
+target is part of the snapshot hash. The worker accepts symlink entries only in
+the source archive and validates every entry before writing. It creates links
+after all files, so nothing is written through one, and then confirms each
+link's real resolution inside the run directory. Submodules, special files and
+snapshots above 512 MiB are rejected rather than silently building different
+sources. The runner detects edits during snapshot
 creation; retry once edits settle. Evidence records original HEAD, working-tree
 status, a hash of the exact snapshot, commands, elapsed time and exit status.
 Submitting an uncommitted snapshot is useful during iteration but does not

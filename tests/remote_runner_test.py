@@ -145,6 +145,178 @@ class RemoteRunner(unittest.TestCase):
         with self.assertRaises(runner.RunnerError):
             runner.extract(directory / "bad.tar", directory / "out", 100)
 
+    def snapshot_of(self):
+        directory = self.directory / ("snapshot-" + __import__("uuid").uuid4().hex)
+        directory.mkdir()
+        return runner.snapshot(self.repo, directory), directory
+
+    def forge(self, rows):
+        """A source archive from (name, link target or None for a file) rows."""
+        path = self.directory / ("forged-" + __import__("uuid").uuid4().hex + ".tar")
+        with tarfile.open(path, "w") as archive:
+            for name, target in rows:
+                if target is None:
+                    runner.add_bytes(archive, name, b"data\n")
+                else:
+                    runner.add_link(archive, name, target)
+        return path
+
+    def test_contained_file_and_directory_symlinks_round_trip_through_worker(self):
+        (self.repo / "examples/pkg").mkdir(parents=True)
+        (self.repo / "examples/pkg/main.txt").write_text("package\n")
+        (self.repo / "tests/proj").mkdir(parents=True)
+        (self.repo / "tests/proj/pkg").symlink_to("../../examples/pkg")
+        (self.repo / "tests/proj/chain.txt").symlink_to("pkg/main.txt")
+        (self.repo / "alias.txt").symlink_to("tracked.txt")
+        runner.git(self.repo, "add", ".")
+        runner.git(self.repo, "commit", "-m", "contained links")
+        identity, directory = self.snapshot_of()
+        self.assertEqual((identity["files"], identity["symlinks"], identity["status"]), (4, 3, ""))
+        with tarfile.open(directory / "source.tar") as archive:
+            links = {m.name: m.linkname for m in archive.getmembers() if m.issym()}
+            self.assertTrue(all(m.size == 0 for m in archive.getmembers() if m.issym()))
+        # The original relative text is archived; the target is not copied.
+        self.assertEqual(links, {"alias.txt": "tracked.txt", "tests/proj/pkg": "../../examples/pkg",
+                                 "tests/proj/chain.txt": "pkg/main.txt"})
+        # The identity covers each link's target and distinguishes a link from
+        # a regular file holding the same text.
+        (self.repo / "alias.txt").unlink()
+        (self.repo / "alias.txt").symlink_to("examples/pkg/main.txt")
+        retargeted = self.snapshot_of()[0]
+        (self.repo / "alias.txt").unlink()
+        (self.repo / "alias.txt").write_text("tracked.txt")
+        as_file = self.snapshot_of()[0]
+        (self.repo / "alias.txt").unlink()
+        (self.repo / "alias.txt").symlink_to("tracked.txt")
+        self.assertEqual(len({identity["snapshot_sha256"], retargeted["snapshot_sha256"],
+                              as_file["snapshot_sha256"]}), 3)
+        self.assertEqual(self.snapshot_of()[0], identity)
+        code = ("import os,subprocess;from pathlib import Path;"
+                "assert os.readlink('tests/proj/pkg') == '../../examples/pkg';"
+                "assert os.readlink('tests/proj/chain.txt') == 'pkg/main.txt';"
+                "assert os.readlink('alias.txt') == 'tracked.txt';"
+                "assert Path('tests/proj/pkg/main.txt').read_text() == 'package\\n';"
+                "assert Path('tests/proj/chain.txt').read_text() == 'package\\n';"
+                "assert Path('alias.txt').read_text() == 'original\\n';"
+                "assert subprocess.check_output(['git','status','--porcelain']) == b''")
+        run_id = self.submit(code)
+        state = self.wait(run_id)
+        self.assertEqual(state["exit_code"], 0, state)
+        self.assertEqual(state["final_source"]["status"], "")
+        self.assert_clean(run_id)
+
+    def test_snapshot_refuses_unsafe_symlinks(self):
+        (self.directory / "outside").write_text("outside\n")
+        (self.directory / "outside-dir").mkdir()
+        (self.directory / "outside-dir/file").write_text("outside\n")
+        (self.repo / "ignored").mkdir()
+        (self.repo / "ignored/large").write_text("not sent")
+        (self.repo / ".env").write_text("not sent either")
+        (self.repo / "a/b").mkdir(parents=True)
+        (self.repo / "a/b/keep.txt").write_text("keep\n")
+        # Contained by itself: a/b/root resolves to the repository root.
+        (self.repo / "a/b/root").symlink_to("../..")
+        cases = [
+            ({"absolute": str(self.repo / "tracked.txt")}, "relative target"),
+            ({"up": "../outside"}, "escapes"),
+            ({"back-in": "../repo/tracked.txt"}, "escapes"),
+            ({"directory": "../outside-dir"}, "escapes"),
+            ({"a/b/chained": "root/.."}, "escapes"),
+            ({"hop": "a/b/root/../outside"}, "escapes"),
+            ({"dangling": "missing.txt"}, "dangling"),
+            ({"ignored-target": "ignored/large"}, "dangling"),
+            ({"excluded-target": ".env"}, "dangling"),
+            ({"git-target": ".git/config"}, "dangling"),
+            ({"loop-a": "loop-b", "loop-b": "loop-a"}, "loops"),
+            ({"through-file": "tracked.txt/x"}, "regular file"),
+        ]
+        for links, pattern in cases:
+            with self.subTest(links=links):
+                for name, target in links.items():
+                    (self.repo / name).symlink_to(target)
+                try:
+                    with self.assertRaisesRegex(runner.RunnerError, pattern):
+                        self.snapshot_of()
+                finally:
+                    for name in links:
+                        (self.repo / name).unlink()
+        identity = self.snapshot_of()[0]
+        self.assertEqual(identity["symlinks"], 1)
+        # A tracked file reached through a replaced directory symlink is refused,
+        # even when that symlink is itself contained.
+        (self.repo / "sub").mkdir()
+        (self.repo / "sub/file.txt").write_text("tracked\n")
+        runner.git(self.repo, "add", "sub")
+        runner.git(self.repo, "commit", "-m", "sub")
+        (self.repo / "sub").rename(self.repo / "real-sub")
+        (self.repo / "sub").symlink_to("real-sub")
+        with self.assertRaisesRegex(runner.RunnerError, "beyond a symlink"):
+            self.snapshot_of()
+        # The working tree must agree with the snapshot model.
+        (self.repo / "sub").unlink()
+        (self.repo / "real-sub").rename(self.repo / "sub")
+        with mock.patch.object(runner, "resolve_links", return_value={"a/b/root": "a"}):
+            with self.assertRaisesRegex(runner.RunnerError, "on disk"):
+                self.snapshot_of()
+
+    def test_source_extraction_refuses_forged_symlink_members(self):
+        cases = {
+            "absolute": [("a", "/etc")],
+            "traversing name": [("b", None), ("../a", "b")],
+            "escape": [("a", "../outside")],
+            "chained escape": [("d/f", None), ("d/up", ".."), ("d/t", "up/..")],
+            "write through link": [("dir/x", None), ("link", "dir"), ("link/evil", None)],
+            "write before link": [("link/evil", None), ("link", "dir"), ("dir/x", None)],
+            "link replaces file": [("x", None), ("x", "dir/x"), ("dir/x", None)],
+            "file replaces link": [("dir/x", None), ("x", "dir/x"), ("x", None)],
+            "git member": [(".git/hooks/post-checkout", None)],
+            "git target": [("a", ".git/config")],
+            "dangling": [("a", "missing")],
+            "loop": [("a", "b"), ("b", "a")],
+            "through file": [("f", None), ("a", "f/x")],
+            "backslash": [("f", None), ("a", "..\\f")],
+            "empty": [("a", "")],
+        }
+        for label, rows in cases.items():
+            with self.subTest(label):
+                destination = self.directory / ("out-" + label.replace(" ", "-"))
+                destination.mkdir()
+                with self.assertRaises(runner.RunnerError):
+                    runner.extract(self.forge(rows), destination, 1000, links=True)
+                self.assertEqual(list(destination.iterdir()), [], "validation precedes any write")
+        with tarfile.open(self.directory / "hard.tar", "w") as archive:
+            runner.add_bytes(archive, "f", b"data")
+            info = tarfile.TarInfo("h")
+            info.type, info.linkname = tarfile.LNKTYPE, "f"
+            archive.addfile(info)
+        with self.assertRaises(runner.RunnerError):
+            runner.extract(self.directory / "hard.tar", self.directory / "out-hard", 1000, links=True)
+        contained = self.forge([("top", "d/up/d"), ("l", "d/f"), ("d/f", None), ("d/up", "..")])
+        # Upload and result archives stay regular-file only.
+        with self.assertRaises(runner.RunnerError):
+            runner.extract(contained, self.directory / "out-plain", 1000)
+        # An existing destination symlink is never written through.
+        outside = self.directory / "outside-dir"
+        outside.mkdir()
+        (self.directory / "out-existing").mkdir()
+        (self.directory / "out-existing/d").symlink_to(outside)
+        with self.assertRaisesRegex(runner.RunnerError, "symlinks are not permitted"):
+            runner.extract(contained, self.directory / "out-existing", 1000, links=True)
+        self.assertEqual(list(outside.iterdir()), [])
+        # Links are created last, as links, and confirmed on the real filesystem.
+        destination = self.directory / "out-contained"
+        destination.mkdir()
+        runner.extract(contained, destination, 1000, links=True)
+        self.assertEqual({name: os.readlink(destination / name) for name in ("top", "l", "d/up")},
+                         {"top": "d/up/d", "l": "d/f", "d/up": ".."})
+        self.assertEqual((destination / "top/f").read_bytes(), b"data\n")
+        self.assertEqual((destination / "l").resolve(), destination / "d/f")
+        with mock.patch.object(runner, "resolve_links", return_value={"top": "d", "l": "d", "d/up": ""}):
+            other = self.directory / "out-mismatch"
+            other.mkdir()
+            with self.assertRaisesRegex(runner.RunnerError, "resolves to"):
+                runner.extract(contained, other, 1000, links=True)
+
     def test_pass_and_failure_retrieve_results_and_remove(self):
         for code, expected in (("print('success')", 0), ("print('failed output');raise SystemExit(7)", 7)):
             run_id = self.submit(code)

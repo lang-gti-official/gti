@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -51,6 +52,7 @@ MAX_INPUT = 1024 * 1024 * 1024
 MAX_RESULTS = 32 * 1024 * 1024
 RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 TERMINAL = {"passed", "failed", "cancelled", "timed-out", "interrupted"}
+LINK_HOPS = 40  # chained-symlink bound, matching common SYMLOOP_MAX values
 
 
 class RunnerError(RuntimeError):
@@ -337,31 +339,131 @@ def active(state):
     return alive(state.get("pid")) or alive(state.get("child_pid"))
 
 
-def safe_members(archive, maximum):
+def link_text(name, target):
+    """Check a symlink's literal target; it is never followed on the host."""
+    if (not isinstance(target, str) or not target or target.startswith("/")
+            or "\0" in target or "\\" in target):
+        raise RunnerError(f"symlink {name!r} needs a nonempty relative target, not {target!r}")
+    return target
+
+
+def resolve_links(files, links):
+    """Resolve every symlink against the closed snapshot tree, never the host.
+
+    `files` holds regular-file paths and `links` maps symlink paths to their
+    literal targets, all relative POSIX member names. Resolution follows the
+    POSIX rules over this tree alone: a component that is a member link is
+    replaced by its target before any later `..` applies, so chained links are
+    resolved physically, not lexically. Refused: an absolute target, `..` above
+    the root, a loop, a component through a regular file, and any target that
+    is not a member file or a directory containing members (dangling, ignored,
+    excluded or outside the repository). Every name must be a plain file or
+    link, and no member may lie beyond a link, so writes never pass through one.
+    Returns each link's resolved member path ("" is the root).
+    """
+    directories = {""}
+    for name in (*files, *links):
+        parts = PurePosixPath(name).parts
+        directories.update("/".join(parts[:count]) for count in range(1, len(parts)))
+    for name in (*files, *links):
+        parts = PurePosixPath(name).parts
+        if name in directories:
+            raise RunnerError(f"snapshot entry is both a directory and a file or link: {name!r}")
+        if any("/".join(parts[:count]) in links for count in range(1, len(parts))):
+            raise RunnerError(f"snapshot entry lies beyond a symlink: {name!r}")
+    resolved = {}
+    for name, target in links.items():
+        current = list(PurePosixPath(name).parts[:-1])
+        pending = link_text(name, target).split("/")
+        hops, regular = 0, False
+        while pending:
+            part = pending.pop(0)
+            if regular:
+                raise RunnerError(f"symlink {name!r} -> {target!r} continues through a regular file")
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not current:
+                    raise RunnerError(f"symlink {name!r} -> {target!r} escapes the repository root")
+                current.pop()
+                continue
+            candidate = "/".join((*current, part))
+            if candidate in links:
+                hops += 1
+                if hops > LINK_HOPS:
+                    raise RunnerError(f"symlink {name!r} -> {target!r} loops or chains too deeply")
+                pending[:0] = link_text(candidate, links[candidate]).split("/")
+            elif candidate in files or candidate in directories:
+                current.append(part)
+                regular = candidate in files
+            else:
+                raise RunnerError(f"symlink {name!r} -> {target!r} is dangling or leaves the snapshot "
+                                  "(missing, ignored, excluded or outside the repository)")
+        resolved[name] = "/".join(current)
+    return resolved
+
+
+def inspect_members(archive, maximum, links=False):
+    """Validate the whole archive before anything is written.
+
+    Members are regular files only, except that a source snapshot (`links`)
+    may also carry symlinks that resolve inside its own tree. Returns the
+    members and each link's resolved member path.
+    """
     members = archive.getmembers()
     total = 0
     seen = set()
+    files, symlinks = set(), {}
     for member in members:
         path = PurePosixPath(member.name)
-        if (not member.isfile() or path.is_absolute() or ".." in path.parts
-                or not path.parts or member.name in seen or "\\" in member.name):
+        if (not (member.isfile() or (links and member.issym())) or path.is_absolute()
+                or ".." in path.parts or not path.parts or str(path) in seen
+                or "\\" in member.name or (links and ".git" in path.parts)):
             raise RunnerError(f"unsafe/duplicate archive entry: {member.name!r}")
-        seen.add(member.name)
+        seen.add(str(path))
+        if member.issym():
+            symlinks[str(path)] = member.linkname
+        else:
+            files.add(str(path))
         total += member.size
         if total > maximum or len(members) > 100000:
             raise RunnerError("archive exceeds runner size/file-count limit")
-    return members
+    return members, (resolve_links(files, symlinks) if links else {})
 
 
-def extract(archive_path, destination, maximum):
+def safe_members(archive, maximum, links=False):
+    return inspect_members(archive, maximum, links)[0]
+
+
+def extract(archive_path, destination, maximum, links=False):
     with tarfile.open(archive_path) as archive:
-        for member in safe_members(archive, maximum):
+        members, resolved = inspect_members(archive, maximum, links)
+        pending = []
+        for member in members:
             path = destination / member.name
             no_symlink(path)
             path.parent.mkdir(parents=True, exist_ok=True)
+            if member.issym():
+                pending.append((member, path))
+                continue
             with archive.extractfile(member) as source, path.open("xb") as target:
                 shutil.copyfileobj(source, target)
             path.chmod(member.mode & 0o777)
+        # Links are created only after every file exists, so no write can pass
+        # through one. Each is then confirmed on the real filesystem to resolve
+        # where the archive model said, inside the destination.
+        for member, path in pending:
+            no_symlink(path)
+            os.symlink(member.linkname, path)
+        root = destination.resolve() if pending else None
+        for member, path in pending:
+            expected = root.joinpath(*PurePosixPath(resolved[str(PurePosixPath(member.name))]).parts)
+            try:
+                actual = path.resolve(strict=True)
+            except (OSError, RuntimeError) as error:
+                raise RunnerError(f"extracted symlink does not resolve: {member.name!r}") from error
+            if actual != expected:
+                raise RunnerError(f"extracted symlink {member.name!r} resolves to {actual}, not {expected}")
 
 
 def add_bytes(archive, name, contents, mode=0o644):
@@ -370,6 +472,16 @@ def add_bytes(archive, name, contents, mode=0o644):
     entry.mode = mode
     entry.mtime = 0
     archive.addfile(entry, io.BytesIO(contents))
+
+
+def add_link(archive, name, target):
+    """Archive the link itself; its target travels as text and is never copied."""
+    entry = tarfile.TarInfo(name)
+    entry.type = tarfile.SYMTYPE
+    entry.linkname = target
+    entry.mode = 0o777
+    entry.mtime = 0
+    archive.addfile(entry)
 
 
 def snapshot(repo, destination):
@@ -381,48 +493,91 @@ def snapshot(repo, destination):
         raise RunnerError("submodules are not supported by the disposable snapshot runner")
     names = sorted(set(git(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
                        .decode().rstrip("\0").split("\0")))
-    digest = hashlib.sha256()
-    stamps = []
+    def stamp_of(info):
+        return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+
+    entries = []  # (name, path, lstat stamp, link target or None)
     excluded = []
+    parents = {}
+    for name in names:
+        if not name:
+            continue
+        parts = PurePosixPath(name).parts
+        if any(p == ".git" or p == ".env" or p.startswith(".env.") for p in parts):
+            excluded.append(name)
+            continue
+        path = repo / name
+        try:
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # tracked deletion
+        # The entry's directory must be the real in-repository directory, not
+        # reached through a symlink (tracked or not) or a path outside it.
+        parent = PurePosixPath(name).parent
+        if parent not in parents:
+            parents[parent] = path.parent.resolve() == repo.joinpath(*parent.parts)
+        if not parents[parent]:
+            raise RunnerError(f"snapshot entry lies beyond a symlink or outside the repository: {name}")
+        if stat.S_ISLNK(info.st_mode):
+            target = os.readlink(path)
+            try:
+                target.encode()
+            except UnicodeEncodeError as error:
+                raise RunnerError(f"symlink target is not valid UTF-8: {name}") from error
+            entries.append((name, path, stamp_of(info), target))
+        elif stat.S_ISREG(info.st_mode):
+            entries.append((name, path, stamp_of(info), None))
+        else:
+            raise RunnerError(f"snapshot accepts only regular files and contained symlinks: {name}")
+    if len(entries) > 100000:
+        raise RunnerError("source snapshot exceeds 512 MiB/100000 files; ignore generated files")
+    links = {name: target for name, _, _, target in entries if target is not None}
+    resolved = resolve_links({name for name, _, _, target in entries if target is None}, links)
+    for name, target in links.items():
+        # The snapshot model must agree with the working tree's real resolution.
+        expected = repo.joinpath(*PurePosixPath(resolved[name]).parts)
+        try:
+            actual = (repo / name).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise RunnerError(f"symlink does not resolve in the working tree: {name}") from error
+        if actual != expected:
+            raise RunnerError(f"symlink {name} -> {target} resolves to {actual} on disk, "
+                              f"not the snapshot's {expected}")
+    digest = hashlib.sha256()
     total = 0
     with tarfile.open(destination / "source.tar", "w") as archive:
-        for name in names:
-            if not name:
-                continue
-            parts = PurePosixPath(name).parts
-            if any(p == ".git" or p == ".env" or p.startswith(".env.") for p in parts):
-                excluded.append(name)
-                continue
-            path = repo / name
-            if not path.exists() and not path.is_symlink():
-                continue  # tracked deletion
-            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(repo):
-                raise RunnerError(f"snapshot accepts only regular, contained source files: {name}")
-            before = path.stat()
-            data = path.read_bytes()
-            after = path.stat()
-            stamp = (before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode)
-            if stamp != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode):
-                raise RunnerError(f"source changed during snapshot: {name}; retry when edits settle")
-            stamps.append((path, stamp))
-            total += len(data)
-            if total > MAX_INPUT // 2 or len(stamps) > 100000:
-                raise RunnerError("source snapshot exceeds 512 MiB/100000 files; ignore generated files")
-            digest.update(name.encode() + b"\0" + str(before.st_mode & 0o777).encode() + b"\0")
-            digest.update(hashlib.sha256(data).digest())
-            add_bytes(archive, name, data, before.st_mode & 0o777)
+        for name, path, stamp, target in entries:
+            if target is None:
+                data = path.read_bytes()
+                if stamp != stamp_of(path.lstat()):
+                    raise RunnerError(f"source changed during snapshot: {name}; retry when edits settle")
+                total += len(data)
+                if total > MAX_INPUT // 2:
+                    raise RunnerError("source snapshot exceeds 512 MiB/100000 files; ignore generated files")
+                digest.update(name.encode() + b"\0" + str(stamp[3] & 0o777).encode() + b"\0")
+                digest.update(hashlib.sha256(data).digest())
+                add_bytes(archive, name, data, stamp[3] & 0o777)
+            else:
+                # The "symlink" marker cannot collide with a file's decimal mode.
+                digest.update(name.encode() + b"\0symlink\0")
+                digest.update(hashlib.sha256(target.encode()).digest())
+                add_link(archive, name, target)
     # History preserves source identity. It must not contain secrets: excluding
     # .env from the working archive does not redact committed Git objects.
     git(repo, "bundle", "create", str(destination / "head.bundle"), "HEAD")
-    for path, stamp in stamps:
-        current = path.stat()
-        if stamp != (current.st_ino, current.st_size, current.st_mtime_ns, current.st_mode):
+    for name, path, stamp, target in entries:
+        try:
+            current = path.lstat()
+            changed = stamp != stamp_of(current) or (target is not None and os.readlink(path) != target)
+        except OSError:
+            changed = True
+        if changed:
             raise RunnerError(f"source changed during snapshot: {path}; retry")
     if git(repo, "rev-parse", "HEAD").decode().strip() != head or git(repo, "status", "--porcelain=v1", "-z") != status:
         raise RunnerError("HEAD or working-tree inventory changed during snapshot; retry")
     return {"head": head, "status": status.decode(errors="replace").replace("\0", "\n"),
-            "snapshot_sha256": digest.hexdigest(), "files": len(stamps), "bytes": total,
-            "excluded": excluded}
+            "snapshot_sha256": digest.hexdigest(), "files": len(entries) - len(links),
+            "symlinks": len(links), "bytes": total, "excluded": excluded}
 
 
 def validate_steps(steps):
@@ -618,7 +773,7 @@ def worker(root_value, run_id):
                 if process.wait() != 0:
                     raise RunnerError("could not prepare snapshot repository; see prepare.log")
                 process = None
-        extract(run / "input" / "source.tar", source, MAX_INPUT // 2)
+        extract(run / "input" / "source.tar", source, MAX_INPUT // 2, links=True)
         steps = validate_steps(request["steps"] or default_steps(request, source))
         slots = window_slots()
         window_root = root_directory(request.get("window_root", str(root)), create=True)
