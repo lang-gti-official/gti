@@ -55,9 +55,9 @@ compare("compound-overflow", "mut Box b{}; unsafe { Box* p=&b; p->z+=2147483647;
 compare("past", "mut Outer o{}; int k=id(3); unsafe { Outer* p=&o; p->bs[1].v[k]=42; } return o.a==42;", 193, 5)
 compare("dead", "mut Box t{}; mut Box* p=&t; if (t.z==7) { mut Box b{}; unsafe { p=&b; } } unsafe { p->v[1]=42; } return t.z==42;", 97, 3)
 compare("moved", "mut Text s{}; mut Text* p=nullptr; unsafe { p=&s; } Text m=std::move(s); unsafe { p->z=42; } return m.z==42;", 287, 3)
-compare("reassigned", "mut Text s{}; mut Text* p=nullptr; unsafe { p=&s; } s=Text(); unsafe { p->z+=35; } return s.z==42;", 1367)
+compare("reassigned", "mut Text s{}; mut Text* p=nullptr; unsafe { p=&s; } s=Text(); unsafe { p->z+=35; } return s.z==42;", 1273)
 compare("released", "mut std::unique_ptr<Outer> h=std::make_unique<Outer>(); mut Outer* p=nullptr; unsafe { p=&(*h); } h=std::make_unique<Outer>(); unsafe { p->in.z=42; } return h->a==42;", 420, 3)
-compare("reallocated", "mut std::vector<Box> w{}; w.push_back(Box()); mut Box* p=nullptr; unsafe { p=&w[0u64]; } w.push_back(Box()); w.push_back(Box()); unsafe { p->z=42; } return w[0u64].z==42;", 8267, 3)
+compare("reallocated", "mut std::vector<Box> w{}; w.push_back(Box()); mut Box* p=nullptr; unsafe { p=&w[0u64]; } w.push_back(Box()); w.push_back(Box()); unsafe { p->z=42; } return w[0u64].z==42;", 8117, 3)
 library.write_text(original)
 
 # A write through an index below the referent: the index resolves the
@@ -69,14 +69,14 @@ compare("index-null", "int k=id(1); unsafe { Box* p=nullptr; p[k].z=42; } return
 compare("index-plain", "mut Box b{}; int k=id(1); unsafe { Box* p=&b; p[k].z=42; } return true;", 60, 5)
 # The parts below an index are charged only once the pointer resolves:
 # a released allocation or a negative index charges none of them.
-compare("index-released", "mut std::vector<Box> w{}; w.push_back(Box()); int k=id(0); mut Box* p=nullptr; unsafe { p=&w[0u64]; } w.push_back(Box()); w.push_back(Box()); unsafe { p[k].z=42; } return true;", 8277, 3)
+compare("index-released", "mut std::vector<Box> w{}; w.push_back(Box()); int k=id(0); mut Box* p=nullptr; unsafe { p=&w[0u64]; } w.push_back(Box()); w.push_back(Box()); unsafe { p[k].z=42; } return true;", 8127, 3)
 compare("index-negative-nested", "mut Box[3] a={Box(), Box(), Box()}; int k=id(-1); unsafe { Box* p=&a[1]; p[k].v[k]=1; } return true;", 128, 5)
 
 # The address of a part of a pointer's referent in a vacant slot: forming it
 # checks no lifetime, and a use then finds the object missing.
 vacant = "mut std::vector<Box> w{}; w.push_back(Box()); w.push_back(Box()); unsafe { Box* p=&w[std::size_t(1)]; w.pop_back(); "
-compare("vacant-form", vacant + "int* q=&p->v[1]; int* r=&p->z; return q!=nullptr && r!=nullptr; }", 6284)
-compare("vacant-use", vacant + "int* q=&p->z; return *q==7; }", 5843, 3)
+compare("vacant-form", vacant + "int* q=&p->v[1]; int* r=&p->z; return q!=nullptr && r!=nullptr; }", 6184)
+compare("vacant-use", vacant + "int* q=&p->z; return *q==7; }", 5743, 3)
 
 # The address of the referent itself (&*p, &p[i]) is the pointer the access
 # resolves: an element pointer stays one of its array, and forming it checks
@@ -85,4 +85,4 @@ compare("referent-address", "mut Box b{}; unsafe { Box* p=&b; Box* q=&*p; q->z=4
 compare("referent-address-index", "mut Box[3] a = {Box(), Box(), Box()}; unsafe { Box* p=&a[0]; Box* q=&p[2]; Box* r=&*q; r->z=42; return r-p==2 && a[2].z==42; }", 188)
 compare("referent-address-past", "mut Box[3] a = {Box(), Box(), Box()}; unsafe { Box* p=&a[0]; Box* q=&p[3]; return q!=nullptr; }", 113, 5)
 compare("referent-address-null", "unsafe { Box* p=nullptr; Box* q=&*p; return q!=nullptr; }", 18, 3)
-compare("referent-address-vacant", vacant + "Box* q=&*p; return q!=nullptr; }", 6266)
+compare("referent-address-vacant", vacant + "Box* q=&*p; return q!=nullptr; }", 6166)

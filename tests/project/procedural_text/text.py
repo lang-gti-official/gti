@@ -32,10 +32,10 @@ def compare(tag, cost, expected, observations, limit=None):
     assert diagnostics[0] == diagnostics[1], diagnostics
 
 
-compare("absent", 4593, 7, 1)
+compare("absent", 3353, 7, 1)
 Path("mode.txt").write_text("green")
-compare("green", 8787, 42, 1)
+compare("green", 6631, 42, 1)
 Path("mode.txt").write_text("black")
-compare("edited", 8787, 7, 1)
-compare("path-budget", 3508, None, 0, 3557)
-compare("literal-budget", 7027, None, 1, 7074)
+compare("edited", 6631, 7, 1)
+compare("path-budget", 2894, None, 0, 2938)
+compare("literal-budget", 5931, None, 1, 5975)

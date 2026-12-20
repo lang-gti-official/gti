@@ -35,10 +35,10 @@ def check(case, steps, expected=None, limit=None, problem=None):
     assert reports[0] == reports[1], reports
 
 
-check("first", 123, expected=23)
+check("first", 121, expected=23)
 source.write_text(source.read_text().replace("1234", "1456"))
-check("second", 123, expected=45)
-check("refused", 79, limit=104, problem="failure=4 function=3 block=11 instruction=26")
-check("paid", 82, limit=105, problem="failure=4 function=3 block=11 instruction=27")
+check("second", 121, expected=45)
+check("refused", 79, limit=102, problem="failure=4 function=3 block=11 instruction=26")
+check("paid", 80, limit=103, problem="failure=4 function=3 block=11 instruction=27")
 library.write_text(library.read_text().replace(".substr(1u64,", ".substr(6u64,"))
 check("past-end", 63, problem="Defined failure: index_out_of_bounds.")

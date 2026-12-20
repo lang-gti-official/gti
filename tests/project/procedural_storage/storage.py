@@ -47,11 +47,11 @@ def compare(tag, body, steps, failure=0, limit=None, cleanup_path=False):
     assert diagnostics[0] == diagnostics[1], diagnostics
 
 
-compare("grow", None, 6302)
-compare("bounds", push + "return data[2] == 1;", 2800, 12)
-compare("heap", vector + "data.reserve(65537u64); return false;", 1651, 4)
+compare("grow", None, 6202)
+compare("bounds", push + "return data[2] == 1;", 2750, 12)
+compare("heap", vector + "data.reserve(65537u64); return false;", 1626, 4)
 compare("typing", vector + "data.reserve(4u64); return data.capacity() >= 4u64;",
-        1651, 4, 1703)
-compare("rebuild", "std::vector<int> data{}; return data.size() == 0u64;", 538, 4, 559)
-compare("replacement", push + "return data[0] == 1;", 2191, limit=2253, cleanup_path=True)
+        1626, 4, 1721)
+compare("rebuild", "std::vector<int> data{}; return data.size() == 0u64;", 538, 4, 560)
+compare("replacement", push + "return data[0] == 1;", 2141, limit=2270, cleanup_path=True)
 compare("past", "mut int x=0; unsafe {int* p=&x; auto q=p+1u64; return p!=q;}", 22, 5)

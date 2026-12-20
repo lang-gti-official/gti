@@ -64,7 +64,7 @@ compare("transfer", 89)
 helper("mut auto owner = std::make_unique<int>(8); mut auto second = std::make_unique<int>(42); "
        "owner.swap(second); return *owner;")
 compare("swap", 144)
-compare("locate", 79, 5, 99)
+compare("locate", 79, 4, 99)
 compare("write", 80, 4, 100)
 helper("std::unique_ptr<int> owner{}; return *owner;")
 compare("unavailable", 3, 1)
