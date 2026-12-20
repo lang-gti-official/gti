@@ -642,6 +642,21 @@ CASES = {
     'sw_store_nested': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum In { none, val(int a, int b) };\nexport enum Out { empty, wrap(int t, In i) };\nconstexpr void wi(mut In& i, int t) { switch (i) { case In::val(auto& a, mut auto& b): { b = a + t; break; } default: { break; } } }\nconstexpr void w(mut Out& o) { switch (o) { case Out::wrap(auto& t, mut auto& i): { wi(i, t); break; } default: { break; } } }\nconstexpr int ri(In& i) { switch (i) { case In::val(auto& a, auto& b): return a + b; default: return 0; } }\nconstexpr int r(Out& o) { switch (o) { case Out::wrap(auto& t, auto& i): return ri(i) + t; default: return 0; } }\nexport constexpr int value() { mut Out o = Out::wrap(5, In::val(1, 2)); w(o); return r(o); }", "return value() + 30;"], (334, 0, 0, 0, 0)),
     'sw_store_in_array': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, two(int a, int b) };\nconstexpr void w(mut E& p) { switch (p) { case E::two(auto& a, mut auto& b): { b = a + 4; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::two(auto& a, auto& b): return a + b; default: return 0; } }\nexport constexpr int value() { mut E[2] ps = {E::two(1, 2), E::none}; w(ps[0]); return r(ps[0]); }", "return value() + 36;"], (242, 0, 0, 0, 0)),
     'sw_store_in_vector': (["import std.vector;\nimport std.memory;\nimport std.string_view;\nexport enum E { none, two(int a, int b) };\nconstexpr void w(mut E& p) { switch (p) { case E::two(auto& a, mut auto& b): { b = a + 4; break; } default: { break; } } }\nconstexpr int r(E& p) { switch (p) { case E::two(auto& a, auto& b): return a + b; default: return 0; } }\nexport constexpr int value() { mut std::vector<E> v{}; v.push_back(E::two(1, 2)); w(v[0u64]); return r(v[0u64]); }", "return value() + 36;"], (3541, 0, 0, 0, 0)),
+    # Formerly DIVERGENT (interpreter refused, native completed); the
+    # interpreter now completes them with the native answer.
+    'ord_record_copy_move': (['import std.vector;\nexport class Pair { public: mut std::string a{}; mut std::vector<int> b{}; constexpr Pair() {} };\nconstexpr Pair make(int n) { mut Pair p{}; p.a = std::string("ab"); for (mut int i = 0; i < n; i++) p.b.push_back(i); return p; }', 'mut Pair x = make(3); auto y = std::move(x); x = make(5); x = std::move(y); for (mut int i = 0; i < 2; i++) x = make(i); return int(x.b.size()) + int(x.a.size()) + 39;'], (39174, 0, 0, 0, 0)),
+    'ord_vector_pass_return': (['import std.vector;\nconstexpr std::vector<int> add(mut std::vector<int> v, int x) { v.push_back(x); return v; }', 'mut std::vector<int> v{}; for (mut int i = 0; i < 5; i++) v = add(std::move(v), i); return int(v.size()) + 37;'], (11492, 0, 0, 0, 0)),
+    'r16': (['import std.vector;\nexport class D { public: mut int x = 0; constexpr D() {} ~D() { this.x = 0; } };\nexport class Bd { public: mut D d{}; mut int n = 1; constexpr Bd() {} constexpr Bd take() && { return std::move(this); } constexpr int keep() && { return this.n; } };', 'mut Bd a{}; auto b = std::move(a).take(); a = Bd(); return a.n + 41;'], (155, 0, 0, 0, 0)),
+    'ib2': (['import std.vector;\nexport class H { public: mut int f = 40; mut int g = 2; constexpr H() {} };', 'mut auto p = std::make_unique<H>(); auto y = std::move(p->f); return y + 2;'], (108, 0, 0, 0, 0)),
+    'ib2s': (['import std.vector;\nexport class H { public: mut std::string f = std::string("ab"); constexpr H() {} };', 'mut auto p = std::make_unique<H>(); auto y = std::move(p->f); p->f = std::string("c"); return int(y.size() + p->f.size()) + 39;'], (6183, 0, 0, 0, 0)),
+    'ib3': (['import std.vector;\nexport enum class E { A(int v), B(std::string s) };', 'mut E e = E::B(std::string("x")); auto m = std::move(e); e = E::A(42); return 42;'], (2925, 0, 0, 0, 0)),
+    # Formerly DIVERGENT with native completing; under the current rule
+    # both engines refuse a T*[N] array conversion (failure 2). A
+    # post-Phase 4 candidate to accept again as an improvement.
+    'g5_ptr_array_addr': (['import std.vector;\nexport enum class Color { Red, Green, Blue };\nexport enum class Shape { Dot, Circle(int r), Rect(int w, int h) };\nconstexpr int area(Shape s) { switch (s) { case Shape::Dot: return 0; case Shape::Circle(r): return r; case Shape::Rect(w, h): return w * h; } return 0; }\nconstexpr int deref(int* p) { unsafe { return *p; } }\nexport class Box { public: mut int* f = nullptr; constexpr Box() {} };\nconstexpr void set(mut int*& x, int* v) { x = v; }', 'mut int anchor1 = 1; mut int anchor2 = 2; mut int r = 0;\n  mut int*[3] a = {&anchor1, &anchor2, &anchor1}; unsafe { mut int** p = &a[1]; *(p + 1) = &anchor2; r = r + deref((a[2])) + deref((*p)); }\n  return r + 40;'], (21, 2, 2, 1, 13)),
+    'pa1': (['import std.vector;', 'mut int x = 42; mut int*[2] a = {&x, &x}; unsafe { return *a[1]; }'], (12, 2, 2, 1, 6)),
+    'pa4': (['import std.vector;', 'mut int x = 42; mut int* q = &x; mut int*[2] a = {q, q}; unsafe { return *a[1]; }'], (14, 2, 2, 1, 9)),
+    'pa5': (['import std.vector;', 'mut int*[2] a = {nullptr, nullptr}; return a[0] == nullptr ? 42 : 0;'], (7, 2, 2, 1, 3)),
 }
 
 # For the sw_ cases with a bulk charge (one charge of several steps: an
@@ -662,23 +677,12 @@ WINDOWS = {
 }
 
 # Temporary, ruled divergences, each a refusal by the interpreter that
-# the native host does not share: assigning to a moved-from binding,
-# which the language allows, and arrays of raw pointers, whose elements
-# the interpreter's array conversion does not accept. Each case records
+# the native host does not share: assigning to a moved-from payload
+# enum binding, which the language allows. Each case records
 # both engines' answers and must flip to CASES once the evaluator is
 # fixed.
 DIVERGENT = {
-    'ord_record_copy_move': (["import std.vector;\nexport class Pair { public: mut std::string a{}; mut std::vector<int> b{}; constexpr Pair() {} };\nconstexpr Pair make(int n) { mut Pair p{}; p.a = std::string(\"ab\"); for (mut int i = 0; i < n; i++) p.b.push_back(i); return p; }", "mut Pair x = make(3); auto y = std::move(x); x = make(5); x = std::move(y); for (mut int i = 0; i < 2; i++) x = make(i); return int(x.b.size()) + int(x.a.size()) + 39;"], (27058, 1, 2, 4, 12), (41889, 0, 0, 0, 0)),
-    'ord_vector_pass_return': (["import std.vector;\nconstexpr std::vector<int> add(mut std::vector<int> v, int x) { v.push_back(x); return v; }", "mut std::vector<int> v{}; for (mut int i = 0; i < 5; i++) v = add(std::move(v), i); return int(v.size()) + 37;"], (2755, 1, 2, 9, 16), (11717, 0, 0, 0, 0)),
-    'r16': (["import std.vector;\nexport class D { public: mut int x = 0; constexpr D() {} ~D() { this.x = 0; } };\nexport class Bd { public: mut D d{}; mut int n = 1; constexpr Bd() {} constexpr Bd take() && { return std::move(this); } constexpr int keep() && { return this.n; } };", "mut Bd a{}; auto b = std::move(a).take(); a = Bd(); return a.n + 41;"], (82, 1, 2, 6, 11), (155, 0, 0, 0, 0)),
-    'ib2': (["import std.vector;\nexport class H { public: mut int f = 40; mut int g = 2; constexpr H() {} };", "mut auto p = std::make_unique<H>(); auto y = std::move(p->f); return y + 2;"], (76, 3, 2, 6, 14), (108, 0, 0, 0, 0)),
-    'ib2s': (["import std.vector;\nexport class H { public: mut std::string f = std::string(\"ab\"); constexpr H() {} };", "mut auto p = std::make_unique<H>(); auto y = std::move(p->f); p->f = std::string(\"c\"); return int(y.size() + p->f.size()) + 39;"], (5539, 3, 4, 1, 2), (7181, 0, 0, 0, 0)),
-    'ib3': (["import std.vector;\nexport enum class E { A(int v), B(std::string s) };", "mut E e = E::B(std::string(\"x\")); auto m = std::move(e); e = E::A(42); return 42;"], (2721, 5, 2, 2, 12), (3296, 0, 0, 0, 0)),
     'ib3i': (["import std.vector;\nexport enum class E { A(int v), B(int w) };", "mut E e = E::B(1); auto m = std::move(e); e = E::A(42); return 42;"], (16, 3, 2, 1, 10), (50, 0, 0, 0, 0)),
-    'g5_ptr_array_addr': (["import std.vector;\nexport enum class Color { Red, Green, Blue };\nexport enum class Shape { Dot, Circle(int r), Rect(int w, int h) };\nconstexpr int area(Shape s) { switch (s) { case Shape::Dot: return 0; case Shape::Circle(r): return r; case Shape::Rect(w, h): return w * h; } return 0; }\nconstexpr int deref(int* p) { unsafe { return *p; } }\nexport class Box { public: mut int* f = nullptr; constexpr Box() {} };\nconstexpr void set(mut int*& x, int* v) { x = v; }", "mut int anchor1 = 1; mut int anchor2 = 2; mut int r = 0;\n  mut int*[3] a = {&anchor1, &anchor2, &anchor1}; unsafe { mut int** p = &a[1]; *(p + 1) = &anchor2; r = r + deref((a[2])) + deref((*p)); }\n  return r + 40;"], (21, 2, 2, 1, 13), (103, 5, 1, 6, 18)),
-    'pa1': (["import std.vector;", "mut int x = 42; mut int*[2] a = {&x, &x}; unsafe { return *a[1]; }"], (12, 2, 2, 1, 6), (53, 0, 0, 0, 0)),
-    'pa4': (["import std.vector;", "mut int x = 42; mut int* q = &x; mut int*[2] a = {q, q}; unsafe { return *a[1]; }"], (14, 2, 2, 1, 9), (55, 0, 0, 0, 0)),
-    'pa5': (["import std.vector;", "mut int*[2] a = {nullptr, nullptr}; return a[0] == nullptr ? 42 : 0;"], (7, 2, 2, 1, 3), (53, 0, 0, 0, 0)),
 }
 
 import os
@@ -758,10 +762,23 @@ def started(limit):
     return False
 
 
+# Known step differences at the full budget: the same failure, place and
+# diagnostics, a different step count (steps are not compared between
+# engines since the Phase 4 exit criterion changed). Each records the
+# interpreter's and the native trace.
+STEP_DIFFERENCES = {
+    'ix_vecitem': ((2950, 5, 3, 8, 18), (2948, 5, 3, 8, 18)),
+}
+
+
 def parity(name, limit):
     """Both engines give the same answer, first failure, charge and diagnostics."""
     interpreter = run("interpreter", limit)
     native = run("aot", limit)
+    if name in STEP_DIFFERENCES and limit == LARGE:
+        assert (interpreter[0], native[0]) == STEP_DIFFERENCES[name] and \
+            interpreter[2] == native[2], (name, limit, interpreter, native)
+        return interpreter
     assert interpreter[0] == native[0] and interpreter[2] == native[2], (name, limit, interpreter, native)
     return interpreter
 

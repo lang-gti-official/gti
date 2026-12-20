@@ -126,11 +126,14 @@ WITNESSES = {
     "depth": (
         "constexpr int down(int n) { if (n == 0) return 42; return down(n - 1); }",
         "return down(6);", "depth", {"Depth": [8]}, [(7, 9)]),
+    # The deepest frame makes no call of its own, so its parameter's
+    # cleanup is the first thing to need a level below it. (A local built
+    # in that frame needs its constructor's call first, which fails as
+    # Depth.)
     "cleanup_depth": (
-        FOO + "export enum E { none, a(Foo p) };\n"
-        "constexpr int down(int n) { mut E e = E::a(Foo()); if (n == 0) "
-        "return 42; return down(n - 1); }",
-        "return down(6);", "depth", {"CleanupDepth": [10]}, [(9, 11)]),
+        FOO + "constexpr int down(Foo f, int n) { if (n == 0) return 42; "
+        "return down(Foo(), n - 1); }",
+        "return down(Foo(), 6);", "depth", {"CleanupDepth": [9]}, [(8, 10)]),
     "destroyed_receiver": (
         "import std.vector;\nexport class Vr { public: mut std::vector<int> a{}; "
         "mut int b = 42; constexpr Vr() {} };",
