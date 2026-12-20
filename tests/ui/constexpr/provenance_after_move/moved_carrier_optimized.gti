@@ -1,0 +1,52 @@
+// A borrow that only carries the provenance of a loan reads nothing, so it runs
+// after the loan's carrier was moved; reading through the moved carrier is
+// still refused.
+//@ run-pass
+//@ opt: O3
+//@ reason: The constant values must not depend on the optimization level.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class Cm { mut int& r; public: constexpr Cm(mut int& x) : r(x) {} constexpr void add(int n) mut { r = r + n; } constexpr int get() { return r; } };
+class Nm { mut Cm c; public: constexpr Nm(Cm x) : c(std::move(x)) {} constexpr void one() mut { c.add(1); } constexpr int g() { return c.get(); } };
+class Om { mut Nm n; public: constexpr Om(Nm x) : n(std::move(x)) {} constexpr void one() mut { n.one(); } };
+class Rl { int k; int m; mut int& r; public: constexpr Rl(mut int& x) : k(1), m(2), r(x) {} constexpr int get() mut { r = r + k; return r + m; } };
+class Ro { int z; mut Rl h; public: constexpr Ro(Rl hh) : z(4), h(std::move(hh)) {} constexpr int get() mut { return z + h.get(); } };
+class Rc { int y; mut Ro o; public: constexpr Rc(Ro oo) : y(3), o(std::move(oo)) {} constexpr int get() mut { return y + o.get(); } };
+class Rm { int k; mut int& r; int m; public: constexpr Rm(mut int& x) : k(1), r(x), m(2) {} constexpr int get() mut { r = r + k; return r + m; } };
+class Rn { int z; mut Rm h; int w; public: constexpr Rn(Rm hh) : z(4), h(std::move(hh)), w(6) {} constexpr int get() mut { return z + w + h.get(); } };
+constexpr int c_f31_mvref_temp() { mut int x = 1; { mut Nm n{Cm(x)}; n.one(); } return x; }
+constexpr int c_f32_mvref_named() { mut int x = 1; { Cm a{x}; mut Nm n{std::move(a)}; n.one(); n.one(); } return x; }
+constexpr int c_f33_mvref_two_temp() { mut int x = 1; { mut Om o{Nm(Cm(x))}; o.one(); } return x * 10; }
+constexpr int c_f34_mvref_two_named() { mut int x = 1; { Cm a{x}; Nm n{std::move(a)}; mut Om o{std::move(n)}; o.one(); o.one(); o.one(); } return x; }
+constexpr int c_f35_mvref_vector() { mut int x = 1; mut int y = 10; { mut std::vector<Nm> v{}; v.push_back(Nm(Cm(x))); Cm b{y}; v.push_back(Nm(std::move(b))); v[0].one(); v[1].one(); v[1].one(); } return x * 100 + y; }
+constexpr int c_f36_mvref_noop() { mut int x = 1; { Nm n{Cm(x)}; } return x; }
+constexpr int c_f37_mvref_control() { mut int x = 1; { Cm a{x}; mut Cm b = std::move(a); b.add(5); } return x; }
+constexpr int c_rf_nested() { mut int a = 5; mut Ro o = Ro(Rl(a)); int v = o.get(); return v + a; }
+constexpr int c_rf_nested_mid() { mut int a = 5; mut Rn o = Rn(Rm(a)); int v = o.get(); return v + a; }
+constexpr int c_rf_nested_chain() { mut int a = 5; mut Rc m = Rc(Ro(Rl(a))); int v = m.get(); return v + a; }
+constexpr int c_f31_mvref_temp_value = c_f31_mvref_temp();
+constexpr int c_f32_mvref_named_value = c_f32_mvref_named();
+constexpr int c_f33_mvref_two_temp_value = c_f33_mvref_two_temp();
+constexpr int c_f34_mvref_two_named_value = c_f34_mvref_two_named();
+constexpr int c_f35_mvref_vector_value = c_f35_mvref_vector();
+constexpr int c_f36_mvref_noop_value = c_f36_mvref_noop();
+constexpr int c_f37_mvref_control_value = c_f37_mvref_control();
+constexpr int c_rf_nested_value = c_rf_nested();
+constexpr int c_rf_nested_mid_value = c_rf_nested_mid();
+constexpr int c_rf_nested_chain_value = c_rf_nested_chain();
+int main() {
+  if (c_f31_mvref_temp_value != c_f31_mvref_temp() || c_f31_mvref_temp_value != 2) return 1;
+  if (c_f32_mvref_named_value != c_f32_mvref_named() || c_f32_mvref_named_value != 3) return 2;
+  if (c_f33_mvref_two_temp_value != c_f33_mvref_two_temp() || c_f33_mvref_two_temp_value != 20) return 3;
+  if (c_f34_mvref_two_named_value != c_f34_mvref_two_named() || c_f34_mvref_two_named_value != 4) return 4;
+  if (c_f35_mvref_vector_value != c_f35_mvref_vector() || c_f35_mvref_vector_value != 212) return 5;
+  if (c_f36_mvref_noop_value != c_f36_mvref_noop() || c_f36_mvref_noop_value != 1) return 6;
+  if (c_f37_mvref_control_value != c_f37_mvref_control() || c_f37_mvref_control_value != 6) return 7;
+  if (c_rf_nested_value != c_rf_nested() || c_rf_nested_value != 18) return 8;
+  if (c_rf_nested_mid_value != c_rf_nested_mid() || c_rf_nested_mid_value != 24) return 9;
+  if (c_rf_nested_chain_value != c_rf_nested_chain() || c_rf_nested_chain_value != 21) return 10;
+  return 0;
+}

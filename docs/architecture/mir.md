@@ -265,6 +265,11 @@ projections share one canonical root cell; writes replace the immutable array
 along the selected path, preserving independent copies. Array materialization,
 projection traversal, and backing-vector copies consume the shared step budget
 before allocation. Index bounds fail at the executing MIR instruction.
+A staged index check validates the selected place even if one of its fields
+has been moved. Reads still check whether the value they access is live.
+Conditional temporaries publish their values into the hidden slot selected by
+the MIR cleanup obligation. A consuming call through a retained receiver
+retires the original place so cleanup skips values the call moved out.
 `GTI_TRACE_MACRO_STEPS=1` writes each step-charging evaluation's record to
 stderr: a `macro-step-begin` line with its step limit, one `macro-step` line
 per charge, and a `macro-step-end` line with the (steps, failure, message,

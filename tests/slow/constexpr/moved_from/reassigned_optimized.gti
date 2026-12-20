@@ -1,0 +1,59 @@
+// Assigning to a place moved out as a whole, or to a moved field reached
+// through a unique owner, gives the run-time value, for records, strings,
+// unique owners, optionals and payload enums.
+//@ run-pass
+//@ slow
+//@ opt: O3
+//@ reason: The constant values must not depend on the optimization level.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class S { public: mut std::string s{}; mut int b = 5; constexpr S() {} };
+class W { public: mut std::string s{}; mut int k = 0; constexpr W(int v) : s(std::string("w")), k(v) {} };
+class F { public: mut int z = 7; constexpr F() {} constexpr F(int k) : z(k) {} };
+class G { public: mut std::unique_ptr<F> f; mut int n = 2; constexpr G(int k) : f(std::make_unique<F>(k)) {} };
+enum Ev { none, pair(std::string a, std::string b), one(int v) };
+constexpr int ev(Ev& e) { switch (e) { case Ev::pair(auto& a, auto& b): return int(a.size() + b.size()); case Ev::one(auto& v): return v; default: return 0; } }
+constexpr int sink(W w) { return w.k; }
+constexpr int sinkp(std::unique_ptr<F> p) { return p->z; }
+constexpr int c_optional_value() { mut std::optional<S> x = std::optional<S>(S()); S y = std::move(x).value(); x = std::optional<S>(S()); return y.b + x.value().b; }
+constexpr int c_whole_local() { mut W a = W(3); int t = sink(std::move(a)); a = W(4); return t * 10 + a.k; }
+constexpr int c_whole_local_twice() { mut W a = W(3); int t = sink(std::move(a)); a = W(4); int u = sink(std::move(a)); a = W(5); return t * 100 + u * 10 + a.k; }
+constexpr int c_whole_string() { mut std::string s{"abc"}; std::string t = std::move(s); s = std::string("q"); return int(t.size()) * 10 + int(s.size()); }
+constexpr int c_unique_reassign() { mut std::unique_ptr<F> p = std::make_unique<F>(3); int t = sinkp(std::move(p)); p = std::make_unique<F>(4); return t * 10 + p->z; }
+constexpr int c_heap_field_reassign() { mut std::unique_ptr<G> p = std::make_unique<G>(3); int t = sinkp(std::move(p->f)); p->f = std::make_unique<F>(4); return t * 10 + p->f->z; }
+constexpr int c_heap_field_other_use() { mut std::unique_ptr<G> p = std::make_unique<G>(3); int t = sinkp(std::move(p->f)); return t * 10 + p->n; }
+constexpr int c_heap_field_scope_end() { mut int t = 0; { mut std::unique_ptr<G> p = std::make_unique<G>(3); t = sinkp(std::move(p->f)); } return t; }
+constexpr int c_enum_reassign() { mut Ev e = Ev::pair(std::string("ab"), std::string("c")); Ev f = std::move(e); e = Ev::one(9); return ev(f) * 10 + ev(e); }
+constexpr int c_enum_reassign_pair() { mut Ev e = Ev::one(4); Ev f = std::move(e); e = Ev::pair(std::string("ab"), std::string("cde")); return ev(f) * 10 + ev(e); }
+constexpr int c_control_no_move() { mut W a = W(3); a = W(4); return a.k; }
+constexpr int c_control_field_local() { mut G g = G(3); int t = sinkp(std::move(g.f)); g.f = std::make_unique<F>(4); return t * 10 + g.f->z; }
+constexpr int c_optional_value_value = c_optional_value();
+constexpr int c_whole_local_value = c_whole_local();
+constexpr int c_whole_local_twice_value = c_whole_local_twice();
+constexpr int c_whole_string_value = c_whole_string();
+constexpr int c_unique_reassign_value = c_unique_reassign();
+constexpr int c_heap_field_reassign_value = c_heap_field_reassign();
+constexpr int c_heap_field_other_use_value = c_heap_field_other_use();
+constexpr int c_heap_field_scope_end_value = c_heap_field_scope_end();
+constexpr int c_enum_reassign_value = c_enum_reassign();
+constexpr int c_enum_reassign_pair_value = c_enum_reassign_pair();
+constexpr int c_control_no_move_value = c_control_no_move();
+constexpr int c_control_field_local_value = c_control_field_local();
+int main() {
+  if (c_optional_value_value != c_optional_value() || c_optional_value_value != 10) return 1;
+  if (c_whole_local_value != c_whole_local() || c_whole_local_value != 34) return 2;
+  if (c_whole_local_twice_value != c_whole_local_twice() || c_whole_local_twice_value != 345) return 3;
+  if (c_whole_string_value != c_whole_string() || c_whole_string_value != 31) return 4;
+  if (c_unique_reassign_value != c_unique_reassign() || c_unique_reassign_value != 34) return 5;
+  if (c_heap_field_reassign_value != c_heap_field_reassign() || c_heap_field_reassign_value != 34) return 6;
+  if (c_heap_field_other_use_value != c_heap_field_other_use() || c_heap_field_other_use_value != 32) return 7;
+  if (c_heap_field_scope_end_value != c_heap_field_scope_end() || c_heap_field_scope_end_value != 3) return 8;
+  if (c_enum_reassign_value != c_enum_reassign() || c_enum_reassign_value != 39) return 9;
+  if (c_enum_reassign_pair_value != c_enum_reassign_pair() || c_enum_reassign_pair_value != 45) return 10;
+  if (c_control_no_move_value != c_control_no_move() || c_control_no_move_value != 4) return 11;
+  if (c_control_field_local_value != c_control_field_local() || c_control_field_local_value != 34) return 12;
+  return 0;
+}
