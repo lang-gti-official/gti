@@ -3857,7 +3857,15 @@ For a local carrier with one unconditional shared-reference field, a reference
 returned from such an argument can use its exact current referent. The program
 verifier reconstructs this source from the staged input's flow and concrete
 field inventory, independently of the returned loan; a previous owner's live,
-type-correct place is still rejected as the wrong source. Raw dereferences and reads of dependency-bearing referents still
+type-correct place is still rejected as the wrong source. When the chain of
+carriers reaches storage behind a reference parameter (`Pack p{Keep(s.data)}`
+with `s` a `Store&`), the flow ends at that parameter's entry loan and cannot
+reconstruct the referent. A carrier built from that field, by a constructor
+(`Keep b{p.inner.v}`, `V2 b{V1(p.inner.v)}`) or by a call that returns a
+carrier, then keeps the selected field place as its source: it borrows through
+`p`, and the stored reference reach keeps `p`'s loans live for as long as the
+new carrier is used. A reference result still names the referent, which its
+parent loan protects. Raw dereferences and reads of dependency-bearing referents still
 require their own provenance. A fresh shared result can replace an input's
 loan only when it independently represents the same owners and the verified
 field relay preserves their provenance. An unnamed whole-carrier dependency

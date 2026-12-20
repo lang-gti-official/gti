@@ -10745,7 +10745,24 @@ private:
   struct HeldReferent {
     MirPlaceId place = 0;
     MirLoanId lender = 0;
+    // The walk stopped at a reference parameter's storage: the place lies
+    // behind a borrow the caller passed in.
+    bool behindEntry = false;
   };
+  // Program verification replays a held referent from the carrier flow's
+  // reference paths, which end without a result at a borrow the body was
+  // passed. A carrier built from an argument whose referent lies behind a
+  // reference parameter (`Keep b{p.inner.v}`, `V2 b{V1(p.inner.v)}` or
+  // `make(p.inner.v)` with `p` holding `s.data` of a `Store& s`) therefore
+  // keeps the argument's own source and borrows through the carrier `p`; the
+  // carrier flow keeps `p`'s loans, and so the referent, borrowed while the
+  // result is used. A reference result keeps the referent: its parent loan
+  // protects that referent's storage.
+  [[nodiscard]] bool keepsArgumentSource(const HirValue &value,
+                                         const HeldReferent &lent) const {
+    return lent.behindEntry && value.info.traits.containsBorrowedState &&
+           !borrowsCarrierStorage(value);
+  }
   [[nodiscard]] static bool borrowsHeldReferent(const HirValue &call) {
     return call.borrowAccess == AccessMode::ReadOnly &&
            call.borrowFields.empty();
@@ -10800,6 +10817,16 @@ private:
       const auto *binding = place && place->root == MirPlaceRootKind::Binding
                                 ? findBinding(place->binding)
                                 : nullptr;
+      if (result.place && binding && binding->parameter) {
+        const auto held = bindingLoans.find(binding->id);
+        result.behindEntry =
+            held != bindingLoans.end() &&
+            std::any_of(held->second.groups.begin(), held->second.groups.end(),
+                        [&](MirLoanId id) {
+                          const auto *loan = output.findLoan(id);
+                          return loan && loan->entry;
+                        });
+      }
       if (!binding || binding->parameter)
         break;
       const auto indirection =
@@ -11221,8 +11248,9 @@ private:
             placeForValue(arguments[value.borrowArgument]);
         if (const MirPlace *selected = output.findPlace(selectedArgument);
             selected != nullptr && storedReferenceAccessFor(*selected)) {
-          if (const auto referent = heldReferent(value, selectedArgument).place)
-            return referent;
+          if (const auto lent = heldReferent(value, selectedArgument);
+              lent.place && !keepsArgumentSource(value, lent))
+            return lent.place;
           return selectedArgument;
         }
         if (borrowsOwningArgument(value))
@@ -11243,8 +11271,9 @@ private:
                 ? borrowedTextSourcePlace(arguments[value.borrowArgument])
                 : borrowedSourcePlace(arguments[value.borrowArgument]);
         if (source != 0) {
-          if (const auto referent = heldReferent(value, source).place)
-            return referent;
+          if (const auto lent = heldReferent(value, source);
+              lent.place && !keepsArgumentSource(value, lent))
+            return lent.place;
           return canonicalBorrowSource(source);
         }
       }

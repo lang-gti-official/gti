@@ -1,0 +1,88 @@
+// A carrier can be built from a reference stored one or more levels down in
+// another carrier, passed straight to the constructor or, at one level,
+// returned by a getter first. It keeps the source borrowed until its own last
+// use, after which the source can change.
+//@ run-pass
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  Store() : data(std::vector<int>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct Box4<lifetime a> {
+  Box3<a> box;
+  Box4(Box3<a> b) : box(b) {}
+};
+std::vector<int>&<a> stored<lifetime a>(Keep<a>& k) { return k.v; }
+
+// Built from a reference stored two levels down, then never read.
+int built_unread(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Keep b{p.inner.v};
+  return 0;
+}
+
+// Read before the source changes: depth 1 into depth 1, depth 2 into depth 1,
+// depth 3 into depth 2 and depth 4 into depth 3.
+int read_first(mut Store& s) {
+  Keep k{s.data};
+  Keep a{k.v};
+  mut int n = int(a.v.size());
+  Pack p{Keep(s.data)};
+  Keep b{p.inner.v};
+  n += int(b.v.size());
+  Box3 q{Pack(Keep(s.data))};
+  Pack c{Keep(q.pack.inner.v)};
+  n += int(c.inner.v.size());
+  Box4 r{Box3(Pack(Keep(s.data)))};
+  Box3 d{Pack(Keep(r.box.pack.inner.v))};
+  n += int(d.pack.inner.v.size());
+  s.data.clear();
+  return n;
+}
+
+// A carrier of the same depth rebuilt from the innermost reference.
+int same_depth(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Pack b{Keep(p.inner.v)};
+  mut int n = int(b.inner.v.size());
+  Box3 q{Pack(Keep(s.data))};
+  Box3 c{Pack(Keep(q.pack.inner.v))};
+  n += int(c.pack.inner.v.size());
+  s.data.push_back(9);
+  return n;
+}
+
+// The stored reference returned by a getter, then stored again.
+int through_getter(mut Store& s) {
+  Keep k{s.data};
+  Pack b{Keep(stored(k))};
+  int n = int(b.inner.v.size());
+  s.data.clear();
+  return n;
+}
+
+int main() {
+  mut Store s{};
+  s.data.push_back(1);
+  s.data.push_back(2);
+  int a = built_unread(s);
+  int b = read_first(s);
+  s.data.push_back(7);
+  int c = same_depth(s);
+  s.data.push_back(4);
+  int d = through_getter(s);
+  return a == 0 && b == 8 && c == 2 && d == 3 && s.data.empty() ? 0 : 1;
+}

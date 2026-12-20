@@ -1666,8 +1666,9 @@ stores `std::vector<int>& v`, clearing, replacing or writing `s.data` before
 the last use of `p.inner.v` is rejected (`GTI-S2017`). The same applies when
 `p.inner.v` is used through a method of `p.inner`, a helper given `p`, an
 alias, a move of `p`, a lambda, a later loop iteration or an interface call.
-Changing a field that `p` does not reach, or changing `s.data` after that last
-use, is valid.
+A carrier built from that reference (`Keep b{p.inner.v};`) keeps `s.data`
+borrowed in the same way until the last use of `b`. Changing a field that `p`
+does not reach, or changing `s.data` after that last use, is valid.
 A read-only method may expose a shared reference through a mutable reference
 field without granting the caller mutable access.
 

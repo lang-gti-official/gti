@@ -1216,8 +1216,8 @@ Fact storedReferenceReach(const MirBody &body, const State &state,
       continue;
     const auto held = state.roots.find(root);
     const auto known = observed.find(root);
-    if (held == state.roots.end() || !held->second ||
-        known == observed.end() || !known->second)
+    if (held == state.roots.end() || !held->second || known == observed.end() ||
+        !known->second)
       return std::nullopt;
     join(contents, known->second);
     for (const auto id : *held->second) {
@@ -1243,7 +1243,8 @@ Fact storedReferenceReach(const MirBody &body, const State &state,
           continue;
         }
         // A call result's referent is reached through the result's loan.
-        if (through->root == MirPlaceRootKind::Loan && body.findLoan(through->loan))
+        if (through->root == MirPlaceRootKind::Loan &&
+            body.findLoan(through->loan))
           join(contents, expired && !state.unavailable.contains(through->loan)
                              ? empty()
                              : Fact{std::vector<MirLoanId>{through->loan}});
