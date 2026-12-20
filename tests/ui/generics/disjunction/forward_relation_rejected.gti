@@ -1,0 +1,21 @@
+// A different subject, selector, polarity or opaque predicate cannot prove the target relation.
+import std.meta;
+constexpr bool different<T>() { return !std::meta::is_same<T, int>(); }
+constexpr bool opaque<T>() { return true; }
+int need<T>() requires std::meta::is_same<T, int>() || std::meta::is_same<T, bool>() { return 0; }
+int wrong_type<T>() requires std::meta::is_same<T, uint64_t>() || std::meta::is_same<T, bool>() {
+    return need<T>();  //~ ERROR GTI-S2029
+}
+int wrong_subject<T, U>() requires std::meta::is_same<U, int>() || std::meta::is_same<T, bool>() {
+    return need<T>();  //~ ERROR GTI-S2029
+}
+int wrong_relation<T>() requires std::meta::is_enum_underlying<T, int>() || std::meta::is_same<T, bool>() {
+    return need<T>();  //~ ERROR GTI-S2029
+}
+int opposite<T>() requires different<T>() || std::meta::is_same<T, bool>() {
+    return need<T>();  //~ ERROR GTI-S2029
+}
+int unsupported<T>() requires opaque<T>() || std::meta::is_same<T, bool>() {
+    return need<T>();  //~ ERROR GTI-S2029
+}
+int main() { return need<uint64_t>(); }  //~ ERROR GTI-S2029
