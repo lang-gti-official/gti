@@ -3,6 +3,7 @@
 #include "gti/lowered_program.h"
 #include "gti/mir_verifier.h"
 #include "mir_carrier_flow.h"
+#include "mir_invocation_queries.h"
 #include "mir_verification_queries.h"
 
 #include <algorithm>
@@ -2041,9 +2042,10 @@ void addressTakenTargets(const MirProgram &program,
       addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
 }
 
-[[nodiscard]] ExactTargets exactTargets(const MirProgram &program,
-                                        const MirBody &body,
-                                        const MirInstruction &instruction) {
+[[nodiscard]] ExactTargets exactTargets(
+    const MirProgram &program, const MirBody &body,
+    const MirInstruction &instruction,
+    std::optional<std::vector<MirBodyAddress>> *pointerTargets = nullptr) {
   ExactTargets result;
   if (instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
       instruction.replacementCleanup) {
@@ -2082,7 +2084,13 @@ void addressTakenTargets(const MirProgram &program,
   } else if (instruction.kind == MirInstructionKind::Call &&
              instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke) {
     // Whatever the pointer selects runs here, with all of its effects.
-    addressTakenTargets(program, result.addresses);
+    if (pointerTargets) {
+      if (!*pointerTargets)
+        addressTakenTargets(program, pointerTargets->emplace());
+      result.addresses = **pointerTargets;
+    } else {
+      addressTakenTargets(program, result.addresses);
+    }
     if (result.addresses.empty())
       result.boundary = true;
   } else if (instruction.kind == MirInstructionKind::Call &&
@@ -3007,10 +3015,17 @@ MirEffectTraits effects(const MirProgram &program,
 
 MirEffectTraits effects(const MirProgram &program, const MirBody &body,
                         const MirInstruction &instruction) {
+  return mir_detail::MirInvocationQueries(program).traits(body, instruction);
+}
+
+MirEffectTraits
+mir_detail::MirInvocationQueries::traits(const MirBody &body,
+                                         const MirInstruction &instruction) {
   if (const auto structural =
           structuralInstructionEffects(program, instruction))
     return *structural;
-  const ExactTargets targets = exactTargets(program, body, instruction);
+  const ExactTargets targets =
+      exactTargets(program, body, instruction, &pointerTargets);
   if (targets.boundary)
     return cleanupEffects(merge(effects(instruction), unknownEffects()),
                           targets);
@@ -3032,9 +3047,16 @@ MirEffectTraits effects(const MirProgram &program, const MirBody &body,
 MirInvocationTargets mirInvocationTargets(const MirProgram &program,
                                           const MirBody &body,
                                           const MirInstruction &instruction) {
+  return mir_detail::MirInvocationQueries(program).targets(body, instruction);
+}
+
+MirInvocationTargets
+mir_detail::MirInvocationQueries::targets(const MirBody &body,
+                                          const MirInstruction &instruction) {
   if (!isInvocation(instruction))
     return {};
-  ExactTargets targets = exactTargets(program, body, instruction);
+  ExactTargets targets =
+      exactTargets(program, body, instruction, &pointerTargets);
   return {.boundary = targets.boundary,
           .addresses = std::move(targets.addresses)};
 }
@@ -3132,6 +3154,7 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
     nodeIndices.emplace(std::pair{address.kind, address.owner}, index);
   }
 
+  std::optional<std::vector<MirBodyAddress>> pointerTargets;
   for (EffectNode &node : nodes) {
     node.local.traits = harmless();
     node.local.argumentsEscape.assign(node.parameterCount, false);
@@ -3243,7 +3266,7 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
     for (const MirBlock &block : node.body->blocks) {
       for (const MirInstruction &instruction : block.instructions) {
         const ExactTargets targets =
-            exactTargets(program, *node.body, instruction);
+            exactTargets(program, *node.body, instruction, &pointerTargets);
         if (isInvocation(instruction) && !targets.addresses.empty() &&
             !targets.boundary) {
           const MirEffectTraits invocationEffects = cleanupEffects(

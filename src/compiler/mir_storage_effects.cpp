@@ -3,6 +3,7 @@
 #include "gti/mir_effects.h"
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
+#include "mir_invocation_queries.h"
 #include "mir_verification_support.h"
 
 #include <algorithm>
@@ -507,6 +508,7 @@ MirVerificationResult analyzePersistentStorageEffects(
   // transitive call graph as storage effects, including recursive callers.
   const bool checkInventory = exports && allowNamedStorage;
   std::vector<std::pair<std::size_t, std::size_t>> adapterEdges;
+  mir_detail::MirInvocationQueries invocations(program);
   for (auto &node : nodes) {
     if (node.address.kind == MirBodyKind::Function &&
         program.checkedPackageDefinition(node.address.owner))
@@ -617,8 +619,7 @@ MirVerificationResult analyzePersistentStorageEffects(
                 add(MirBodyKind::Lambda, *task->lambdaTarget);
             }
         }
-        const auto targets =
-            mirInvocationTargets(program, *node.body, instruction);
+        const auto targets = invocations.targets(*node.body, instruction);
         Invocation invocation{
             .block = block.id,
             .instruction = instruction.id,

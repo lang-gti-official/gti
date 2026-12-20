@@ -4842,6 +4842,12 @@ on the targets its arguments, receiver or closure can carry and returns those
 targets, so the summaries are a fixed point over the call graph. A closure
 keeps its captures' targets, and a call input keeps its place's targets.
 
+Effect, persistent storage and capture analyses collect function pointer
+targets lazily once per traversal of immutable MIR. They include the assumed
+targets from omitted application code and ignore tombstones. Each invocation
+still checks target summaries and unresolved boundaries. No target list
+survives the traversal or crosses an edit.
+
 `auditMirPersistentStorageBorrows` (`mir_storage_effects.cpp`) shares the
 persistent-storage effect closure of `verifyMirPersistentStorageEffects`: each
 invocation's transitive same-thread global and thread-local accesses (an
