@@ -10035,8 +10035,8 @@ into the tiers of the redesign's §7:
 
 The native-macro transcript scales its child compiler deadlines with
 `GTI_TEST_TIME_SCALE`. The LLVM hosted-cleanup contract scales its ledger and
-MIR subprocess deadlines with CTest's `GTI_TEST_TIMEOUT_SCALE`. Both retain
-finite subprocess deadlines and the enclosing test budget.
+MIR subprocess deadlines with CTest's `GTI_TEST_TIMEOUT_SCALE` and caps MIR
+probes at the evidence collector's 600-second ceiling.
 
 **Merge-queue macOS fast checks are a switch (2026-11-18).** The `fast`
 job's matrix comes from the plan (`validation_checks.py fast-matrix`,
