@@ -4357,11 +4357,15 @@ kept = parsed.error();                // GTI-S2045
 
 Alternatives that hold no dynamic text, like `return 0;` or `std::nullopt`,
 may sit beside the dependent return, and a function may return such a call
-of its own parameter. The owner must be one read-only reference parameter.
-A local, a by-value or `mut` parameter, a second owner parameter, a
-method's receiver, and a temporary argument are each `GTI-S2045`, as is an
-implicit conversion inside a constructor initializer. A return that would
-need two implicit conversions is not supported.
+of its own parameter. When the result borrows storage owned by a parameter,
+that owner must be one read-only reference parameter. A local, a by-value or
+`mut` owner parameter, a second owner parameter, a method's receiver, and a
+temporary argument are each `GTI-S2045`, as is an implicit conversion inside
+a constructor initializer. A return that would need two implicit conversions
+is not supported. A by-value `std::string_view` parameter already borrows
+caller-owned storage. Returning it in an `std::optional<std::string_view>`
+preserves that dependency. Returning the resulting optional past the owner's
+lifetime is diagnosed as `GTI-S2017`.
 
 #### Nested values
 

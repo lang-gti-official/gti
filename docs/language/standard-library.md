@@ -650,13 +650,12 @@ The current implemented foundation includes:
   and the consumed owner cannot be invoked or inspected again;
 - `std.optional` source-defined move-only `std::optional<T>` for
   `std::move_constructible T`, including nested optionals whose payloads
-  cannot be assigned. Payloads cannot contain borrowed state and cannot be
-  void or references. Raw pointers are ordinary stored values, not implicitly
-  dereferenced or made safe by optional ownership. An empty `optional<string_view>` is valid,
-  but storing a by-value text-view parameter is rejected because this storage
-  does not carry its external-owner dependency. This includes literal callers
-  of that parameterized constructor until a static-lifetime contract can
-  distinguish them. Empty construction performs no allocation; value
+  cannot be assigned. Payloads cannot be void or references. Raw pointers are
+  ordinary stored values with explicit dereference and safety obligations.
+  Borrowed payloads require a complete dependency contract. Returning an
+  `optional<string_view>` constructed from a by-value text-view parameter
+  preserves the view's caller-owned storage dependency. The result can be read
+  while that owner lives. Empty construction performs no allocation; value
   construction, `emplace`, `reset`, `clone`, `has_value`, contextual `bool`, checked
   `value`, dereference, arrow, and `value_or` are implemented. `value_or(T)`
   requires `std::copy_constructible<T>`: an engaged value is copied, while an
