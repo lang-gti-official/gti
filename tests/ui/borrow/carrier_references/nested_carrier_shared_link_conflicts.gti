@@ -1,0 +1,57 @@
+// Through two carriers where one stored reference is shared, a reference
+// reached through both keeps the owner borrowed. Writing the owner while it is
+// live is rejected at the write.
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct SharedView {
+  Holder& r;
+  SharedView(Holder& r) : r(r) {}
+};
+struct MutOuter {
+  mut SharedView& r;
+  MutOuter(mut SharedView& r) : r(r) {}
+};
+struct View {
+  mut Holder& r;
+  View(mut Holder& r) : r(r) {}
+  Holder& peek() { return this.r; }
+};
+struct Outer {
+  mut View& r;
+  Outer(mut View& r) : r(r) {}
+};
+struct SharedOuter {
+  Outer& r;
+  SharedOuter(Outer& r) : r(r) {}
+};
+
+// An element reached by field projection through a `mut` carrier over a
+// shared one.
+int32_t element_then_holder_write() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut SharedView view{holder};
+  MutOuter outer{view};
+  auto& e = outer.r.r.items[0];
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+// A field read through a read-only carrier with a shared reference field over
+// a `mut` carrier.
+int32_t field_then_holder_write() {
+  mut Holder holder{};
+  mut View view{holder};
+  Outer outer{view};
+  SharedOuter shared{outer};
+  auto& e = shared.r.r.peek().n;
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int main() { return 0; }

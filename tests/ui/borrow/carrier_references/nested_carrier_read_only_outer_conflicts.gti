@@ -1,0 +1,91 @@
+// A reference reached through a read-only outermost carrier whose stored
+// reference names a further `mut` carrier keeps the owner borrowed. Writing or
+// growing the owner directly, through the inner carrier or through the view
+// could invalidate it, so each program is rejected. A field reference is
+// rejected at the write. An element read through the read-only carrier is
+// still rejected where it is read: which carriers' references support it is
+// not recorded in MIR, so it is checked as before.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+struct Outer2 {
+  mut Outer& o;
+  Outer2(mut Outer& o) : o(o) {}
+};
+struct Outer3 {
+  mut Outer2& w;
+  Outer3(mut Outer2& w) : w(w) {}
+};
+
+// A holder write while a field reference is live.
+int32_t field_then_holder_write() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut Outer o{view};
+  Outer2 w{o};
+  auto& e = w.o.v.peek().n;
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return e - 1;
+}
+
+int32_t element_then_holder_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Outer2 w{o};
+  auto& e = w.o.v.peek().items[0];  //~ ERROR GTI-S2017
+  holder.items.push_back(2);
+  return e;
+}
+
+int32_t element_then_inner_carrier_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Outer2 w{o};
+  auto& e = w.o.v.peek().items[0];  //~ ERROR GTI-S2017
+  o.v.get().items.push_back(2);
+  return e;
+}
+
+int32_t element_then_view_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Outer2 w{o};
+  auto& e = w.o.v.peek().items[0];  //~ ERROR GTI-S2017
+  view.get().items.push_back(2);
+  return e;
+}
+
+int32_t three_levels_then_holder_write() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut Outer2 w{o};
+  Outer3 z{w};
+  auto& e = z.w.o.v.peek().items[0];  //~ ERROR GTI-S2017
+  holder.n = 4;
+  return e;
+}
+
+int main() { return 0; }

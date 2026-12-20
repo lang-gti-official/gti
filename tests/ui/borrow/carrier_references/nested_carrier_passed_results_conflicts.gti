@@ -1,0 +1,130 @@
+// A reference returned from a function given a call result reached through
+// a carrier's stored reference keeps that result's owner borrowed. Growing
+// the vector directly, through the carrier, through the view, or by passing
+// the carrier as `mut` could reallocate the element, and reading the owner
+// beside an exclusive result could observe a write, so each is rejected at
+// the access.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+  std::vector<int32_t>& items_ro() mut { return this.h.items; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+int32_t& first(std::vector<int32_t>& items) { return items[0]; }
+Holder& pick(Holder& h) { return h; }
+void touch(mut Outer& o) {}
+
+int32_t items_then_holder_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t items_then_carrier_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  o.v.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t items_then_accessor_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  o.v.get().items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t items_then_view_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  view.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t items_then_pass_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  touch(o);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t shared_then_holder_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  Outer o{view};
+  auto& e = pick(o.v.peek()).items[0];
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t shared_then_carrier_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = pick(o.v.peek()).items[0];
+  o.v.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t shared_then_pass_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = pick(o.v.peek()).items[0];
+  touch(o);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t exclusive_then_holder_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.get().items);
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t exclusive_then_holder_read() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.get().items);
+  int32_t n = holder.n;  //~ ERROR GTI-S2017
+  return e;
+}
+
+int main() { return 0; }

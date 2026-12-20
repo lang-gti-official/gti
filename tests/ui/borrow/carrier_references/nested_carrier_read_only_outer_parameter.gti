@@ -1,0 +1,33 @@
+// A read-only local carrier with a shared reference field over a parameter
+// that holds a `mut` carrier can read the owner through both stored references
+// and copy the value out.
+struct Holder {
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct C1 {
+  mut Holder& r;
+  C1(mut Holder& r) : r(r) {}
+  Holder& peek() { return this.r; }
+};
+struct C2 {
+  mut C1& r;
+  C2(mut C1& r) : r(r) {}
+};
+struct C3 {
+  C2& r;
+  C3(C2& r) : r(r) {}
+};
+
+int32_t read_through(C2& o) {
+  C3 w{o};
+  int32_t k = w.r.r.peek().n;
+  return k - 1;
+}
+
+int main() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  C2 c2{c1};
+  return read_through(c2);
+}

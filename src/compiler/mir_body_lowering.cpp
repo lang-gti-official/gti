@@ -1,3 +1,4 @@
+#include "gti/mir_dominance.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_lowering.h"
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -80,14 +82,15 @@ programConstantLiteral(const ConstantValue &constant) {
 // Explains a rejected access that overlaps a live loan: where that loan was
 // created, and the first later source statement that reads one of the
 // bindings carrying it (or a reborrow derived from it), which is what keeps
-// it live across the access. A cleanup-bound loan is instead live until its
-// carrier is destroyed, whatever its last read.
+// it live across the access. `laterIteration` records whether the path to
+// that use crosses a loop back edge. A cleanup-bound loan is instead live
+// until its carrier is destroyed, whatever its last read.
 void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
                      MirBlockId rejectedBlock,
                      MirInstructionId rejectedInstruction,
                      const SourceSpan &rejected,
                      std::optional<SourceSpan> &origin,
-                     std::optional<SourceSpan> &laterUse,
+                     std::optional<SourceSpan> &laterUse, bool &laterIteration,
                      bool &lifecycleBound) {
   const MirLoan *loan = mir.findLoan(loanId);
   if (loan == nullptr)
@@ -187,17 +190,54 @@ void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
                    });
   if (rejectedAt == start->instructions.end())
     return;
-  // Follow executable continuations, not source order. A use before the
-  // access in source may keep this loan live on the next loop iteration;
-  // a use in a disjoint branch cannot explain this access. Stop a path when
-  // the retained loan ends so a new borrow of the same binding is not a cause.
-  using Position = std::pair<MirBlockId, std::size_t>;
+  // Follow executable continuations, not source order. A use reached through
+  // the back edge of a loop that contains both the access and the use keeps
+  // this loan live on a later iteration of that loop, wherever it sits in
+  // source. A use after the loop is a later use of the same pass, and a use
+  // in a disjoint branch cannot explain this access. Stop a path when the
+  // retained loan ends so a new borrow of the same binding is not a cause.
+  const auto dominance = computeMirDominance(mir);
+  std::map<MirBlockId, std::vector<MirBlockId>> predecessors;
+  for (const MirBlock &candidate : mir.blocks)
+    for (const auto successor :
+         mir_detail::terminatorSuccessors(candidate.terminator))
+      predecessors[successor].push_back(candidate.id);
+  // The natural loop of the back edge `latch` -> `header`.
+  std::map<std::pair<MirBlockId, MirBlockId>, std::set<MirBlockId>> loops;
+  const auto loopOf = [&](MirBlockId latch,
+                          MirBlockId header) -> const std::set<MirBlockId> & {
+    const auto [found, inserted] = loops.try_emplace({latch, header});
+    if (!inserted)
+      return found->second;
+    std::set<MirBlockId> &members = found->second;
+    members.insert(header);
+    std::vector<MirBlockId> work{latch};
+    while (!work.empty()) {
+      const MirBlockId current = work.back();
+      work.pop_back();
+      if (!members.insert(current).second)
+        continue;
+      if (const auto preds = predecessors.find(current);
+          preds != predecessors.end())
+        work.insert(work.end(), preds->second.begin(), preds->second.end());
+    }
+    return members;
+  };
+  using BackEdges = std::set<std::pair<MirBlockId, MirBlockId>>;
+  using Position = std::tuple<MirBlockId, std::size_t, BackEdges>;
+  const auto withinCrossedLoop = [&](const BackEdges &crossed, MirBlockId use) {
+    return std::any_of(crossed.begin(), crossed.end(), [&](const auto &edge) {
+      const auto &members = loopOf(edge.first, edge.second);
+      return members.contains(rejectedBlock) && members.contains(use);
+    });
+  };
   std::vector<Position> pending{
       {rejectedBlock,
-       static_cast<std::size_t>(rejectedAt - start->instructions.begin()) + 1}};
+       static_cast<std::size_t>(rejectedAt - start->instructions.begin()) + 1,
+       {}}};
   std::set<Position> visited;
   for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
-    const auto [blockId, offset] = pending[cursor];
+    const auto [blockId, offset, crossed] = pending[cursor];
     if (!visited.insert(pending[cursor]).second)
       continue;
     const MirBlock *block = mir.findBlock(blockId);
@@ -219,6 +259,7 @@ void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
             useSpan(instruction.hirStatement, instruction.hirValue);
         if (span && span->source == rejected.source) {
           laterUse = span;
+          laterIteration = withinCrossedLoop(crossed, blockId);
           return;
         }
       }
@@ -230,12 +271,20 @@ void explainConflict(const MirBody &mir, const HirBody &body, MirLoanId loanId,
           useSpan(block->terminator.hirStatement, block->terminator.hirValue);
       if (span && span->source == rejected.source) {
         laterUse = span;
+        laterIteration = withinCrossedLoop(crossed, blockId);
         return;
       }
     }
     for (const auto successor :
-         mir_detail::terminatorSuccessors(block->terminator))
-      pending.emplace_back(successor, 0);
+         mir_detail::terminatorSuccessors(block->terminator)) {
+      // Only loops around the access matter; they nest, so the set stays
+      // as small as the access's loop depth.
+      BackEdges next = crossed;
+      if (dominance && dominance->dominates(successor, blockId) &&
+          loopOf(blockId, successor).contains(rejectedBlock))
+        next.emplace(blockId, successor);
+      pending.emplace_back(successor, 0, std::move(next));
+    }
   }
 }
 } // namespace
@@ -9484,7 +9533,10 @@ private:
     }
   }
 
-  [[nodiscard]] MirPlaceId canonicalBorrowSource(MirPlaceId placeId) {
+  // With `namesReferent`, reports whether the result is the storage the place
+  // names rather than the owner a call borrowed to produce it.
+  [[nodiscard]] MirPlaceId
+  canonicalBorrowSource(MirPlaceId placeId, bool *namesReferent = nullptr) {
     // `referent` is false when the result is the owner a call borrowed rather
     // than the storage its result names.
     const auto resolve = [&](const auto &self, MirPlaceId current,
@@ -9577,7 +9629,10 @@ private:
       return appendPlace(std::move(composed));
     };
     bool referent = true;
-    return resolve(resolve, placeId, 0, referent);
+    const MirPlaceId resolved = resolve(resolve, placeId, 0, referent);
+    if (namesReferent != nullptr)
+      *namesReferent = referent;
+    return resolved;
   }
 
   [[nodiscard]] bool sameBorrowSource(MirPlaceId left, MirPlaceId right) {
@@ -10770,8 +10825,11 @@ private:
     return call.borrowAccess == AccessMode::ReadOnly &&
            call.borrowFields.empty();
   }
+  // With `readOnlyCarriers`, follows only carriers that are never replaced,
+  // whose inventory names exactly the groups they hold themselves.
   [[nodiscard]] HeldReferent heldReferent(const HirValue &call,
-                                          MirPlaceId selected) {
+                                          MirPlaceId selected,
+                                          bool readOnlyCarriers = false) {
     HeldReferent result;
     // Text of a carrier borrows the carrier as reached, and all it holds.
     const auto *receiver = output.findPlace(selected);
@@ -10780,7 +10838,12 @@ private:
          (call.info.type.kind == SemanticType::StringView ||
           call.info.type.kind == SemanticType::CString)))
       return result;
-    MirPlaceId current = canonicalBorrowSource(selected);
+    bool namesReferent = true;
+    MirPlaceId current = canonicalBorrowSource(selected, &namesReferent);
+    // A call result is not the owner its call borrowed: `o.v.items()[0]`
+    // reads an element of the returned vector, not the view `o.v` names.
+    if (!namesReferent)
+      return result;
     result.alias =
         receiver && receiver->root == MirPlaceRootKind::Binding &&
         !receiver->projections.empty() &&
@@ -10824,7 +10887,8 @@ private:
       const auto *binding = place && place->root == MirPlaceRootKind::Binding
                                 ? findBinding(place->binding)
                                 : nullptr;
-      if (!binding || binding->parameter)
+      if (!binding || binding->parameter ||
+          (readOnlyCarriers && binding->info.access != AccessMode::ReadOnly))
         break;
       const auto indirection =
           std::find_if(place->projections.begin(), place->projections.end(),
@@ -11106,9 +11170,43 @@ private:
           // A temporary receiver, such as the call result in make()[0], has
           // no place of its own. The call materializes its shell as the
           // receiver operand, which the receiver selection below names.
+          // Behind a read-only local carrier's reference field, a shared
+          // read borrows the storage that field currently names, as program
+          // verification replays that read. A `mut` method's receiver, or a
+          // carrier that may be replaced, keeps the selected place. So does a
+          // receiver behind a further reference field (`w.o.v.peek()` with
+          // `Outer2 w{o}`): which carriers that read keeps borrowed depends on
+          // which references on the path are `mut`, which one stored
+          // dependency cannot record.
           if (const MirPlaceId place = placeForValue(*receiver);
-              place != 0 || !call.receiver)
+              place != 0 || !call.receiver) {
+            const auto *stage =
+                call.receiver && call.receiver->kind == MirOperandKind::Value
+                    ? mir_detail::definitionFor(output, call.receiver->value)
+                    : nullptr;
+            const bool readBorrow =
+                call.receiver &&
+                (call.receiver->kind == MirOperandKind::BorrowRead ||
+                 (stage && stage->kind == MirInstructionKind::CallInput &&
+                  stage->callInputKind == HirCallInputKind::ReadBorrow));
+            // How many references a place reads through. An unknown place
+            // counts as deep, so it keeps its selected place.
+            const auto dereferences = [&](MirPlaceId id) -> std::size_t {
+              const auto *named = output.findPlace(id);
+              if (named == nullptr)
+                return std::numeric_limits<std::size_t>::max();
+              return static_cast<std::size_t>(std::count_if(
+                  named->projections.begin(), named->projections.end(),
+                  [](const auto &part) {
+                    return part.kind == MirProjectionKind::Dereference;
+                  }));
+            };
+            if (readBorrow && place != 0 && dereferences(place) <= 1)
+              if (const auto referent = heldReferent(value, place, true).place)
+                if (dereferences(referent) == 0)
+                  return referent;
             return canonicalBorrowSource(place);
+          }
         }
       } else if (value.borrowOrigin == BorrowOriginKind::Argument) {
         const auto arguments = callArgumentValues(value);
@@ -11216,8 +11314,13 @@ private:
           if (const MirPlaceId referent =
                   captureReferentPlace(*receiver, source))
             return referent;
-          if (const auto referent = heldReferent(value, source).place)
-            return referent;
+          // A call result's loan source is the owner the call borrowed, not
+          // storage the receiver names: `o.v.get().items[0]` reads the
+          // returned vector, not the view that `o.v` holds.
+          if (receiverLoan == nullptr ||
+              receiverLoan->kind != MirLoanKind::CallResult)
+            if (const auto referent = heldReferent(value, source).place)
+              return referent;
           return canonicalBorrowSource(source);
         }
         if (call.receiver->place != 0) {
@@ -11277,7 +11380,9 @@ private:
         // parent, the argument's loan, protects. With `b` built from
         // `p.inner.v`, `stored(b)` names `p.inner.v`, not the `s.data` that
         // `p` holds: that referent lies outside the parent's storage, and the
-        // carrier flow keeps `p`'s loans live while the result is used.
+        // carrier flow keeps `p`'s loans live while the result is used. A
+        // call result passed as the argument is not its call's owner either,
+        // so it too keeps the storage the argument borrows.
         if (source != 0)
           return canonicalBorrowSource(source);
       }
@@ -24755,6 +24860,7 @@ MirBody MirLowerer::lowerBody(
           anchor ? anchor : sourceFor(value);
       std::optional<SourceSpan> loanOrigin;
       std::optional<SourceSpan> laterUse;
+      bool laterIteration = false;
       bool lifecycleBound = false;
       std::string borrowedBindingName;
       const MirLoanId witness = error.borrow.conflictingLoan != 0
@@ -24781,7 +24887,7 @@ MirBody MirLowerer::lowerBody(
                             ? error.borrow.conflictingLoan
                             : error.borrow.loan,
                         error.block, error.instruction, *rejectedAt, loanOrigin,
-                        laterUse, lifecycleBound);
+                        laterUse, laterIteration, lifecycleBound);
       errors.push_back(
           {.body = {kind, owner},
            .block = error.block,
@@ -24791,6 +24897,7 @@ MirBody MirLowerer::lowerBody(
            .borrow = error.borrow,
            .loanOrigin = loanOrigin,
            .laterUse = laterUse,
+           .laterIteration = laterIteration,
            .lifecycleBound = lifecycleBound,
            .temporaryDestroyed =
                temporaryDestroyed &&
