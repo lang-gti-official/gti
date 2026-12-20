@@ -1694,6 +1694,15 @@ static bool computeHoldsNoBorrow(AnalysisContext &context,
       case CompilerCapabilityTypeKind::SharedOwner:
       // A function pointer names code and carries no state.
       case CompilerCapabilityTypeKind::FunctionPointer:
+      // A mutex holds what its element type can hold, as Rust's Mutex<T>
+      // is bounded by T's lifetimes: its argument names the element.
+      case CompilerCapabilityTypeKind::MutexStorage:
+      // A managed thread's worker owns its task, whose captures are
+      // transfer-safe owned values, so its handle keeps no borrow; a result
+      // handle keeps only its result, named by its argument. Borrowing tasks
+      // run under parallel_invoke, which joins them before it returns and
+      // yields no handle.
+      case CompilerCapabilityTypeKind::ThreadHandle:
         break;
       default:
         return false;

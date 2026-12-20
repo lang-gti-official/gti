@@ -1,0 +1,28 @@
+// A guard whose destructor reads its owner keeps its loan until the full
+// expression ends, so the right operand cannot propagate from a mutable call.
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  mut int n = 0;
+  Owner() : text("d") {}
+};
+class Guard {
+  Owner& owner;
+public:
+  Guard(Owner& owner) : owner(owner) {}
+  ~Guard() { int seen = this.owner.n + int(this.owner.text.size()); }
+  int read() { return this.owner.n; }
+};
+expected<bool, int> fail_mut(mut Owner& o, bool fail) {
+  o.text.clear();
+  if (fail) {
+    return unexpected(7);
+  }
+  return true;
+}
+expected<bool, int> check(mut Owner& o, bool fail) {
+  return Guard(o).read() == 0 && ?fail_mut(o, fail);  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

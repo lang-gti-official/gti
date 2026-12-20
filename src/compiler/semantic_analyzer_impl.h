@@ -3686,6 +3686,10 @@ private:
     AccessMode access = AccessMode::ReadOnly;
     bool globalStorage = false;
     bool retainsValueCarrier = false;
+    // With retainsValueCarrier: whether the cleanup of a temporary carrier
+    // retaining this loan may still use the borrowed storage when the full
+    // expression ends. Unproven is true.
+    bool cleanupMayUseLoan = true;
   };
 
   [[nodiscard]] std::optional<TransientBorrowProduction>
@@ -3726,6 +3730,23 @@ private:
   void validateSequencedTransientLoans(const ExprPtr &left,
                                        const ExprPtr &right,
                                        const Token &location);
+
+  // Whether cleanup of the temporary that `expression` produces may use a
+  // borrow the temporary carries. An unknown or still-generic type may.
+  [[nodiscard]] bool temporaryCleanupMayUseLoan(const Expr *expression) const;
+  // Whether `expression` completes to a built-in scalar value, which holds
+  // no reference, view or other borrow.
+  [[nodiscard]] bool
+  completesToBorrowFreeScalar(const ExprPtr &expression) const;
+  // Whether the temporary `expression` produces may keep a borrow that its
+  // own cleanup uses: its cleanup runs code and its type could hold a
+  // borrow. A temporary whose borrow no production records still counts, so
+  // an unresolved or still-generic type does.
+  [[nodiscard]] bool
+  temporaryMayRetainBorrowForCleanup(const Expr *expression) const;
+  // Set while appendTransientReadPlaces collects an operand whose
+  // temporaries are probed with temporaryMayRetainBorrowForCleanup.
+  bool *transientCleanupProbe = nullptr;
 
   [[nodiscard]] bool validateForeignStorageBorrow(const ExprPtr &expression);
   // A checked reference to a raw pointer borrows a GTI pointer slot. An
@@ -4158,7 +4179,7 @@ private:
   predicateCapabilityFor(const ConceptApplication &application,
                          const std::vector<SemanticType> &arguments,
                          const std::vector<std::string> *lookupScope = nullptr,
-                         bool admitNegation = false) const;
+                         bool forImplication = false) const;
   mutable std::size_t expressionRequirementDepth = 0;
   mutable std::shared_ptr<std::size_t> requirementQueryWork;
   [[nodiscard]] bool
@@ -5519,7 +5540,7 @@ private:
   [[nodiscard]] std::optional<PredicateCapability>
   constraintPredicateCapability(const Call &call,
                                 const std::vector<SemanticType> &typeArguments,
-                                bool admitNegation = false);
+                                bool forImplication = false);
 
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);

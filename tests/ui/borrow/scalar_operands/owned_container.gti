@@ -1,0 +1,30 @@
+// A container that holds no borrow keeps none of its argument's loans after
+// a scalar left operand completes, even though its cleanup runs code, so the
+// right operand may change the owner.
+//@ run-pass
+import std.vector;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+  mut Owner& get() mut { return this; }
+  Owner& peek() { return this; }
+  int set(int v) mut {
+    this.n = v;
+    return v;
+  }
+};
+std::vector<int> make_ints(int& x) {
+  mut std::vector<int> v{};
+  v.push_back(x);
+  return v;
+}
+int main() {
+  mut Owner o{};
+  bool a = make_ints(o.get().n).size() == 1u64 && o.set(4) == 4;
+  bool b = make_ints(o.peek().n).size() == 0u64 || o.set(5) == 5;
+  int c = make_ints(o.get().n).empty() ? 0 : o.set(6);
+  int d = int(make_ints(o.peek().n).size()) + o.set(7);
+  return a && b && c == 6 && d == 8 && o.n == 7 ? 0 : 1;
+}

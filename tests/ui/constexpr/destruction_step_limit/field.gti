@@ -1,0 +1,10 @@
+// A step limit reached while destroying a class field with a destructor is reported as the
+// step limit, not as a missing destructor body or unsupported operands.
+//@ constexpr-steps: 62
+import std.memory;
+import std.string;
+class In { public: mut int* c = nullptr; constexpr In(mut int* q) : c(q) {} ~In() { unsafe { *this.c = *this.c + 1; } } };
+class Out { public: mut In a; mut In b; constexpr Out(mut int* q) : a(In(q)), b(In(q)) {} };
+constexpr int helper() { mut int n = 0; { unsafe { mut int* q = &n; Out o = Out(q); } } return n; }
+constexpr int result_value = helper();  //~ ERROR GTI-S2057 The initializer for constexpr binding 'result_value' exceeded the compiler's bounded evaluation limit. The request used all 62 steps of its constant-evaluation execution-step limit while executing 'helper'.
+int main() { return result_value == 2 ? 0 : 1; }

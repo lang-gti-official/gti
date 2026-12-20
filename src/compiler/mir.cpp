@@ -9511,6 +9511,12 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
       continue;
     if (receiver)
       receiverCarrierDrops.insert(drop.id);
+    // A drop that runs no cleanup cannot use the stored dependency, so the
+    // dependency need only outlive the loans on this shell, which loan flow
+    // orders separately. Program verification checks the obligation's
+    // active-cleanup descriptor against its exact type.
+    if (!drop.dropType.requiresActiveCleanup && !carrier.loan->lifecycleBound)
+      continue;
     for (const MirLoan &loan : body.loans) {
       if (mirLoanRetainsDependency(body, carrier.loan->id, loan.id))
         carrierDrops[loan.id].push_back(drop.id);

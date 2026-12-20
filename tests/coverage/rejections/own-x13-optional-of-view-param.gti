@@ -1,13 +1,15 @@
-// INVALID: optional storage of a by-value view parameter loses its owner
-// dependency (standard-library.md optional section).
+// An optional returned through a view parameter keeps the caller's owner dependency.
 import std.optional;
 import std.string;
 std::optional<std::string_view> keep(std::string_view text) {
   std::optional<std::string_view> kept{text};
   return kept;
 }
+std::optional<std::string_view> escape() {
+  std::string owner{"abc"};
+  return keep(owner.view());
+}
 int main() {
-  std::string owner = std::string("abc");
-  auto kept = keep(owner.view());
+  auto kept = escape();
   return kept ? 0 : 1;
 }

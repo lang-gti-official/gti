@@ -1082,8 +1082,21 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   For conflicting sequenced binary/logical operands, point at the operator,
   relate the earlier operand that retains the borrow, and suggest completing
   that operation in a separate statement. Projecting a copied scalar from a
-  temporary borrowed carrier does not retire the carrier's full-expression
-  loan. An immediate scalar read through a reference does not acquire that
+  temporary borrowed carrier does not by itself retire the carrier's
+  full-expression loan, but no conflict is reported when the earlier operand
+  completes to a built-in scalar, no temporary carrier of the loan runs
+  cleanup code (`TransientBorrowProduction::cleanupMayUseLoan`), and no
+  temporary the operand leaves may keep a borrow for its own cleanup
+  (`temporaryMayRetainBorrowForCleanup`). A temporary keeps one when its type
+  needs active cleanup or is a lifecycle-bound carrier and contains borrowed
+  state, or when its type is unresolved or still generic. That holds even
+  when no production records the borrow: `make_vec(o.get().n).size() == 1u64
+  && o.set(4) == 4` stays a conflict because the `std::vector` of guards it
+  returns reads `o.n` from its elements' destructors at the end of the full
+  expression, while `make_ints(o.get().n)` returning `std::vector<int>` does
+  not. A destructor, lifecycle-bound cleanup, closure or open type parameter
+  keeps the conflict.
+  An immediate scalar read through a reference does not acquire that
   longer lifetime. Mutable calls whose view argument aliases their receiver
   use the same code; expression-level text dependencies count even when the
   parameter type alone does not encode an owner.
