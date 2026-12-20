@@ -1935,6 +1935,18 @@ void testConstantEvaluationReuse() {
          "a replay charges the recorded steps, so exhaustion through "
          "repeated calls is identical with and without reuse");
 
+  // Reuse the same lowered function with different arguments. The second
+  // evaluation needs the failing helper's expression and its caller site.
+  const auto relayed = both(
+      "constexpr uint64_t divide(uint64_t n) { return uint64_t(42) / n; }\n"
+      "consteval uint64_t relay(uint64_t n) { return divide(n); }\n"
+      "uint64_t ok() { return relay(uint64_t(2)); }\n"
+      "uint64_t fail() { return relay(uint64_t(0)); }",
+      defaultSteps);
+  expect(relayed.first.metrics.constexprClosureReuses > 0 &&
+             errorsOf(relayed.first.result.diagnostics).size() == 1,
+         "a reused closure preserves diagnostics from nested calls");
+
   // Failures are never recorded as successes: each failing call reports.
   const auto failing = both(
       "consteval uint64_t checked(uint64_t n) { return uint64_t(1) / n; }\n"
