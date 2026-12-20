@@ -1,0 +1,26 @@
+// An erased callable whose target swaps borrowing containers between its reference lanes is rejected.
+import std.functional;
+import std.utility;
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0]));
+  mut std::vector<Plain> kept{};
+  auto exchange = [](mut std::vector<Plain>& a, mut std::vector<Plain>& b) -> void { std::swap(a, b); };
+  std::function_ref<void(mut std::vector<Plain>&, mut std::vector<Plain>&)> call{exchange};
+  call(kept, inner);
+  owner.clear();
+  owner.shrink_to_fit();
+  return kept[0u64].get() - 41;
+}
+//~? ERROR GTI-S2017

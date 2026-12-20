@@ -5674,7 +5674,39 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
               instruction.borrowArguments.empty()
                   ? std::vector<std::size_t>{instruction.borrowArgument}
                   : instruction.borrowArguments;
+          // A reference supplier lends only its referent's contents when the
+          // result cannot reach the referent's storage and the callee's
+          // complete return relation names it. Callers relay those contents
+          // from that relation.
+          const MirFunctionInstance *callee =
+              instruction.functionTarget &&
+                      instruction.dispatch == CallDispatch::Static
+                  ? program.findFunctionInstance(*instruction.functionTarget)
+                  : nullptr;
+          std::optional<MirRetainingStoreEffects> effects;
+          const auto relaysContents = [&](std::size_t index) {
+            if (!callee || !mir_detail::opaqueResultLendsReferentContents(
+                               program, instruction.info.type,
+                               instruction.parameterTypes[index]))
+              return false;
+            if (!effects)
+              effects = deriveMirRetainingStoreEffects(*callee, &program);
+            return effects->complete && effects->returnedOrigins &&
+                   std::any_of(
+                       effects->returnedOrigins->begin(),
+                       effects->returnedOrigins->end(),
+                       [&](const MirCarrierRoot &root) {
+                         return root.kind == MirPlaceRootKind::Binding &&
+                                mirRetainingParameterIndex(
+                                    callee->body, callee->parameterTypes,
+                                    callee->parameterBindings, root) == index;
+                       });
+          };
           for (const auto index : suppliers) {
+            if (index < instruction.operands.size() &&
+                index < instruction.parameterTypes.size() &&
+                relaysContents(index))
+              continue;
             if (index >= instruction.operands.size() ||
                 index >= instruction.parameterTypes.size() ||
                 instruction.parameterTypes[index].kind ==
@@ -28470,6 +28502,15 @@ MirVerificationResult verifyMirProgram(const MirProgram &program,
     recent.pop_back();
   recent.push_front({program, result});
   return result;
+}
+
+bool mir_detail::opaqueResultLendsReferentContents(
+    const MirProgram &program, const SemanticType &result,
+    const SemanticType &parameter) {
+  return parameter.kind == SemanticType::Reference &&
+         parameter.arguments.size() == 1 &&
+         opaqueBorrowResult(program, result) &&
+         !mayReferenceInto(program, result, parameter.arguments.front(), false);
 }
 
 } // namespace lang

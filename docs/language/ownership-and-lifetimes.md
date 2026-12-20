@@ -2369,6 +2369,12 @@ from another. GTI rejects a conversion that would hide such a store
 (`GTI-S2045`). When the target's effects are unknown, the compiler must
 rule out retention through its mutable arguments. An `unsafe` operation
 elsewhere in a lambda does not exempt the lambda from this check.
+A `std::function_ref` whose target, a lambda or a callable object, stores a
+borrowing argument through a mutable reference argument is rejected where
+the target is invoked (`GTI-S2017`). That includes moving a container whose
+elements borrow into another argument, or swapping two such containers. The
+thunk forwards its arguments as one pack, and a store through any of the
+pack's reference lanes counts as a store into the caller's storage.
 
 A signature whose result is `std::string_view` or `c_string` names no origin,
 so an invocation through the pointer or view returns ownerless text and keeps
@@ -4034,6 +4040,15 @@ relays what `v` holds. With several eligible inputs and no named region, the
 result is ambiguous (GTI-S2017) and must name its suppliers, as in
 `std::vector<Guard<a>> two<lifetime a>(int&<a> x, int&<a> y)`.
 
+A function with a parameter pack takes its suppliers from each call's
+concrete lanes. Such a function skips the ambiguity check, as a pack function
+returning a borrowing record does, so the result borrows every eligible input
+of the call. `std::vector<Plain> collect<Args...>(int& x, Args... args)`
+called as `collect(n, Plain(m))` keeps both `n` and `m` borrowed, whichever
+of them its body returns. A method's elided result follows the receiver
+instead, so a method with a pack cannot return what its lanes hold without a
+named region (GTI-S2085).
+
 A result may also carry what a method's receiver, or the referent of a
 reference parameter, already holds without borrowing that receiver or
 referent. Rust's `fn clone(&self) -> Vec<T>` and `mem::replace(&mut T, T) -> T`
@@ -4047,6 +4062,15 @@ using it is rejected.
 Such contents are relayed only when the result's type cannot refer to the
 receiver's or referent's own storage. If it can, the body must name that input
 as a supplier, or the return is rejected (GTI-S2017 or GTI-S2085).
+
+A reference parameter that the result region names, as in
+`std::vector<Plain<a>> copy<lifetime a>(std::vector<Plain<a>>& items)`,
+supplies what its referent holds in the same way: the result keeps every
+borrow the referent holds, not the referent, so the copy may outlive
+`items`. This holds when the callee's body returns something from the
+parameter. When it returns nothing from it, the caller keeps the referent
+borrowed, as the signature says. When the result's type can refer to the
+referent's storage, the caller keeps the referent borrowed too.
 
 The body may return such a value only when every element dependency comes
 from a named supplier. An element that borrows a local, or an input the

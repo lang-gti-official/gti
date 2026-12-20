@@ -2151,6 +2151,31 @@ bool dropsNoStoreDestination(AnalysisContext &context, const MirBody &body,
              });
 }
 
+// Whether a write to `root` is visible to the body's caller. A parameter
+// pack is one binding whose element places are its lanes, so a write through
+// a reference lane, such as a forwarding wrapper's `args...`, reaches the
+// caller's storage as a write through a reference formal does.
+bool reachesCaller(const MirBody &body, const Root &root) {
+  if (root == callerReach || mirCallerStorage(body, root))
+    return true;
+  return root.kind == MirPlaceRootKind::Binding &&
+         std::any_of(body.places.begin(), body.places.end(),
+                     [&](const MirPlace &place) {
+                       return place.root == MirPlaceRootKind::Binding &&
+                              place.binding == root.identity &&
+                              place.initiallyAvailable &&
+                              place.type.kind == SemanticType::Reference &&
+                              !place.projections.empty() &&
+                              std::all_of(
+                                  place.projections.begin(),
+                                  place.projections.end(),
+                                  [](const MirPlaceProjection &projection) {
+                                    return projection.kind ==
+                                           MirProjectionKind::PackElement;
+                                  });
+                     });
+}
+
 using OuterTargets = AnalysisContext::OuterTargets;
 OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
   const auto flow =
@@ -2160,8 +2185,7 @@ OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
   std::vector<Root> targets;
   for (const auto &[site, writes] : flow.storeInputsByTarget)
     for (const auto &[root, held] : writes)
-      if ((!held || !held->empty()) &&
-          (root == callerReach || mirCallerStorage(body, root)))
+      if ((!held || !held->empty()) && reachesCaller(body, root))
         targets.push_back(root);
   std::sort(targets.begin(), targets.end());
   targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
@@ -2317,8 +2341,7 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
     for (const auto &[site, writes] : flow.storeInputsByTarget) {
       (void)site;
       for (const auto &[root, held] : writes)
-        if ((!held || !held->empty()) &&
-            (root == callerReach || mirCallerStorage(body, root)))
+        if ((!held || !held->empty()) && reachesCaller(body, root))
           result.reset();
     }
     bool unknown = !result, relays = false;

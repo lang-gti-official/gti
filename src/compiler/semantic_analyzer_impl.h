@@ -5754,6 +5754,7 @@ private:
   [[nodiscard]] bool holdsTask(const SemanticType &type,
                                std::size_t depth = 0) const;
   [[nodiscard]] bool lendsResult(const SemanticType &task) const;
+  [[nodiscard]] bool holdsOpaqueResultBorrows(const SemanticType &result) const;
   [[nodiscard]] ResolvedCallInfo taskTakeCall(const SemanticType &task) const;
   [[nodiscard]] bool awaitedTaskLends(const ExprPtr &operand,
                                       const SemanticType &task);

@@ -355,6 +355,16 @@ borrowSourceForValue(const MirBody &body, MirValueId value, std::size_t depth);
 // stored-reference path of its type describes.
 [[nodiscard]] bool opaqueBorrowResult(const MirProgram &program,
                                       const SemanticType &type);
+// RFC 0003 M6: whether a reference formal of type `parameter` supplies such a
+// result only with what its referent holds: no reference the result may keep
+// can designate the referent or any storage it owns. A caller then relays the
+// referent's contents from the callee's return relation instead of borrowing
+// the referent, as Rust's `fn cl<'a>(v: &Vec<P<'a>>) -> Vec<P<'a>>` ties its
+// result to 'a and not to the borrow of `v`.
+[[nodiscard]] bool
+opaqueResultLendsReferentContents(const MirProgram &program,
+                                  const SemanticType &result,
+                                  const SemanticType &parameter);
 [[nodiscard]] bool callerOwnedSharedContents(const MirBody &body,
                                              const MirLoan &loan);
 // RFC 0003 M6: the same proof for every path of a multi-path capability, each

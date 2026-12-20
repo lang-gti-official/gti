@@ -7461,6 +7461,17 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
                                        staticMember, intrinsic, exactLane,
                                        allowReadOnlyReferenceReborrow);
   }
+  // An open pack's lanes are unknown until a call names them, so the
+  // declaration decides no supplier: each instance takes its contract from
+  // its concrete lanes above. Unknown is never taken for none.
+  if (opaqueResult && std::any_of(parameterTypes.begin(), parameterTypes.end(),
+                                  [](const SemanticType &parameter) {
+                                    return parameter.kind ==
+                                               SemanticType::TypePack &&
+                                           !parameter.concretePack;
+                                  }))
+    return FunctionReturnBorrowSummary{.access =
+                                           resultBorrowAccess(returnType)};
   const auto readOnlyDependency = [&](const SemanticType &parameter) {
     const bool readOnlyReference =
         parameter.kind == SemanticType::Reference &&

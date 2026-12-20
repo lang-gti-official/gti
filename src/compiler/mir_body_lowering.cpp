@@ -12489,7 +12489,9 @@ private:
     // RFC 0003 M6: an opaque result whose by-value suppliers hold no borrow
     // holds only what its callee relays from its other inputs, which carrier
     // flow takes from the callee's return relation. It borrows no storage of
-    // its own.
+    // its own. Neither does a reference supplier whose referent's storage the
+    // result cannot reach: the result holds only what that referent holds,
+    // which the same relation relays, so the referent itself may end first.
     if (origin != 0 && opaqueBorrowResult(value) &&
         value.borrowOrigin == BorrowOriginKind::Argument &&
         !value.borrowPlace && value.borrowFields.empty()) {
@@ -12497,14 +12499,37 @@ private:
           value.borrowArguments.empty()
               ? std::vector<std::size_t>{value.borrowArgument}
               : value.borrowArguments;
-      if (std::all_of(suppliers.begin(), suppliers.end(),
-                      [&](std::size_t index) {
-                        return index < arguments.size() &&
-                               index < call.parameterTypes.size() &&
-                               call.parameterTypes[index].kind !=
-                                   SemanticType::Reference &&
-                               loansForValue(arguments[index]).groups.empty();
-                      }))
+      const auto *callee =
+          retainingProgram && value.functionTarget &&
+                  value.dispatch == CallDispatch::Static
+              ? retainingProgram->findFunctionInstance(*value.functionTarget)
+              : nullptr;
+      // The callee's complete return relation must name the supplier: the
+      // result then holds what the referent holds, all of it, as Rust keeps
+      // every borrow in the referent's region alive. A supplier the relation
+      // omits keeps its borrow, whatever the body returns.
+      const auto relaysContents = [&](std::size_t index) {
+        if (!callee ||
+            !mir_detail::opaqueResultLendsReferentContents(
+                *retainingProgram, value.info.type, call.parameterTypes[index]))
+          return false;
+        const auto &effects = callRetention(*callee);
+        return effects.complete && effects.returnedOrigins &&
+               std::any_of(effects.returnedOrigins->begin(),
+                           effects.returnedOrigins->end(), [&](auto root) {
+                             return root.kind == MirPlaceRootKind::Binding &&
+                                    effects.parameter(root) == index;
+                           });
+      };
+      if (std::all_of(
+              suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+                return index < arguments.size() &&
+                       index < call.parameterTypes.size() &&
+                       (relaysContents(index) ||
+                        (call.parameterTypes[index].kind !=
+                             SemanticType::Reference &&
+                         loansForValue(arguments[index]).groups.empty()));
+              }))
         origin = 0;
     }
     // Inline text values carry external owners, not their array storage.
@@ -14191,21 +14216,44 @@ private:
           BindingLoanSet contents{loan};
           bool represented = effects.complete && effects.returnedOrigins;
           // As in carrier flow, a fresh independent result loan replaces an
-          // input group it covers: the same owner, access and paths.
+          // input group it covers: each owner the group protects, at its
+          // access and paths, is the result loan's own or one of its further
+          // dependencies, as a union contract names every supplier.
           const auto independent = [](const MirLoan &candidate) {
             return candidate.kind == MirLoanKind::Stored && !candidate.parent &&
                    !candidate.storedDependency && !candidate.lifecycleBound &&
                    !candidate.twoPhase && !candidate.escapes &&
                    candidate.source && !candidate.storedField &&
                    !candidate.referenceSelection &&
-                   candidate.additionalDependencies.empty();
+                   std::all_of(candidate.additionalDependencies.begin(),
+                               candidate.additionalDependencies.end(),
+                               [](const MirLoanDependency &part) {
+                                 return part.source && !part.parent;
+                               });
           };
           const MirLoan &own = output.loans[loan - 1];
+          const auto covers = [&](MirPlaceId source, AccessMode access,
+                                  const auto &conditions,
+                                  const std::vector<SymbolId> &fields) {
+            const auto by = [&](const auto &part) {
+              return part.source == source && part.access == access &&
+                     part.conditions == conditions &&
+                     part.designatedFields == fields;
+            };
+            return by(own) || std::any_of(own.additionalDependencies.begin(),
+                                          own.additionalDependencies.end(), by);
+          };
           const auto covered = [&](const MirLoan &held) {
             return independent(own) && independent(held) &&
-                   held.source == own.source && held.access == own.access &&
-                   held.conditions == own.conditions &&
-                   held.designatedFields == own.designatedFields;
+                   covers(held.source, held.access, held.conditions,
+                          held.designatedFields) &&
+                   std::all_of(held.additionalDependencies.begin(),
+                               held.additionalDependencies.end(),
+                               [&](const MirLoanDependency &part) {
+                                 return covers(part.source, part.access,
+                                               part.conditions,
+                                               part.designatedFields);
+                               });
           };
           for (const auto root : represented ? *effects.returnedOrigins
                                              : std::vector<MirCarrierRoot>{}) {
