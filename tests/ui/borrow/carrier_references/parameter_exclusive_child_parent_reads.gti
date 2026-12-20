@@ -1,0 +1,97 @@
+// A read-only result produced through a `mut` method is not a shared child of
+// the carrier it came through: while it, or a shared reborrow of it, is live,
+// the carrier and its external owner cannot be read, so a shared method that
+// replaces a ref_cell's value cannot free what the result points into.
+import std.ref_cell;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> items{};
+  mut int n = 0;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  mut int tag = 0;
+  View(mut Holder& h) : h(h) {}
+  Holder& peek() { return this.h; }
+  Holder& peek_mut() mut { return this.h; }
+};
+struct CHolder {
+  mut std::ref_cell<std::vector<int>> cell;
+  CHolder() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items_mut() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+struct CView {
+  mut CHolder& h;
+  CView(mut CHolder& h) : h(h) {}
+  CHolder& peek() { return this.h; }
+  std::vector<int>& items_mut() mut { return this.h.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.h.cell.replace(std::vector<int>()); }
+};
+struct COuter {
+  mut CView& v;
+  COuter(mut CView& v) : v(v) {}
+  std::vector<int>& items() mut { return this.v.h.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.v.h.cell.replace(std::vector<int>()); }
+};
+struct GView<T> {
+  mut T& h;
+  GView(mut T& h) : h(h) {}
+  T& peek() { return this.h; }
+  T& peek_mut() mut { return this.h; }
+};
+int use2<T>(T& a, T& b) { return 0; }
+
+// The reduced reproducer: a shared element reference of the result keeps the
+// carrier exclusive, so the shared reset that frees the element is rejected.
+int element_then_shared_reset(mut CView& view) {
+  auto& items = view.items_mut();
+  int& first = items[0];
+  view.reset();  //~ ERROR GTI-S2017
+  return first;
+}
+int plain_read(mut View& view) {
+  auto& p = view.peek_mut();
+  int c = int(view.h.items.size());  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+int shared_sibling_reset(mut CView& view) {
+  auto& v = view.items_mut();
+  CHolder& q = view.peek();  //~ ERROR GTI-S2017
+  q.reset();
+  return int(v.size());
+}
+int shared_shell_reset(mut CView& view) {
+  auto& v = view.items_mut();
+  CView& shell = view;  //~ ERROR GTI-S2017
+  shell.reset();
+  return int(v.size());
+}
+int holder_element_then_holder_reset(mut CView& view) {
+  auto& v = view.h.items_mut();
+  auto& e = v[0];
+  view.h.reset();  //~ ERROR GTI-S2017
+  return e;
+}
+int cell_borrow_mut(mut CView& view) {
+  auto& v = view.items_mut();
+  {
+    mut auto g = view.h.cell.borrow_mut();  //~ ERROR GTI-S2017
+    g->clear();
+  }
+  return int(v.size());
+}
+int nested_carrier_reset(mut COuter& o) {
+  auto& v = o.items();
+  o.reset();  //~ ERROR GTI-S2017
+  return int(v.size());
+}
+int generic_read<T>(mut GView<T>& view) {
+  auto& p = view.peek_mut();
+  auto& q = view.peek();  //~ ERROR GTI-S2017
+  return use2(p, q);
+}
+int generic_call(mut GView<Holder>& view) { return generic_read(view); }
+int main() { return 0; }

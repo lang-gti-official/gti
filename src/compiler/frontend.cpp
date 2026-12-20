@@ -36,6 +36,7 @@
 #include <filesystem>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -194,6 +195,53 @@ StmtList expandNamedTestCases(const StmtList &written, const std::string &scope,
     }
   }
   return result;
+}
+
+using TestCaseFunctions = std::unordered_map<std::string, std::string>;
+
+bool isSuiteUnit(const SourceGraph &graph, const SourceUnit &entry,
+                 const SourceUnit &unit) {
+  return !graph.isCompilerTrusted(unit.id) &&
+         unit.packageIdentity == entry.packageIdentity;
+}
+
+// Propose the dispatcher calls from expanded syntax. The checked catalog
+// below still owns eligibility, uniqueness and the callable for each case.
+bool predictTestCases(std::span<const StmtPtr> statements,
+                      const std::string &scope, const TargetInfo &target,
+                      bool inEntryUnit, TestCaseFunctions &cases) {
+  for (const auto &statement : statements) {
+    if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
+      if (!predictTestCases(space->declarations(),
+                            scope + space->name().lexeme + "::", target,
+                            inEntryUnit, cases))
+        return false;
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(statement.get())) {
+      if (const StmtList *branch = conditional->activeBranch(target))
+        if (!predictTestCases(*branch, scope, target, inEntryUnit, cases))
+          return false;
+    } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
+      // Let ordinary checking diagnose a written hosted entry and any
+      // annotated cases together.
+      if (inEntryUnit && scope.empty() && function->name().lexeme == "main")
+        return false;
+      const auto &generatedCase = function->generatedTestCaseName();
+      if (generatedCase.empty() &&
+          std::ranges::none_of(function->functionAttributes(),
+                               [](const auto &a) {
+                                 return a.name.lexeme == "test" && !a.argument;
+                               }))
+        continue;
+      const std::string qualified = scope + function->name().lexeme;
+      if (!cases
+               .emplace(generatedCase.empty() ? qualified : generatedCase,
+                        qualified)
+               .second)
+        return false;
+    }
+  }
+  return true;
 }
 
 std::string testSelectorLiteral(std::string_view value) {
@@ -1641,18 +1689,29 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   return preamble;
 }
 
-// Both discovery and a speculative rebuild construct exactly the same
-// compiler-generated entry. It is always subjected to normal checking.
+struct Frontend::TestDispatcherPrediction {
+  TestCaseFunctions cases;
+  bool verified = false;
+};
+
+// Both syntax prediction and ordinary discovery construct the same
+// compiler-generated entry through the normal checking pipeline.
 bool Frontend::appendTestDispatcher(
     FrontendResult &result, SourceUnit &entry,
     const std::unordered_map<std::string, std::string> &caseFunctions) {
   const std::string *original = result.sources.find(entry.path.string());
   const std::string prefix = original == nullptr ? std::string{} : *original;
+  std::vector<const TestCaseFunctions::value_type *> orderedCases;
+  orderedCases.reserve(caseFunctions.size());
+  for (const auto &testCase : caseFunctions)
+    orderedCases.push_back(&testCase);
+  std::ranges::sort(orderedCases, {}, [](const auto *testCase) {
+    return std::string_view(testCase->first);
+  });
   // Generated locals must not collide with an annotated global
   // function: generated-call lookup may cross source-unit boundaries.
   const auto freshLocal = [&](std::string candidate) {
-    while (std::binary_search(result.testCases.begin(), result.testCases.end(),
-                              candidate))
+    while (caseFunctions.contains(candidate))
       candidate += '_';
     return candidate;
   };
@@ -1661,10 +1720,11 @@ bool Frontend::appendTestDispatcher(
   std::string dispatcher = "\nint main(int " + argcName +
                            ", std::vector<std::string> " + argvName +
                            ") {\n  if (" + argcName + " != 2) { return 2; }\n";
-  for (const std::string &name : result.testCases) {
+  for (const auto *testCase : orderedCases) {
+    const auto &[name, function] = *testCase;
     dispatcher += "  if (" + argvName +
                   "[std::size_t(1)] == " + testSelectorLiteral(name) + ") { " +
-                  caseFunctions.at(name) + "(); return 0; }\n";
+                  function + "(); return 0; }\n";
   }
   dispatcher += "  return 2;\n}\n";
   const std::string expanded = prefix + dispatcher;
@@ -1677,6 +1737,11 @@ bool Frontend::appendTestDispatcher(
     token.line += lineOffset;
     token.generated = true;
   }
+  // Keep the synthetic entry out of written name lookup, as with the
+  // parser's generated async entry. Diagnostics still refer to its "main"
+  // spelling in the generated source.
+  tokens.at(1).lexeme = "annotated test entry";
+  tokens.at(1).sourceLength = 4;
   Parser parser(std::move(tokens), expanded);
   Program generated = parser.parse();
   for (const StmtPtr &statement : generated.declarations()) {
@@ -1693,7 +1758,7 @@ bool Frontend::appendTestDispatcher(
                                   : parser.errors().front().message)}));
     return false;
   } else {
-    StmtList statements = result.program.declarations();
+    StmtList statements = result.program.takeDeclarations();
     const std::size_t insertion =
         entry.declarationStart + entry.declarationCount;
     const std::size_t count = generated.declarations().size();
@@ -2085,31 +2150,6 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     result.parsingComplete = true;
     return result;
   }
-  if (options.testCatalogHint && !options.testCatalogHint->names.empty() &&
-      options.program.testSuite && options.synthesizeTestEntry &&
-      result.syntaxValid && result.sourceValid && !options.completionOffset &&
-      options.rawPointerAudit == RawPointerAuditMode::Off) {
-    // Fresh semantic and MIR checking below authenticates the hint. Keep the
-    // original parsed graph so stale names or errors get cold diagnostics.
-    FrontendResult trial;
-    trial.program = Program(result.program.declarations());
-    trial.sources = result.sources;
-    trial.sourceGraph = result.sourceGraph;
-    trial.diagnostics = result.diagnostics;
-    trial.syntaxValid = trial.sourceValid = true;
-    trial.testCases = options.testCatalogHint->names;
-    std::unordered_map<std::string, std::string> functions;
-    for (const auto &name : trial.testCases)
-      functions.emplace(name, name);
-    auto *entry = trial.sourceGraph.findUnit(trial.sourceGraph.entryUnit());
-    if (entry && appendTestDispatcher(trial, *entry, functions)) {
-      trial = checkParsed(entryPath, std::move(trial), {}, true);
-      if (trial.canGenerateCode() && trial.diagnostics.empty()) {
-        options.testCatalogHint->reused = true;
-        return trial;
-      }
-    }
-  }
   return checkParsed(entryPath, std::move(result));
 }
 
@@ -2130,10 +2170,10 @@ Frontend::analyzeParsed(const std::filesystem::path &entryPath,
   return result;
 }
 
-FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
-                                     FrontendResult result,
-                                     const DiagnosticCheckpoint &observer,
-                                     bool predictedDispatcher) const {
+FrontendResult
+Frontend::checkParsed(const std::filesystem::path &entryPath,
+                      FrontendResult result,
+                      const DiagnosticCheckpoint &observer) const {
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
@@ -2163,6 +2203,69 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     result.program = Program(std::move(expanded));
   }
 
+  // Editor checkpoints must report only the ordinary, authoritative pass.
+  if (!options.program.testSuite || !options.synthesizeTestEntry ||
+      options.program.kind != ProgramKind::Executable || observer ||
+      !result.sourceValid || !result.syntaxValid || options.completionOffset)
+    return checkExpanded(entryPath, std::move(result), observer);
+
+  TestDispatcherPrediction prediction;
+  SourceUnit *entry =
+      result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+  if (entry == nullptr)
+    return checkExpanded(entryPath, std::move(result), observer);
+  const std::span<const StmtPtr> declarations(result.program.declarations());
+  for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
+    if (isSuiteUnit(result.sourceGraph, *entry, unit) &&
+        !predictTestCases(
+            declarations.subspan(unit.declarationStart, unit.declarationCount),
+            "", options.target, unit.id == entry->id, prediction.cases))
+      return checkExpanded(entryPath, std::move(result), observer);
+  }
+
+  const std::string entrySourcePath = entry->path.string();
+  const std::string *source = result.sources.find(entrySourcePath);
+  if (prediction.cases.empty() || source == nullptr)
+    return checkExpanded(entryPath, std::move(result), observer);
+
+  const std::string writtenSource = *source;
+  const auto writtenDigest = entry->sourceDigest;
+  const std::size_t writtenCount = entry->declarationCount;
+  const std::size_t insertion = entry->declarationStart + writtenCount;
+  const std::size_t diagnosticCount = result.diagnostics.size();
+  if (appendTestDispatcher(result, *entry, prediction.cases)) {
+    result = checkExpanded(entryPath, std::move(result), observer, &prediction);
+    if (result.cancelled || prediction.verified)
+      return result;
+
+    // Discard the speculative entry before asking ordinary discovery for
+    // diagnostics. Keep the already expanded source declarations and undo
+    // only the entry-unit changes, without copying the source graph.
+    entry = result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+    StmtList written = result.program.takeDeclarations();
+    const auto first = written.begin() + static_cast<std::ptrdiff_t>(insertion);
+    const std::size_t inserted = entry->declarationCount - writtenCount;
+    written.erase(first, first + static_cast<std::ptrdiff_t>(inserted));
+    for (auto &unit : result.sourceGraph.units) {
+      if (unit.id != entry->id && unit.declarationStart >= insertion)
+        unit.declarationStart -= inserted;
+    }
+    entry->declarationCount = writtenCount;
+    entry->sourceDigest = writtenDigest;
+    result.program = Program(std::move(written));
+    result.sources.set(entrySourcePath, writtenSource);
+    result.deferredPreambleBuild.reset();
+    result.testCases.clear();
+  }
+  result.diagnostics.resize(diagnosticCount);
+  return checkExpanded(entryPath, std::move(result), observer);
+}
+
+FrontendResult
+Frontend::checkExpanded(const std::filesystem::path &entryPath,
+                        FrontendResult result,
+                        const DiagnosticCheckpoint &observer,
+                        TestDispatcherPrediction *prediction) const {
   // Compile limits decide which constant, macro and expansion requests
   // succeed, so every semantic reuse (preamble, instance analysis) keys on
   // them; lexing and parsing do not depend on them.
@@ -2319,6 +2422,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       result.semanticValid = false;
   };
   for (std::size_t attempt = 0;; ++attempt) {
+    if (prediction)
+      prediction->verified = false;
     result.diagnostics.resize(preSemanticDiagnostics);
     CompileLimits semanticLimits = options.limits;
     if (semanticLimits.errorLimit != 0)
@@ -2451,21 +2556,21 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
               std::chrono::steady_clock::now() - semanticStart)
               .count());
     }
+    if (prediction && !result.semanticValid)
+      return result;
     if (result.sourceValid && result.semanticValid &&
-        options.program.testSuite && !testDiscoveryComplete &&
+        options.program.testSuite && (!testDiscoveryComplete || prediction) &&
         !options.completionOffset) {
       testDiscoveryComplete = true;
       SourceUnit *entry =
           result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
-      auto predicted = std::move(result.testCases);
       result.testCases.clear();
-      std::unordered_map<std::string, std::string> caseFunctions;
+      TestCaseFunctions caseFunctions;
       for (const FunctionInfo *function : semantic.model().testFunctions()) {
         const SourceUnit *unit =
             result.sourceGraph.findUnit(function->sourceUnit);
         if (entry != nullptr && unit != nullptr &&
-            !result.sourceGraph.isCompilerTrusted(unit->id) &&
-            unit->packageIdentity == entry->packageIdentity) {
+            isSuiteUnit(result.sourceGraph, *entry, *unit)) {
           const std::string name =
               function->declaration->generatedTestCaseName().empty()
                   ? function->qualifiedName
@@ -2481,16 +2586,15 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         }
       }
       std::sort(result.testCases.begin(), result.testCases.end());
-      if (predictedDispatcher) {
-        // Project receipts contain only ordinary identifier-named functions.
-        // Named cases and overload changes return to the authoritative path.
-        if (!entry || !result.semanticValid || result.testCases != predicted ||
+      if (prediction) {
+        if (!entry || !result.semanticValid ||
+            caseFunctions != prediction->cases ||
             !semantic.model().executableEntryDiagnostic(
                 entry->id, entry->path.string(), true) ||
-            std::any_of(
-                caseFunctions.begin(), caseFunctions.end(),
-                [](const auto &entry) { return entry.first != entry.second; }))
+            semantic.model().executableEntryDiagnostic(entry->id,
+                                                       entry->path.string()))
           return result;
+        prediction->verified = true;
       } else if (result.semanticValid && !result.testCases.empty() &&
                  entry != nullptr) {
         if (!semantic.model().executableEntryDiagnostic(entry->id,

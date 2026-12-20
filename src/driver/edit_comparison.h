@@ -17,12 +17,11 @@ namespace lang::driver::detail {
 // compiled must equal the whole program's; any difference aborts.
 [[nodiscard]] bool compareEdits();
 
-void compareAcceptedEdit(const CompilationRequest &request,
-                         const CompilationInputs &whole,
-                         const CompilationInputs &edited,
-                         const LlvmReplacement &replacement,
-                         const std::vector<Diagnostic> &diagnostics,
-                         ProgressObserver *progress);
+void compareAcceptedEdit(
+    const CompilationRequest &request, const CompilationInputs &whole,
+    std::shared_ptr<const CheckedPackageEntries> application,
+    const LlvmReplacement &replacement,
+    const std::vector<Diagnostic> &diagnostics, ProgressObserver *progress);
 
 // Printed MIR with program-wide numbering made comparable between two
 // programs: instance references become their persistent identities, and

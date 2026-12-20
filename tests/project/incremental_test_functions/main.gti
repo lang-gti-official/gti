@@ -1,0 +1,7 @@
+// An unchanged root test shares the dispatcher with an imported test.
+import "imported.gti";
+
+[[test]] void stable() {
+    mut int observed = 3;
+    std::println(observed);
+}

@@ -1016,10 +1016,10 @@ On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys
 each eligible unit on the compiler configuration, path, exact source bytes and
 active token positions and kinds. Unsupported syntax and missing or damaged
-receipts take the ordinary parser path. An annotated test executable can reuse
-its previous list of tests to construct the dispatcher before semantic analysis.
-GTI checks the complete current test inventory against that list and retries
-ordinary discovery if a test changed or the speculative check reports a diagnostic.
+receipts take the ordinary parser path. Annotated test builds use the current
+declarations to construct the dispatcher on both cold and incremental builds.
+The frontend snapshot retains the empty catalog slot for format compatibility.
+The executable cache still stores the verified inventory for cache hits.
 
 When an edit needs the ordinary frontend, the semantic checker processes the
 current target. A clean incremental build also records the source digest of
@@ -1036,7 +1036,8 @@ units can reuse the previous check of their unused declarations. The current
 executable roots still demand every reachable instance. A matching checked
 package entry can satisfy a demand without reconstructing its body. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
-and cache-disabled builds take the complete path.
+and cache-disabled builds skip this unit-level shortcut. A test target can
+still reuse the function records described below.
 
 HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Value labels are
@@ -1242,10 +1243,25 @@ Debug information, instrumentation, emitted LLVM IR, libraries and explicit
 
 After an edit to a program's own functions, a build compiles the functions that
 the edit affects and links them with the rest of the last complete build. This
-applies to `gti build` and `gti run` of an executable with the LLVM backend at
-`-O0`, with incremental code generation and the build cache. Debug information,
-instrumentation, test suites, build reports, `--keep-cpp` and imported
-`.gtilib` files that are not packages turn it off.
+applies to project executables and test targets built by `gti build`,
+`gti run` or `gti test` with the LLVM backend at `-O0`, incremental code
+generation and the build cache. Debug information, instrumentation, build
+reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
+
+**Test targets.** Each suite keeps its own complete build. The driver compares
+edits against the source the user wrote, before the frontend added the test
+dispatcher. The frontend checks the current inventory and the compiler
+regenerates the dispatcher and named-row wrappers. The count in `--verbose`
+refers to edited source functions. A changed inventory, incompatible call
+binding or raw-pointer audit requires a complete build. A filter chooses
+which cases run and cannot hide a compilation error in another case of a
+selected suite. Suites with a handwritten `main` use the same edit checks.
+
+A suite record includes all files its procedural macros read or found
+absent. The current observations must match the complete build. An edited
+function that reads a new file requires a complete build. When unchanged
+functions skip macro expansion, their validated file dependencies remain
+part of the executable cache key.
 
 **What a complete build leaves.** It defines each function weakly and saves a
 record under `records-v1` in the build cache (`ApplicationRecords`). For each
@@ -1673,8 +1689,7 @@ Annotated test targets compile one suite, then execute each semantically selecte
 the sorted test catalog from compilation and verifies its digest on whole-program
 cache hits. Each record stores a qualified function name and an optional
 `/label` suffix. The reader preserves the exact UTF-8 label, including spaces,
-and applies the same label rules as semantic analysis. The separate incremental
-dispatcher hint still accepts only plain qualified function names.
+and applies the same label rules as semantic analysis.
 Test mode is a distinct cache input. The reusable `runTestSuites` driver owns
 selection, the bounded scheduler and result accounting; the CLI owns options
 and presentation. Legacy test executables with `main` and no annotated functions
@@ -1777,21 +1792,29 @@ LLVM consume ordinary checked calls, not a separate test execution path. Case
 arguments remain runtime expressions and listing performs no setup. Generated
 wrapper names avoid every source identifier in the graph; only public case
 identities enter discovery, filtering, JSON reports and the existing digested
-build-cache catalog. Duplicate identities fail before dispatcher construction.
+build-cache catalog. Duplicate identities are rejected.
 
-The frontend validates the attributes and selected-package source identities,
-then generates a dispatcher as ordinary GTI source in the suite's lexical
-entry context. A second semantic pass resolves that dispatcher before existing
-HIR/MIR lowering and verification. The hosted argv adapter, selected calls and
-cleanup remain existing MIR operations; neither the backend nor process runner
-infers source test semantics. The generated source is request-local and does
-not edit the user's root. Test builds load the standard owned-argument units
-needed by that hosted dispatcher. This staging deliberately incurs a second
-semantic pass for annotated suites, while native compilation still runs once.
-The compiler-owned entry resolves the selected package's annotated declarations
-by their semantic identities across unit/module visibility boundaries.
-This permission is attached to fresh generated syntax and exact semantic test
-identities; ordinary user bodies retain their normal visibility rules.
+After expanding named cases, the frontend walks the active namespace
+declarations of the suite's package. It maps each public case name to its
+qualified function or generated row wrapper. The compiler builds an ordinary
+GTI dispatcher from that map in the entry unit. The dispatcher and the
+written bodies go through semantic analysis together. The semantic model
+determines which functions are eligible and must confirm the entire mapping
+and the generated entry point before lowering. This avoids a second semantic
+pass for discovery, including on a first build or after a test is renamed.
+
+If discovery is ambiguous or the proposed dispatcher cannot be verified,
+GTI can check the written program without that dispatcher to preserve source
+diagnostics. Legacy suites with a written entry point and no annotations
+keep that entry point. Editor analysis can discover cases without generating
+an executable entry.
+
+The generated entry is local to the compilation. Test builds load the
+standard owned-argument units for its hosted argv adapter. Only the
+compiler-generated entry can resolve the selected package's annotated
+declarations by semantic identity across unit and module visibility
+boundaries. Ordinary user code retains its normal visibility rules.
+HIR and MIR use the existing entry, call, verification and cleanup paths.
 
 The cost model is one GTI/native build per suite and one process launch per
 selected function, including normal hosted argument ownership and capture of
@@ -1799,9 +1822,9 @@ that child's output. Successful cases do not enter the panic path. Isolation
 intentionally repeats global initialization and teardown; process-local state is
 not shared between cases. The initial dispatcher compares qualified-name selectors
 once per child. No test-specific runtime, extra worker thread, or exception
-mechanism is involved; the parent polls a bounded set of child handles. Ordinary non-test builds do not run test discovery or
-the second semantic pass. Build/run comparisons must retain equivalent process
-isolation rather than compare this workflow with an in-process test harness.
+mechanism is involved. The parent polls a bounded set of child handles.
+Ordinary non-test builds skip test discovery entirely. Build/run comparisons
+must retain equivalent process isolation.
 
 The verified hosted `ReturnEntry` adapter preserves returned integers in
 0..255 and maps every other integer to status 1, after invocation cleanup.
