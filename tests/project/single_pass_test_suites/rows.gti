@@ -1,0 +1,16 @@
+// Dispatch active rows with exact UTF-8 labels and ordinary call arguments.
+import std.panic;
+
+namespace cases {
+#if build.test
+  [[test("café au lait", 11, 11)]]
+  [[test(" padded ", 13, 13)]]
+  void row(int actual, int expected) {
+    mut int observed = actual;
+    if (observed != expected) { std::panic("wrong row argument"); }
+  }
+#else
+  [[test("inactive", unknown_input())]]
+  void row(int actual) {}
+#endif
+}

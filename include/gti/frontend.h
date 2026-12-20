@@ -105,7 +105,6 @@ struct FrontendOptions {
   // stay serial unless the caller has assigned this invocation a budget.
   unsigned mirLoweringJobs = 1;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
-  std::shared_ptr<TestCatalogHint> testCatalogHint;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;
   std::shared_ptr<FrontendCache> cache;
@@ -383,8 +382,12 @@ private:
                        const std::unordered_map<std::string, std::string> &);
   [[nodiscard]] FrontendResult
   checkParsed(const std::filesystem::path &entryPath, FrontendResult parsed,
-              const DiagnosticCheckpoint &observer = {},
-              bool predictedDispatcher = false) const;
+              const DiagnosticCheckpoint &observer = {}) const;
+  struct TestDispatcherPrediction;
+  [[nodiscard]] FrontendResult
+  checkExpanded(const std::filesystem::path &entryPath, FrontendResult parsed,
+                const DiagnosticCheckpoint &observer,
+                TestDispatcherPrediction *prediction = nullptr) const;
   static void
   appendParserDiagnostics(std::vector<Diagnostic> &destination,
                           const std::vector<ParseDiagnostic> &diagnostics,

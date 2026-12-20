@@ -46,7 +46,9 @@ Integrated test targets now support name filtering/exclusion, discovery listing,
 explicit empty-selection policy, bounded parallel isolated children, configurable
 per-test deadlines, and versioned JSON Lines lifecycle reporting. Runner-owned
 completion accounting is separate from test-language assertions. Integrated
-test targets also support named parameterized cases. Whole-program cache hits
+test targets also support named parameterized cases. The frontend checks the
+dispatcher alongside test bodies and validates its mapping against semantic
+discovery before lowering. Whole-program cache hits
 preserve each exact row label for filtering and reporting. Coverage, benchmarking,
 fuzzing and source-level ignored-test attributes remain follow-on goals.
 
@@ -1381,7 +1383,7 @@ Acceptance criteria:
   Eligible development builds partition by source before LLVM optimization
   and reuse native dependency objects. The layout-change regression checks a
   separately authored caller after a field moves. Across edits, the frontend
-  can restore parsed bodies and checked test discovery, HIR can restore
+  can restore parsed bodies, HIR can restore
   full-expression assignments, and MIR can restore expression-boundary checks
   for executable and diagnostics-only application bodies.
   Persisting complete checked and lowered bodies remains open.

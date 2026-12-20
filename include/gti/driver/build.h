@@ -140,7 +140,6 @@ struct BuildCacheResult {
   unsigned packageObjectUnits = 0;
   unsigned reusedPackageObjectUnits = 0;
   std::size_t reusedHirExpressions = 0;
-  bool reusedTestCatalog = false;
   std::size_t restoredMirBoundaryChecks = 0;
   std::size_t reusedVerifiedFunctions = 0;
   std::size_t reusedProceduralBodies = 0;

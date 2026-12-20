@@ -2768,8 +2768,6 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedParsedUnits)
       std::cerr << "; restored parsed bodies in "
                 << result.cache.reusedParsedUnits << " source units";
-    if (result.cache.reusedTestCatalog)
-      std::cerr << "; reused checked test catalog";
     if (result.cache.reusedHirExpressions)
       std::cerr << "; restored HIR full-expression assignments for "
                 << result.cache.reusedHirExpressions << " bodies";

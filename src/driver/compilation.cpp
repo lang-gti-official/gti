@@ -59,7 +59,6 @@ FrontendResult analyze(const CompilationRequest &request,
   options.mirVerificationCache = request.frontendReuse().mir;
   options.mirLoweringJobs = request.mirLoweringJobs();
   options.hirExpressions = request.frontendReuse().hirExpressions;
-  options.testCatalogHint = request.frontendReuse().testCatalog;
   options.bodyStore = request.frontendReuse().bodyStore;
   options.preambleCache = request.frontendReuse().preambles;
   options.sourceDebugProfile = request.debugInfo()
