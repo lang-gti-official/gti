@@ -74,6 +74,10 @@ shared range element can protect its enclosing range while naming one selected
 element; subsequent fields and selected operators project from the reference
 carrier, not from the coarser range origin. The lowering query preserves this
 distinction without changing access permissions, active-loan rules or endpoints.
+When a call borrows a guard-protected field, its staged argument names the
+checked field address. A base or interface parameter uses the corresponding
+subobject of that field. The guard's stored loan continues to protect its
+lifetime.
 
 A text result whose owner is a reference to a borrowed carrier retains its own
 producing loan. Its parent protects the carrier's physical storage, while the
