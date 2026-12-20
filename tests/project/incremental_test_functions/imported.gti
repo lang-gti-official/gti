@@ -1,0 +1,5 @@
+// The driver rebuilds this annotated function after a body edit.
+export module imported;
+import std.string;
+
+[[test]] void edited() { std::println("before-edit"); }

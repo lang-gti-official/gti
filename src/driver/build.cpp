@@ -2071,7 +2071,9 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   identity.add("native.inputs", *native);
   // RFC 0018: the current state of each file this target's procedural macros
   // read last time. Projects whose macros read nothing keep their keys.
-  if (!macroInputs.empty())
+  const bool testRecords =
+      editable && request.compilation().program().testSuite;
+  if (!testRecords && !macroInputs.empty())
     identity.add("macro.inputs", macroInputs);
   if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
@@ -2125,10 +2127,11 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
       locator.add("import.resolution",
                   static_cast<std::uint64_t>(edge.resolution));
     }
-    // The locator identifies every non-source input. Read a candidate at
-    // this path only after the ordinary cache misses; admission also requires
-    // the entire source/material hash reconstructed from the recorded sites.
+    // Suite records compare their observed macro files independently, so
+    // the first complete build can record the files it has just discovered.
     editable->key = locator.finish();
+    if (testRecords && !macroInputs.empty())
+      identity.add("macro.inputs", macroInputs);
     detail::appendBuildSourceMaterialsIdentity(identity, editable->materials);
   }
   return identity.finish();
@@ -5145,14 +5148,16 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       standardImports.empty() && moduleImports.empty() &&
       ((!compiledImport && importedObjects.empty()) || packageObjects) &&
       nativeObjectCache(request) && !request.nativeInputs().instrumentation &&
-      !request.compilation().program().testSuite && !request.buildReport() &&
+      !request.buildReport() &&
       !request.compilation().optimizationOutputs().requested() &&
       !request.compilation().debugInfo() &&
       request.compilation().llvmInstrumentation() ==
           LlvmInstrumentationMode::None;
   const bool mayReplaceParts =
       reusesChecks &&
-      request.compilation().optimization() == OptimizationLevel::O0;
+      request.compilation().optimization() == OptimizationLevel::O0 &&
+      (!request.compilation().program().testSuite ||
+       request.compilation().rawPointerAudit() == RawPointerAuditMode::Off);
   const bool keepsRecords = mayReplaceParts && request.cache();
   detail::EditableInputs editableInputs;
   bool hasEditObject = false;
@@ -5643,11 +5648,22 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       compilation = compilation.withFrontendReuse(std::move(reuse));
     }
     std::optional<detail::ApplicationRecords> records;
-    if (keepsRecords && cacheEntry && !unitProducer.empty()) {
+    const bool testSuite = compilation.program().testSuite;
+    if (keepsRecords && cacheEntry && !unitProducer.empty() &&
+        (!testSuite ||
+         (!editableInputs.key.empty() && keyedMacroInputsReadable))) {
       IdentityBuilder name;
       name.add("output", request.output().string());
       IdentityBuilder producer;
       producer.add("objects", unitProducer);
+      if (testSuite) {
+        producer.add("test inputs", editableInputs.key);
+        for (const auto &unit : editableInputs.materials.units)
+          if (!editableInputs.localById.at(unit.id)) {
+            producer.add("dependency source", unit.logicalIdentity);
+            producer.add("dependency contents", unit.sha256);
+          }
+      }
       for (const auto &group : compilation.warnings().disabledGroups())
         producer.add("hidden warning", group);
       const auto &packages = compilation.packageWarnings();
@@ -5658,7 +5674,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         producer.add("dependency", package);
       const auto file = request.cache()->root / "records-v1" / name.finish();
       if (!managedPathDiagnostic(*request.managedOutput(), file, true))
-        records.emplace(file, producer.finish());
+        records.emplace(file, producer.finish(), testSuite, keyedMacroInputs);
     } else if (mayReplaceParts) {
       records.emplace();
     }
@@ -5670,7 +5686,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     std::optional<ProjectCheckedInputs> unitStore;
     detail::VerifiedUnitQueries unitQueries{.inputs = editableInputs};
     if (cacheEntry && !editableInputs.key.empty() && !corruptCacheEntry &&
-        !compilation.applicationBodies() &&
+        !compilation.applicationBodies() && !testSuite &&
         compilation.rawPointerAudit() == RawPointerAuditMode::Off) {
       unitStore.emplace(*request.managedOutput(),
                         request.cache()->root / "verified-units-v1",
@@ -5707,8 +5723,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           "gti: compiled library: " + std::string(error.what());
       return result;
     }
+    hasEditObject = records && result.compilation.succeeded() &&
+                    result.compilation.artifact->objects.size() > codegen.units;
     if (macroInputRecord && macroSnapshot && result.compilation.succeeded()) {
-      const auto observed = macroSnapshot->hostInputs();
+      // A partial test build can omit the macros that read these files.
+      // The edit validated the complete observations before reusing code.
+      const auto observed = testSuite && hasEditObject
+                                ? records->macroInputs()
+                                : macroSnapshot->hostInputs();
       if (!keyedMacroInputsReadable || observed != keyedMacroInputs) {
         // The keys above did not cover what this build read. Remember the
         // new set for the next build and publish nothing under them.
@@ -5722,8 +5744,6 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
     if (records)
       result.cache.edit = records->outcome();
-    hasEditObject = records && result.compilation.succeeded() &&
-                    result.compilation.artifact->objects.size() > codegen.units;
     if (unitStore && macroInputsHeld && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
         !unitQueries.current.empty()) {
