@@ -1120,6 +1120,14 @@ call input: the dependent source, already recorded, is the exact owner whose
 content it certifies. So `this.backend.inspect(this.entries[i].field)` does not
 conflict with the mutable receiver `this.backend`. Reached any other way, the
 entry still protects the whole formal.
+
+For a field borrowed through a single accessor result backed solely by this
+owned-content witness, the projected place already records the owner and
+accessor identity. The overlap check retains that projection without adding
+the unprojected container again. Sibling fields of the same result can
+therefore be passed together. An overlapping field, the whole container,
+or paths through different accessor results still conflict with a write.
+Independent stored dependencies retain their own checks.
 Reference-returning helpers preserve the physical view address and its stored
 owner separately, including when their result is immediately used to construct
 a cursor or another source-defined adapter. A retained adapter keeps the exact
