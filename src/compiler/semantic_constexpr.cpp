@@ -1691,11 +1691,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             }
             base = stageBaseSnapshot.get();
           }
-          struct StagingBaseScope {
-            Impl &worker;
-            const SemanticModel *previous;
-            ~StagingBaseScope() { worker.stagedBase = previous; }
-          } scope{worker, std::exchange(worker.stagedBase, base)};
+          const StagedBaseScope scope(worker, *base);
           return analyze(worker);
         },
         [&](const StagedInstanceKeyView &request,

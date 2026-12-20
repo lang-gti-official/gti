@@ -9179,6 +9179,15 @@ private:
   // Staging lends this base during a synchronous instance analysis. HIR
   // consumes the resulting delta before the caller can mutate its model.
   const SemanticModel *stagedBase = nullptr;
+  struct StagedBaseScope {
+    Impl &worker;
+    const SemanticModel *previous;
+    StagedBaseScope(Impl &worker, const SemanticModel &base)
+        : worker(worker), previous(std::exchange(worker.stagedBase, &base)) {}
+    ~StagedBaseScope() { worker.stagedBase = previous; }
+    StagedBaseScope(const StagedBaseScope &) = delete;
+    StagedBaseScope &operator=(const StagedBaseScope &) = delete;
+  };
   const SemanticModel &borrowedInstanceBase(const SemanticModel &owned) const {
     if (summaryBase)
       return *summaryBase;
