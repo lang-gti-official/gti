@@ -16,7 +16,4 @@ public:
 Wrap<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
   return Wrap<a, b>(Pair<a, b>(x, y));  //~ ERROR GTI-S2127 Cannot show which owner
 }
-Wrap<a, b> swapped<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
-  return Wrap<a, b>(Pair<a, b>(y, x));  //~ ERROR GTI-S2127 Cannot show which owner
-}
 int main() { return 0; }

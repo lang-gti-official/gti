@@ -6529,6 +6529,16 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
            "GTI-S2021");
     return;
   }
+  // Runs once the returned value has been analyzed and checked.
+  struct WrittenReturnRegions {
+    Impl &impl;
+    const ReturnStmt &stmt;
+    std::size_t before;
+    ~WrittenReturnRegions() {
+      if (impl.diagnostics.size() == before)
+        impl.validateWrittenReturnRegions(stmt.value());
+    }
+  } writtenReturnRegions{*this, stmt, diagnostics.size()};
   if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && currentClass)
     validateReturnedFieldRegion(*currentFunctionDeclaration, *currentClass,
                                 stmt.value());
@@ -6584,15 +6594,28 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       requireInitializedReceiver(stmt.keyword());
       return;
     }
+    const auto regionErrors = [&] {
+      return std::count_if(diagnostics.begin(), diagnostics.end(),
+                           [](const auto &diagnostic) {
+                             return diagnostic.code == "GTI-S2127";
+                           });
+    };
+    const auto regionErrorsBeforeValue = regionErrors();
     const SemanticType valueType =
         analyzeInitializer(stmt.value(), currentReturnType);
     if (currentReturnType.referenceAccess == AccessMode::Mutable) {
       recordMutableBindingUse(stmt.value());
     }
     forceProgramStorageBoundaryAccess(stmt.value());
+    // A region error inside the returned expression (an argument that does
+    // not outlive its parameter's written region) already reports the
+    // supplier the returned call would name.
     const bool regionValid =
         lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
-        validateReturnedCallRegion(*currentFunctionDeclaration, stmt.value());
+        (regionErrors() == regionErrorsBeforeValue
+             ? validateReturnedCallRegion(*currentFunctionDeclaration,
+                                          stmt.value())
+             : false);
     validateReferenceReturn(currentReturnType, valueType, stmt.value(),
                             regionValid);
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
@@ -7870,7 +7893,12 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   struct WrittenRegions {
     Impl &impl;
     const VariableDecl &stmt;
-    ~WrittenRegions() { impl.validateWrittenConstructionRegions(stmt); }
+    ~WrittenRegions() {
+      const std::size_t before = impl.diagnostics.size();
+      impl.validateWrittenConstructionRegions(stmt);
+      if (impl.diagnostics.size() == before)
+        impl.validateWrittenDeclarationRegions(stmt);
+    }
   } writtenRegions{*this, stmt};
   const SourceDebugRegionGuard sourceRegion{*this, stmt};
   const std::size_t declarationDiagnosticStart = diagnostics.size();

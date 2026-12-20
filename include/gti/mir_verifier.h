@@ -66,6 +66,12 @@ enum class MirBorrowRejectionKind {
   // A return puts in some part of the result an owner that the result's
   // regions do not name for that part.
   UnnamedResultSupplier,
+  // An object holding a borrow its constructor stored goes into a container
+  // whose element borrows MIR does not record.
+  ContainedConstructorStore,
+  // A borrow is read through a container element that a constructor filled
+  // with borrowed referents; MIR cannot tell which referent it names.
+  ConstructorStoreElementBorrow,
 };
 
 struct MirBorrowRejection {

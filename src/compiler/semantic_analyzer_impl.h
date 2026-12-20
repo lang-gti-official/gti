@@ -3412,7 +3412,8 @@ private:
   // cannot name it (an elided slot, a type parameter, a payload or capture).
   [[nodiscard]] std::optional<std::string>
   storedPathResultRegion(const TypeRef &written, const SemanticType &result,
-                         std::span<const StoredField> fields) const;
+                         std::span<const StoredField> fields,
+                         bool referent = false) const;
   // A result written with a region.
   [[nodiscard]] static bool
   hasExplicitBorrowContract(const FunctionDecl &syntax);
@@ -3519,6 +3520,69 @@ private:
   // lifetime arguments into the constructor's parameter regions.
   void validateWrittenPatternRegions(const TypeRef &use, const Token &site);
   void validateWrittenConstructionRegions(const VariableDecl &declaration);
+  // RFC 0004 written regions of a value: what the written types it is read
+  // or built from say each reference it carries may live for. A value lives
+  // no longer than every region listed at a position; an empty list knows
+  // nothing about that position.
+  struct WrittenRegionTree {
+    bool known = false;
+    std::string name; // last segment of the written type's name
+    std::vector<std::string> reference;
+    std::vector<std::vector<std::string>> lifetimes;
+    std::vector<WrittenRegionTree> types;
+  };
+  using WrittenRegionBindings =
+      std::vector<std::pair<std::string, std::vector<std::string>>>;
+  using WrittenTypeBindings =
+      std::vector<std::pair<std::string, WrittenRegionTree>>;
+  // The body whose written regions are in scope: its parameters, its
+  // binders and the class's, and the relations it may assume (declared in
+  // each `||` alternative, plus those its signature's types imply).
+  struct WrittenRegionContext {
+    std::vector<const Parameter *> parameters;
+    WrittenRegionBindings scope;
+    std::vector<std::vector<std::pair<std::string, std::string>>> alternatives;
+  };
+  [[nodiscard]] std::optional<WrittenRegionContext> writtenRegionContext();
+  [[nodiscard]] WrittenRegionTree
+  writtenTypeRegions(const TypeRef &type,
+                     const WrittenRegionBindings &lifetimes,
+                     const WrittenTypeBindings &types) const;
+  [[nodiscard]] WrittenRegionTree
+  writtenValueRegions(const WrittenRegionContext &context, const Expr *value,
+                      std::size_t depth = 0);
+  [[nodiscard]] WrittenRegionTree
+  writtenFieldRegions(const WrittenRegionContext &context, const Expr &object,
+                      const Token &field, std::size_t depth);
+  // Binds a member's class binders and type parameters from its receiver's
+  // written regions; false when the receiver's class is not `owner`.
+  bool bindReceiverRegions(const WrittenRegionContext &context,
+                           const Expr &receiver, ClassId owner,
+                           WrittenRegionBindings &lifetimes,
+                           WrittenTypeBindings &types, std::size_t depth);
+  // Binds callee binders from written lifetime arguments; `infer` also
+  // binds the others from the arguments' written regions.
+  void bindCallRegions(const WrittenRegionContext &context,
+                       const std::vector<GenericParameter> &binders,
+                       std::span<const Parameter> parameters,
+                       const std::vector<TypeRef> &written,
+                       std::span<const ExprPtr> arguments, bool infer,
+                       WrittenRegionBindings &lifetimes, std::size_t depth);
+  [[nodiscard]] bool writtenRegionOutlives(const WrittenRegionContext &context,
+                                           const std::string &longer,
+                                           const std::string &shorter) const;
+  // The first region of `value` that does not outlive the region `target`
+  // requires at the same position: {value region, target region}.
+  [[nodiscard]] std::optional<std::pair<std::string, std::string>>
+  writtenRegionMismatch(const WrittenRegionContext &context,
+                        const WrittenRegionTree &value,
+                        const WrittenRegionTree &target) const;
+  // A written region a value holds must outlive the written region of the
+  // place it flows into: a constructor, method or function parameter, a
+  // field it is assigned to, a declared local or the result (GTI-S2127).
+  void validateWrittenRegionFlow(const Expr &expression);
+  void validateWrittenDeclarationRegions(const VariableDecl &declaration);
+  void validateWrittenReturnRegions(const ExprPtr &value);
   // A receiver written with class lifetime arguments substitutes them into
   // the selected method's parameter regions.
   void validateReceiverCallRegions(const Expr &receiver,

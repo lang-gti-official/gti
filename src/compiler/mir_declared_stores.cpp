@@ -881,6 +881,17 @@ private:
   void verifyReferentStores(const MirBody &body, std::size_t owner) {
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
+        if (!constructedReferentsProtected(body, instruction)) {
+          result.errors.push_back(
+              {.bodyKind = body.kind,
+               .owner = owner,
+               .block = block.id,
+               .instruction = instruction.id,
+               .message = "a construction may keep a borrow that nothing "
+                          "protects",
+               .borrow = {.kind = MirBorrowRejectionKind::UnprotectedStore}});
+          continue;
+        }
         const auto *target =
             !instruction.tombstone &&
                     instruction.kind == MirInstructionKind::Call &&
@@ -911,6 +922,70 @@ private:
           break;
         }
       }
+  }
+
+  // A constructor that keeps a reference parameter's referent in the object
+  // (a declared store, as `Idx(int&<a> x) { this.items.push_back(...); }`)
+  // needs that argument kept borrowed by the object, as a call's stored
+  // argument does: this body's own local or a reference formal. An element
+  // a call returned, such as `xs[0]`, is neither.
+  bool constructedReferentsProtected(const MirBody &body,
+                                     const MirInstruction &instruction) {
+    if (instruction.tombstone ||
+        instruction.kind != MirInstructionKind::Construct ||
+        !instruction.constructorTarget)
+      return true;
+    const auto *constructor =
+        program.findConstructorInstance(*instruction.constructorTarget);
+    if (!constructor ||
+        instruction.operands.size() != constructor->parameterTypes.size() ||
+        constructor->parameterBindings.size() !=
+            constructor->parameterTypes.size())
+      return true;
+    const auto &bindings = constructor->parameterBindings;
+    for (const auto &row : constructor->body.referentStores) {
+      if (row.destination != 0)
+        continue;
+      const auto found =
+          std::find(bindings.begin(), bindings.end(), row.source);
+      if (found == bindings.end())
+        continue;
+      const auto index = static_cast<std::size_t>(found - bindings.begin());
+      if (constructor->parameterTypes[index].kind != SemanticType::Reference)
+        continue;
+      const MirOperand *argument = &instruction.operands[index];
+      if (argument->kind == MirOperandKind::Value)
+        if (const auto *stage = definition(body, argument->value);
+            stage && stage->kind == MirInstructionKind::CallInput &&
+            stage->operands.size() == 1)
+          argument = &stage->operands.front();
+      if (argument->kind == MirOperandKind::Loan
+              ? mirReferentFormal(body, argument->loan).has_value()
+          : argument->kind == MirOperandKind::BorrowRead
+              ? mirReferentFormalPlace(body, argument->place).has_value()
+              : false)
+        continue;
+      const auto localPlace = [&](MirPlaceId id) {
+        const auto *place = body.findPlace(id);
+        return place && place->root == MirPlaceRootKind::Binding &&
+               !place->capture &&
+               std::all_of(place->projections.begin(), place->projections.end(),
+                           [](const auto &part) {
+                             return part.kind == MirProjectionKind::Field;
+                           });
+      };
+      const auto *loan = argument->kind == MirOperandKind::Loan
+                             ? body.findLoan(argument->loan)
+                             : nullptr;
+      if (loan && loan->access == AccessMode::ReadOnly && !loan->entry &&
+          localPlace(loan->source))
+        continue;
+      if (argument->kind == MirOperandKind::BorrowRead &&
+          localPlace(argument->place))
+        continue;
+      return false;
+    }
+    return true;
   }
 
   bool declaredStoreResolved(const MirBody &body, const MirInstruction &call,

@@ -7620,7 +7620,8 @@ struct CompleteBorrowParameterEntry {
 // including every guarded path, and its exact already-materialized referents.
 [[nodiscard]] std::optional<CompleteBorrowParameterEntry>
 completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
-                                 std::size_t owner, HirBindingId binding) {
+                                 std::size_t owner, HirBindingId binding,
+                                 bool unconditional = false) {
   const auto *function = body.kind == MirBodyKind::Function
                              ? program.findFunctionInstance(owner)
                              : nullptr;
@@ -7686,9 +7687,12 @@ completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
   if (inventory->empty())
     return reference ? std::nullopt : std::optional{std::move(result)};
   // Existing unconditional carriers retain their original proof. This entry
-  // extension is required when that inventory has real alternative guards.
+  // extension is required when that inventory has real alternative guards,
+  // or, on request, to name each part of an unconditional by-value carrier
+  // storing several references.
   if (std::none_of(inventory->begin(), inventory->end(),
-                   [](const auto &path) { return !path.conditions.empty(); }))
+                   [](const auto &path) { return !path.conditions.empty(); }) &&
+      (!unconditional || reference || receiverClass || inventory->size() < 2))
     return std::nullopt;
   const MirLoan *entry = nullptr;
   for (const auto &loan : body.loans) {
@@ -18966,6 +18970,19 @@ completeBorrowSourcePath(const MirProgram &program,
   const auto retainedCarrierInput = [&](const State &state,
                                         MirPlaceId id) -> Fact {
     auto fact = fromPlace(state, id);
+    // A by-value carrier formal storing several references names each
+    // part's caller-owned referent, so a receiver call returning one part
+    // (`q.get_second()`) depends on that part's referent alone.
+    if (!fact && id && id <= body.places.size() && parameters)
+      if (const auto *place = body.findPlace(id);
+          place && place->root == MirPlaceRootKind::Binding &&
+          place->projections.empty() && place->initiallyAvailable &&
+          std::count(parameters->begin(), parameters->end(), place->binding) ==
+              1)
+        if (const auto entry = completeBorrowParameterEntryFact(
+                program, body, owner, place->binding, true);
+            entry && entry->carrier == id)
+          fact = entry->dependencies;
     if (!fact || !id || id > identities.size())
       return fact;
     const auto &key = identities[id - 1];

@@ -12408,6 +12408,39 @@ private:
           !(mappedValue && isRangeIteratorValue(*mappedValue)))
         originLoan = alias->storedDependency;
     }
+    // A reference relayed from an element that a constructor filled with
+    // borrowed referents (`t.items[0].ref()`, or `v.ref()` after
+    // `View<a> v = t.items[0];`) names one referent of the construction's
+    // group. MIR cannot yet place it within that group: refuse it rather
+    // than guess its owner.
+    for (const auto &mapping : value.borrowFields) {
+      const auto input =
+          mapping.sourceFields.empty()                   ? std::nullopt
+          : mapping.origin == BorrowOriginKind::Receiver ? receiverValue(value)
+          : mapping.origin == BorrowOriginKind::Argument &&
+                  mapping.parameter < arguments.size()
+              ? std::optional<HirValueId>{arguments[mapping.parameter]}
+              : std::nullopt;
+      if (!input)
+        continue;
+      const auto held = withOwnerContents(loansForValue(*input)).groups;
+      std::vector<MirLoanId> groups(held.begin(), held.end());
+      // A local copy of an element names the groups its binding carries.
+      const auto inputPlace = valuePlaces.find(*input);
+      if (const MirPlace *place = inputPlace == valuePlaces.end()
+                                      ? nullptr
+                                      : output.findPlace(inputPlace->second);
+          place && place->root == MirPlaceRootKind::Binding)
+        for (const MirLoan &carried : output.loans)
+          if (std::find(carried.carriers.begin(), carried.carriers.end(),
+                        place->binding) != carried.carriers.end())
+            groups.push_back(carried.id);
+      if (constructorStoreGroup(std::move(groups))) {
+        rejectSource(value.id,
+                     MirBorrowRejectionKind::ConstructorStoreElementBorrow);
+        break;
+      }
+    }
     const bool owningArgument = borrowsOwningArgument(value);
     if (owningArgument)
       originLoan = 0;
@@ -14971,6 +15004,26 @@ private:
         }
         std::vector<MirLoanId> pending{record->parent,
                                        record->storedDependency};
+        // A composed stored loan also hangs from the authority of each
+        // further input it retains (the verifier's additional loan
+        // authorities), such as a temporary element borrow passed for a
+        // result's second region.
+        const auto pushAuthorities = [&](const MirLoan &loan) {
+          if ((loan.kind != MirLoanKind::Stored && !loan.referenceSelection) ||
+              loan.entry || loan.escapes)
+            return;
+          for (const auto &dependency : loan.additionalDependencies) {
+            if (dependency.parent != 0) {
+              pending.push_back(dependency.parent);
+            } else if (const MirPlace *source =
+                           output.findPlace(dependency.source);
+                       source != nullptr &&
+                       source->root == MirPlaceRootKind::Loan) {
+              pending.push_back(source->loan);
+            }
+          }
+        };
+        pushAuthorities(*record);
         while (!pending.empty()) {
           const MirLoanId parent = pending.back();
           pending.pop_back();
@@ -14980,6 +15033,7 @@ private:
           if (ancestor != nullptr) {
             pending.push_back(ancestor->parent);
             pending.push_back(ancestor->storedDependency);
+            pushAuthorities(*ancestor);
           }
         }
       }
@@ -17332,6 +17386,67 @@ private:
     }
   }
 
+  // Whether a stored group is one a construction keeps through its
+  // constructor's declared store of a reference argument's referent
+  // (`Idx(int&<a> x) { this.items.push_back(View<a>(x)); }`).
+  [[nodiscard]] bool constructionKeepsReferent(const MirLoan &loan) const {
+    const HirValue *producer = findValue(loan.producedBy);
+    const auto *built =
+        producer && producer->constructorTarget
+            ? program.findConstructorInstance(*producer->constructorTarget)
+            : nullptr;
+    return loan.kind == MirLoanKind::Stored && built &&
+           std::any_of(built->declaredStores.begin(),
+                       built->declaredStores.end(),
+                       [](const DeclaredStore &store) {
+                         return store.referent && store.destination == 0 &&
+                                store.source != 0;
+                       });
+  }
+
+  // Whether one of these groups, or a group they derive from, is kept by a
+  // constructor's declared store, or is a group over the same referent.
+  [[nodiscard]] bool
+  constructorStoreGroup(std::vector<MirLoanId> pending) const {
+    std::set<MirPlaceId> keptReferents;
+    for (const MirLoan &loan : output.loans)
+      if (constructionKeepsReferent(loan))
+        keptReferents.insert(loan.source);
+    if (keptReferents.empty())
+      return false;
+    std::set<MirLoanId> seen;
+    while (!pending.empty()) {
+      const MirLoanId current = pending.back();
+      pending.pop_back();
+      if (current == 0 || !seen.insert(current).second)
+        continue;
+      const MirLoan *loan = output.findLoan(current);
+      if (!loan)
+        continue;
+      if (constructionKeepsReferent(*loan) ||
+          (loan->kind == MirLoanKind::Stored &&
+           keptReferents.contains(loan->source)))
+        return true;
+      pending.push_back(loan->parent);
+      pending.push_back(loan->storedDependency);
+      for (const auto &dependency : loan->additionalDependencies)
+        pending.push_back(dependency.parent);
+    }
+    return false;
+  }
+
+  // Whether a value holds a borrow that a construction keeps through its
+  // constructor's declared store, directly, as a group derived from one, or
+  // as a group over the same referent.
+  [[nodiscard]] bool constructorStoreValue(HirValueId id) const {
+    const HirValue *value = findValue(id);
+    if (!value || value->info.type.kind == SemanticType::Reference ||
+        !mirTypeMayHoldDependencies(value->info.type, value->info.traits))
+      return false;
+    const auto groups = withOwnerContents(loansForValue(id)).groups;
+    return constructorStoreGroup({groups.begin(), groups.end()});
+  }
+
   // A retaining source call transfers value dependencies into caller storage.
   // Keep the original groups and their scopes, just as for a direct store;
   // this does not create permission or infer retention from a nominal type.
@@ -17376,6 +17491,20 @@ private:
       carries = carries || !loansForValue(*receiver).groups.empty();
     if (!carries)
       return;
+    // A container's `mut` method (`push_back`, `insert`) keeps what it is
+    // given in its receiver, but unsafe storage hides that store from the
+    // analysis. An object a constructor filled with borrowed referents would
+    // lose those borrows there: reject it until containers record what
+    // their elements borrow.
+    if (target->owner && !target->staticMember &&
+        receiverAllowsMutation(target->receiverMutability) && retainingAnalysis)
+      for (const auto argument : arguments)
+        if (constructorStoreValue(argument) &&
+            !retainingAnalysis->functionTargets(target->id)) {
+          rejectSource(argument,
+                       MirBorrowRejectionKind::ContainedConstructorStore);
+          return;
+        }
     const auto &effects = callRetention(*target);
     if (!effects.complete)
       retainAssumedStores(value, arguments, *target, [&] {
@@ -19996,6 +20125,17 @@ private:
       for (const auto &path : derived.paths)
         if (projectBorrowFields(sourcePlace, path.fields, path.conditions) == 0)
           valid = false;
+    } else if (derived.kind == MirLoanKind::Stored &&
+               derived.paths.size() > 1) {
+      // A by-value formal storing several references hands each one's
+      // referent to its own result part. Materialize each path's referent so
+      // the program verifier can name the part a receiver call returns.
+      const MirPlace *formal = output.findPlace(sourcePlace);
+      if (formal && formal->root == MirPlaceRootKind::Binding &&
+          formal->projections.empty() && formal->initiallyAvailable &&
+          formal->type.kind == SemanticType::Class)
+        for (const auto &path : derived.paths)
+          (void)projectBorrowFields(sourcePlace, path.fields, path.conditions);
     }
     const MirPlace *place = output.findPlace(sourcePlace);
     if (derived.kind == MirLoanKind::Stored && place &&

@@ -1,4 +1,6 @@
 // A two-region result keeps its first region's supplier borrowed.
+// The test guards the per-part claim against narrowing away the first part's
+// supplier. The single-region rule before it kept every supplier borrowed.
 class Pair<lifetime a, lifetime b> {
   int&<a> first;
   int&<b> second;

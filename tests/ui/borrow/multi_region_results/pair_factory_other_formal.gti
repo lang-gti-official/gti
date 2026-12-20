@@ -1,16 +1,25 @@
-// A two-region result cannot be supplied by a parameter in neither region.
+// A result cannot be supplied by a parameter in none of its regions.
 class Pair<lifetime a, lifetime b> {
   int&<a> first;
   int&<b> second;
 public:
   Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
 };
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+};
 Pair<a, b> other<lifetime a, lifetime b, lifetime c>(int&<a> x, int&<b> y,
                                                      int&<c> z) {
-  return Pair<a, b>(x, z);  //~ ERROR GTI-S2127 regions do not name
+  return Pair<a, b>(x, z);  //~ ERROR GTI-S2127 borrows region 'c', which is not declared to outlive the region 'b'
+}
+Plain<a> named<lifetime a, lifetime c>(int&<a> x, int&<a> y, int&<c> z) {
+  return Plain<a>(z);  //~ ERROR GTI-S2127 borrows region 'c', which is not declared to outlive the region 'a'
 }
 int main() {
   int x = 1; int y = 2; int z = 3;
   Pair<_, _> pair = other(x, y, z);
+  Plain<_> plain = named(x, y, z);
   return 0;
 }

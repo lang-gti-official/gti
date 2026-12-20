@@ -1,0 +1,32 @@
+// A constructor stores an argument only where the stored element's region matches.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Two<lifetime a, lifetime b> {
+public:
+  mut std::vector<View<a>> lefts;
+  mut std::vector<View<b>> rights;
+  Two(int&<a> x, int&<b> y) {
+    this.lefts.push_back(View<a>(y));  //~ ERROR GTI-S2127
+  }
+  Two<lifetime d>(int&<d> x) requires outlives<d, a> {
+    this.rights.push_back(View<b>(x));  //~ ERROR GTI-S2127
+  }
+  Two<lifetime d>(int&<d> x, bool flag) requires outlives<d, b> {
+    this.rights.push_back(View<b>(x));
+  }
+};
+class Other<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  Other(int&<a> x, int&<b> y) : first(x) {}
+  int read(int&<b> y) {
+    View<a> view = View<a>(y);  //~ ERROR GTI-S2127
+    return view.get();
+  }
+};
+int main() { return 0; }

@@ -508,6 +508,22 @@ supplies `b` (GTI-S2127). A result that names a region of its class, `this`,
 `static` or `_` beside its other regions keeps the single-region rule, as does
 a result holding a `mut` reference: its first region alone supplies it.
 
+A value whose written type names regions flows only into places whose written
+regions it outlives, as in Rust. A constructor or call argument, a field
+assignment in a constructor, a local initialized from a value of its own type,
+and a returned value are each checked against the destination's written
+regions. A call's receiver fixes its class's regions only when the method is
+`mut`; a shared receiver may be read at shorter regions. What a function or
+method body stores in a `mut` place is checked against its declared stores
+instead (GTI-S2045).
+`Pair<a, b>(y, x)` with `x` in `a` and `y` in `b`, `View<a>(y)` pushed into a
+`std::vector<View<a>>` field, and `View<a> v = View<a>(y);` are each GTI-S2127
+unless `requires outlives<b, a>` says so. A by-value parameter's parts keep
+their written regions: in `f(Pair<a, b> q)`, both `q.second` and
+`q.get_second()` are in `b`, so `Pair<a, b>(q.second, z)` is GTI-S2127. A
+region the source does not spell out (elided, `_`, `auto`, a function value or
+a parameter pack) is left to the borrow checker.
+
 For the same reason, returning a local reference returns whatever its
 initializer may designate. `int& k = either(keep, other); return k;` may
 return `other`, so it is checked exactly as `return either(keep, other);`:
@@ -806,8 +822,12 @@ public:
 refers to, directly or through a `mut` method with that declared store. Each
 construction keeps every such argument borrowed while the object is live,
 so writing it then is GTI-S2017, and the object cannot outlive a local it
-borrows. A parameter in another region, or with no written region, cannot be
-stored this way (GTI-S2045). Some constructor stores are still refused:
+borrows. A parameter with no written region cannot be stored this way
+(GTI-S2045), and storing one in another region is GTI-S2127 where the
+element is built (`View<a>(y)` for `y` in `b`). Each argument must be the
+caller's own reference: an element of a local container
+(`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method.
+Some constructor stores are still refused:
 
 - A class that holds a reference field directly takes its constructor's
   suppliers from its field initializers, so its constructor body cannot store
@@ -818,6 +838,16 @@ stored this way (GTI-S2045). Some constructor stores are still refused:
   store one.
 - A function cannot yet return such an object (`return Idx<a>(x);` is
   GTI-S2017).
+- A borrow cannot yet be read through an element such an object stores
+  (`idx.items[0].ref()`, or `v.ref()` after `View<a> v = idx.items[0];`, is
+  GTI-S2045). Reading a value through it (`idx.items[0].get()`) is accepted.
+- Such an object cannot yet go into a container through a call whose
+  stores the borrow checker cannot follow, because its borrows would end
+  there: `v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` and
+  `v.insert(0, Idx<_>(x));` are GTI-S2045. This lifts once a value moved
+  into a container hands its borrows to the container. Assigning it to an
+  existing element (`v[0] = Idx<_>(x);`) is accepted, and the container
+  keeps the borrow.
 
 This does not yet cover parameter packs, or operations whose stores the
 borrow checker does not model. A call of unknown effect is refused
@@ -847,12 +877,20 @@ accepts are still rejected, never the reverse:
   (`int&<b> f(Pair<a, b> p)`); a temporary receiver keeps only the selected
   region's owner.
 - A result naming several regions is rejected when it is relayed through a
-  generic by-value function (`return id(Pair<a, b>(x, y));`, GTI-S2127) or
+  generic by-value function (`return id(Pair<a, b>(x, y));`, GTI-S2127),
   wrapped in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`,
-  GTI-S2127). A method result naming its class's region beside one of its
-  own (`Pair<a, b> both<lifetime b>(int&<b> y)` in `C<a>`) is rejected too
-  (GTI-S2085), and so is a result whose `mut` reference fields have different
-  regions (`MutPair<a, b>`).
+  GTI-S2127), or relayed through a recursive call or a virtual call
+  (`return m.make(x, y);`, GTI-S2127): MIR has no summary of the self-call
+  or of the dispatched call to check the result's parts against. The virtual
+  method itself is accepted. A method result naming its class's region
+  beside one of its own (`Pair<a, b> both<lifetime b>(int&<b> y)` in `C<a>`)
+  is rejected too (GTI-S2085), and so is a result whose `mut` reference
+  fields have different regions (`MutPair<a, b>`).
+- A carrier whose second part borrows a container element keeps the
+  container borrowed while the carrier's binding is in scope, even when the
+  carrier is not used again: `Pair<_, _> p = make(x, ys[0]);` or
+  `Pair<_, _> p{x, ys[0]};` followed by `ys.push_back(3);` is GTI-S2017.
+  With the element in the first part (`make(ys[0], x)`) it is accepted.
 - A reference taken from one part of a local carrier with several regions
   (`int& f = pair.first_ref();`) keeps all of the carrier's owners borrowed.
 - A borrow conflict inside a generic body is reported for each concrete

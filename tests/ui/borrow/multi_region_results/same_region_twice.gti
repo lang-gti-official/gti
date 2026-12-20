@@ -1,4 +1,6 @@
 // A result naming one region twice takes either part from any of its suppliers.
+// Rust accepts this crossed body. The test guards per-part suppliers against
+// splitting one shared region into separate parts, which would reject it.
 //@ run-pass
 //@ exit-code: 0
 class Pair<lifetime a, lifetime b> {

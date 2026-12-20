@@ -808,6 +808,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::StaticRetention ||
         error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
         error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
+        error.borrow.kind ==
+            MirBorrowRejectionKind::ContainedConstructorStore ||
+        error.borrow.kind ==
+            MirBorrowRejectionKind::ConstructorStoreElementBorrow ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
@@ -877,6 +881,34 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       if (span &&
           error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
         addGuarded(*span);
+        continue;
+      }
+      if (span && error.borrow.kind ==
+                      MirBorrowRejectionKind::ConstructorStoreElementBorrow) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This borrows through a container element that a constructor "
+            "filled with borrowed references. The borrow checker cannot yet "
+            "tell which of the constructor's arguments it borrows.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Read the element's value, such as `items[0].get()`, instead "
+              "of a reference from it.");
+        continue;
+      }
+      if (span && error.borrow.kind ==
+                      MirBorrowRejectionKind::ContainedConstructorStore) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This puts an object into a container while it holds a borrow "
+            "that its constructor stored. The container would not keep that "
+            "borrow's owner unchanged.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Keep the object in a local outside the container while its "
+              "borrows are needed.");
         continue;
       }
       if (span) {
