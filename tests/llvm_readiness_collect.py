@@ -28,6 +28,7 @@ COLLECTION_SCHEMA = "gti.llvm.readiness-collection/v1"
 RECEIPT_SCHEMA = "gti.llvm.readiness-member-receipt/v1"
 MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 MAX_METADATA_BYTES = 128 * 1024 * 1024
+MAX_PROBE_TIMEOUT_SECONDS = 600
 OPTIMIZED = {"Release", "RelWithDebInfo", "MinSizeRel"}
 ROLES = {"positive-admission", "expected-rejection-control", "unclassified"}
 HOST_MODE = "canonical-repository-actual-host/v1"
@@ -242,7 +243,7 @@ def make_binding(plan: dict, report: dict, helper: Path, *, scope: str) -> dict:
 def run_probe(command: list[str], cwd: Path, directory: Path, *,
               timeout: float, output_limit: int = MAX_OUTPUT_BYTES) -> dict:
     """Retain bounded raw streams and kill the process group on interruption."""
-    audit.require(0 < timeout <= 600 and 0 < output_limit <= MAX_OUTPUT_BYTES,
+    audit.require(0 < timeout <= MAX_PROBE_TIMEOUT_SECONDS and 0 < output_limit <= MAX_OUTPUT_BYTES,
                   "invalid probe resource bounds")
     started = time.monotonic()
     status = "completed"
