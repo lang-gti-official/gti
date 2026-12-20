@@ -1334,7 +1334,7 @@ private:
       return false;
     pointeeVisits.push_back(pointee);
     const bool result =
-        native_llvm::mutexComposition(program, pointee,
+        native_llvm::mutexComposition(program, types, pointee,
                                       [this](const SemanticType &leaf) {
                                         return natives(leaf) ||
                                                metadata(leaf).has_value();
@@ -3717,7 +3717,7 @@ public:
     // A payload or other leaf may be hierarchy storage with exact dispatch
     // metadata; its operations keep their own hierarchy proofs.
     const auto composition = native_llvm::mutexComposition(
-        program, type,
+        program, types, type,
         [this](const SemanticType &leaf) { return representedValue(leaf); });
     if (!composition)
       return std::nullopt;
