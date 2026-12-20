@@ -1304,14 +1304,47 @@ list.push_back(Keep(store.items()[0u64]));
 store.reset();  // GTI-S2017: so does `list`
 ```
 
+The same holds for a shared call made on, or passed, what exclusive access
+returned when its result is assigned, inserted into a container or copied
+rather than bound to a new name:
+
+```gti
+mut std::string_view sv = "lit";
+sv = words.text().view();  // `text()` is a `mut` method
+words.reset();             // GTI-S2017: `sv` still points into the text
+
+mut std::vector<std::string_view> views{};
+for (Word& w : shelf.words())  // `words()` is a `mut` method
+  views.push_back(w.view());
+shelf.reset();             // GTI-S2017: so does `views`
+```
+
+Such a result is a shared reborrow of the exclusive borrow it came through.
+Other shared reborrows of that borrow stay usable beside it, as two shared
+reborrows of one `&mut` do in Rust: the loop above may keep reading `w` and
+advancing, and `std::vector<Word>& ws = shelf.words(); last = ws[0u64].view();`
+may read `ws` again. Writing through that borrow, or using the source any
+other way, is still rejected while the result is live.
+
 A borrow counts as taken through exclusive access when exclusive access
 produced it, or produced a borrow it derives from: a `mut` method or a
-`mut T&` argument, or a stored `mut T&` the carrier holds. A shared reborrow
-made through a named `mut` reference or a `mut T&` parameter is shared, as in
-Rust, so `kept = Ref(reference.get())` with a shared `get()` leaves
-`reference` usable beside `kept`. When a result borrows several sources, each
+`mut T&` argument, or a stored `mut T&` the carrier holds. A `mut T&`
+parameter, or a named `mut` reference, lent to a `T&` parameter or a shared
+method is reborrowed shared, as in Rust, so neither its own access nor the
+reborrow made through it counts: `kept = Ref(reference.get())` with a shared
+`get()` leaves `reference` usable beside `kept`, and `k = wrap(v)` with
+`Keep<a> wrap(std::vector<int>&<a> v)` leaves a `mut std::vector<int>& v`
+parameter readable beside `k`. When a result borrows several sources, each
 read-only source is matched to the inputs that hold a borrow of it, so in
 `forward(bump(x), peek(y))` only `x` stays exclusive.
+
+A carrier's reference field reaches outside the carrier. Writing or reading
+the carrier's other fields does not touch the referent, but lending the
+carrier, or a field that contains the reference, lends the referent too,
+with the access the reference grants. So while a result obtained through a
+`mut` method on `this.o.v` is live, `this.tally = 2` and `this.o.tag = 3` are
+accepted, and `this.poke()`, `helper(this)` and `helper(this.o)` are rejected
+when `v` is a `mut View&`.
 
 When the compiler cannot tell which input supplied a source, every input it
 may have come from counts. An input passed by value whose held borrows it

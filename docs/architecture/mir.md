@@ -6673,20 +6673,22 @@ only loans with that root count for what inputs pass on. A receiver is
 exclusive when the callee's receiver is `mut`, or when it holds a loan taken
 exclusively whose designated fields the call relays (a shared method
 returning the region of a stored `mut T&`). An argument is exclusive when its
-parameter is `mut T&` or the operand is a mutable borrow. Any input also
-counts when it passes on a loan taken exclusively that the result does not
-descend from: lowering roots a carrier passed by value, or a reference stored
-into a nested carrier or a container, afresh on its source, so the lost
+parameter is `mut T&` or the operand is a mutable borrow. Any input, a shared
+receiver included, also counts when it passes on a loan taken exclusively
+that the result does not descend from: lowering roots a carrier passed by
+value, a reference stored into a nested carrier or a container, and a result
+assigned or inserted rather than bound afresh on its source, so the lost
 ancestry is read from what the input held. A loan the result descends from
 already protects its source while the result is live.
 
-A held loan was taken exclusively when it is mutable or flagged, or when a
-loan it derives from (through parent, stored-dependency and additional
-dependency edges) is flagged, is a mutable loan other than a `Local` one, or
-has a mutable additional dependency. The walk stops at the body's own
-authorities (parameter and entry loans), and a mutable `Local` ancestor (a
-named `mut T&`) does not count by itself, so a shared reborrow made through a
-`mut T&` parameter or binding stays shared. Held loans are traced through
+A held loan was taken exclusively when it, or a loan it derives from
+(through parent, stored-dependency and additional dependency edges), is
+flagged or is a mutable loan other than a `Local` one, or has a mutable
+additional dependency. The walk skips the body's own authorities (parameter
+and entry loans) and the own access of a mutable `Local` loan (a named
+`mut T&`), so a `mut T&` parameter or binding lent to a `T&` parameter or a
+shared receiver, and a shared reborrow made through one, stay shared; a
+`Local` loan's ancestors still count. Held loans are traced through
 Loan operands; places (their loan, the loans carrying their binding, the
 receiver's entry loans for a receiver field, and the producer of a value a
 place is rooted on); `CallInput`, `Move` and `Load` definitions; and, for a
@@ -6697,6 +6699,19 @@ scalar. A consuming (`&&`) receiver is exclusive when a loan it holds, and
 whose fields the call relays, was taken exclusively, and is treated as
 unknown in the same way.
 
+When the only reason a result is flagged is a loan taken exclusively that a
+shared receiver or a `T&` argument passed on, the result is a shared reborrow
+of that loan. `mirExclusiveResultThroughLoans` returns those held loans and
+their parents up to the one that took exclusive access (or the held loan
+alone when exclusive access reached it off its parent chain), and nothing
+when the call's own access, an unknown input, or a loan passed on by value or
+relayed also makes the result exclusive. The verifier lets a read-only loan
+derived from one of them, a shared lend of one of them, and a read through
+one of them proceed beside the flagged result, and lets a later iteration
+store such a parentless shared result again, as Rust lets shared reborrows
+of one `&mut` coexist. A write through them, a mutable child, and any other
+access to the source still conflict.
+
 A flagged loan whose producer took exclusive access itself (the query without
 the shared-receiver relay) also protects the whole-binding places of the
 carriers of its `Stored` ancestors, so a shared method on the carrier a `mut`
@@ -6706,7 +6721,12 @@ or call-result loan conflicts with a live stored group on an overlapping
 source when the group is flagged, even when the lend is shared, unless the
 lent loan retains that group. `mirLoanAdmitsSharedAccess(loan)` is the
 per-loan shared-only query for other checks: it is true only for an unflagged
-read-only loan whose additional dependencies are all read-only. It inspects
+read-only loan whose additional dependencies are all read-only. Using a
+carrier shell beside an abstract stored entry does not touch the entry's
+referent, but lending the shell (a borrow operand of a place that contains the
+designated reference field) reaches the referent through the reference, with
+no more than the reference's access: a mutable lend through a read-only
+stored reference only reads the referent. It inspects
 that loan alone; a caller that reasons about a chain applies it to each
 ancestor. Carrier-flow shared-dependency matching (`mirPlainSharedDependency`)
 excludes flagged loans. These conflicts report
