@@ -1,0 +1,59 @@
+// A cold filter can skip whole builds while retaining the full inventory.
+// A changed import must be discovered even after caching the original rows.
+$ gti test --filter focus --exact --format json --progress never
+stderr: Building test basic
+!stderr: Building test rows
+!stderr: Building test legacy
+stdout: {"name":"legacy","selected":false,"skip_reason":"filtered"}
+stdout: {"name":"widgets::drink/café with milk","selected":false,"skip_reason":"filtered"}
+stdout: "discovered":5,"selected":1,"started":1,"completed":1,"passed":1
+$ gti test --filter "widgets::drink/café with milk" --exact --progress never
+!stderr: Building test basic
+!stderr: Building test legacy
+stderr: Building test rows
+stderr: widgets::drink/café with milk ... passed
+$ gti test --skip focus --skip other --skip drink --list --format json --progress never
+!stderr: Building test basic
+!stderr: Building test rows
+stderr: Building test legacy
+stdout: {"name":"widgets::drink/tea","selected":false,"skip_reason":"skipped"}
+stdout: "discovered":5,"selected":1,"started":0
+$ gti test --filter drink --skip widgets --allow-empty --format json --progress never
+!stderr: Building test
+stdout: "discovered":5,"selected":0,"started":0
+stdout: "complete":true
+$ gti test --filter absent --progress never
+? 1
+!stderr: Building test
+stderr: no tests selected
+$ cp changed.gti cases.gti
+$ gti test --filter focus --exact --format json --progress never
+stderr: Building test basic
+stderr: Building test rows
+!stderr: Building test legacy
+stdout: "discovered":4,"selected":2,"started":2,"completed":2,"passed":2
+// Bodies of excluded suites do not block focused runs. Selecting any test
+// in the suite must still check the other bodies, as must an unfiltered list.
+$ sh -c "echo '[[test]] void broken() { missing_function(); }' >> cases.gti"
+$ gti test --filter other --list --progress never
+!stderr: Building test rows
+stdout: other
+$ gti test --filter focus --list --progress never
+? 65
+stderr: Building test rows
+stderr: missing_function
+$ gti test --list --progress never
+? 65
+stderr: Building test rows
+stderr: missing_function
+// The same imported file can contribute to multiple independent catalogs.
+$ cp rows.gti basic.gti
+$ gti test --filter absent --allow-empty --format json --progress never
+!stderr: Building test
+stdout: "discovered":5,"selected":0,"started":0
+// Incomplete discovery must fall back to the compiler, even with no matches.
+$ sh -c "echo '[[test]] void unfinished(' >> cases.gti"
+$ gti test --filter absent --allow-empty --progress never
+? 65
+stderr: Building test basic
+stderr: cases.gti
