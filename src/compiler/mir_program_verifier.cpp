@@ -7641,13 +7641,36 @@ completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
       function && function->owner && !function->staticMember && !binding
           ? program.findClassInstance(*function->owner)
           : nullptr;
-  if (!bindings || !types || bindings->size() != types->size() ||
+  if (!bindings || !types ||
       (!receiverClass &&
        (!binding ||
         std::count(bindings->begin(), bindings->end(), binding) != 1)))
     return std::nullopt;
-  const auto index = std::find(bindings->begin(), bindings->end(), binding) -
-                     bindings->begin();
+  const std::size_t index =
+      std::find(bindings->begin(), bindings->end(), binding) -
+      bindings->begin();
+  // One trailing source binding can represent zero or many ABI lanes.
+  // Only the fixed prefix still maps one-to-one. Verify the concrete
+  // suffix before using a prefix slot; never index an empty pack as a lane.
+  if (bindings->size() != types->size()) {
+    if (bindings->empty() || (!receiverClass && index >= bindings->size() - 1))
+      return std::nullopt;
+    const auto fixed = bindings->size() - 1;
+    if (types->size() < fixed ||
+        !std::any_of(
+            body.places.begin(), body.places.end(), [&](const MirPlace &place) {
+              return place.root == MirPlaceRootKind::Binding &&
+                     place.binding == bindings->back() &&
+                     place.projections.empty() && place.initiallyAvailable &&
+                     !place.foreignStorage &&
+                     place.type.kind == SemanticType::TypePack &&
+                     place.type.concretePack &&
+                     std::equal(place.type.arguments.begin(),
+                                place.type.arguments.end(),
+                                types->begin() + fixed, types->end());
+            }))
+      return std::nullopt;
+  }
   const auto &formal = receiverClass ? receiverClass->type : (*types)[index];
   const bool reference =
       receiverClass || formal.kind == SemanticType::Reference;

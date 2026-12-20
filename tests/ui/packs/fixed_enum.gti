@@ -1,0 +1,13 @@
+// An enum before an empty or multi-element pack keeps its entry alternatives.
+//@ run-pass
+enum Key { Q, R };
+bool selected<Args...>(Key key, Args &... rest) { return key == Key::Q; }
+bool relay<Args...>(Key key, Args &... rest) { return selected(key, rest...); }
+int main() {
+  int a = 1;
+  int b = 2;
+  if (!relay(Key::Q)) return 1;
+  if (relay(Key::R, a)) return 2;
+  if (!relay(Key::Q, a, b)) return 3;
+  return 0;
+}
