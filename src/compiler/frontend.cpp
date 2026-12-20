@@ -2090,9 +2090,10 @@ Frontend::analyzeParsed(const std::filesystem::path &entryPath,
   return result;
 }
 
-FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
-                                     FrontendResult result,
-                                     const DiagnosticCheckpoint &observer) const {
+FrontendResult
+Frontend::checkParsed(const std::filesystem::path &entryPath,
+                      FrontendResult result,
+                      const DiagnosticCheckpoint &observer) const {
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
