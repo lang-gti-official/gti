@@ -868,13 +868,19 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
     std::vector<Value> values;
     std::vector<Statement> statements;
 
-    explicit Locations(const HirBody &body) {
+    explicit Locations(const HirBody &body,
+                       std::vector<std::shared_ptr<const Stmt>> &owners) {
       values.reserve(body.values.size());
       for (const auto &v : body.values)
         values.push_back({v.id, v.source});
       statements.reserve(body.statements.size());
-      for (const auto &s : body.statements)
+      for (const auto &s : body.statements) {
+        // The generated cursor calls have a separate syntax owner, outside
+        // the program's sourceStatementOwners, in each consuming range.
+        if (s.rangeIteration && s.rangeIteration->consumingLowering)
+          owners.push_back(s.rangeIteration->consumingLowering);
         statements.push_back({s.id, s.condition, s.value});
+      }
     }
   };
 
@@ -883,10 +889,10 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
 
   explicit Closure(const HirProgram &hir)
       : sourceOwners(hir.sourceStatementOwners()) {
-    const auto collect = [](const auto &instances, auto &locations) {
+    const auto collect = [this](const auto &instances, auto &locations) {
       locations.reserve(instances.size());
       for (const auto &instance : instances)
-        locations.emplace_back(instance.body);
+        locations.emplace_back(instance.body, sourceOwners);
     };
     collect(hir.functionInstances(), functions);
     collect(hir.constructorInstances(), constructors);

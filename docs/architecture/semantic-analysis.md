@@ -4823,7 +4823,8 @@ the request runs fresh and fails exactly as it would have. Failures and work
 done while a layout query exhausted its budget are never recorded.
 `FrontendOptions::reuseConstantEvaluations` disables both caches for tests that
 prove a program's diagnostics are identical either way. The closure keeps
-the synthetic statement owners, expression pointers indexed by HIR value ID
+the synthetic statement owners (including generated consuming ranges),
+expression pointers indexed by HIR value ID
 and condition and value IDs for statements in source functions, constructors
 and destructors. This preserves diagnostic lookup order after the request
 releases the full HIR. Resource-limit diagnostics obtain the callee and owner

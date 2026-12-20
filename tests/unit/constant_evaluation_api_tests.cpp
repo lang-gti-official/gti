@@ -1947,6 +1947,30 @@ void testConstantEvaluationReuse() {
              errorsOf(relayed.first.result.diagnostics).size() == 1,
          "a reused closure preserves diagnostics from nested calls");
 
+  // Exhaustion at the generated cursor operation must still locate the
+  // range colon after the generic instance and its temporary HIR are gone.
+  const auto cursor = both(R"(class Source {
+  mut int count = 0;
+  int limit;
+public:
+  constexpr Source(int n) : limit(n) {}
+  constexpr bool has_next() { return this.count < this.limit; }
+  constexpr int take_next() mut { this.count++; return this.count; }
+};
+consteval int sum<T>(int n) {
+  mut int result = 0;
+  for (int value : Source(n)) { result += value; }
+  return result;
+}
+int ok() { return sum<int>(1); }
+int fail() { return sum<int>(80); }
+)",
+                           190);
+  expect(cursor.first.metrics.constexprClosureReuses > 0 &&
+             hasDiagnostic(cursor.first.result.diagnostics,
+                           "execution-step limit"),
+         "the generated range calls keep their source owner across reuse");
+
   // Failures are never recorded as successes: each failing call reports.
   const auto failing = both(
       "consteval uint64_t checked(uint64_t n) { return uint64_t(1) / n; }\n"
