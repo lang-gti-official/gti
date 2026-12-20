@@ -26,13 +26,13 @@ public:
                               llvm::Value *, bool)>
       resolveRaw;
   void allocate(const std::map<SymbolId, llvm::GlobalVariable *> &globals);
-  // checked: an index past its fixed array fails here (an ordinary access);
-  // unchecked, only the address is formed, for a use that checks it again.
-  [[nodiscard]] llvm::Value *address(MirPlaceId id, bool checked = true);
-  [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections,
-                                           bool checked = true);
+  [[nodiscard]] llvm::Value *address(MirPlaceId id);
+  [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections);
   [[nodiscard]] llvm::Value *loan(MirLoanId id);
   void publish(MirLoanId id, llvm::Value *address);
+  // A loan whose address nothing reads (procedural::carrierLoanReadsOnly):
+  // it holds a null placeholder, and loan() refuses it.
+  void unaddressed(MirLoanId id);
   void parameter(const ParameterLane &lane, llvm::Value *argument,
                  bool indirect);
   void receiver(llvm::Value *address, const SemanticType &type);
@@ -79,6 +79,7 @@ private:
   std::map<HirBindingId, SemanticType> packParameters;
   std::map<std::pair<HirBindingId, std::size_t>, Root> packElements;
   std::vector<llvm::Value *> loans;
+  std::vector<bool> placeholders;
   std::vector<SemanticType> loanTypes;
   std::vector<bool> selectedValues;
   llvm::Value *receiverAddress = nullptr;

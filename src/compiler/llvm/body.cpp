@@ -3701,14 +3701,18 @@ private:
         // A procedural macro's evaluator forms such a borrow from the
         // provenance loan without locating its source: an index past its
         // array fails where a place is first read through the produced loan
-        // (ProceduralWork::read). Unchecked only when every use is such a
-        // read, which locates its place afresh: the address itself is then
-        // never accessed.
+        // (ProceduralWork::read). When every use names a place of its own,
+        // addressed from its own root (carrierLoanReadsOnly), nothing reads
+        // the loan's address, so no address is formed at all, in range or
+        // past it: the loan holds a null placeholder, and reading its slot
+        // refuses the unit (Places::loan).
         const auto *plan = session.procedural();
-        result = memory.address(
-            referent->id,
-            !(plan && plan->isMacro() && !publication.matched() &&
-              procedural::carrierLoanReadsOnly(input, loan.id)));
+        if (plan && plan->isMacro() && !publication.matched() &&
+            procedural::carrierLoanReadsOnly(input, loan.id)) {
+          memory.unaddressed(*instruction.loan);
+          break;
+        }
+        result = memory.address(referent->id);
       } else {
         result = memory.selected(instruction.operands.at(0));
       }

@@ -251,10 +251,22 @@ llvm::Value *Places::loan(MirLoanId id) {
                  ? load(slot, source->type)
                  : slot;
     }
+  if (id < placeholders.size() && placeholders[id])
+    throw BackendUnsupportedError(
+        "LLVM procedural carrier loan's address read although no use reads "
+        "it");
   return ir.CreateLoad(session.layouts().pointer(), loans.at(id));
 }
 void Places::publish(MirLoanId id, llvm::Value *address) {
   ir.CreateStore(address, loans.at(id));
+}
+void Places::unaddressed(MirLoanId id) {
+  if (placeholders.size() <= id)
+    placeholders.resize(id + 1);
+  placeholders[id] = true;
+  ir.CreateStore(llvm::ConstantPointerNull::get(
+                     llvm::cast<llvm::PointerType>(session.layouts().pointer())),
+                 loans.at(id));
 }
 void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
                        bool indirect) {
@@ -400,11 +412,10 @@ llvm::Value *Places::index(llvm::Value *address, const SemanticType &type,
   throw BackendUnsupportedError(
       "LLVM checked indexing requires an array or text view");
 }
-llvm::Value *Places::address(MirPlaceId id, bool checked) {
-  return addressPrefix(id, body.findPlace(id)->projections.size(), checked);
+llvm::Value *Places::address(MirPlaceId id) {
+  return addressPrefix(id, body.findPlace(id)->projections.size());
 }
-llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count,
-                                  bool checked) {
+llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
   const auto &place = *body.findPlace(id);
   const auto element = packElement(place);
   if (count > place.projections.size() || (element && !count))
@@ -495,7 +506,7 @@ llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count,
               ir.CreateGEP(session.layouts().get(type.arguments.at(0)).storage,
                            load(address, type), offset);
       } else {
-        address = index(address, type, offset, checked);
+        address = index(address, type, offset, true);
       }
       auto element = type.kind == SemanticType::StringView
                          ? SemanticType::Char
