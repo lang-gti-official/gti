@@ -275,6 +275,16 @@ mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
 deriveMirCarrierFlow(const MirBody &body, const MirProgram *program = nullptr,
                      bool includeBlockEntries = false);
 
+// What a normal return may carry: loans of the body, and whether it may also
+// carry what a formal or the receiver held on entry, which the caller keeps
+// alive. Nullopt for a return whose contents are unknown.
+struct MirReturnedContents {
+  std::vector<MirLoanId> loans;
+  bool callerContents = false;
+};
+[[nodiscard]] std::map<MirBlockId, std::optional<MirReturnedContents>>
+deriveMirReturnedContents(const MirBody &body, const MirProgram &program);
+
 enum class MirClassTypeMatch { First, Unique };
 
 // Exact type equality selects a concrete specialization. Unique queries reject
@@ -388,6 +398,8 @@ private:
   deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                              const MirProgram *program,
                              MirCarrierAnalysis *analysis);
+  friend std::map<MirBlockId, std::optional<MirReturnedContents>>
+  deriveMirReturnedContents(const MirBody &body, const MirProgram &program);
   struct Impl;
   std::unique_ptr<Impl> implementation;
 };

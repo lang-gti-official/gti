@@ -138,6 +138,39 @@ bool callerOwnedSharedContents(const MirBody &body, const MirLoan &loan) {
       });
 }
 
+// RFC 0003 M6: a retired local Stored capability whose every path, primary
+// and additional, names a caller-owned referent at that path's own access.
+bool callerOwnedOpaqueContents(const MirBody &body, const MirLoan &loan) {
+  if (loan.kind != MirLoanKind::Stored || loan.entry || loan.escapes ||
+      loan.parent || loan.storedDependency || loan.lifecycleBound ||
+      loan.twoPhase || loan.storedField || !loan.conditions.empty())
+    return false;
+  const auto callerReferent = [&](MirPlaceId id, AccessMode access) {
+    const auto *source = body.findPlace(id);
+    if (!source || source->root != MirPlaceRootKind::Binding ||
+        !source->initiallyAvailable || !source->projections.empty() ||
+        source->type.kind != SemanticType::Reference ||
+        source->type.referenceAccess != access ||
+        source->type.arguments.size() != 1)
+      return false;
+    return std::any_of(
+        body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
+          return entry.kind == MirLoanKind::Parameter && entry.entry &&
+                 entry.source == source->id && entry.access == access &&
+                 !entry.parent && !entry.storedDependency && !entry.escapes &&
+                 std::find(entry.carriers.begin(), entry.carriers.end(),
+                           source->binding) != entry.carriers.end();
+        });
+  };
+  if (!callerReferent(loan.source, loan.access))
+    return false;
+  return std::all_of(loan.additionalDependencies.begin(),
+                     loan.additionalDependencies.end(), [&](const auto &part) {
+                       return !part.parent && part.conditions.empty() &&
+                              callerReferent(part.source, part.access);
+                     });
+}
+
 // Explicit failure intrinsics snapshot any message into the owned failure
 // record. They can trap and invoke the runtime, but cannot publish a borrowed
 // input into caller storage. Keep the exact failure-site contract

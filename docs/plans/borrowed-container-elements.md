@@ -100,10 +100,10 @@ require independent rejection.
   destructors are covered separately; these are different publication paths.
 - Consuming iteration requires an independently owned, relocatable result.
   Shared borrowed elements use ordinary iteration and checked indexed reads.
-- This stage does not claim RFC M5 associative-container admission or complete
-  M6 support for every returned/nested container shape. Existing unsupported
-  escape shapes remain diagnosed. Their generalization needs its own complete
-  lifetime, cleanup and caller-substitution proof.
+- This stage does not claim RFC M5 associative-container admission. Returned
+  and nested container shapes are covered by [M6 part A](#returned-containers-rfc-0003-m6-part-a)
+  below; aggregates that contain containers, container fields initialized from
+  constructor parameters and per-path precision belong to M6 part B.
 
 All planned correctness, cleanup, example, allocation and performance gates
 for this bounded shared-element delivery passed on the final candidate.
@@ -286,3 +286,69 @@ format, composable I/O and encoding). They retain unchanged bodies and
 assertions in `tests/slow`, using its existing per-case budget. The existing
 runner gate now walks both source tiers, including the previously unregistered
 slow cases, so no case loses CI execution. Fast CPU limits remain unchanged.
+
+## Returned containers (RFC 0003 M6, part A)
+
+Status: implemented on branch `claude/container-result-borrows-ec045fa0`
+(base `d21c69fa4`); draft, not integrated. This part also closes the known
+use-after-free in which a returned `std::vector` of reference-holding elements
+outlived the owner its elements referred to.
+
+### Delivered behavior
+
+- A value holds *opaque* borrows when no stored-reference path of its type
+  reaches them: container elements, nested containers, payloads and owned
+  fields or type arguments of a generic owner. Semantics (`holdsOpaqueBorrows`)
+  and MIR (`mirHoldsOpaqueBorrows`) derive this structurally from the program's
+  instances. Neither names a library type. A type argument holding a borrow is
+  assumed stored, as Rust assumes for every type parameter, unless the class
+  has no storage at all (an interface, a reflection descriptor, an empty tag).
+- Such a result takes a return contract like a borrowing record's: an
+  explicit region names its suppliers, and an elided region (including `_`)
+  takes the sole eligible input. By-value inputs that hold opaque borrows are
+  eligible beside the existing reference rules. Several eligible inputs
+  require a declared relationship. The contract's access is exclusive when any
+  opaque borrow is `mut`. A result holding both kinds keeps each supplier at
+  its own access. Suppliers are counted over a concrete pack's expanded
+  lanes, as callers and MIR count them.
+- A method's elided result relays what the receiver holds and borrows no
+  supplier, as Rust's `fn clone(&self) -> Vec<T>` does. A result may likewise
+  relay what a reference parameter's referent holds, as `std::exchange` and
+  Rust's `mem::replace` do. Callers take these contents from the callee's
+  return relation, as they did before this change, so `vector::clone`,
+  `swap`, `exchange` and `unique_ptr::upcast` keep their existing behavior.
+- Callee: `verifyMirOpaqueReturn` checks that everything the returned value
+  carries comes from a named supplier, or is what a formal or the receiver
+  holds. A loan of an unnamed formal counts as its contents only when no
+  reference the result's type can hold may designate the formal's storage
+  (`mayReferenceInto`; the formal's own entry loan only needs the result to
+  be unable to reference the formal itself). Otherwise the return is
+  rejected. The body verifier admits a retired local group only when every
+  path of it names a caller-owned referent.
+- Caller: the call's result loan is a Stored group over its suppliers. A
+  result relayed from an input keeps that input's groups as well, unless its
+  own loan covers them. A by-value supplier that holds nothing, such as an
+  empty container handed to `std::exchange`, gives the result no loan of its
+  own; what the result holds then comes from the return relation alone. The
+  group lives until the result's last use or, for observing elements, its
+  drop. This also holds for temporaries, elements
+  copied out of a temporary, consuming receivers and payload enums.
+
+### Boundaries
+
+- A method result holding opaque borrows cannot borrow the receiver's own
+  fields (#1184). The parent rejects this too. A virtual method's such result
+  has unknown owners at its caller, as before.
+- A body that returns a borrow of an unnamed formal's storage is rejected
+  when the result's type could reference that storage. Rust would accept
+  such a body with an explicit lifetime on the formal. A `mut` reference
+  parameter does not supply a read-only result, so the body must name it.
+- By-value formals whose elements are cloned into the result hit a
+  pre-existing MIR internal error ("carrier reference result requires one
+  exact stored dependency"), as on the parent.
+- `std::optional<Guard>` results are still rejected at construction
+  (GTI-S2045), and `std::unique_ptr<Guard>` at allocation (GTI-S2018), as
+  before.
+- Text-view containers keep their existing, conservative treatment.
+- A lambda returning such a container is still rejected (GTI-S2017), as by
+  the parent, even when its only supplier is a parameter.

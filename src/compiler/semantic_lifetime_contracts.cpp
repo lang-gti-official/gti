@@ -29,6 +29,17 @@ void collectRegionNames(const TypeRef &type, std::vector<std::string> &names) {
     collectRegionNames(argument, names);
 }
 
+// Whether a type names a region anywhere in it; `_` requests inference.
+bool writesNamedRegion(const TypeRef &type) {
+  if (type.referenceLifetime && type.referenceLifetime->name.lexeme != "_")
+    return true;
+  for (const auto &argument : type.lifetimeArguments)
+    if (argument.name.segments.empty() || argument.name.last().lexeme != "_")
+      return true;
+  return std::any_of(type.arguments.begin(), type.arguments.end(),
+                     writesNamedRegion);
+}
+
 // The single region a result names, from the reference or its first lifetime
 // argument; empty when the result elides every region.
 std::optional<Token> resultRegion(const TypeRef &result) {
@@ -37,6 +48,12 @@ std::optional<Token> resultRegion(const TypeRef &result) {
   if (!result.lifetimeArguments.empty() &&
       result.lifetimeArguments.front().name.segments.size() == 1)
     return result.lifetimeArguments.front().name.last();
+  // A reference result whose own region is elided borrows what elision
+  // selects. A region inside its referent's type arguments, as in
+  // `std::vector<Plain<a>>&`, belongs to the elements it reaches (RFC 0003
+  // M6), not to the reference.
+  if (result.reference)
+    return std::nullopt;
   // A region written inside a type argument, as in `Result<int&<a>, E>`,
   // is the region of the reference the result carries.
   for (const TypeRef &argument : result.arguments)
@@ -514,6 +531,20 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
   const bool elidedCarrier = !written.reference &&
                              written.lifetimeArguments.empty() &&
                              containsBorrowedState(function.returnType);
+  // RFC 0003 M6: a result holding borrows only in storage no stored
+  // reference path describes (a container of carriers) elides the same way
+  // unless it names a region; `_` in it is an inference request, not a name.
+  const bool opaqueResult = !written.reference &&
+                            !containsBorrowedState(function.returnType) &&
+                            holdsOpaqueBorrows(function.returnType);
+  const bool elidedOpaque = opaqueResult && !writesNamedRegion(written);
+  // An input has a region elision may select: a reference, a carrier, or,
+  // for an opaque result, a value holding opaque borrows itself.
+  const auto eligibleInput = [&](const SemanticType &type) {
+    return type.kind == SemanticType::Reference ||
+           containsBorrowedState(type) ||
+           (opaqueResult && holdsOpaqueBorrows(type));
+  };
   // An out-of-class definition repeats a declaration whose signature, not
   // the definition's spelling, states the contract.
   const bool separateDefinition =
@@ -523,12 +554,12 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
   // task a synchronous function relays.
   if (!separateDefinition && !syntax.isAsync() && !relaysTask(function) &&
       (function.ownerClass == 0 || function.staticMember) &&
-      (elidedReference || elidedCarrier) &&
+      (elidedReference || elidedCarrier || elidedOpaque) &&
       std::none_of(syntax.parameters().begin(), syntax.parameters().end(),
                    [](const Parameter &parameter) { return parameter.pack; })) {
     std::size_t eligible = 0;
     for (const auto &type : function.parameterTypes)
-      if (type.kind == SemanticType::Reference || containsBorrowedState(type))
+      if (eligibleInput(type))
         ++eligible;
     if (eligible > 1) {
       Diagnostic diagnostic = makeDiagnostic(
@@ -542,8 +573,7 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
                                   index < syntax.parameters().size();
            ++index) {
         const auto &type = function.parameterTypes[index];
-        if (type.kind != SemanticType::Reference &&
-            !containsBorrowedState(type))
+        if (!eligibleInput(type))
           continue;
         const Token &name = syntax.parameters()[index].name;
         diagnostic.related.push_back(

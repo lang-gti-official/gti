@@ -855,6 +855,41 @@ findMirMovedTemporaryMaterialization(const MirBody &body, const MirPlace &place,
          loan.producedBy == value->sourceValue;
 }
 
+const MirLoan *findMirOpaqueTemporaryLoan(const MirBody &body,
+                                          const MirPlace &place) {
+  if ((place.root != MirPlaceRootKind::Value &&
+       place.root != MirPlaceRootKind::Temporary) ||
+      (place.type.kind != SemanticType::Class &&
+       place.type.kind != SemanticType::Enum) ||
+      place.traits.containsBorrowedState)
+    return nullptr;
+  const auto materialization =
+      findMirTemporaryMaterialization(body, place, place.sourceValue);
+  const MirInstruction *producer = materialization.producer;
+  const MirLoan *loan = producer != nullptr && producer->loan
+                            ? body.findLoan(*producer->loan)
+                            : nullptr;
+  if (!materialization || producer->kind != MirInstructionKind::Call ||
+      producer->info.type != place.type ||
+      producer->info.category != ValueCategory::Value || loan == nullptr ||
+      loan->kind != MirLoanKind::Stored || loan->entry || loan->escapes ||
+      !loan->designatedFields.empty() || loan->storedField != 0 ||
+      loan->producedBy != place.sourceValue)
+    return nullptr;
+  const MirDropObligation *drop = nullptr;
+  for (const auto &candidate : body.dropObligations) {
+    if (candidate.kind != MirDropObligationKind::Value ||
+        candidate.value != place.sourceValue)
+      continue;
+    if (drop != nullptr || candidate.place != place.id ||
+        candidate.dropType.type != place.type ||
+        candidate.hirFullExpression == 0)
+      return nullptr;
+    drop = &candidate;
+  }
+  return drop == nullptr ? nullptr : loan;
+}
+
 MirTemporaryCarrierDependency
 findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
   if ((place.root != MirPlaceRootKind::Value &&
@@ -8345,6 +8380,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                                    *body.findLoan(loan)) ||
              mir_detail::callerOwnedTextContents(body, *body.findLoan(loan))))
           continue;
+        // RFC 0003 M6: caller-owned referents stored where no stored
+        // reference path reaches leave with the result the same way, at any
+        // access and along every path. The opaque-return proof checks each
+        // path's supplier.
+        if (block.terminator.kind == MirTerminatorKind::Return &&
+            !block.terminator.returnLoan && program != nullptr &&
+            body.findLoan(loan) &&
+            mir_detail::callerOwnedOpaqueContents(body, *body.findLoan(loan)) &&
+            mir_detail::opaqueBorrowResult(*program, body.returnType))
+          continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
             !block.terminator.returnLoan &&
             (plainStoredDependency(loan) ||
@@ -11121,13 +11166,20 @@ bool requiresMirFailureControlFlow(const MirInstruction &instruction) {
       !instruction.successResultDrop &&
       (instruction.definedFailure.propagation != FailurePropagationKind::None ||
        locallyFailingBorrowIntrinsic);
+  // RFC 0003 M6: a nominal value whose loan stands for borrows held where no
+  // stored reference path reaches (a container of carriers) carries no
+  // borrowed-state trait, yet its call publishes the same Stored loan and
+  // cleanup-owning result as a carrier's.
   const bool publishedBorrowedValueResult =
       borrowedInvocation && instruction.loan &&
       instruction.borrowOrigin != BorrowOriginKind::None &&
       instruction.successResultDrop && instruction.result &&
       instruction.info.category == ValueCategory::Value &&
       (instruction.info.traits.containsBorrowedState ||
-       instruction.info.traits.drop == DropKind::Trivial) &&
+       instruction.info.traits.drop == DropKind::Trivial ||
+       ((instruction.info.type.kind == SemanticType::Class ||
+         instruction.info.type.kind == SemanticType::Enum) &&
+        instruction.kind == MirInstructionKind::Call)) &&
       (instruction.definedFailure.propagation != FailurePropagationKind::None ||
        locallyFailingBorrowIntrinsic);
   const bool directInitializationResult =
@@ -18639,8 +18691,14 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               place == nullptr
                   ? MirTemporaryCarrierDependency{}
                   : findMirTemporaryCarrierDependency(body, *place);
-          return carrier && mirLoanRetainsDependency(body, carrier.loan->id,
-                                                     *instruction.loan);
+          const MirLoan *opaque =
+              place == nullptr ? nullptr
+                               : findMirOpaqueTemporaryLoan(body, *place);
+          return (carrier && mirLoanRetainsDependency(body, carrier.loan->id,
+                                                      *instruction.loan)) ||
+                 (opaque != nullptr &&
+                  mirLoanRetainsDependency(body, opaque->id,
+                                           *instruction.loan));
         });
   };
   const auto precedingDropSequence = [&](const MirBlock &markerBlock,

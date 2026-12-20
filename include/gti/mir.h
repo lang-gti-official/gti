@@ -1370,6 +1370,13 @@ struct MirTemporaryCarrierDependency {
 [[nodiscard]] MirTemporaryCarrierDependency
 findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 
+// RFC 0003 M6: the whole-value stored group a call publishes for a temporary
+// result whose type has no stored-reference path (an opaque-borrow result,
+// such as a container of carriers). The temporary's cleanup may read the
+// group, so the group, with its ancestry, may end after that cleanup.
+[[nodiscard]] const MirLoan *findMirOpaqueTemporaryLoan(const MirBody &body,
+                                                        const MirPlace &place);
+
 // Includes the loan itself, physical-parent/stored-owner edges, and the
 // independent input authorities retained by composed stored dependencies.
 [[nodiscard]] bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,

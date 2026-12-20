@@ -3355,6 +3355,20 @@ private:
   storedReferenceReferent(const SemanticType &type) const;
 
   [[nodiscard]] bool isBorrowReturningType(const SemanticType &type) const;
+  // RFC 0003 M6: a value may hold a borrow that no stored-reference field
+  // path describes, such as an element in storage a type argument names.
+  [[nodiscard]] bool holdsOpaqueBorrows(const SemanticType &type) const;
+  // With `access`, only an opaque borrow of that permission counts.
+  [[nodiscard]] bool
+  holdsOpaqueBorrows(const SemanticType &type,
+                     std::vector<SemanticType> &visiting,
+                     std::optional<AccessMode> access = std::nullopt) const;
+  // A by-value result whose borrows the result contract must name: one with
+  // stored-reference paths, or one that holds opaque borrows.
+  [[nodiscard]] bool isBorrowCarryingResult(const SemanticType &type) const;
+  // A borrowing result's primary permission: a carrier's borrowAccess, or
+  // the strongest permission of the borrows an opaque result holds.
+  [[nodiscard]] AccessMode resultBorrowAccess(const SemanticType &type) const;
   [[nodiscard]] bool isConditionalBorrowResult(const SemanticType &type) const;
 
   [[nodiscard]] FunctionReturnBorrowSummary functionReturnBorrowSummary(

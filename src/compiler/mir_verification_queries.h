@@ -351,7 +351,15 @@ borrowSourceForValue(const MirBody &body, MirValueId value, std::size_t depth);
 // A retired local Stored capability may still name a caller-owned referent.
 // This proves only physical extent; the return signature must separately admit
 // the formal as a supplier, and carrier flow must prove the value carries it.
+// RFC 0003 M6: whether a by-value value of this type may hold borrows that no
+// stored-reference path of its type describes.
+[[nodiscard]] bool opaqueBorrowResult(const MirProgram &program,
+                                      const SemanticType &type);
 [[nodiscard]] bool callerOwnedSharedContents(const MirBody &body,
+                                             const MirLoan &loan);
+// RFC 0003 M6: the same proof for every path of a multi-path capability, each
+// at its own access. The opaque-return proof checks each path's supplier.
+[[nodiscard]] bool callerOwnedOpaqueContents(const MirBody &body,
                                              const MirLoan &loan);
 // A by-value text formal's view storage ends at the return, while its checked
 // text owner remains with the caller. This proves that exact distinction for

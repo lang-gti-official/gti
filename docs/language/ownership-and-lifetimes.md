@@ -4005,6 +4005,83 @@ What is read through a reference field, as in `tag.label.text()`, borrows the
 field's referent. It may outlive `tag` unless the field is `mut`, where it
 borrows through the object that holds it.
 
+### Returning a container that holds borrows
+
+A by-value result may hold borrows where no reference field of its own type
+reaches them: the elements of a container, a nested container, an enum payload
+or a type argument of any generic owner. Its signature names their suppliers
+exactly as a borrowing record's does:
+
+```gti
+std::vector<Guard<a>> guards<lifetime a>(int&<a> x) {
+  mut std::vector<Guard<a>> items{};
+  items.push_back(Guard<a>(x));
+  return items;
+}
+
+std::vector<Guard> elided(int& x);       // the sole borrowed input supplies it
+std::vector<Guard<_>> inferred(int& x);  // `_` is elided too
+```
+
+An omitted result region follows the [elision rule](#lifetime-parameters-and-elision):
+the sole eligible input or the method receiver. Inputs that hold such borrows
+by value count as eligible, so `std::vector<Guard> pass(std::vector<Guard> v)`
+relays what `v` holds. With several eligible inputs and no named region, the
+result is ambiguous (GTI-S2017) and must name its suppliers, as in
+`std::vector<Guard<a>> two<lifetime a>(int&<a> x, int&<a> y)`.
+
+A result may also carry what a method's receiver, or the referent of a
+reference parameter, already holds without borrowing that receiver or
+referent. Rust's `fn clone(&self) -> Vec<T>` and `mem::replace(&mut T, T) -> T`
+relay the regions of `T` in the same way. A copy returned by `items.clone()`
+keeps the elements' referents borrowed, not `items`, so it may outlive `items`.
+After `Shelf old = std::exchange(left, Shelf());`, `left` may change while `old`
+is live. The caller takes what the result holds from the callee's body. When it
+cannot see the body, as for a virtual call, the result's owners are unknown and
+using it is rejected.
+
+Such contents are relayed only when the result's type cannot refer to the
+receiver's or referent's own storage. If it can, the body must name that input
+as a supplier, or the return is rejected (GTI-S2017 or GTI-S2085).
+
+The body may return such a value only when every element dependency comes
+from a named supplier. An element that borrows a local, or an input the
+region does not name, is rejected (GTI-S2017), whether or not its destructor
+reads the borrow.
+
+A caller keeps every named supplier borrowed while the result, or any element
+of it, is live. That includes the elements' cleanup when the container drops:
+
+```gti
+mut Owner owner{};
+auto items = guards(owner.n);
+owner.n = 2;              // GTI-S2017: `items` is used or dropped later
+```
+
+The same holds for a temporary result until its full expression ends, for an
+element copied out of it (`Plain p = plains(n)[0];` keeps `n` borrowed while
+`p` is live), and for a result relayed through further calls. A reference into
+a temporary container cannot outlive its full expression (GTI-S2045). A
+consuming method's result, such as `std::vector<Plain<a>> take() &&` in
+`Index<lifetime a>`, holds what the consumed receiver held, never the
+receiver's own storage.
+
+An element holding a `mut` reference makes the result an exclusive borrow of
+its supplier: the caller may neither read nor write that supplier while the
+result is live. A result whose elements hold both kinds keeps each supplier at
+its own access. The rule is structural and names no library type. Like Rust,
+it assumes that a type argument holding a borrow is stored, so `Tag<Guard>`
+keeps its supplier borrowed even when `Tag` stores only an `int`, as Rust
+assumes for `PhantomData<T>`. A class with no storage at all keeps no value of
+its type arguments: an interface such as the target of
+`std::move_only_function<void(mut int&)>`, a reflection descriptor such as
+`std::meta::type<T>`, or a tag with no fields.
+
+A method result of this kind cannot yet borrow the receiver's own fields
+(`std::vector<Plain> view()` storing `Plain(this.x)` is rejected,
+GTI-S2017). A borrowing record result may do so, and Rust accepts the
+equivalent `fn view(&self) -> Vec<Plain<'_>>`.
+
 ### Owner-tracked view fields
 
 A constructor that stores references and also takes text by value to store

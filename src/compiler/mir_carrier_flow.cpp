@@ -1013,6 +1013,17 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
+  // RFC 0003 M6: a view a temporary's accessor returned reaches storage that
+  // temporary owns. What is stored there is what the temporary holds where no
+  // stored reference path reaches: its whole-value group.
+  if (place->root == MirPlaceRootKind::Loan)
+    if (const auto *loan = body.findLoan(place->loan);
+        loan && loan->kind == MirLoanKind::CallResult)
+      if (const auto *shell = body.findPlace(loan->source);
+          shell && shell->root == MirPlaceRootKind::Value &&
+          findMirOpaqueTemporaryLoan(body, *shell) != nullptr)
+        if (const auto found = values.find(shell->value); found != values.end())
+          return found->second;
   // Storage reached through a guard's accessor result holds no loan when
   // only text could carry one there. A guard is built over storage whose
   // contents are live, holds it exclusively, and carries what is stored
@@ -7571,6 +7582,40 @@ MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
   AnalysisContext context{.program = program};
   solveCallEffects(body, context);
   return deriveFlow(body, context, false, {.all = includeBlockEntries});
+}
+
+std::map<MirBlockId, std::optional<MirReturnedContents>>
+deriveMirReturnedContents(const MirBody &body, const MirProgram &program) {
+  // Concrete flow that keeps what formals held on entry in returned facts.
+  // No closure capture is taken for the closure's contents here: a lambda
+  // body's captures read as unknown.
+  const std::vector<bool> noCaptures;
+  const auto derive = [&](AnalysisContext &context) {
+    solveCallEffects(body, context);
+    return deriveFlow(body, context, false, {}, &noCaptures);
+  };
+  MirCarrierFlow flow;
+  if (activeCarrierAnalysis && &activeCarrierAnalysis->program() == &program) {
+    flow = derive(activeCarrierAnalysis->implementation->context);
+  } else {
+    AnalysisContext context{.program = &program};
+    flow = derive(context);
+  }
+  std::map<MirBlockId, std::optional<MirReturnedContents>> result;
+  for (const auto &[block, fact] : flow.returned) {
+    if (!fact) {
+      result.emplace(block, std::nullopt);
+      continue;
+    }
+    MirReturnedContents contents;
+    for (const MirLoanId loan : *fact)
+      if (loan == callerContents)
+        contents.callerContents = true;
+      else
+        contents.loans.push_back(loan);
+    result.emplace(block, std::move(contents));
+  }
+  return result;
 }
 
 void indexMirCarrierFlowUses(MirBody &body) {
