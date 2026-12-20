@@ -5361,6 +5361,13 @@ fields retain their separate transfer prerequisites. Cleanup identity is checked
 against the canonical MIR recipe, including nested fields, rather than a second
 backend reconstruction of destructor order.
 
+A move into a prepared by-value argument can also select a direct declared
+field of an owned ordinary record with generated enclosing cleanup. The field's exact ownership event and
+the initialization of the moved value prove the transfer. Generated
+relocation disarms the source field while the enclosing binding retains its
+cleanup obligation for the remaining fields. Publication into a prepared
+by-value argument reparents only the moved field's new value obligation.
+
 A whole-binding move used by one consuming receiver can also publish into
 MIR's exact branch temporary. The planner verifies the moved-temporary
 producer identity, initially unavailable destination, source/value drop
