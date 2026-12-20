@@ -180,7 +180,8 @@ llvm::Value *ProceduralWork::captureLocal(const MirPlace &place,
       .service(0, args, base, nullptr, block, op);
 }
 void ProceduralWork::recordShape(const MirPlace &place, size_t prefix,
-                                 const SemanticType &array, llvm::Value *path) {
+                                 const SemanticType &array, llvm::Value *path,
+                                 llvm::Value *referent) {
   // A reference to an array element records the array's shape, as forming
   // the element's address does, so an address formed through the reference
   // is that element: it compares, subtracts and steps as one, and forming
@@ -197,10 +198,32 @@ void ProceduralWork::recordShape(const MirPlace &place, size_t prefix,
   auto *held = ir.CreateLoad(ir.getInt64Ty(), slot(1));
   ir.CreateStore(path, slot(1));
   // Through a reference or loan the array is the referent's: the host
-  // roots it there when it knows the referent (Storage::Local).
-  auto *cell = budget.root(addressRootWords(session, ir, memory, place))
-                   .storage(Storage::Local, block, op,
-                            memory.addressPrefix(place.id, prefix), key);
+  // roots it there when it knows the referent (Storage::Local). Below a
+  // pointer it is rooted where the pointer's referent resolved
+  // (Storage::Derive), as forming the element's address roots it.
+  llvm::Value *cell;
+  if (procedural::derivedAddress(place)) {
+    // The array's address only: the pointer's referent resolved where the
+    // reference was designated (referent, the resolve's answer; the place
+    // has no other dereference), so addressing the array again resolves,
+    // checks and charges nothing.
+    if (!referent)
+      throw std::logic_error("procedural shape below a pointer lost its "
+                             "resolved referent");
+    auto *resolved = ir.CreateIntToPtr(referent, ir.getPtrTy());
+    auto hook = std::exchange(
+        memory.resolveRaw,
+        [resolved](llvm::Value *, const SemanticType &, llvm::Value *, bool) {
+          return resolved;
+        });
+    auto *array = memory.addressPrefix(place.id, prefix);
+    memory.resolveRaw = std::move(hook);
+    cell = budget.storage(Storage::Derive, block, op, array, key);
+  } else {
+    cell = budget.root(addressRootWords(session, ir, memory, place))
+               .storage(Storage::Local, block, op,
+                        memory.addressPrefix(place.id, prefix), key);
+  }
   ir.CreateStore(held, slot(1));
   llvm::Value *shape[] = {
       ir.getInt64(static_cast<uint64_t>(Storage::ArrayShape)),
@@ -709,7 +732,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place, place->projections.size() - 1, true),
         ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
-    budget.service(
+    auto *referentAddress = budget.service(
         0, args,
         ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
                                 resolveCharges | uint64_t(designating)),
@@ -721,6 +744,56 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     // evaluator reads a passed reference's referent, which fails only
     // inside a moved part, and charges the referent's path after that.
     borrowedPart = {place, defer};
+    // A reference to an element of a fixed array below the pointer records
+    // the array's shape, as a reference to a local's element does, so an
+    // address formed through it is that element and charges the array's
+    // path from its root.
+    // One dereference, the place's first part: its resolve's answer is
+    // the referent every later part is addressed from.
+    const bool shapesBelow =
+        (arg.kind == MirOperandKind::BorrowRead ||
+         arg.kind == MirOperandKind::BorrowWrite) &&
+        std::none_of(place->projections.begin() + 1,
+                     place->projections.end(), [](const auto &part) {
+                       return part.kind == MirProjectionKind::Dereference ||
+                              part.kind == MirProjectionKind::RawDereference;
+                     });
+    if (shapesBelow && place->projections.back().kind ==
+                           MirProjectionKind::Index)
+      if (const auto *array = procedural::addressedArray(body, *place))
+        branchPast(pastArrays(*place), [](const MirPlace &) {}, [&] {
+          // The element's designator path: the referent's, as a designator
+          // resolve records it (charging nothing), then each part below it.
+          llvm::Value *designator[] = {
+              ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
+              referentPointer(*place),
+              ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
+          budget.service(0, designator, ir.getInt64(1 | resolveDesignator),
+                         nullptr, block, op);
+          llvm::Value *element = budget.textAnswer();
+          for (size_t at = 1; at < place->projections.size(); ++at) {
+            const auto &part = place->projections[at];
+            if (part.kind == MirProjectionKind::Field) {
+              element = budget.project(block, op, element,
+                                       plan.fieldCount(part.field),
+                                       plan.fieldPosition(part.field) + 1);
+              continue;
+            }
+            const auto prefix = std::ranges::find_if(body.places, [&](auto &c) {
+              return c.root == place->root && c.value == place->value &&
+                     c.projections.size() == at &&
+                     std::equal(c.projections.begin(), c.projections.end(),
+                                place->projections.begin());
+            });
+            if (prefix == body.places.end() ||
+                prefix->type.kind != SemanticType::Array)
+              return;
+            element = budget.project(block, op, element,
+                                     prefix->type.arrayLength);
+          }
+          recordShape(*place, place->projections.size() - 1, array->type,
+                      element, referentAddress);
+        });
   }
   if (selected)
     *selected = base;

@@ -3696,22 +3696,22 @@ private:
         // passes on, such as a returned view or a payload holding one. There
         // is no runtime address to publish.
         break;
-      } else if (const auto *referent =
-                     carrierBorrowSource(input, borrowed, loan)) {
-        // A procedural macro's evaluator forms such a borrow from the
-        // provenance loan without locating its source: an index past its
+      } else if (const auto *plan = session.procedural();
+                 plan && plan->isMacro() && !publication.matched() &&
+                 procedural::carrierLoanReadsOnly(input, loan.id)) {
+        // A procedural macro's evaluator forms a borrow from carrier
+        // provenance alone without locating its source: an index past its
         // array fails where a place is first read through the produced loan
         // (ProceduralWork::read). When every use names a place of its own,
-        // addressed from its own root (carrierLoanReadsOnly), nothing reads
-        // the loan's address, so no address is formed at all, in range or
-        // past it: the loan holds a null placeholder, and reading its slot
-        // refuses the unit (Places::loan).
-        const auto *plan = session.procedural();
-        if (plan && plan->isMacro() && !publication.matched() &&
-            procedural::carrierLoanReadsOnly(input, loan.id)) {
-          memory.unaddressed(*instruction.loan);
-          break;
-        }
+        // addressed from its own root, and every reborrow of it is such a
+        // loan too (carrierLoanReadsOnly), nothing reads the loan's address,
+        // so no address is formed at all, in range or past it: the loan
+        // holds a null placeholder, and reading its slot refuses the unit
+        // (Places::loan).
+        memory.unaddressed(*instruction.loan);
+        break;
+      } else if (const auto *referent =
+                     carrierBorrowSource(input, borrowed, loan)) {
         result = memory.address(referent->id);
       } else {
         result = memory.selected(instruction.operands.at(0));

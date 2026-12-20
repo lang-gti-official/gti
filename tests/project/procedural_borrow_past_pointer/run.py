@@ -5,7 +5,9 @@ without a range check and the next read through it fails. Both macro
 engines stop alike at every budget, through a pointer to a local, a member
 below it, a pointer index into an array of records and a reference, mutable
 and read-only; elements inside the array and an argument passed by reference
-are controls."""
+are controls. A reborrow of a reborrow past the end fails at its first
+read, and inside the array it completes; the address of a reference below
+a pointer into the middle of an object is that element, at every budget."""
 import os
 import re
 import subprocess
@@ -41,7 +43,9 @@ cases = (('ref_past.gti', 65, 5, True), ('ref_past_read.gti', 65, 5, True),
          ('call_past.gti', 65, 5, True), ('index_last.gti', 0, 0, False),
          ('ref_uses_past.gti', 65, 5, True), ('ref_local_last.gti', 0, 0, False),
          ('ref_uses_last.gti', 0, 0, False),
-         ('ref_last.gti', 0, 0, False), ('member_last.gti', 0, 0, False))
+         ('ref_last.gti', 0, 0, False), ('member_last.gti', 0, 0, False),
+         ('reborrow_past.gti', 65, 5, True),
+         ('reborrow_last.gti', 0, 0, True), ('middle_last.gti', 0, 0, True))
 with ThreadPoolExecutor(2) as pool:
     for main, status, failure, sweep in cases:
         interpreter, native = run("interpreter", main), run("aot", main)

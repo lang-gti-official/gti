@@ -169,7 +169,7 @@ private:
   llvm::Value *captureLocal(const MirPlace &, llvm::Value *base,
                             bool reference);
   void recordShape(const MirPlace &, size_t prefix, const SemanticType &array,
-                   llvm::Value *path);
+                   llvm::Value *path, llvm::Value *referent = nullptr);
   llvm::Value *projectionCost(const MirOperand &, llvm::Value *);
   // Whether a place's first projection reads a raw pointer (*p or p[i]).
   static bool rawFront(const MirPlace &);
