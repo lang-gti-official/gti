@@ -4905,6 +4905,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     // the stored loan as a child of it is: storage reached through them is
     // reached under the stored loan's own authority. Other loans that depend
     // on the same stored group remain competing dependents.
+    //
+    // A loan read through a read-only carrier and a further reference field
+    // (`w.o.v.peek()` with `Outer2 w{o}`) is the exception. Which carriers it
+    // keeps borrowed depends on which references on that path are `mut`, and
+    // a loan records one stored dependency, so it keeps conflicting with the
+    // group, as it did before.
     const auto storedReaches = [&](MirLoanId from) {
       std::vector<MirLoanId> stores;
       std::unordered_set<MirLoanId> visited;
@@ -4913,9 +4919,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
            current = body.loans[current - 1].parent) {
         const auto &through = body.loans[current - 1];
         const MirLoanId stored = through.storedDependency;
-        if (stored != 0 && body.loans[stored - 1].kind == MirLoanKind::Stored &&
-            canonicalPlace(body, through.source, bindingLoans, active)
-                    .throughLoan == stored)
+        if (stored == 0 || body.loans[stored - 1].kind != MirLoanKind::Stored)
+          continue;
+        const MirCanonicalPlace reached =
+            canonicalPlace(body, through.source, bindingLoans, active);
+        const MirPlace *source = body.findPlace(through.source);
+        const bool readOnlyRoot =
+            source != nullptr && source->access == AccessMode::ReadOnly;
+        if (reached.throughLoan == stored &&
+            (!readOnlyRoot ||
+             std::none_of(reached.projections.begin(),
+                          reached.projections.end(), [](const auto &part) {
+                            return part.kind == MirProjectionKind::Dereference;
+                          })))
           stores.push_back(stored);
       }
       return stores;
@@ -4925,17 +4941,18 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       return stored != 0 &&
              std::find(stores.begin(), stores.end(), stored) != stores.end();
     };
-    // Such a loan also borrows the stored reference in its carrier, as
-    // `o.v.get()` borrows `o.v`, so a write or move of the carrier conflicts
-    // with it. MIR does not record whether producing the loan needed
-    // exclusive access through a mutable stored reference, so a read of the
-    // carrier conflicts with it too. Nothing reached through a read-only
-    // stored reference holds exclusive access, so reads of it are shared.
+    // Through a mutable stored reference, such a loan also borrows the stored
+    // reference in its carrier, as `o.v.get()` borrows `o.v`, so a write or
+    // move of the carrier conflicts with it. MIR does not record whether
+    // producing the loan needed exclusive access, so a read of the carrier
+    // conflicts with it too. Through a read-only stored reference the group
+    // alone keeps the referent borrowed; the carrier may be read, written or
+    // moved, as Rust allows beside a reborrow through a shared reference.
     const auto carrierFieldOverlap = [&](const MirCanonicalPlace &accessed,
-                                         MirLoanId loan, bool write) {
+                                         MirLoanId loan) {
       for (const MirLoanId stored : storedReaches(loan)) {
         const MirLoan &group = body.loans[stored - 1];
-        if (!write && group.access != AccessMode::Mutable)
+        if (group.access != AccessMode::Mutable)
           continue;
         // Without a designated field path, the whole carrier stands for it.
         std::vector<MirPlaceProjection> fields;
@@ -5400,7 +5417,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             overlapsProtected(protectedPlace) &&
             (write || loan.access == AccessMode::Mutable);
         if (!primaryConflict && !additionalConflict &&
-            !carrierFieldOverlap(place, loan.id, write)) {
+            !carrierFieldOverlap(place, loan.id)) {
           continue;
         }
         if (loanState == MirLoanFlowState::Reserved && !write) {

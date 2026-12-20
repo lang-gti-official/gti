@@ -108,16 +108,28 @@ field's `Stored` group. For example, `o.v.get()`, with `mut Outer o{view}`
 holding `mut View& v`, records `o`'s group as its stored dependency, and its
 source `o.v.*` canonicalizes to `view` through that group. Using such a loan
 does not conflict with the group it was reached through, and neither do its
-own reborrows, the same way a child does not conflict with its parent. The
-loan also borrows the carrier field itself (`o.v`, from the group's carriers
-and designated fields), so a write or move of the carrier, or a call that
-mutates it, conflicts with the loan while it is live. A direct use of the
-referent or its owner (`view`, `holder`) still conflicts with the group, which
-stays live. MIR does not yet record whether producing such a loan needed
-exclusive access, so a read of the carrier or through the group conflicts with
-every live loan reached through a mutable stored reference. That includes a
-shared result such as `o.v.peek()`. Reads of a carrier whose stored reference
-is read-only stay shared.
+own reborrows, the same way a child does not conflict with its parent. A
+direct use of the referent or its owner (`view`, `holder`) still conflicts with
+the group, which stays live. Through a `mut` stored reference, the loan also
+borrows the carrier field itself (`o.v`, from the group's carriers and
+designated fields), so a write or move of the carrier, or a call that mutates
+it, conflicts with the loan while it is live. MIR does not yet record whether
+producing such a loan needed exclusive access, so a read of the carrier or
+through the group conflicts with it too. That includes a shared result such as
+`o.v.peek()`. Through a read-only stored reference, the group alone keeps the
+referent borrowed, as a shared reborrow does in Rust: the carrier may be read,
+written or moved while the loan is live.
+
+A read through a read-only carrier and a further reference field is the
+exception. `w.o.v.peek()`, with a read-only `Outer2 w{o}` holding
+`mut Outer& o`, reaches `view` through two stored references. Rust decides
+which carriers such a reborrow keeps borrowed by walking outward from the
+innermost dereferenced reference: a `mut` reference adds the next outer one,
+and the walk stops after the first shared one. MIR records one stored
+dependency per loan and not which references on the path are `mut`, so such a
+loan keeps conflicting with the group it was reached through, and the read is
+checked as it was before this rule existed. An element read such as
+`w.o.v.peek().items[0]` is therefore still rejected where it is made.
 
 A call on such a result borrows the result, not the carrier field. In
 `o.v.get().items[0]`, or `items[0]` after `auto& items = o.v.get().items`, the
@@ -126,14 +138,11 @@ the call borrowed (`o.v.*`). The same holds for a call result passed as an
 argument: in `first(o.v.get().items)` the returned reference is derived from the
 `get()` result loan. Lowering never replaces a call result's owner with the
 storage that a carrier field currently names, because the result does not lie in
-that storage. Only a shared call whose receiver is read through a read-only
+that storage. Only a shared call whose receiver is read through one read-only
 local carrier's reference field, such as `o.v.peek()` with `Outer o{view}`,
 borrows that field's current referent (`view`), as program verification replays
-it. The group whose referent holds that storage lends it. With a read-only
-`Outer2 w{o}` holding `mut Outer& o`, `w.o.v.peek()` reaches `view` through
-`o.v`, so `o`'s group lends it, not `w`'s group, which holds only `o`.
-A `mut` method's receiver, or a carrier that may be replaced, keeps its
-selected place.
+it. A receiver behind a further reference field (`w.o.v.peek()`), a `mut`
+method's receiver, or a carrier that may be replaced keeps its selected place.
 
 A receiver's field carrier, such as `this.o` in a method of a class holding
 `mut Outer o`, has no local `Stored` group. Its reference is represented by the

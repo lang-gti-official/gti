@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -10892,6 +10893,8 @@ private:
       const auto *referent = source ? output.findPlace(source->first) : nullptr;
       if (!referent || referent->type != path->second)
         break;
+      const MirLoanId lender =
+          source->second == AccessMode::Mutable ? held->id : MirLoanId{0};
       const MirPlaceId owner = canonicalBorrowSource(source->first);
       const MirPlaceId next =
           suffix.empty() ? owner : projectBorrowFields(owner, suffix);
@@ -10899,17 +10902,6 @@ private:
       if (!named || (named->root == MirPlaceRootKind::Binding &&
                      named->binding == binding->id))
         break;
-      // The group lends only the storage it names. Past a further reference
-      // field (`w.o.v` with `Outer2 w{o}` names `o.v`'s referent), the
-      // carrier holding that field lends it instead.
-      const bool lendsNamed =
-          std::none_of(named->projections.begin(), named->projections.end(),
-                       [](const auto &part) {
-                         return part.kind == MirProjectionKind::Dereference;
-                       });
-      const MirLoanId lender =
-          source->second == AccessMode::Mutable && lendsNamed ? held->id
-                                                              : MirLoanId{0};
       current = next;
       result = {.place = next, .lender = lender};
     }
@@ -11130,7 +11122,11 @@ private:
           // Behind a read-only local carrier's reference field, a shared
           // read borrows the storage that field currently names, as program
           // verification replays that read. A `mut` method's receiver, or a
-          // carrier that may be replaced, keeps the selected place.
+          // carrier that may be replaced, keeps the selected place. So does a
+          // receiver behind a further reference field (`w.o.v.peek()` with
+          // `Outer2 w{o}`): which carriers that read keeps borrowed depends on
+          // which references on the path are `mut`, which one stored
+          // dependency cannot record.
           if (const MirPlaceId place = placeForValue(*receiver);
               place != 0 || !call.receiver) {
             const auto *stage =
@@ -11142,9 +11138,22 @@ private:
                 (call.receiver->kind == MirOperandKind::BorrowRead ||
                  (stage && stage->kind == MirInstructionKind::CallInput &&
                   stage->callInputKind == HirCallInputKind::ReadBorrow));
-            if (readBorrow)
+            // How many references a place reads through. An unknown place
+            // counts as deep, so it keeps its selected place.
+            const auto dereferences = [&](MirPlaceId id) -> std::size_t {
+              const auto *named = output.findPlace(id);
+              if (named == nullptr)
+                return std::numeric_limits<std::size_t>::max();
+              return static_cast<std::size_t>(std::count_if(
+                  named->projections.begin(), named->projections.end(),
+                  [](const auto &part) {
+                    return part.kind == MirProjectionKind::Dereference;
+                  }));
+            };
+            if (readBorrow && place != 0 && dereferences(place) <= 1)
               if (const auto referent = heldReferent(value, place, true).place)
-                return referent;
+                if (dereferences(referent) == 0)
+                  return referent;
             return canonicalBorrowSource(place);
           }
         }

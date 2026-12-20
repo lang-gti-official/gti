@@ -1249,7 +1249,13 @@ anything through `o.v`, or using `view` or its `holder` directly is rejected.
 A disjoint field of `o` stays usable. A shared result through a `mut` stored
 reference, such as `o.v.peek()`, is currently treated like an exclusive one.
 A second read through `o.v` while it is live is rejected even though Rust
-accepts it. These rules describe a carrier held in a local variable.
+accepts it. When the stored reference is shared, as in `mut Reader r{view}`
+where `Reader` holds `View& v`, only the referent and its owner stay borrowed:
+`r` may be read, written or moved while `auto& e = r.v.peek().n;` is live, as
+in Rust. A read through a read-only carrier of another carrier, such as
+`w.o.v.peek().items[0]` with `Outer2 w{o}` holding `mut Outer& o`, is still
+rejected where it is made, although Rust accepts it. These rules describe a
+carrier held in a local variable.
 
 A carrier can also be a field of the receiver. In a method of a class holding
 `mut Outer o`, while `auto& e = this.o.v.get().items[0];` or
