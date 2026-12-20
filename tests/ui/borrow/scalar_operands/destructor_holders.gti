@@ -1,0 +1,45 @@
+// An inert view moved into a holder whose destructor reads it keeps its loan
+// until the holder is destroyed at the end of the full expression, whether
+// the holder is constructed directly or by a factory.
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  mut int n = 0;
+  Owner() : text("d") {}
+  mut Owner& get() mut { return this; }
+  int set(int v) mut {
+    this.n = v;
+    return v;
+  }
+};
+class View {
+  Owner& owner;
+public:
+  View(Owner& owner) : owner(owner) {}
+  int read() { return this.owner.n; }
+};
+class ViewBox {
+  View v;
+public:
+  ViewBox(View v) : v(v) {}
+  ~ViewBox() { int seen = this.v.read(); }
+  int read() { return 1; }
+};
+ViewBox boxit(View v) { return ViewBox(v); }
+bool clear(mut Owner& o) {
+  o.text.clear();
+  o.text.shrink_to_fit();
+  return true;
+}
+bool direct(mut Owner& o) {
+  return ViewBox(View(o)).read() == 1 && clear(o);  //~ ERROR GTI-S2017
+}
+bool factory(mut Owner& o) {
+  return boxit(View(o)).read() == 1 && clear(o);  //~ ERROR GTI-S2017
+}
+bool from_get(mut Owner& o) {
+  return ViewBox(View(o.get())).read() == 1 && o.set(4) == 4;  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

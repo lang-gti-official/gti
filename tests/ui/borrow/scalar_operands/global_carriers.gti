@@ -1,0 +1,35 @@
+// A view of a global owner ends its loan with a scalar left operand, so the
+// right operand may change the global, directly or through a virtual call.
+//@ run-pass
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  Owner() : text("d") {}
+  std::string_view view() { return this.text.view(); }
+};
+mut Owner g{};
+bool clear(mut Owner& o) {
+  o.text.clear();
+  o.text.shrink_to_fit();
+  return true;
+}
+interface Act {
+  bool act() mut;
+};
+class Clearer : public Act {
+public:
+  Clearer() = default;
+  bool act() mut override {
+    g.text.clear();
+    return true;
+  }
+};
+bool run(mut Act& a) { return g.view() == "d" && a.act(); }
+int main() {
+  bool direct = g.view() == "d" && clear(g);
+  g.text = std::string("d");
+  mut Clearer c{};
+  return direct && run(c) && g.text.empty() ? 0 : 1;
+}

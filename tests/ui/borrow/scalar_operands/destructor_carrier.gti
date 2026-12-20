@@ -1,0 +1,26 @@
+// A carrier whose destructor reads the borrow at the end of the full
+// expression keeps its loan across the later operands of && and ||.
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int size() { return this.source; }
+  ~Span() { int seen = this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+int bump(mut Mail& m) { return m.grow(); }
+bool both(mut Mail& m) { return m.text_view().size() == 1 && m.grow() == 3; }  //~ ERROR GTI-S2017
+bool either(mut Mail& m) { return m.text_view().size() == 0 || bump(m) == 3; }  //~ ERROR GTI-S2017
+int main() {
+  mut Mail m{};
+  return both(m) && either(m) ? 0 : 1;
+}

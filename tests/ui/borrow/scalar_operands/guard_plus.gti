@@ -1,0 +1,32 @@
+// A loan held by a carrier with no cleanup ends with the scalar left operand
+// of +, so the right operand may mutate the guarded owner.
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int size() { return this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+class Guard {
+  mut Mail& mail;
+public:
+  Guard(mut Mail& mail) : mail(mail) {}
+  mut Mail& get() mut { return this.mail; }
+};
+int check(mut Mail& m) {
+  mut Guard guard{m};
+  return guard.get().text_view().size() + guard.get().grow();
+}
+int main() {
+  mut Mail m{};
+  return check(m) == 4 ? 0 : 1;
+}
