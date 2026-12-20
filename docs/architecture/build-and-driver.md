@@ -3431,8 +3431,12 @@ The current key includes:
   observed set differs from the one its keys covered publishes nothing under
   those keys (the whole-program entry, the compiled-object entry and the
   verified-unit queries) and records the new set; the next build is keyed by
-  it. A content edit therefore misses at once, while a change in which files
-  are read costs one extra compile before the result is cached. Targets whose
+  it. For a standalone object followed by a native relink the driver can
+  immediately publish under a corrected key. It retains the original source
+  and policy fingerprint and appends the successful compilation's actual
+  observations, including absent paths. Whole-program and verified-unit
+  entries still wait for a build whose observations match its initial keys.
+  Targets whose
   macros read nothing add nothing to the key. The checked-library cache sees
   the same reads through `BuildInputs`, and an expansion that read files is
   never stored in the cross-run expansion cache;
@@ -3759,7 +3763,8 @@ directories, an ordinary LLVM executable can reuse its whole-program GTI
 object on a later project build. The driver always recompiles the native
 sources and relinks with the current system libraries. The managed
 `compile-object-v2` record binds the compiler and LLVM identity, frontend
-policy, target and source graph to a checksummed, ordered object list. The
+policy, target, source graph and macro file observations to a checksummed,
+ordered object list. The
 reader validates the expected object count, binary lengths and payload digest
 before replay; malformed or truncated records are rebuilt. Only diagnostic-free
 builds can populate this record. Test catalogs, embedding companions, compiled

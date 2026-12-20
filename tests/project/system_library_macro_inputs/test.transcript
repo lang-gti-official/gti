@@ -1,0 +1,22 @@
+// Relink with the first discovered macro inputs and invalidate absent, changed and removed files.
+$ gti run --verbose --progress=never
+stdout: theme-absent
+!stderr: reused compiled GTI object
+$ gti run --verbose --progress=never
+stdout: theme-absent
+stderr: reused compiled GTI object; relinking
+$ sh -c "printf first > theme.css"
+$ gti run --verbose --progress=never
+stdout: first
+!stderr: reused compiled GTI object
+$ sh -c "printf second > theme.css"
+$ gti run --verbose --progress=never
+stdout: second
+!stderr: reused compiled GTI object
+$ gti run --verbose --progress=never
+stdout: second
+stderr: reused compiled GTI object; relinking
+$ rm theme.css
+$ gti run --verbose --progress=never
+stdout: theme-absent
+stderr: reused compiled GTI object; relinking
