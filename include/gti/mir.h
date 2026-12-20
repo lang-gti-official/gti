@@ -1397,9 +1397,10 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 // receiver, an argument passed to a `mut T&` parameter, or an input that
 // passes on a loan taken exclusively that the result does not descend from.
 // With `includeSharedRelays`, a shared receiver that relays such a loan it
-// holds (a stored `mut T&` region) counts too; without it, the answer says
-// whether the call took exclusive access itself, which is what keeps the
-// carrier the result was obtained through exclusively borrowed. Each read-only
+// holds (a stored `mut T&` region) or passes one on counts too; without it,
+// the answer says whether the call took exclusive access itself, which is
+// what keeps the carrier the result was obtained through exclusively
+// borrowed. Each read-only
 // source (the loan's own when its access is read-only, and each read-only
 // additional dependency) is matched to the suppliers the operation records
 // for its designated field path; a path with no recorded supplier may come
@@ -1409,6 +1410,16 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 [[nodiscard]] bool
 mirCallBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
                              bool includeSharedRelays = true);
+
+// When the only reason the loan a call produces is exclusive is a loan taken
+// exclusively that an input lent shared (a shared receiver, or an argument
+// to a `T&` parameter) passed on, the result is a shared reborrow of that
+// loan: these are the held loans and their ancestors up to the one that took
+// exclusive access. A read-only loan derived from one of them is another
+// shared reborrow of the same exclusive borrow and may be live beside the
+// result. Empty when any other reason makes the result exclusive.
+[[nodiscard]] std::vector<MirLoanId>
+mirExclusiveResultThroughLoans(const MirBody &body, const MirInstruction &call);
 
 // Whether other shared accesses to a live loan's sources may proceed beside
 // it: it grants read-only access through its primary source and every
