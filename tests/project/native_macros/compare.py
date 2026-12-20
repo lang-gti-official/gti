@@ -6,13 +6,17 @@ import subprocess
 import sys
 
 
+# Keep the child deadline in step with the transcript runner's budget.
+COMMAND_TIMEOUT = 12 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
+
+
 def run(mode, options):
     output = Path(mode + ".mir")
     output.unlink(missing_ok=True)
     env = dict(os.environ, GTI_NATIVE_MACROS=mode, GTI_NATIVE_MACRO_TRACE="1")
     result = subprocess.run(
         [sys.argv[1], "main.gti", "--emit-mir", "-o", output, "--progress=never", *options],
-        capture_output=True, text=True, env=env, timeout=12,
+        capture_output=True, text=True, env=env, timeout=COMMAND_TIMEOUT,
     )
     traces = []
     diagnostic = []
