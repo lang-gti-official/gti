@@ -26,7 +26,7 @@ KINDS = {
     "Argument": (4, 1), "Dispatch": (4, 2), "Depth": (4, 3), "Receiver": (4, 4),
     "Value": (4, 5), "Field": (4, 6), "Path": (4, 7), "Address": (4, 8),
     "Heap": (4, 9), "Rebuild": (4, 10), "Region": (4, 11), "Range": (4, 12),
-    "PayloadSelect": (4, 15), "SwapLocate": (4, 16), "SwapPath": (4, 17),
+    "PayloadSelect": (4, 15),
     "CleanupDepth": (4, 18),
     # A cleanup's path to its destructor's receiver is longer than the
     # steps left.
@@ -57,8 +57,7 @@ WITNESSES = {
         "export class G { public: mut H h; constexpr G(int v) : h(H(v)) {} };",
         "mut G a = G(40); mut G b = G(2); a.h.p.swap(b.h.p); "
         "return *a.h.p + *b.h.p;", "steps",
-        {"Path": [145], "Receiver": [151], "SwapPath": [173],
-         "SwapLocate": [175], "Rebuild": [183]},
+        {"Path": [145, 173], "Receiver": [151], "Value": [175], "Rebuild": [183]},
         [(144, 153), (172, 184)]),
     # A write through a borrowed payload binding rebuilds the payload's node.
     "payload_store": (
@@ -104,22 +103,22 @@ WITNESSES = {
         "mut int a = 5; mut H h = H(a); int v = h.get(); return v + a + 28;", "steps",
         {"Field": [9, 13, 14]}, [(8, 15)]),
     # std::destroy_at in pop_back reaches its element's destructor through
-    # the vector's slot: level 1 last at 2088 and level 2 last at 2852 (an
+    # the vector's slot: level 1 last at 2038 and level 2 last at 2802 (an
     # object destroyed in place has no level 0 of its own).
     "cleanup_destroy": (
         "import std.vector;\n" + FOO,
         "mut std::vector<Foo> v{}; v.push_back(Foo(2)); v.pop_back(); return 42;",
-        "steps", {"CleanupPath": [2088, 2852]},
-        [(2086, 2089), (2850, 2853)]),
+        "steps", {"CleanupPath": [2038, 2802]},
+        [(2036, 2039), (2800, 2803)]),
     "region": (
         "import std.vector;",
         "mut std::vector<int> v{}; v.reserve(3u64); v.push_back(42); "
-        "return v[0u64];", "steps", {"Region": [1641]}, [(1640, 1644)]),
+        "return v[0u64];", "steps", {"Region": [1618]}, [(1617, 1621)]),
     "relocation": (
         "import std.vector;",
         "mut std::vector<int> v{}; v.push_back(40); v.push_back(1); "
         "v.push_back(1); return v[0u64] + v[1u64] + v[2u64];", "steps",
-        {"Range": [7259]}, [(7258, 7261)]),
+        {"Range": [7110]}, [(7109, 7112)]),
     "heap": (
         "import std.vector;",
         "mut std::vector<int> v{}; v.reserve(70000u64); return 42;", "steps",
