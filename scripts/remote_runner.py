@@ -29,6 +29,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 import uuid
 
 SCHEMA = 1
@@ -52,7 +53,14 @@ MAX_INPUT = 1024 * 1024 * 1024
 MAX_RESULTS = 32 * 1024 * 1024
 RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 TERMINAL = {"passed", "failed", "cancelled", "timed-out", "interrupted"}
-LINK_HOPS = 40  # chained-symlink bound, matching common SYMLOOP_MAX values
+# One lookup may traverse at most 32 symlinks on macOS (MAXSYMLINKS; Linux
+# allows 40). The link itself counts, so a model chain allows 31 more hops.
+LINK_HOPS = 31
+LINK_TARGET_BYTES = 1024  # macOS PATH_MAX; a longer target cannot resolve
+# Code points HFS+ ignores in names (Git's core.protectHFS list), so
+# ".g\u200cit" is ".git" there. APFS and exFAT also ignore case.
+HFS_IGNORABLE = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                                       "\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"))
 
 
 class RunnerError(RuntimeError):
@@ -339,11 +347,27 @@ def active(state):
     return alive(state.get("pid")) or alive(state.get("child_pid"))
 
 
+def folded(component):
+    """A name component as a case-, normalization- or HFS-insensitive host sees it."""
+    canonical = unicodedata.normalize("NFD", component).translate(HFS_IGNORABLE)
+    return unicodedata.normalize("NFD", canonical.casefold())
+
+
+def reserved(component):
+    """Git metadata or an excluded `.env` file, under any spelling a host may fold."""
+    name = folded(component)
+    return name in (".git", ".env") or name.startswith(".env.")
+
+
 def link_text(name, target):
     """Check a symlink's literal target; it is never followed on the host."""
     if (not isinstance(target, str) or not target or target.startswith("/")
-            or "\0" in target or "\\" in target):
-        raise RunnerError(f"symlink {name!r} needs a nonempty relative target, not {target!r}")
+            or "\0" in target or "\\" in target
+            or len(target.encode("utf-8", "surrogateescape")) > LINK_TARGET_BYTES):
+        raise RunnerError(f"symlink {name!r} needs a nonempty relative target of at most "
+                          f"{LINK_TARGET_BYTES} bytes, not {target[:80]!r}")
+    if any(reserved(part) for part in target.split("/")):
+        raise RunnerError(f"symlink {name!r} -> {target!r} names Git metadata or an excluded .env file")
     return target
 
 
@@ -354,17 +378,26 @@ def resolve_links(files, links):
     literal targets, all relative POSIX member names. Resolution follows the
     POSIX rules over this tree alone: a component that is a member link is
     replaced by its target before any later `..` applies, so chained links are
-    resolved physically, not lexically. Refused: an absolute target, `..` above
-    the root, a loop, a component through a regular file, and any target that
-    is not a member file or a directory containing members (dangling, ignored,
-    excluded or outside the repository). Every name must be a plain file or
-    link, and no member may lie beyond a link, so writes never pass through one.
-    Returns each link's resolved member path ("" is the root).
+    resolved physically, not lexically. Refused: an absolute or overlong target,
+    one naming `.git`/`.env` in any spelling, `..` above the root, a loop or a
+    chain the host could not follow, a component through a regular file, and
+    any target that is not a member file or a directory containing members
+    (dangling, ignored, excluded or outside the repository). Every name must be
+    a plain file or link, no member may lie beyond a link, and no two spellings
+    may fold to one name on a case- or normalization-insensitive filesystem, so
+    the exact-spelling model is also what such a host resolves and writes never
+    pass through a link. Returns each link's resolved member path ("" is root).
     """
     directories = {""}
     for name in (*files, *links):
         parts = PurePosixPath(name).parts
         directories.update("/".join(parts[:count]) for count in range(1, len(parts)))
+    spellings = {}
+    for name in (*directories, *files, *links):
+        key = "/".join(folded(part) for part in name.split("/"))
+        if spellings.setdefault(key, name) != name:
+            raise RunnerError(f"snapshot entries {spellings[key]!r} and {name!r} are one name on a "
+                              "case- or normalization-insensitive filesystem")
     for name in (*files, *links):
         parts = PurePosixPath(name).parts
         if name in directories:
@@ -374,10 +407,10 @@ def resolve_links(files, links):
     resolved = {}
     for name, target in links.items():
         current = list(PurePosixPath(name).parts[:-1])
-        pending = link_text(name, target).split("/")
+        pending = link_text(name, target).split("/")[::-1]  # a stack: next part last
         hops, regular = 0, False
         while pending:
-            part = pending.pop(0)
+            part = pending.pop()
             if regular:
                 raise RunnerError(f"symlink {name!r} -> {target!r} continues through a regular file")
             if part in ("", "."):
@@ -391,8 +424,9 @@ def resolve_links(files, links):
             if candidate in links:
                 hops += 1
                 if hops > LINK_HOPS:
-                    raise RunnerError(f"symlink {name!r} -> {target!r} loops or chains too deeply")
-                pending[:0] = link_text(candidate, links[candidate]).split("/")
+                    raise RunnerError(f"symlink {name!r} -> {target!r} loops or chains more than "
+                                      f"{LINK_HOPS + 1} links")
+                pending.extend(link_text(candidate, links[candidate]).split("/")[::-1])
             elif candidate in files or candidate in directories:
                 current.append(part)
                 regular = candidate in files
@@ -401,6 +435,21 @@ def resolve_links(files, links):
                                   "(missing, ignored, excluded or outside the repository)")
         resolved[name] = "/".join(current)
     return resolved
+
+
+def confirm_link(path, expected, label):
+    """The host must resolve a created link exactly where the model did.
+
+    `Path.resolve` follows the link without the kernel's chain limit; `os.stat`
+    then proves the kernel itself reaches the same file (ELOOP, case folding).
+    """
+    try:
+        actual = path.resolve(strict=True)
+        same = os.path.samestat(os.stat(path), os.stat(expected))
+    except (OSError, RuntimeError) as error:
+        raise RunnerError(f"{label} {path} does not resolve: {error}") from error
+    if actual != expected or not same:
+        raise RunnerError(f"{label} {path} resolves to {actual}, not {expected}")
 
 
 def inspect_members(archive, maximum, links=False):
@@ -418,7 +467,7 @@ def inspect_members(archive, maximum, links=False):
         path = PurePosixPath(member.name)
         if (not (member.isfile() or (links and member.issym())) or path.is_absolute()
                 or ".." in path.parts or not path.parts or str(path) in seen
-                or "\\" in member.name or (links and ".git" in path.parts)):
+                or "\\" in member.name or (links and any(reserved(part) for part in path.parts))):
             raise RunnerError(f"unsafe/duplicate archive entry: {member.name!r}")
         seen.add(str(path))
         if member.issym():
@@ -458,12 +507,7 @@ def extract(archive_path, destination, maximum, links=False):
         root = destination.resolve() if pending else None
         for member, path in pending:
             expected = root.joinpath(*PurePosixPath(resolved[str(PurePosixPath(member.name))]).parts)
-            try:
-                actual = path.resolve(strict=True)
-            except (OSError, RuntimeError) as error:
-                raise RunnerError(f"extracted symlink does not resolve: {member.name!r}") from error
-            if actual != expected:
-                raise RunnerError(f"extracted symlink {member.name!r} resolves to {actual}, not {expected}")
+            confirm_link(path, expected, "extracted symlink")
 
 
 def add_bytes(archive, name, contents, mode=0o644):
@@ -503,7 +547,7 @@ def snapshot(repo, destination):
         if not name:
             continue
         parts = PurePosixPath(name).parts
-        if any(p == ".git" or p == ".env" or p.startswith(".env.") for p in parts):
+        if any(reserved(p) for p in parts):
             excluded.append(name)
             continue
         path = repo / name
@@ -535,14 +579,8 @@ def snapshot(repo, destination):
     resolved = resolve_links({name for name, _, _, target in entries if target is None}, links)
     for name, target in links.items():
         # The snapshot model must agree with the working tree's real resolution.
-        expected = repo.joinpath(*PurePosixPath(resolved[name]).parts)
-        try:
-            actual = (repo / name).resolve(strict=True)
-        except (OSError, RuntimeError) as error:
-            raise RunnerError(f"symlink does not resolve in the working tree: {name}") from error
-        if actual != expected:
-            raise RunnerError(f"symlink {name} -> {target} resolves to {actual} on disk, "
-                              f"not the snapshot's {expected}")
+        confirm_link(repo / name, repo.joinpath(*PurePosixPath(resolved[name]).parts),
+                     "working-tree symlink")
     digest = hashlib.sha256()
     total = 0
     with tarfile.open(destination / "source.tar", "w") as archive:

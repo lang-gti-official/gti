@@ -225,8 +225,12 @@ class RemoteRunner(unittest.TestCase):
             ({"hop": "a/b/root/../outside"}, "escapes"),
             ({"dangling": "missing.txt"}, "dangling"),
             ({"ignored-target": "ignored/large"}, "dangling"),
-            ({"excluded-target": ".env"}, "dangling"),
-            ({"git-target": ".git/config"}, "dangling"),
+            ({"excluded-target": ".env"}, "Git metadata or an excluded"),
+            ({"git-target": ".git/config"}, "Git metadata or an excluded"),
+            # APFS folds case, so .GIT is the worker's .git directory.
+            ({"upper-git-target": ".GIT"}, "Git metadata or an excluded"),
+            ({"mixed-git-target": "a/../.Git/config"}, "Git metadata or an excluded"),
+            ({"hfs-git-target": ".g\u200cit"}, "Git metadata or an excluded"),
             ({"loop-a": "loop-b", "loop-b": "loop-a"}, "loops"),
             ({"through-file": "tracked.txt/x"}, "regular file"),
         ]
@@ -242,6 +246,17 @@ class RemoteRunner(unittest.TestCase):
                         (self.repo / name).unlink()
         identity = self.snapshot_of()[0]
         self.assertEqual(identity["symlinks"], 1)
+        # A chain the host can follow (32 links on macOS) is accepted; one more is not.
+        (self.repo / "chain-1").symlink_to("tracked.txt")
+        for index in range(2, 33):
+            (self.repo / f"chain-{index}").symlink_to(f"chain-{index - 1}")
+        self.assertEqual(self.snapshot_of()[0]["symlinks"], 33)
+        self.assertEqual((self.repo / "chain-32").read_text(), "original\n")
+        (self.repo / "chain-33").symlink_to("chain-32")
+        with self.assertRaisesRegex(runner.RunnerError, "more than 32 links"):
+            self.snapshot_of()
+        for index in range(1, 34):
+            (self.repo / f"chain-{index}").unlink()
         # A tracked file reached through a replaced directory symlink is refused,
         # even when that symlink is itself contained.
         (self.repo / "sub").mkdir()
@@ -256,7 +271,7 @@ class RemoteRunner(unittest.TestCase):
         (self.repo / "sub").unlink()
         (self.repo / "real-sub").rename(self.repo / "sub")
         with mock.patch.object(runner, "resolve_links", return_value={"a/b/root": "a"}):
-            with self.assertRaisesRegex(runner.RunnerError, "on disk"):
+            with self.assertRaisesRegex(runner.RunnerError, "resolves to"):
                 self.snapshot_of()
 
     def test_source_extraction_refuses_forged_symlink_members(self):
@@ -276,6 +291,20 @@ class RemoteRunner(unittest.TestCase):
             "through file": [("f", None), ("a", "f/x")],
             "backslash": [("f", None), ("a", "..\\f")],
             "empty": [("a", "")],
+            # Case-, normalization- and HFS-insensitive hosts reach .git and
+            # .env through other spellings, and fold distinct names into one.
+            "upper git": [(".GIT/hooks/post-index-change", None)],
+            "mixed git": [("sub/.Git/config", None)],
+            "hfs git": [(".g\u200cit/hooks/x", None)],
+            "upper env": [(".ENV", None)],
+            "link to upper git": [("g", ".GIT")],
+            "link through upper git member": [(".GIT/hooks/x", None), ("g", ".GIT")],
+            "case collision": [("A", None), ("a", None)],
+            "normalization collision": [("\u00e9", None), ("e\u0301", None)],
+            "link case collision": [("d/x", None), ("L", "d"), ("l/evil", None)],
+            "directory case collision": [("Dir/x", None), ("dir/y", None)],
+            "overlong target": [("f", None), ("a", "./" * 600 + "f")],
+            "chain too long": [("l0", None), *((f"l{i}", f"l{i - 1}") for i in range(1, 34))],
         }
         for label, rows in cases.items():
             with self.subTest(label):
@@ -292,6 +321,12 @@ class RemoteRunner(unittest.TestCase):
         with self.assertRaises(runner.RunnerError):
             runner.extract(self.directory / "hard.tar", self.directory / "out-hard", 1000, links=True)
         contained = self.forge([("top", "d/up/d"), ("l", "d/f"), ("d/f", None), ("d/up", "..")])
+        # The longest chain the host follows (32 links) extracts and opens.
+        chain = self.directory / "out-chain"
+        chain.mkdir()
+        runner.extract(self.forge([("l0", None), *((f"l{i}", f"l{i - 1}") for i in range(1, 33))]),
+                       chain, 1000, links=True)
+        self.assertEqual((chain / "l32").read_bytes(), b"data\n")
         # Upload and result archives stay regular-file only.
         with self.assertRaises(runner.RunnerError):
             runner.extract(contained, self.directory / "out-plain", 1000)
@@ -316,6 +351,43 @@ class RemoteRunner(unittest.TestCase):
             other.mkdir()
             with self.assertRaisesRegex(runner.RunnerError, "resolves to"):
                 runner.extract(contained, other, 1000, links=True)
+
+    def test_folded_git_spellings_never_reach_the_worker_git_directory(self):
+        destination = self.directory / "source"
+        runner.git(self.directory, "init", "--template=", str(destination))
+        hooks = destination / ".git" / "hooks"
+        before = sorted(hooks.iterdir()) if hooks.exists() else []
+        for rows in ([(".GIT/hooks/post-index-change", None), ("g", ".GIT")],
+                     [(".Git/hooks/post-index-change", None)], [("g", ".GIT")]):
+            with self.subTest(rows=rows):
+                path = self.directory / ("hook-" + __import__("uuid").uuid4().hex + ".tar")
+                with tarfile.open(path, "w") as archive:
+                    for name, target in rows:
+                        if target is None:
+                            runner.add_bytes(archive, name, b"#!/bin/sh\necho ran\n", 0o755)
+                        else:
+                            runner.add_link(archive, name, target)
+                with self.assertRaises(runner.RunnerError):
+                    runner.extract(path, destination, 10 ** 6, links=True)
+                self.assertEqual(sorted(hooks.iterdir()) if hooks.exists() else [], before)
+                self.assertEqual(sorted(p.name for p in destination.iterdir()), [".git"])
+
+    def test_snapshot_excludes_folded_git_and_env_spellings(self):
+        (self.repo / ".gitignore").write_text("ignored/\n")
+        secrets = [".ENV", ".Env.local", "config/.eNv.prod", ".g\u200cit/x"]
+        if not (self.repo / ".GIT").exists():  # only a case-sensitive host can hold .GIT
+            secrets.append(".GIT/hooks/x")
+        for name in secrets:
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text("secret\n")
+        identity, directory = self.snapshot_of()
+        self.assertEqual(sorted(identity["excluded"]), sorted(secrets))
+        with tarfile.open(directory / "source.tar") as archive:
+            self.assertEqual(archive.getnames(), [".gitignore", "deleted.txt", "tracked.txt"])
+        for folded, plain in (("A.txt", "a.txt"), ("\u00e9.txt", "e\u0301.txt")):
+            with self.subTest(folded=folded):
+                with self.assertRaisesRegex(runner.RunnerError, "one name"):
+                    runner.resolve_links({folded, plain}, {})
 
     def test_pass_and_failure_retrieve_results_and_remove(self):
         for code, expected in (("print('success')", 0), ("print('failed output');raise SystemExit(7)", 7)):
