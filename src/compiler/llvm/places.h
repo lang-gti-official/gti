@@ -30,9 +30,25 @@ public:
   [[nodiscard]] llvm::Value *addressPrefix(MirPlaceId id, size_t projections);
   [[nodiscard]] llvm::Value *loan(MirLoanId id);
   void publish(MirLoanId id, llvm::Value *address);
-  // A loan whose address nothing reads (procedural::carrierLoanReadsOnly):
-  // it holds a null placeholder, and loan() refuses it.
-  void unaddressed(MirLoanId id);
+  // PROCEDURAL INDEX INVARIANT. In a procedural unit no element address is
+  // ever formed from a runtime index without a bound test that dominates
+  // it. index() is the one place such an address is formed (every Index
+  // projection and MIR Index operation reaches it), and there it hands the
+  // unsigned test (a negative index compares above the length) to
+  // proceduralIndex, which either fails at the instruction MIR records,
+  // fails InvalidOperands where it stands, or (while a borrow is forming
+  // a loan) diverts the out-of-range path so that the loan's slot holds a
+  // null marker. A slot that can hold the marker is markable(), and loan(),
+  // the one load of a loan slot, tests it before any use: a marked slot
+  // reaches markedLoan, which fails InvalidOperands or (while forming a
+  // reborrow) diverts again. Native code never dereferences a marked slot.
+  std::function<void(llvm::Value *outside, DefinedFailureOutcome outcome)>
+      proceduralIndex;
+  std::function<void(llvm::Value *marked)> markedLoan;
+  void markable(MirLoanId id);
+  [[nodiscard]] bool isMarkable(MirLoanId id) const {
+    return id < markableLoans.size() && markableLoans[id];
+  }
   void parameter(const ParameterLane &lane, llvm::Value *argument,
                  bool indirect);
   void receiver(llvm::Value *address, const SemanticType &type);
@@ -79,7 +95,7 @@ private:
   std::map<HirBindingId, SemanticType> packParameters;
   std::map<std::pair<HirBindingId, std::size_t>, Root> packElements;
   std::vector<llvm::Value *> loans;
-  std::vector<bool> placeholders;
+  std::vector<bool> markableLoans;
   std::vector<SemanticType> loanTypes;
   std::vector<bool> selectedValues;
   llvm::Value *receiverAddress = nullptr;

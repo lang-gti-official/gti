@@ -1134,42 +1134,6 @@ void ProceduralWork::read(const MirOperand &arg) {
     budget.service(0, args, referentPointer(*part), nullptr, block, op);
   }
   const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
-  // A loan formed from carrier provenance alone (carrierBorrowSource): the
-  // evaluator's borrow took the provenance's location without locating the
-  // loan's source, and body.cpp forms its address unchecked when that
-  // address is never read (carrierLoanReadsOnly). A place read through the
-  // loan is then first located here: an index past its array fails after
-  // the read's charges, before any check or access of its address. MIR
-  // records the failure at the borrow, so this place's ordinary index guard
-  // is not authorized: fail explicitly.
-  if (plan.isMacro() && place && procedural::carrierIndexedRead(body, arg) &&
-      procedural::carrierLoanReadsOnly(body, arg.loan)) {
-    const auto *loan = body.findLoan(arg.loan);
-    const bool carried =
-        std::ranges::any_of(body.blocks, [&](const auto &bb) {
-          return std::ranges::any_of(bb.instructions, [&](const auto &stage) {
-            return !stage.tombstone && stage.loan == arg.loan &&
-                   stage.kind == MirInstructionKind::Borrow &&
-                   carrierBorrowSource(body, stage.operands.front(), *loan);
-          });
-        });
-    const auto past = pastArrays(*place);
-    if (carried &&
-        past.size() != procedural::indexedArrays(body, *place).size())
-      throw std::logic_error("procedural carrier loan lost an array check");
-    if (carried)
-      branchPast(
-          past,
-          [&](const MirPlace &) {
-            budget.debit(block, op, projectionCost(arg, work), ValueBudget);
-            budget.refuseCall(block, op,
-                              ConstantEvaluationFailure::InvalidOperands);
-            ir.SetInsertPoint(llvm::BasicBlock::Create(
-                ir.getContext(), "loan.past",
-                ir.GetInsertBlock()->getParent()));
-          },
-          [] {});
-  }
   const bool value = arg.kind == MirOperandKind::Copy ||
                      arg.kind == MirOperandKind::Move || guardRead;
   const bool borrow = arg.kind == MirOperandKind::BorrowRead ||

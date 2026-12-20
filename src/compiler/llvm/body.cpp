@@ -1138,7 +1138,10 @@ private:
       failures.leaveCleanup(
           ir, ir.CreateLoad(session.layouts().pointer(), cleanupToken));
   }
-  void guard(llvm::Value *condition, DefinedFailureOutcome outcome) {
+  // Whether the current instruction's verified MIR records `outcome` live
+  // (authorized) or proves it false (discharged).
+  [[nodiscard]] std::pair<bool, bool>
+  recordedOutcome(DefinedFailureOutcome outcome) const {
     bool authorized = false;
     bool discharged = false;
     for (std::size_t index = 0;
@@ -1152,6 +1155,80 @@ private:
         authorized |= !proved;
       }
     }
+    return {authorized, discharged};
+  }
+  // The procedural index invariant (Places::proceduralIndex, places.h).
+  // A borrow forming a loan collects the out-of-range paths here; each
+  // stores the loan's null marker instead of an address.
+  struct FormingLoan {
+    std::vector<llvm::BasicBlock *> outside;
+    // Formed from its provenance alone (carrierBorrowSource): the evaluator
+    // takes the provenance's location without locating the source, so even
+    // an index MIR records at the borrow fails only where the loan is used.
+    bool carrier = false;
+  };
+  FormingLoan *formingLoan = nullptr;
+  void divertOutside(llvm::Value *condition) {
+    if (const auto *constant = llvm::dyn_cast<llvm::ConstantInt>(condition);
+        constant && constant->isZero())
+      return;
+    auto *outside =
+        llvm::BasicBlock::Create(session.context(), "loan.outside", &function);
+    auto *inside =
+        llvm::BasicBlock::Create(session.context(), "loan.inside", &function);
+    ir.CreateCondBr(condition, outside, inside);
+    formingLoan->outside.push_back(outside);
+    ir.SetInsertPoint(inside);
+  }
+  // Fail InvalidOperands where the code stands: the current row, or a
+  // terminator's own position (row 0).
+  void failOutside(llvm::Value *condition) {
+    if (const auto *constant = llvm::dyn_cast<llvm::ConstantInt>(condition);
+        constant && constant->isZero())
+      return;
+    auto *outside =
+        llvm::BasicBlock::Create(session.context(), "index.outside", &function);
+    auto *inside =
+        llvm::BasicBlock::Create(session.context(), "index.inside", &function);
+    ir.CreateCondBr(condition, outside, inside);
+    ir.SetInsertPoint(outside);
+    ProceduralFrame(ir, failureDestination,
+                    session.procedural()->frame(address))
+        .refuseCall(current->id, stage && !terminating ? stage->id : 0,
+                    ConstantEvaluationFailure::InvalidOperands);
+    ir.SetInsertPoint(inside);
+  }
+  void proceduralIndex(llvm::Value *outside, DefinedFailureOutcome outcome) {
+    if (formingLoan && formingLoan->carrier) {
+      divertOutside(outside);
+      return;
+    }
+    // MIR records the failure at this instruction (a direct root's borrow
+    // or read locates the element): the checked operation fails there, or
+    // a verified proof discharges it.
+    if (stage && !terminating) {
+      const auto [authorized, discharged] = recordedOutcome(outcome);
+      if (authorized || discharged) {
+        guard(outside, outcome);
+        return;
+      }
+    }
+    // A loan formed from provenance whose source the evaluator does not
+    // locate: the address is not formed, and the first use fails.
+    if (formingLoan) {
+      divertOutside(outside);
+      return;
+    }
+    failOutside(outside);
+  }
+  void markedLoan(llvm::Value *marked) {
+    if (formingLoan)
+      divertOutside(marked);
+    else
+      failOutside(marked);
+  }
+  void guard(llvm::Value *condition, DefinedFailureOutcome outcome) {
+    const auto [authorized, discharged] = recordedOutcome(outcome);
     // An absent outcome is either statically infallible or discharged by
     // verified MIR proof. It does not authorize originating a different record.
     // A live outcome of the same code under another detail means the lowering
@@ -1166,6 +1243,14 @@ private:
               !isMirFailureOutcomeDischarged(*stage, index, recorded))
             throw std::logic_error(
                 "LLVM checked operation lost its recorded failure detail");
+      // The procedural index invariant (places.h) holds for every bound
+      // test, not only Places::index: in a procedural unit an absent origin
+      // never removes one. The test stays and fails InvalidOperands.
+      if (!discharged && session.procedural() &&
+          outcome.code == DefinedFailureCode::IndexOutOfBounds) {
+        failOutside(condition);
+        return;
+      }
       // A verified MIR discharge proves this exact detector false. Keep the
       // fact available to LLVM after removing the runtime branch: otherwise,
       // for example, checked arithmetic becomes wrapping arithmetic and loses
@@ -3696,25 +3781,47 @@ private:
         // passes on, such as a returned view or a payload holding one. There
         // is no runtime address to publish.
         break;
-      } else if (const auto *plan = session.procedural();
-                 plan && plan->isMacro() && !publication.matched() &&
-                 procedural::carrierLoanReadsOnly(input, loan.id)) {
-        // A procedural macro's evaluator forms a borrow from carrier
-        // provenance alone without locating its source: an index past its
-        // array fails where a place is first read through the produced loan
-        // (ProceduralWork::read). When every use names a place of its own,
-        // addressed from its own root, and every reborrow of it is such a
-        // loan too (carrierLoanReadsOnly), nothing reads the loan's address,
-        // so no address is formed at all, in range or past it: the loan
-        // holds a null placeholder, and reading its slot refuses the unit
-        // (Places::loan).
-        memory.unaddressed(*instruction.loan);
-        break;
-      } else if (const auto *referent =
-                     carrierBorrowSource(input, borrowed, loan)) {
-        result = memory.address(referent->id);
       } else {
-        result = memory.selected(instruction.operands.at(0));
+        // A procedural loan whose only reader is its slot may hold the null
+        // marker: an index the borrow's MIR does not record (the evaluator
+        // forms the loan without locating its source) diverts, and the
+        // slot's first load fails (Places::loan). An address that also
+        // flows into a value or a stored field fails where it is formed.
+        FormingLoan forming;
+        auto *previous = std::exchange(
+            formingLoan, session.procedural() && !instruction.result &&
+                                 !publication.matched()
+                             ? &forming
+                             : nullptr);
+        if (const auto *referent =
+                carrierBorrowSource(input, borrowed, loan)) {
+          forming.carrier = true;
+          result = memory.address(referent->id);
+        } else
+          result = memory.selected(instruction.operands.at(0));
+        formingLoan = previous;
+        if (!forming.outside.empty()) {
+          auto *inside = ir.GetInsertBlock();
+          auto *formed = llvm::BasicBlock::Create(session.context(),
+                                                  "loan.formed", &function);
+          ir.CreateBr(formed);
+          for (auto *outside : forming.outside) {
+            ir.SetInsertPoint(outside);
+            ir.CreateBr(formed);
+          }
+          ir.SetInsertPoint(formed);
+          auto *joined = ir.CreatePHI(result->getType(),
+                                      unsigned(forming.outside.size() + 1));
+          joined->addIncoming(result, inside);
+          auto *marker = llvm::ConstantPointerNull::get(
+              llvm::cast<llvm::PointerType>(result->getType()));
+          for (auto *outside : forming.outside)
+            joined->addIncoming(marker, outside);
+          result = joined;
+          if (!memory.isMarkable(*instruction.loan))
+            throw std::logic_error(
+                "LLVM procedural loan marker on an untested slot");
+        }
       }
       memory.publish(*instruction.loan, result);
       publishStoredField(loan, result);
@@ -4910,6 +5017,21 @@ private:
           return procedural::registersStorage(input, op);
         });
       });
+      memory.proceduralIndex = [this](llvm::Value *outside,
+                                      DefinedFailureOutcome outcome) {
+        proceduralIndex(outside, outcome);
+      };
+      memory.markedLoan = [this](llvm::Value *marked) { markedLoan(marked); };
+      // Every slot the borrow lowering may leave holding the marker is
+      // tested on every load, decided before any block is emitted.
+      for (const auto &b : input.blocks)
+        for (const auto &op : b.instructions)
+          if (!op.tombstone && op.kind == MirInstructionKind::Borrow &&
+              op.loan && !op.result)
+            if (const auto *formed = input.findLoan(*op.loan);
+                formed && !formed->referenceSelection &&
+                !fieldPublication(*formed).matched())
+              memory.markable(*op.loan);
       memory.resolveRaw = [&](llvm::Value *pointer, const SemanticType &type,
                               llvm::Value *offset, bool isSigned) {
         // A raw access, a nested index's guard below a pointer's referent, or

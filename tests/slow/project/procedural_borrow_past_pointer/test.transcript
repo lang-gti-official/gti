@@ -1,6 +1,8 @@
 // A reference to an element below a pointer reads the element first; an
 // index past its fixed array fails after that read's charge; through a
-// reference the next read fails. Both macro engines stop alike at every
-// budget.
+// reference the loan's first use fails. Through a pointer both macro engines
+// stop alike at every budget; through a reference root (a reference, an
+// owner or reference member, this, a heap object, a parameter) at full budget
+// with the same failure and diagnostics, and never outside the array.
 slow
 $ python3 run.py "$GTI"

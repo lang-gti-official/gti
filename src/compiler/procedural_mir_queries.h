@@ -200,6 +200,44 @@ inline const MirPlace *addressedArray(const MirBody &body,
   });
   return base == body.places.end() ? nullptr : &*base;
 }
+// The procedural index invariant's failure sites (Places::proceduralIndex,
+// places.h): an operand that forms an element address from a runtime index
+// or reads a loan's slot may fail InvalidOperands where it is used.
+inline bool locatesByIndexOrLoan(const MirBody &body, MirPlaceId id) {
+  const auto *place = id ? body.findPlace(id) : nullptr;
+  return place && (place->root == MirPlaceRootKind::Loan ||
+                   std::ranges::any_of(place->projections, [](const auto &p) {
+                     return (p.kind == MirProjectionKind::Index ||
+                             p.kind == MirProjectionKind::RawIndex) &&
+                            p.index;
+                   }));
+}
+inline bool locatesByIndexOrLoan(const MirBody &body, const MirOperand &arg) {
+  return arg.loan || locatesByIndexOrLoan(body, arg.place);
+}
+inline bool locatesByIndexOrLoan(const MirBody &body,
+                                 const MirInstruction &op) {
+  return std::ranges::any_of(op.operands,
+                             [&](const auto &arg) {
+                               return locatesByIndexOrLoan(body, arg);
+                             }) ||
+         (op.receiver && locatesByIndexOrLoan(body, *op.receiver)) ||
+         (op.destination && locatesByIndexOrLoan(body, *op.destination)) ||
+         (op.kind == MirInstructionKind::Borrow && op.loan);
+}
+inline bool locatesByIndexOrLoan(const MirBody &body,
+                                 const MirTerminator &term) {
+  const auto any = [&](const auto &args) {
+    return std::ranges::any_of(args, [&](const auto &arg) {
+      return locatesByIndexOrLoan(body, arg);
+    });
+  };
+  return (term.value && locatesByIndexOrLoan(body, *term.value)) ||
+         any(term.targetArguments) || any(term.elseArguments) ||
+         std::ranges::any_of(term.switchTargets, [&](const auto &target) {
+           return any(target.arguments);
+         });
+}
 // An array element, or a part of one: a place a move retires by its
 // path, whose cleanup the evaluator charges once and skips. A field path
 // without an element is tracked by the emitter's moved-field flags.
@@ -222,141 +260,6 @@ inline const MirPlace *indexGuard(const MirBody &body,
                  place->projections.back().kind == MirProjectionKind::Index
              ? place
              : nullptr;
-}
-// A loan a borrow formed from carrier provenance alone: its one operand
-// names the parent loan, not a place. The evaluator's borrow takes the
-// parent's location without locating the loan's source, so a place read
-// through the loan is first located (and an index past its array found)
-// where it is read.
-inline bool carrierFormedLoan(const MirBody &body, MirLoanId id) {
-  const auto *loan = body.findLoan(id);
-  return loan && loan->source &&
-         std::ranges::any_of(body.blocks, [&](const auto &bb) {
-           return std::ranges::any_of(bb.instructions, [&](const auto &op) {
-             return !op.tombstone && op.kind == MirInstructionKind::Borrow &&
-                    op.loan == id && op.operands.size() == 1 &&
-                    op.operands.front().kind == MirOperandKind::Loan &&
-                    op.operands.front().place == 0 &&
-                    loan->parent == op.operands.front().loan;
-           });
-         });
-}
-// The fixed array each indexed projection of a place selects from, as a
-// place of the body (nullptr where none is): what an index past its array
-// is checked against.
-inline std::vector<const MirPlace *> indexedArrays(const MirBody &body,
-                                                   const MirPlace &place) {
-  std::vector<const MirPlace *> arrays;
-  for (size_t at = 0; at < place.projections.size(); ++at) {
-    const auto &part = place.projections[at];
-    if (part.kind != MirProjectionKind::Index || !part.index)
-      continue;
-    const auto found = std::ranges::find_if(body.places, [&](const auto &p) {
-      return p.root == place.root && p.binding == place.binding &&
-             p.loan == place.loan && p.value == place.value &&
-             p.temporary == place.temporary && p.symbol == place.symbol &&
-             p.projections.size() == at &&
-             std::equal(p.projections.begin(), p.projections.end(),
-                        place.projections.begin()) &&
-             p.type.kind == SemanticType::Array;
-    });
-    arrays.push_back(found == body.places.end() ? nullptr : &*found);
-  }
-  return arrays;
-}
-// An operand naming an indexed place through a carrier-formed loan.
-inline bool carrierIndexedRead(const MirBody &body, const MirOperand &arg) {
-  if (arg.kind != MirOperandKind::Loan || !arg.place ||
-      !carrierFormedLoan(body, arg.loan))
-    return false;
-  const auto *place = body.findPlace(arg.place);
-  return place && !indexedArrays(body, *place).empty();
-}
-// The loan's own address is never read: every use of a carrier-formed loan
-// names a place of its own, addressed from its own root, and every index of
-// such a place has a known array. A place rooted at the loan may only be the
-// source of a child loan, and every child loan must itself be formed from
-// carrier provenance alone and satisfy the same rule (a reborrow of the
-// reference: mut int& t = r). Only then may the loan's address be formed
-// unchecked; its children's are then not formed either. A use whose place
-// has an index checks it (ProceduralWork::read): MIR records the failure at
-// the borrow, so that place's ordinary guard is not authorized; a use
-// without an index, through the loan or a child, reaches only what an
-// earlier checked use bound.
-inline bool carrierLoanReadsOnly(const MirBody &body, MirLoanId id,
-                                 size_t depth = 0) {
-  if (depth > body.loans.size() || !carrierFormedLoan(body, id))
-    return false;
-  const auto namedByOperand = [&](MirPlaceId place) {
-    const auto names = [&](const MirOperand &arg) { return arg.place == place; };
-    for (const auto &bb : body.blocks) {
-      for (const auto &op : bb.instructions)
-        if (!op.tombstone && (std::ranges::any_of(op.operands, names) ||
-                              (op.receiver && names(*op.receiver)) ||
-                              (op.destination && *op.destination == place)))
-          return true;
-      const auto &term = bb.terminator;
-      if ((term.value && names(*term.value)) ||
-          std::ranges::any_of(term.targetArguments, names) ||
-          std::ranges::any_of(term.elseArguments, names) ||
-          std::ranges::any_of(term.switchTargets, [&](const auto &target) {
-            return std::ranges::any_of(target.arguments, names);
-          }))
-        return true;
-    }
-    return false;
-  };
-  // A place rooted at the loan: only a child loan's source, in no operand.
-  if (std::ranges::any_of(body.places, [&](const auto &place) {
-        return place.root == MirPlaceRootKind::Loan && place.loan == id &&
-               (namedByOperand(place.id) ||
-                std::ranges::none_of(body.loans, [&](const auto &child) {
-                  return child.parent == id && child.source == place.id;
-                }));
-      }))
-    return false;
-  // Every child loan: formed from this loan's provenance alone, read-only.
-  if (std::ranges::any_of(body.loans, [&](const auto &child) {
-        return child.parent == id && child.id != id &&
-               !carrierLoanReadsOnly(body, child.id, depth + 1);
-      }))
-    return false;
-  const auto fine = [&](const MirOperand &arg) {
-    if (arg.kind != MirOperandKind::Loan || arg.loan != id)
-      return true;
-    const auto *place = arg.place ? body.findPlace(arg.place) : nullptr;
-    if (!place)
-      return false;
-    const auto arrays = indexedArrays(body, *place);
-    return std::ranges::find(arrays, nullptr) == arrays.end();
-  };
-  for (const auto &bb : body.blocks) {
-    for (const auto &op : bb.instructions) {
-      if (op.tombstone)
-        continue;
-      // A child loan's borrow names this loan as its provenance alone.
-      if (const auto *child = op.kind == MirInstructionKind::Borrow && op.loan
-                                  ? body.findLoan(*op.loan)
-                                  : nullptr;
-          child && child->parent == id && child->id != id &&
-          op.operands.size() == 1 &&
-          op.operands.front().kind == MirOperandKind::Loan &&
-          op.operands.front().loan == id && op.operands.front().place == 0)
-        continue;
-      if (!std::ranges::all_of(op.operands, fine) ||
-          (op.receiver && !fine(*op.receiver)))
-        return false;
-    }
-    const auto &term = bb.terminator;
-    if ((term.value && !fine(*term.value)) ||
-        !std::ranges::all_of(term.targetArguments, fine) ||
-        !std::ranges::all_of(term.elseArguments, fine) ||
-        !std::ranges::all_of(term.switchTargets, [&](const auto &target) {
-          return std::ranges::all_of(target.arguments, fine);
-        }))
-      return false;
-  }
-  return true;
 }
 // A pointer's referent or a part of it: *p or p[i], then members and
 // elements below it.

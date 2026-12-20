@@ -246,27 +246,30 @@ llvm::Value *Places::loan(MirLoanId id) {
     if (const auto *source = body.findPlace(record->source);
         source && source->root == MirPlaceRootKind::Symbol &&
         source->capture != 0 && source->projections.empty()) {
+      if (isMarkable(id))
+        throw std::logic_error("LLVM marked loan read from its capture");
       auto *slot = address(source->id);
       return source->type.kind == SemanticType::Reference
                  ? load(slot, source->type)
                  : slot;
     }
-  if (id < placeholders.size() && placeholders[id])
-    throw BackendUnsupportedError(
-        "LLVM procedural carrier loan's address read although no use reads "
-        "it");
-  return ir.CreateLoad(session.layouts().pointer(), loans.at(id));
+  auto *address = ir.CreateLoad(session.layouts().pointer(), loans.at(id));
+  if (isMarkable(id)) {
+    if (!markedLoan)
+      throw std::logic_error("LLVM markable loan slot without its marker test");
+    markedLoan(ir.CreateIsNull(address));
+  }
+  return address;
 }
 void Places::publish(MirLoanId id, llvm::Value *address) {
   ir.CreateStore(address, loans.at(id));
 }
-void Places::unaddressed(MirLoanId id) {
-  if (placeholders.size() <= id)
-    placeholders.resize(id + 1);
-  placeholders[id] = true;
-  ir.CreateStore(llvm::ConstantPointerNull::get(
-                     llvm::cast<llvm::PointerType>(session.layouts().pointer())),
-                 loans.at(id));
+void Places::markable(MirLoanId id) {
+  if (!session.procedural())
+    throw std::logic_error("LLVM loan marker outside a procedural unit");
+  if (markableLoans.size() <= id)
+    markableLoans.resize(id + 1);
+  markableLoans[id] = true;
 }
 void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
                        bool indirect) {
@@ -392,21 +395,30 @@ llvm::Value *Places::difference(llvm::Value *left, llvm::Value *right,
 }
 llvm::Value *Places::index(llvm::Value *address, const SemanticType &type,
                            llvm::Value *offset, bool checked) {
+  // The procedural index invariant (places.h): every runtime index is
+  // tested here, checked or not, and the test goes to proceduralIndex.
+  const auto test = [&](llvm::Value *outside, DefinedFailureOutcome outcome) {
+    if (session.procedural()) {
+      if (!proceduralIndex)
+        throw std::logic_error("LLVM procedural index without its bound rule");
+      proceduralIndex(outside, outcome);
+    } else if (checked) {
+      guard(outside, outcome);
+    }
+  };
   if (type.kind == SemanticType::Array) {
-    if (checked)
-      guard(ir.CreateICmpUGE(offset, llvm::ConstantInt::get(offset->getType(),
-                                                            type.arrayLength)),
-            {DefinedFailureCode::IndexOutOfBounds,
-             DefinedFailureDetail::FixedArray});
+    test(ir.CreateICmpUGE(offset, llvm::ConstantInt::get(offset->getType(),
+                                                         type.arrayLength)),
+         {DefinedFailureCode::IndexOutOfBounds,
+          DefinedFailureDetail::FixedArray});
     return ir.CreateGEP(session.layouts().get(type).storage, address,
                         {ir.getInt64(0), offset});
   }
   if (type.kind == SemanticType::StringView) {
     auto *view = load(address, type);
-    if (checked)
-      guard(ir.CreateICmpUGE(offset, ir.CreateExtractValue(view, 1)),
-            {DefinedFailureCode::IndexOutOfBounds,
-             DefinedFailureDetail::StringView});
+    test(ir.CreateICmpUGE(offset, ir.CreateExtractValue(view, 1)),
+         {DefinedFailureCode::IndexOutOfBounds,
+          DefinedFailureDetail::StringView});
     return ir.CreateGEP(ir.getInt8Ty(), ir.CreateExtractValue(view, 0), offset);
   }
   throw BackendUnsupportedError(

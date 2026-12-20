@@ -381,6 +381,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                                  ConstantEvaluationFailure::InvalidOperands)) {
     // The variant a terminator's designator selects is no longer held.
     result.failure = ConstantEvaluationFailure::InvalidOperands;
+  } else if (failedBlock && !req[Site] && !req[Detail] && result.steps &&
+             result.steps <= req[StepLimit] && req[Depth] < req[DepthLimit] &&
+             req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::InvalidOperands) &&
+             procedural::locatesByIndexOrLoan(
+                 *findMirBody(plan.mir(), result.body),
+                 failedBlock->terminator)) {
+    // A terminator operand formed from an index outside its array, or
+    // read through a marked loan slot (the procedural index invariant).
+    result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (storage &&
              req[Failure] ==
                  static_cast<unsigned>(
@@ -506,13 +516,10 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     // An access through a reference whose path selects a variant its enum
     // no longer holds (Storage::CheckPath with the referent's address).
     const bool variant = variantAccess();
-    // A place read through a loan formed from carrier provenance whose
-    // index lies past its array: the read that first locates it fails.
-    const bool carried = std::ranges::any_of(
-        origin->operands, [&](const auto &operand) {
-          return procedural::carrierIndexedRead(
-              *findMirBody(plan.mir(), result.body), operand);
-        });
+    // An element formed from a runtime index outside its array, or a loan
+    // slot holding the null marker (the procedural index invariant).
+    const bool carried = procedural::locatesByIndexOrLoan(
+        *findMirBody(plan.mir(), result.body), *origin);
     if (!restore && !comparison && !offset && !region && !tag && !variant &&
         !carried &&
         !plan.localAccess(*origin) &&
