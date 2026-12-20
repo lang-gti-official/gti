@@ -1,0 +1,26 @@
+// A carrier whose cleanup depends on an open type parameter is not proven
+// to leave its borrow alone, so it keeps its loan until the full expression
+// ends.
+class Wrap<std::default_initializable T> {
+  int& source;
+  T extra;
+public:
+  Wrap(int& value) : source(value), extra(T()) {}
+  int size() { return this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+bool check<std::default_initializable T>(mut Mail& m) {
+  return Wrap<T>(m.text).size() == 1 && m.grow() == 3;  //~ ERROR GTI-S2017
+}
+int main() {
+  mut Mail m{};
+  return check<int>(m) ? 0 : 1;
+}

@@ -74,6 +74,10 @@ shared range element can protect its enclosing range while naming one selected
 element; subsequent fields and selected operators project from the reference
 carrier, not from the coarser range origin. The lowering query preserves this
 distinction without changing access permissions, active-loan rules or endpoints.
+When a call borrows a guard-protected field, its staged argument names the
+checked field address. A base or interface parameter uses the corresponding
+subobject of that field. The guard's stored loan continues to protect its
+lifetime.
 
 A text result whose owner is a reference to a borrowed carrier retains its own
 producing loan. Its parent protects the carrier's physical storage, while the
@@ -318,6 +322,11 @@ projections share one canonical root cell; writes replace the immutable array
 along the selected path, preserving independent copies. Array materialization,
 projection traversal, and backing-vector copies consume the shared step budget
 before allocation. Index bounds fail at the executing MIR instruction.
+A staged index check validates the selected place even if one of its fields
+has been moved. Reads still check whether the value they access is live.
+Conditional temporaries publish their values into the hidden slot selected by
+the MIR cleanup obligation. A consuming call through a retained receiver
+retires the original place so cleanup skips values the call moved out.
 `GTI_TRACE_MACRO_STEPS=1` writes each step-charging evaluation's record to
 stderr: a `macro-step-begin` line with its step limit, one `macro-step` line
 per charge, and a `macro-step-end` line with the (steps, failure, message,
@@ -2547,6 +2556,13 @@ keeps the accessor result's external dependency separately from the physical
 referent address. This applies to `Construct` as well as function calls;
 verification checks the exact constructor input and dependency before either
 backend can use the carrier.
+
+When a call stages a temporary guard by value, its stored dependency can
+lead through a local alias. That alias protects the underlying owner. The
+receiver is still the guard, including when short-circuit evaluation places
+it in a hidden slot. Verification checks the exact producer, materialization
+and drop before accepting the reference. A local loan found through the
+guard does not by itself identify a range cursor.
 
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
@@ -6687,6 +6703,89 @@ inconsistent active/suspended state at a CFG join. The precise place model for
 this slice is limited to stable roots with named-field and checked-dereference
 projections; it does not claim indexed, raw, or opaque provenance.
 
+`MirLoan::exclusiveSource` marks a read-only loan produced through exclusive
+access: the call or construction that produced it borrows a source read-only
+from a `mut` receiver, from an argument bound to a `mut T&` parameter, or from
+an input that carries a loan taken exclusively.
+`excludesOtherAccess()` is true for a mutable loan or one with this flag, and
+every rule above that lets shared children coexist uses it instead of the
+loan's access, so such a loan admits no overlapping read and no shared
+sibling, and its own access stays read-only. Lowering sets the flag from
+`mirCallBorrowsExclusiveInput`, re-run to a fixed point over the body, and the
+verifier recomputes the query for every producer and rejects a loan whose flag
+disagrees. Because both use the same query, that check catches a cleared,
+forged or stale flag, not an error in the query itself.
+
+The query matches each read-only source the result borrows (the loan's own,
+and each read-only additional dependency) to the inputs that may have
+supplied it: `BorrowedFieldOrigin` entries whose result fields overlap its
+designated field path, else every possible supplier. Among those, when some
+input holds a loan whose source has the same root as the result's source,
+only loans with that root count for what inputs pass on. A receiver is
+exclusive when the callee's receiver is `mut`, or when it holds a loan taken
+exclusively whose designated fields the call relays (a shared method
+returning the region of a stored `mut T&`). An argument is exclusive when its
+parameter is `mut T&` or the operand is a mutable borrow. Any input, a shared
+receiver included, also counts when it passes on a loan taken exclusively
+that the result does not descend from: lowering roots a carrier passed by
+value, a reference stored into a nested carrier or a container, and a result
+assigned or inserted rather than bound afresh on its source, so the lost
+ancestry is read from what the input held. A loan the result descends from
+already protects its source while the result is live.
+
+A held loan was taken exclusively when it, or a loan it derives from
+(through parent, stored-dependency and additional dependency edges), is
+flagged or is a mutable loan other than a `Local` one, or has a mutable
+additional dependency. The walk skips the body's own authorities (parameter
+and entry loans) and the own access of a mutable `Local` loan (a named
+`mut T&`), so a `mut T&` parameter or binding lent to a `T&` parameter or a
+shared receiver, and a shared reborrow made through one, stay shared; a
+`Local` loan's ancestors still count. Held loans are traced through
+Loan operands; places (their loan, the loans carrying their binding, the
+receiver's entry loans for a receiver field, and the producer of a value a
+place is rooted on); `CallInput`, `Move` and `Load` definitions; and, for a
+binding that carries no loan, the operands stored into it as a whole. A
+literal holds none. The trace gives up after 8 steps, and an input whose held
+loans cannot be traced counts as exclusive unless its type is a built-in
+scalar. A consuming (`&&`) receiver is exclusive when a loan it holds, and
+whose fields the call relays, was taken exclusively, and is treated as
+unknown in the same way.
+
+When the only reason a result is flagged is a loan taken exclusively that a
+shared receiver or a `T&` argument passed on, the result is a shared reborrow
+of that loan. `mirExclusiveResultThroughLoans` returns those held loans and
+their parents up to the one that took exclusive access (or the held loan
+alone when exclusive access reached it off its parent chain), and nothing
+when the call's own access, an unknown input, or a loan passed on by value or
+relayed also makes the result exclusive. The verifier lets a read-only loan
+derived from one of them, a shared lend of one of them, and a read through
+one of them proceed beside the flagged result, and lets a later iteration
+store such a parentless shared result again, as Rust lets shared reborrows
+of one `&mut` coexist. A write through them, a mutable child, and any other
+access to the source still conflict.
+
+A flagged loan whose producer took exclusive access itself (the query without
+the shared-receiver relay) also protects the whole-binding places of the
+carriers of its `Stored` ancestors, so a shared method on the carrier a `mut`
+method was called through conflicts with the result. A result relayed by a
+shared method leaves its carrier shared. Lending a mutable parameter, `Local`
+or call-result loan conflicts with a live stored group on an overlapping
+source when the group is flagged, even when the lend is shared, unless the
+lent loan retains that group. `mirLoanAdmitsSharedAccess(loan)` is the
+per-loan shared-only query for other checks: it is true only for an unflagged
+read-only loan whose additional dependencies are all read-only. Using a
+carrier shell beside an abstract stored entry does not touch the entry's
+referent, but lending the shell (a borrow operand of a place that contains the
+designated reference field) reaches the referent through the reference, with
+no more than the reference's access: a mutable lend through a read-only
+stored reference only reads the referent. It inspects
+that loan alone; a caller that reasons about a chain applies it to each
+ancestor. Carrier-flow shared-dependency matching (`mirPlainSharedDependency`)
+excludes flagged loans. These conflicts report
+`MirBorrowRejection::exclusiveLoan`, which the frontend words as access to
+storage "while a reference obtained through a mutable borrow of it may still
+be live".
+
 Scalar-initialization dataflow covers integral, boolean, character,
 floating-point, raw-pointer and null-pointer local storage. A checked local
 `Borrow`, load, move or call input requires definite initialization, even when
@@ -7098,6 +7197,39 @@ early dependency retirement or transfer of the ephemeral receiver obligation;
 ordinary returned/stored carriers keep their independently verified transfer
 rules. Program verification checks the exact ordinary producer and selected
 non-borrowing method, and the backend consumes this same verified schedule.
+
+The exception is a carrier whose drop obligation has no active cleanup and whose
+group is not lifecycle-bound. Its drop runs no code, so the dependency set need
+only outlive the loans on the carrier's shell, which loan flow already orders.
+Program verification checks the obligation's `requiresActiveCleanup` against
+its exact type. Lowering uses this for a sequenced operand: the left operand of
+`&&`, `||` or a binary `Compute`, and the condition of `?:`. When such an
+operand completes to a built-in scalar, `retireCompletedScalarOperandLoans`
+ends the loans it created that are no longer needed, child first, before the
+next operand. It ends only:
+
+- `CallResult` loans;
+- the stored groups of fresh class, `std::string_view` or C-string temporaries
+  that need no active cleanup and are neither lifecycle-bound nor observing.
+  A composed carrier's group ends with all its additional dependencies.
+
+It keeps any loan that is carried, escaping, an entry, lifecycle-bound,
+two-phase, conditionally retained or reachable from the operand's result, and
+any ancestor of a loan that stays live. It retires nothing at all when any
+temporary drop registered during the operand has active cleanup
+(`requiresActiveCleanup`) and a type that `typeMayHoldBorrow` cannot prove
+borrow-free. That query is structural: built-in scalars and `void` hold no
+borrow; classes and enums recurse into their type arguments, bases, fields and
+payloads, and a class that records borrowed state, is a lifecycle-bound or
+mutex-guard carrier or an opaque C handle, or is not described by the program
+may hold one; arrays, unique and shared owners and raw pointers recurse into
+their arguments; null pointers and function values hold none; every other
+kind may hold one. MIR does not model every borrow such a temporary holds as a
+`Stored` loan (the elements of a `std::vector` of guards built from
+`o.get().n` read `o.n` in their destructors with no dependency edge to the
+call's loan), so the absence of a hanging loan is no evidence that the
+cleanup cannot use one. The temporaries themselves are still destroyed at the
+end of the full expression.
 
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same

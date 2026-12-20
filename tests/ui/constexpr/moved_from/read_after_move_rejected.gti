@@ -1,0 +1,79 @@
+// An object with a part moved out can still be selected: dereferenced,
+// returned by reference or dropped. Reading the moved part itself through any
+// of those is still refused.
+import std.memory;
+import std.optional;
+import std.string;
+class F {
+public:
+  mut int z = 7;
+  constexpr F(int k) : z(k) {}
+};
+class G {
+public:
+  mut std::unique_ptr<F> f;
+  mut int n = 2;
+  constexpr G(int k) : f(std::make_unique<F>(k)) {}
+  constexpr G& self() mut { return this; }
+};
+class L {
+public:
+  mut G g = G(4);
+  mut int m = 1;
+  constexpr L() {}
+  constexpr G& inner() mut { return this.g; }
+};
+class W {
+public:
+  mut std::string s{};
+  mut int k = 3;
+  constexpr W(int v) : s(std::string("w")), k(v) {}
+};
+constexpr int sinkp(std::unique_ptr<F> p) { return p->z; }
+constexpr int sink(W w) { return w.k; }
+constexpr int through_arrow() {
+  mut std::unique_ptr<G> p = std::make_unique<G>(3);
+  unsafe {
+    auto q = &p;
+    int t = sinkp(std::move(p->f));
+    return t + (*q)->f->z;  //~ ERROR GTI-S2057 The initializer for constexpr binding 'arrow' reads a binding that is not constexpr.
+  }
+}
+constexpr int through_star() {
+  mut std::unique_ptr<G> p = std::make_unique<G>(3);
+  unsafe {
+    auto q = &p;
+    int t = sinkp(std::move(p->f));
+    return t + (**q).f->z;  //~ ERROR GTI-S2057 The initializer for constexpr binding 'star' reads a binding that is not constexpr.
+  }
+}
+constexpr int through_reference_result() {
+  mut L l = L();
+  unsafe {
+    auto q = &l;
+    int t = sinkp(std::move(l.g.f));
+    return t + (*q).inner().f->z;  //~ ERROR GTI-S2057 The initializer for constexpr binding 'inner' reads a binding that is not constexpr.
+  }
+}
+constexpr int through_self() {
+  mut std::unique_ptr<G> p = std::make_unique<G>(3);
+  unsafe {
+    auto q = &p;
+    int t = sinkp(std::move(p->f));
+    return t + (*q)->self().f->z;  //~ ERROR GTI-S2057 The initializer for constexpr binding 'self' reads a binding that is not constexpr.
+  }
+}
+constexpr int whole_local() {
+  mut W a = W(3);
+  unsafe {
+    auto q = &a;
+    int t = sink(std::move(a));
+    return t + (*q).k;  //~ ERROR GTI-S2057 The initializer for constexpr binding 'whole' reads a binding that is not constexpr.
+  }
+}
+constexpr int arrow = through_arrow();
+constexpr int star = through_star();
+constexpr int inner = through_reference_result();
+constexpr int self = through_self();
+constexpr int whole = whole_local();
+int main() { return arrow + star + inner + self + whole; }

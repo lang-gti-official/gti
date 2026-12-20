@@ -1,0 +1,110 @@
+// Results obtained through a `mut` receiver that do not overlap another
+// access to it: a shared method's result read beside the receiver, a
+// result whose last use comes first, a scalar result, uses of the result
+// itself, a fresh result per iteration, a mutable result written before the
+// receiver is read again, and a second receiver.
+//@ run-pass
+import std.utility;
+
+struct Item {
+  mut int n = 7;
+  Item() = default;
+  int get() { return this.n; }
+  int& slot() { return this.n; }
+};
+class Span {
+  Item& item;
+public:
+  Span(Item& i) : item(i) {}
+  int get() { return this.item.n; }
+};
+struct Shelf {
+  mut Item item{};
+  mut int count = 1;
+  Shelf() = default;
+  Item& peek() { return this.item; }
+  Item& peek_mut() mut { return this.item; }
+  Span span() { return Span(this.item); }
+  Span span_mut() mut { return Span(this.item); }
+  int size() { return this.count; }
+  int bump() mut {
+    this.count += 1;
+    return this.count;
+  }
+};
+Item& look(Shelf& s) { return s.item; }
+int read_shelf(Shelf& s) { return s.count; }
+
+int a01(mut Shelf& s) {
+  auto& p = s.peek();
+  int c = s.size() + s.count + read_shelf(s);
+  return p.n + c;
+}
+int a02(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int n = p.n;
+  int c = s.size() + s.bump();
+  return n + c;
+}
+int a03(mut Shelf& s) {
+  int b = s.bump();
+  int c = s.size();
+  return b + c;
+}
+int a04(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int x = p.get();
+  int& n = p.slot();
+  return x + n + p.get();
+}
+int a05(mut Shelf& s) {
+  auto& p = look(s);
+  return p.n + s.size() + read_shelf(s);
+}
+int a06(mut Shelf& s) {
+  Span v = s.span_mut();
+  int n = v.get();
+  return n + s.bump();
+}
+int a07(mut Shelf& s) {
+  mut int total = 0;
+  for (mut int i = 0; i < 3; i += 1) {
+    auto& p = s.peek_mut();
+    total += p.n;
+    total += s.size();
+  }
+  return total;
+}
+struct Desk {
+  mut Item item{};
+  Desk() = default;
+  mut Item& open() mut { return this.item; }
+  int read() { return this.item.n; }
+};
+int a08(mut Desk& d) {
+  mut Item& i = d.open();
+  i.n = 3;
+  return d.read();
+}
+int a09(mut Shelf& s) {
+  Span v = s.span();
+  Span w = s.span();
+  return v.get() + w.get() + s.size() + read_shelf(s);
+}
+int a10(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int n = p.n;
+  auto& q = s.peek();
+  return n + q.n + s.size();
+}
+int a11(mut Shelf& s, mut Shelf& t) {
+  auto& p = s.peek_mut();
+  int c = t.size() + read_shelf(t);
+  return p.n + c;
+}
+int main() {
+  mut Shelf s{};
+  mut Shelf t{};
+  mut Desk d{};
+  return a01(s) + a02(s) + a03(s) + a04(s) + a05(s) + a06(s) + a07(s) + a08(d) + a09(s) + a10(s) + a11(s, t) > 0 ? 0 : 1;
+}

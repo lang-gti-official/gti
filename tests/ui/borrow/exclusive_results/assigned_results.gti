@@ -1,0 +1,148 @@
+// A shared method called on what a `mut` method returned borrows through
+// exclusive access. When its by-value result is assigned, inserted into a
+// container or copied rather than bound, the stored result is rooted afresh
+// on the source, so only that fact keeps the source exclusive: a shared call
+// that can replace the referent is rejected while the stored result is live,
+// for a user carrier and a string view alike, through a field or a named
+// result, and for a range over a `mut` accessor.
+import std.ref_cell;
+import std.string;
+import std.vector;
+
+struct Slice<lifetime a> {
+  std::vector<int>&<a> v;
+  Slice(std::vector<int>&<a> v) : v(v) {}
+};
+class Text {
+  mut std::vector<int> data;
+
+public:
+  Text() : data(std::vector<int>()) {}
+  Slice<_> slice() { return Slice(this.data); }
+};
+struct Store {
+  mut std::ref_cell<Text> cell;
+  Store() : cell(std::ref_cell<Text>(Text())) {}
+  Text& text() mut { return this.cell.get_mut(); }
+  void reset() { Text old = this.cell.replace(Text()); }
+};
+struct Words {
+  mut std::ref_cell<std::string> cell;
+  Words() : cell(std::ref_cell<std::string>(std::string("hello"))) {}
+  std::string& text() mut { return this.cell.get_mut(); }
+  void reset() { std::string old = this.cell.replace(std::string("x")); }
+};
+struct Holder<lifetime a> {
+  std::string_view<a> sv;
+  Holder(std::string_view<a> sv) : sv(sv) {}
+};
+struct Slot<lifetime a> {
+  mut std::string_view<a> sv;
+  Slot(std::string_view<a> sv) : sv(sv) {}
+};
+int size_of<lifetime a>(Slice<a>& s) { return int(s.v.size()); }
+int held_size<lifetime a>(Holder<a>& h) { return int(h.sv.size()); }
+
+int slice_assign(mut Store& s, std::vector<int>& z) {
+  mut Slice sl{z};
+  sl = s.text().slice();
+  s.reset();  //~ ERROR GTI-S2017
+  return size_of(sl);
+}
+int slice_push(mut Store& s) {
+  mut std::vector<Slice<_>> list{};
+  list.push_back(s.text().slice());
+  s.reset();  //~ ERROR GTI-S2017
+  return size_of(list[0u64]);
+}
+int slice_copy_assign(mut Store& s, std::vector<int>& z) {
+  Slice tmp = s.text().slice();
+  mut Slice sl{z};
+  sl = tmp;
+  s.reset();  //~ ERROR GTI-S2017
+  return size_of(sl);
+}
+int view_assign(mut Words& w) {
+  mut std::string_view sv = "lit";
+  sv = w.text().view();
+  w.reset();  //~ ERROR GTI-S2017
+  return int(sv.size());
+}
+int view_assign_held(mut Words& w) {
+  mut std::string_view sv = "lit";
+  sv = w.text().view();
+  Holder h{sv};
+  w.reset();  //~ ERROR GTI-S2017
+  return int(h.sv.size());
+}
+int view_assign_held_helper(mut Words& w) {
+  mut std::string_view sv = "lit";
+  sv = w.text().view();
+  Holder h{sv};
+  w.reset();  //~ ERROR GTI-S2017
+  return held_size(h);
+}
+int view_of_named_result(mut Words& w) {
+  mut std::string_view sv = "lit";
+  std::string& t = w.text();
+  sv = t.view();
+  w.reset();  //~ ERROR GTI-S2017
+  return int(sv.size());
+}
+int view_into_field(mut Words& w) {
+  mut Slot sl{"lit"};
+  sl.sv = w.text().view();
+  w.reset();  //~ ERROR GTI-S2017
+  return int(sl.sv.size());
+}
+int view_push(mut Words& w) {
+  mut std::vector<std::string_view<_>> list{};
+  list.push_back(w.text().view());
+  w.reset();  //~ ERROR GTI-S2017
+  return int(list[0u64].size());
+}
+int view_copy_assign(mut Words& w) {
+  mut std::string_view sv = "lit";
+  std::string_view tmp = w.text().view();
+  sv = tmp;
+  w.reset();  //~ ERROR GTI-S2017
+  return int(sv.size());
+}
+
+class Word {
+public:
+  mut std::string text;
+  Word() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+};
+class Shelf {
+public:
+  mut std::ref_cell<std::vector<Word>> cell;
+  Shelf() : cell(std::ref_cell<std::vector<Word>>(std::vector<Word>())) {}
+  std::vector<Word>& words() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<Word> old = this.cell.replace(std::vector<Word>()); }
+};
+std::string_view view_of(Word& w) { return w.text.view(); }
+int range_push_then_reset(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.words())
+    views.push_back(w.view());
+  shelf.reset();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+int range_push_argument_then_reset(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.words())
+    views.push_back(view_of(w));
+  shelf.reset();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+int named_range_assign_then_reset(mut Shelf& shelf) {
+  mut std::string_view last = "";
+  std::vector<Word>& ws = shelf.words();
+  last = ws[0u64].view();
+  shelf.reset();  //~ ERROR GTI-S2017
+  return int(last.size());
+}
+
+int main() { return 0; }

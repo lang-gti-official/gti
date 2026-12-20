@@ -1,0 +1,25 @@
+// A temporary service that exclusively borrows its owner and has no cleanup
+// releases the owner when the scalar left operand of && completes.
+class Resource {
+  mut int value = 1;
+public:
+  Resource() = default;
+  int read() { return this.value; }
+};
+class AuthService {
+  mut Resource& resource;
+public:
+  AuthService(mut Resource& source) : resource(source) {}
+  int read() { return this.resource.read(); }
+};
+class Client {
+  mut Resource resource{};
+public:
+  Client() = default;
+  AuthService auth() mut { return AuthService(this.resource); }
+  int read() { return this.resource.read(); }
+};
+int main() {
+  mut Client api{};
+  return api.auth().read() > 0 && api.read() > 0 ? 0 : 1;
+}

@@ -1,0 +1,10 @@
+// Raw access: a field whose type has no copy cannot be passed by value from a member read through a raw pointer.
+//@ check-fail
+import std.string;
+class Dropped { public: int k; Dropped(int a) : k(a) {} ~Dropped() {} };
+class Holder { public: Dropped d; std::string text; Holder(int a) : d(Dropped(a)), text(std::string("t")) {} };
+int takeDropped(Dropped v) { return v.k; }
+int takeText(std::string v) { return 0; }
+int viaDropped(const Holder* h) { unsafe { return takeDropped(h->d); } }  //~ ERROR GTI-S2018
+int viaText(const Holder* h) { unsafe { return takeText(h->text); } }  //~ ERROR GTI-S2018
+int main() { Holder h = Holder(1); return viaDropped(&h) + viaText(&h); }

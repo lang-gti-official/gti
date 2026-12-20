@@ -1,0 +1,36 @@
+// A temporary passed by reference in one operand of && or ||, or in one arm of
+// a conditional, holds its value when that operand runs.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class T { public: mut int v = 0; constexpr T(int k) : v(k) {} };
+constexpr bool pos(int& x) { return x > 0; }
+constexpr bool posv(T& t) { return t.v > 0; }
+constexpr int len(std::string& s) { return int(s.size()); }
+constexpr int c_and_ref_temp() { int x = 3; return pos(x) && pos(x + 1) ? 1 : 2; }
+constexpr int c_or_ref_temp() { int x = -3; return pos(x) || pos(x + 1) ? 1 : 2; }
+constexpr int c_ternary_ref_temp() { int x = 3; return x > 1 ? (pos(x - 5) ? 7 : 8) : (pos(x + 1) ? 9 : 10); }
+constexpr int c_loop_cond() { mut int n = 0; mut int i = 0; while (i < 5 && pos(i + 1)) { n = n + i; i = i + 1; } return n; }
+constexpr int c_and_short() { int x = -3; return pos(x) && pos(x + 1) ? 1 : 2; }
+constexpr int c_and_class_temp() { int x = 3; return posv(T(x)) && posv(T(x - 1)) ? 1 : 2; }
+constexpr int c_and_string_temp() { int x = 3; return x > 0 && len(std::string("abc")) == 3 ? 1 : 2; }
+constexpr int c_and_ref_temp_value = c_and_ref_temp();
+constexpr int c_or_ref_temp_value = c_or_ref_temp();
+constexpr int c_ternary_ref_temp_value = c_ternary_ref_temp();
+constexpr int c_loop_cond_value = c_loop_cond();
+constexpr int c_and_short_value = c_and_short();
+constexpr int c_and_class_temp_value = c_and_class_temp();
+constexpr int c_and_string_temp_value = c_and_string_temp();
+int main() {
+  if (c_and_ref_temp_value != c_and_ref_temp() || c_and_ref_temp_value != 1) return 1;
+  if (c_or_ref_temp_value != c_or_ref_temp() || c_or_ref_temp_value != 2) return 2;
+  if (c_ternary_ref_temp_value != c_ternary_ref_temp() || c_ternary_ref_temp_value != 8) return 3;
+  if (c_loop_cond_value != c_loop_cond() || c_loop_cond_value != 10) return 4;
+  if (c_and_short_value != c_and_short() || c_and_short_value != 2) return 5;
+  if (c_and_class_temp_value != c_and_class_temp() || c_and_class_temp_value != 1) return 6;
+  if (c_and_string_temp_value != c_and_string_temp() || c_and_string_temp_value != 1) return 7;
+  return 0;
+}

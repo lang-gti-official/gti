@@ -1,4 +1,4 @@
-// Ephemeral borrowed carrier receivers: short-circuit evaluation does not release a carrier owner early.
+// Ephemeral borrowed carrier receivers: short-circuit evaluation does not release a carrier owner early while the carrier's destructor can still use it.
 class Resource {
   mut int value = 0;
 public:
@@ -32,10 +32,18 @@ public:
   int read() { return this.resource.read(); }
   int visit(int amount) mut { this.visits += amount; return this.resource.read(); }
 };
+class AuditedAuthService {
+  mut Resource& resource;
+public:
+  AuditedAuthService(mut Resource& source) : resource(source) {}
+  ~AuditedAuthService() { [[discard]] this.resource.read(); }
+  int read() { return this.resource.read(); }
+};
 class Client {
   mut Resource resource{};
 public:
   AuthService auth() mut { return AuthService(this.resource); }
+  AuditedAuthService audited_auth() mut { return AuditedAuthService(this.resource); }
   RepositoryService repositories() mut { return RepositoryService(this.resource); }
   int read() { return this.resource.read(); }
 public:
@@ -98,5 +106,5 @@ public:
 int combine(int first, int second) { return first + second; }
 Resource global_resource{};
 int main() {
-  mut Client api{}; return api.auth().read() > 0 && api.read() > 0 ? 1 : 0;  //~ ERROR GTI-S2017
+  mut Client api{}; return api.audited_auth().read() > 0 && api.read() > 0 ? 1 : 0;  //~ ERROR GTI-S2017
 }

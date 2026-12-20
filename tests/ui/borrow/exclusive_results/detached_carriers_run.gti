@@ -1,0 +1,114 @@
+// Carriers rooted afresh on a source reached through exclusive access end
+// before the source is used again, and carriers built from a shared result
+// leave the source readable. Shared reborrows made through a named `mut`
+// reference stay shared, range loops over a `mut` accessor's result keep
+// element views, and a carrier built from a literal holds nothing, so these
+// programs run and see the values they stored.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  mut std::vector<int> data{};
+  mut int n = 5;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items() mut { return this.cell.get_mut(); }
+  std::vector<int>& peek() { return this.data; }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+struct Keep<lifetime a> {
+  int&<a> e;
+  Keep(int&<a> e) : e(e) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+int nested_then_reset(mut Store& s) {
+  mut int seen = 0;
+  {
+    Pack p{Keep(s.items()[0u64])};
+    seen = p.inner.e;
+  }
+  int k = s.n;
+  return seen + k;
+}
+int vector_then_read(mut Store& s) {
+  mut std::vector<Keep<_>> list{};
+  list.push_back(Keep(s.items()[0u64]));
+  int seen = list[0u64].e;
+  list.clear();
+  return seen + s.n;
+}
+int shared_source_reads(mut Store& s) {
+  Pack p{Keep(s.peek()[0u64])};
+  int k = s.n;
+  return p.inner.e + k;
+}
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+  int& get() { return this.value; }
+};
+struct Ref {
+  int& value;
+  Ref(int& value) : value(value) {}
+};
+int named_reference_loop() {
+  mut Cell cell = Cell(7);
+  Cell other = Cell(1);
+  mut Ref kept{other.value};
+  mut Cell& reference = cell;
+  mut int index = 0;
+  while (index < 2) {
+    kept = Ref(reference.get());
+    index += 1;
+  }
+  return kept.value;
+}
+class Word {
+public:
+  mut std::string text;
+  Word() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+};
+class Shelf {
+public:
+  mut std::vector<Word> words;
+  Shelf() : words(std::vector<Word>()) {}
+  mut std::vector<Word>& all() mut { return this.words; }
+};
+int range_over_mut_accessor(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& word : shelf.all())
+    views.push_back(word.view());
+  return int(views[0].size());
+}
+std::string_view relay(std::string_view text) { return text; }
+int literal_relay() {
+  std::string_view text = "abc";
+  std::string_view kept = relay(text);
+  return int(relay(text).size() + kept.size());
+}
+int main() {
+  mut Store s{};
+  {
+    mut auto guard = s.cell.borrow_mut();
+    guard->push_back(7);
+  }
+  s.data.push_back(7);
+  int first = nested_then_reset(s);
+  int second = vector_then_read(s);
+  int third = shared_source_reads(s);
+  s.reset();
+  mut Shelf shelf{};
+  shelf.words.push_back(Word());
+  int fourth = named_reference_loop() + range_over_mut_accessor(shelf) +
+               literal_relay();
+  return fourth == 18 && first == 12 && second == 12 && third == 12 && s.cell.borrow()->empty()
+             ? 0
+             : 1;
+}

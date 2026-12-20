@@ -1,0 +1,28 @@
+// Selecting an element by a runtime index does not make a moved part of it
+// readable: reading the moved element, or a moved part of the selected element,
+// is still refused.
+import std.string;
+class Row {
+public:
+  mut std::string[2] r = {std::string("ab"), std::string("c")};
+  constexpr Row() {}
+};
+constexpr int moved_element(int k) {
+  mut Row[1] a = {Row()};
+  unsafe {
+    auto row = &a[0];
+    std::string y = std::move(a[0].r[1]);
+    return int((*row).r[k].size());  //~ ERROR GTI-S2057 The initializer for constexpr binding 'element' reads a binding that is not constexpr.
+  }
+}
+constexpr int moved_part(int k) {
+  mut Row[2] a = {Row(), Row()};
+  unsafe {
+    auto first = &a[0];
+    std::string y = std::move(a[1].r[0]);
+    return int((*(first + k)).r[0].size());  //~ ERROR GTI-S2057 The initializer for constexpr binding 'part' reads a binding that is not constexpr.
+  }
+}
+constexpr int element = moved_element(1);
+constexpr int part = moved_part(1);
+int main() { return element + part; }

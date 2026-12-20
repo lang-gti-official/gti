@@ -1,0 +1,38 @@
+// A borrow that a scalar left operand stores in a binding or a container
+// stays live after the operand, so the right operand cannot mutate the owner.
+import std.vector;
+
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int size() { return this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+bool keep(mut std::vector<Span>& list, Span item) {
+  list.push_back(item);
+  return true;
+}
+int binding(mut Mail& m) {
+  mut Span kept = m.text_view();
+  bool ok = ((kept = m.text_view()), true) && m.grow() == 3;  //~ ERROR GTI-S2017
+  return ok ? kept.size() : 0;
+}
+int container(mut Mail& m) {
+  mut std::vector<Span> list{};
+  bool ok = keep(list, m.text_view()) && m.grow() == 3;  //~ ERROR GTI-S2017
+  return ok ? list[0u64].size() : 0;
+}
+int main() {
+  mut Mail m{};
+  return binding(m) + container(m) == 2 ? 0 : 1;
+}
