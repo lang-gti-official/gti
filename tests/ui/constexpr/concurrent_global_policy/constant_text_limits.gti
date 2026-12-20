@@ -1,0 +1,12 @@
+// A proven constant does not confer shareability on other views or types.
+//@ execution-profile: concurrent
+constexpr std::string_view source = "shader";
+mut std::string_view mutable_view = source;  //~ ERROR GTI-S2060
+std::string_view runtime_view = source;  //~ ERROR GTI-S2060
+std::string_view runtime_text() { return "dynamic"; }
+constexpr std::string_view invalid = runtime_text();  //~ ERROR GTI-S2057
+void require_share<std::shareable T>(T& value) {}
+int main() {
+  require_share(source);  //~ ERROR GTI-S2029
+  return 0;
+}

@@ -1653,6 +1653,9 @@ private:
         .refuseCall(current->id, instruction.id, *plan->refusal(instruction));
     ir.SetInsertPoint(llvm::BasicBlock::Create(
         session.context(), "runtime.unreachable", &function));
+    return placeholder(instruction);
+  }
+  [[nodiscard]] llvm::Value *placeholder(const MirInstruction &instruction) {
     if (!instruction.result)
       return nullptr;
     auto &type = instruction.info.type;
@@ -1748,7 +1751,7 @@ private:
         invoke(S::Relocate, word(1), word(2));
       else {
         const auto &element = instruction.operands[0].type.arguments.at(0);
-        auto *type = ir.getInt64(plan->elementKey(element));
+        auto *type = ir.getInt64(plan->regionKey(element));
         if (instruction.intrinsic == ObjectBorrowOwned ||
             instruction.intrinsic == ObjectBorrowOwnedMut ||
             instruction.intrinsic == RawBorrow ||
@@ -2909,6 +2912,21 @@ private:
     stage = &instruction;
     if (instruction.tombstone)
       return;
+    // An instruction holding a type constant execution cannot store fails
+    // where it is reached; only its failing edge is emitted.
+    //
+    // A refused aggregate fails only after its operands and length are
+    // charged, which ProceduralWork::after() does: here it only has a value.
+    if (const auto *plan = session.procedural();
+        plan && (plan->unstorable(instruction) ||
+                 plan->refusesAggregate(instruction))) {
+      auto *refusal = plan->refusesAggregate(instruction) && work
+                          ? placeholder(instruction)
+                          : refusedValue(instruction);
+      if (instruction.result && refusal)
+        values.at(*instruction.result) = refusal;
+      return;
+    }
     // A fresh object produced directly in a tracked local begins the local's
     // new lifetime before its producer runs, since the producer (a callee
     // constructing its result there) can form addresses into it. So does
@@ -3080,7 +3098,7 @@ private:
             throw BackendUnsupportedError(
                 "procedural scalar layout exceeds packet");
           designation =
-              plan->elementKey(element) | (uint64_t(fact.observation) << 32);
+              plan->regionKey(element) | (uint64_t(fact.observation) << 32);
         }
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::Type)),

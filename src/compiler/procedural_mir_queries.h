@@ -9,6 +9,14 @@
 namespace lang::procedural {
 inline constexpr char outsideProfile[] =
     "This operation is outside the procedural constant-execution profile.";
+// The evaluator's own words when it enters a body it cannot run
+// (mir_constant_evaluator.cpp, call): a cleanup of a type it cannot hold,
+// and a loan of such a place or one bound to a carrier's cleanup.
+inline constexpr char unheldCleanup[] =
+    "Constant MIR cannot execute this cleanup type.";
+inline constexpr char unheldLoan[] =
+    "Constant MIR only admits checked loans to supported values, without "
+    "cleanup-bound reference carriers.";
 inline constexpr char wrongRestoration[] =
     "Constant restoration requires the exact original referent type.";
 inline constexpr char unavailableDestructor[] =

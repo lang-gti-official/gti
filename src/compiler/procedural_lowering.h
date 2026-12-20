@@ -23,6 +23,16 @@ inline constexpr uint64_t recordTag = uint64_t{1} << 30;
 // a record. The low bits index the unit's byte-value types.
 inline constexpr uint64_t byteValueTag = uint64_t{1} << 29;
 inline constexpr uint64_t liveCleanup = uint64_t{1} << 31;
+// Without recordTag: a region element of a type constant execution never
+// holds (storageType), opaqueTag | an index into the unit's opaque types,
+// never with liveCleanup. A region typed with one tracks its slots and their
+// lifetimes, but no slot of it is ever filled (the host refuses a fill), so
+// nothing reads, writes or cleans up its contents. Record ids and byte-value
+// indexes stay below it.
+inline constexpr uint64_t opaqueTag = uint64_t{1} << 28;
+inline constexpr bool opaqueElement(uint64_t key) {
+  return (key & opaqueTag) && !(key & recordTag);
+}
 // Service site zero is private to the worker, never a syntax edge.
 enum class Storage : uint64_t {
   Local = 1,
@@ -366,11 +376,38 @@ public:
   // evaluator can complete.
   std::optional<ConstantEvaluationFailure>
   refusal(const MirInstruction &) const;
+  // An array aggregate the evaluator builds from constants (arrayValue)
+  // fails right after charging its length when a given element is a
+  // request-local pointer, owner or syntax handle: its constant conversion
+  // (convertConstantToType) takes only a nullptr_t value into a read-only
+  // pointer. refusal() reports it (UnsupportedType).
+  bool refusesAggregate(const MirInstruction &) const;
+  // Whether the evaluator refuses the instruction by its own type
+  // (storageType), right after its step: UnsupportedType.
+  bool refusesType(const MirInstruction &) const;
+  // refusesType, or an instruction never reached because only a refused
+  // one could produce the value or fill the local it uses. Emitted as the
+  // same failing edge; its callees are not part of the unit.
+  bool unstorable(const MirInstruction &) const;
+  // The failure the evaluator meets at a block's terminator, right after
+  // its step, as it reads a place it cannot hold: UnsupportedType, before
+  // any charge.
+  std::optional<ConstantEvaluationFailure>
+  refusesTerminator(const MirBody &, const MirBlock &) const;
+  // The element a raw pointer's region is typed and resolved with: the
+  // pointee's element key, or for a type constant execution cannot hold,
+  // an opaque one (macro_abi::opaqueTag). 0 when neither applies.
+  uint64_t regionKey(const SemanticType &) const;
   bool refusesConstruction(MirBodyAddress) const;
   // Whether the body binds a parameter pack with a reference element. The
   // evaluator keeps no storage for one: entering the body fails at its
   // entry, after the arguments are checked and before the pack is bound.
   bool refusesPackBinding(MirBodyAddress) const;
+  // The detail the evaluator fails with (UnsupportedType) as it enters the
+  // body, after the depth check and before any argument: a cleanup
+  // obligation of a type it cannot hold, then a loan of a place it cannot
+  // hold or one bound to a carrier's cleanup. Null when it enters.
+  const char *refusesEntry(MirBodyAddress) const;
   bool hasOwners() const { return owners_; }
   // Whether a reference into a payload enum's variant can outlive that
   // variant: the unit borrows a variant's field and accesses memory through
@@ -450,6 +487,7 @@ private:
   std::vector<SemanticType> movedWhole_;
   // Byte-value types in the order their keys were first formed.
   mutable std::vector<SemanticType> byteTypes_;
+  mutable std::vector<SemanticType> opaqueTypes_;
   std::vector<SemanticType> movedElements_;
   std::vector<SemanticType> movedFields_;
   std::vector<ServiceSite> services_;

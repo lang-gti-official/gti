@@ -328,6 +328,15 @@ void ProceduralWork::enter(const FunctionAbi &abi,
                                  ir.GetInsertBlock()->getParent()));
   }
   budget.enter(body.entry);
+  // The evaluator refuses some bodies as it enters them, before any
+  // argument (ProceduralLowering::refusesEntry).
+  if (plan.refusesEntry(address)) {
+    budget.refuseCall(body.entry, 0,
+                      ConstantEvaluationFailure::UnsupportedType);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(
+        ir.getContext(), "entry.unreachable",
+        ir.GetInsertBlock()->getParent()));
+  }
   auto *fn = ir.GetInsertBlock()->getParent();
   llvm::Value *units = ir.getInt64(0);
   for (size_t i = 0; i < abi.parameters.size(); ++i) {
@@ -586,7 +595,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         llvm::Value *args[] = {
             ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
             referentPointer(*place, 0, false, designatorMembers),
-            ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
+            ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
         // designatorMembers: the parts below the referent a write locates,
         // which the host charges once the pointer's allocation resolves
         // (resolveCharges), where the evaluator selects them.
@@ -699,7 +708,7 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
     llvm::Value *args[] = {
         ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
         referentPointer(*place, place->projections.size() - 1, true),
-        ir.getInt64(plan.elementKey(pointer.arguments.at(0)))};
+        ir.getInt64(plan.regionKey(pointer.arguments.at(0)))};
     budget.service(
         0, args,
         ir.CreateOr(ir.getInt64(uint64_t(place->projections.size() - 1) << 32 |
@@ -1117,7 +1126,7 @@ void ProceduralWork::read(const MirOperand &arg) {
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
           referentPointer(*place, members, true),
-          ir.getInt64(plan.elementKey(pointee))};
+          ir.getInt64(plan.regionKey(pointee))};
       budget.service(
           0, args,
           ir.CreateOr(
@@ -1174,7 +1183,7 @@ void ProceduralWork::read(const MirOperand &arg) {
       throw BackendUnsupportedError("procedural access too large");
     llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
                            referentPointer(*place),
-                           ir.getInt64(plan.elementKey(pointee))};
+                           ir.getInt64(plan.regionKey(pointee))};
     budget.service(0, args,
                    ir.getInt64(session.layouts().get(pointee).size << 1),
                    nullptr, block, op);
@@ -1502,6 +1511,11 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
+  // The evaluator checks an instruction's type right after its own step,
+  // before any operand: an unstorable one charges nothing more (refusal).
+  if (plan.unstorable(row))
+    return;
+
   if (procedural::indexGuard(body, row)) {
     guardRead = true;
     read(row.operands.front());
@@ -1674,7 +1688,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
       llvm::Value *args[] = {
           ir.getInt64(static_cast<uint64_t>(Storage::Resolve)),
           referentPointer(*place, 0, false),
-          ir.getInt64(plan.elementKey(pointee))};
+          ir.getInt64(plan.regionKey(pointee))};
       budget.service(
           0, args,
           ir.getInt64(1 | resolveDesignator |
@@ -1876,6 +1890,14 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
         next = ir.CreateSelect(ir.CreateIsNull(length), ir.getInt64(0), next);
       budget.debit(id, row.id, next, PathBudget);
     }
+  // The evaluator converts an aggregate's elements once its operands and
+  // length are charged; a refused one fails there (refusesAggregate).
+  if (plan.refusesAggregate(row)) {
+    budget.refuseCall(id, row.id, ConstantEvaluationFailure::UnsupportedType);
+    ir.SetInsertPoint(llvm::BasicBlock::Create(
+        ir.getContext(), "aggregate.refused",
+        ir.GetInsertBlock()->getParent()));
+  }
 }
 void ProceduralWork::finish(const MirBlock &bb) {
   block = bb.id;
@@ -1887,6 +1909,12 @@ void ProceduralWork::finish(const MirBlock &bb) {
   budget.charge(block, op);
   if (!plan.isMacro())
     return;
+  // The evaluator fails at a place it cannot hold; only the failing edge is
+  // emitted, and the terminator with it.
+  if (const auto failure = plan.refusesTerminator(body, bb)) {
+    budget.refuseCall(block, op, *failure);
+    return;
+  }
   const auto &term = bb.terminator;
   if (term.value) {
     read(*term.value);

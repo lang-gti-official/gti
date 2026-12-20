@@ -532,6 +532,39 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
+             origin && (plan.unstorable(*origin) ||
+                        plan.refusesAggregate(*origin))) {
+    // A type constant execution cannot store, refused where it is reached
+    // (ProceduralLowering::unstorable).
+    if (req[Site] || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+  } else if (const auto *body = findMirBody(plan.mir(), result.body);
+             !origin && !req[Instruction] && body &&
+             body->findBlock(req[Block]) &&
+             plan.refusesTerminator(*body, *body->findBlock(req[Block])) ==
+                 static_cast<ConstantEvaluationFailure>(req[Failure])) {
+    // Refused at a terminator, right after its step
+    // (ProceduralLowering::refusesTerminator).
+    if (req[Site] || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
+      invalid();
+    result.failure = static_cast<ConstantEvaluationFailure>(req[Failure]);
+  } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
+             plan.refusesEntry(result.body)) {
+    // The evaluator refused the body as it entered it, before any argument
+    // (the macro's own body is entered before any step).
+    if (req[Depth] >= req[DepthLimit] ||
+        result.steps > req[StepLimit] || req[Site] || req[Detail] ||
+        req[Instruction] ||
+        req[Block] != findMirBody(plan.mir(), result.body)->entry)
+      invalid();
+    result.failure = ConstantEvaluationFailure::UnsupportedType;
+    result.detail = plan.refusesEntry(result.body);
+  } else if (req[Failure] == static_cast<unsigned>(
+                                 ConstantEvaluationFailure::UnsupportedType) &&
              plan.refusesPackBinding(result.body)) {
     // The evaluator found no storage for a pack of references when it bound
     // the body's parameters, at its entry.
