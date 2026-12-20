@@ -3571,8 +3571,12 @@ text views, and records containing shared references, retain their external
 owners through checked storage. `std::meta::may_hold_borrow<T>()` reports
 the structural possibility of such a dependency. The vector's storage uses
 that fact to select tracked operations for payload enums; text retains its
-existing tracked path, and other aggregate storage retains its existing
-policy with MIR checks for unresolved stores.
+existing tracked path. An element that holds borrows no field of its own type
+names, such as a nested container whose elements borrow, is also kept through
+tracked operations, so the vector holds what that element borrows (see
+[Returning a container that holds borrows](#returning-a-container-that-holds-borrows)).
+Other aggregate storage retains its existing policy with MIR checks for
+unresolved stores.
 Deleted-move elements remain rejected. The storage field makes the vector
 itself move-only, so transfer uses `std::move` and an ordinary copy is rejected.
 No frontend or backend phase
@@ -4077,10 +4081,42 @@ its type arguments: an interface such as the target of
 `std::move_only_function<void(mut int&)>`, a reflection descriptor such as
 `std::meta::type<T>`, or a tag with no fields.
 
+Moving such a value into other storage moves its borrows with it. After
+`outer.push_back(std::move(inner))`, `outer` keeps the owners of `inner`'s
+elements borrowed for as long as `outer`, or anything it is moved into, is
+live. The same holds for `insert`, `emplace_back`, assignment to an element,
+moving or swapping whole containers, and deeper nesting:
+
+```gti
+mut std::vector<int> owner{};
+owner.push_back(41);
+mut std::vector<View> inner{};
+inner.push_back(View(owner[0]));
+mut std::vector<std::vector<View>> outer{};
+outer.push_back(std::move(inner));
+owner.clear();            // GTI-S2017: `outer` is read below
+return outer[0][0].get();
+```
+
+A body may not move such a value holding a borrow of its own locals into a
+caller's container (GTI-S2045), nor return it inside a nested container
+(GTI-S2017). A call whose stores cannot be determined, but which receives
+such a value and can write to storage, is rejected (GTI-S2017). The
+compiler does not assume that the call stores nothing. Containers that keep
+their elements without tracked storage, currently `std::deque`, `std::list`,
+`std::forward_list` and `std::unordered_map`, therefore reject such elements,
+even while their owners stay unchanged. `std::map` and `std::ref_cell` also
+reject them, for a separate reason. `std::unique_ptr` keeps them:
+`std::make_unique<std::vector<View>>(std::move(inner))` holds `inner`'s
+borrows as `inner` did.
+
 A method result of this kind cannot yet borrow the receiver's own fields
 (`std::vector<Plain> view()` storing `Plain(this.x)` is rejected,
-GTI-S2017). A borrowing record result may do so, and Rust accepts the
-equivalent `fn view(&self) -> Vec<Plain<'_>>`.
+GTI-S2017). Nor can a free function's result borrow a field of a reference
+parameter's referent: `std::vector<Plain> view(Counter& c)` storing
+`Plain(c.n)` is rejected (GTI-S2017). A borrowing record result may do both,
+and Rust accepts the equivalent `fn view(&self) -> Vec<Plain<'_>>` and
+`fn view(c: &Counter) -> Vec<Plain<'_>>`.
 
 ### Owner-tracked view fields
 

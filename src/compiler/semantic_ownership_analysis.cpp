@@ -14017,6 +14017,15 @@ auto SemanticVisitor::Impl::metaQueryConstant(
           subject.kind == SemanticType::Reference ||
           containsBorrowedState(subject) ||
           mayRetainText(subject, TextStorageCheck::StoredValue)};
+    // RFC 0003 M6, internal to source storage: a value that holds borrows
+    // only where no stored-reference path of its type names them, such as a
+    // container whose elements borrow. Storage keeps such a value through
+    // its owner, as it keeps text and borrowing payloads, so the borrows it
+    // holds move with it instead of vanishing into raw memory.
+    case 25:
+      return ConstantValue{subject.kind != SemanticType::Reference &&
+                           !containsBorrowedState(subject) &&
+                           holdsOpaqueBorrows(subject)};
     default:
       return std::nullopt;
     }

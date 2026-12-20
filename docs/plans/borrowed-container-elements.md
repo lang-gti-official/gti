@@ -333,19 +333,56 @@ outlived the owner its elements referred to.
   group lives until the result's last use or, for observing elements, its
   drop. This also holds for temporaries, elements
   copied out of a temporary, consuming receivers and payload enums.
+- Transfer into storage: a value holding opaque borrows that is moved into a
+  container (`push_back`, `insert`, `emplace_back`, assignment to an element,
+  moving or swapping whole containers, any nesting depth) moves its groups
+  into that container, as a carrier element's groups move. Previously the
+  vector kept such an element through raw `construct_value_at`/`relocate_at`,
+  which made `push_back`'s retention summary unknown, and an unknown store
+  was treated as storing nothing. That was the parent's use-after-free for
+  nested containers read through range-for loops or reference parameters
+  (the same shapes otherwise reached the "one exact stored dependency"
+  internal error). Storage now selects tracked owner operations
+  (`initialize_owned_at`, `relocate_owned_at`) for such elements through an
+  internal reflection trait (selector 25, `holdsOpaqueBorrows` without
+  borrowed state), so the summary is complete (`This<-value`) and both the
+  callee escape checks and the caller's loans apply.
+- Fail closed: `verifyUnknownOpaqueStores` rejects a static call whose stores
+  are unknown (incomplete summary, unknown targets) when an argument holds
+  opaque borrows, the arguments are not known to hold nothing, and the call
+  can write (a mutable receiver or `mut` reference). A partial summary that
+  already moves every such argument into every writable input passes, as
+  carrier elements with observing cleanup do today.
 
 ### Boundaries
 
 - A method result holding opaque borrows cannot borrow the receiver's own
   fields (#1184). The parent rejects this too. A virtual method's such result
   has unknown owners at its caller, as before.
+- A free function's result holding opaque borrows cannot borrow a field of
+  a reference parameter's referent (`Plain(c.n)` with `Counter& c`), the
+  free-function form of #1184. The verifier admits only direct referents.
+  A borrowing record result may, and so does Rust.
 - A body that returns a borrow of an unnamed formal's storage is rejected
-  when the result's type could reference that storage. Rust would accept
-  such a body with an explicit lifetime on the formal. A `mut` reference
+  when the result's type could reference that storage. A `mut` reference
   parameter does not supply a read-only result, so the body must name it.
+- Containers that keep elements without tracked storage (`std::deque`,
+  `std::list`, `std::forward_list`, `std::unordered_map`) reject elements
+  holding opaque borrows under the fail-closed rule, even while the owners
+  stay unchanged. The parent accepted them, including when the owner was
+  then cleared, a use-after-free under guard malloc (`std::unordered_map`
+  reached the "one exact stored dependency" internal error instead).
+- `std::map` and `std::ref_cell` of such values are rejected at their
+  internal node or cell construction, as on the parent, whether or not the
+  owner changes. `std::unique_ptr` of such a value, which the parent also
+  rejected, is now accepted and keeps the owner borrowed.
+- Calls through lambdas, virtual dispatch and stores through references
+  inside inputs (`mirCallerReach`) are outside the fail-closed rule, as
+  before.
 - By-value formals whose elements are cloned into the result hit a
   pre-existing MIR internal error ("carrier reference result requires one
-  exact stored dependency"), as on the parent.
+  exact stored dependency"), as on the parent. Nested containers no longer
+  reach it: they now carry their groups.
 - `std::optional<Guard>` results are still rejected at construction
   (GTI-S2045), and `std::unique_ptr<Guard>` at allocation (GTI-S2018), as
   before.
