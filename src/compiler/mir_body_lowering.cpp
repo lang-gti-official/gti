@@ -8886,28 +8886,20 @@ private:
       // that carrier's referent.  Retain the owner loan as provenance and,
       // when the HIR place is an exact referent-typed place, carry that place
       // alongside it for backend publication.
-      MirPlaceId runtimePlace = placeForValue(id);
+      const MirPlaceId runtimePlace = placeForValue(id);
       const MirPlace *resolved = output.findPlace(runtimePlace);
-      // A reference of a base or interface type to a borrowed carrier
-      // designates the same carrier object.
-      const bool upcastCarrier =
-          parameter.arguments.size() == 1 && resolved != nullptr &&
-          resolved->type != parameter.arguments.front() &&
-          resolved->traits.containsBorrowedState &&
-          hasBase(resolved->type, parameter.arguments.front());
-      if (!upcastCarrier &&
-          (parameter.arguments.size() != 1 || resolved == nullptr ||
-           resolved->type != parameter.arguments.front())) {
-        runtimePlace = 0;
-      }
+      const bool typedPlace =
+          resolved != nullptr && parameter.arguments.size() == 1;
+      const bool exactPlace =
+          typedPlace && resolved->type == parameter.arguments.front();
       if (const MirLoan *loan = output.findLoan(existing);
-          loan != nullptr && loan->kind == MirLoanKind::Stored &&
-          runtimePlace != 0) {
-        // Pass the shell's checked address. Its binding retains the separate
-        // Stored authority; passing that loan as the reference itself would
-        // substitute the external referent for the source object. This also
-        // applies to owners whose dependency was acquired through a checked
-        // retaining store rather than represented by a borrowed field.
+          loan != nullptr && loan->kind == MirLoanKind::Stored && typedPlace &&
+          (exactPlace ||
+           hasBase(resolved->type, parameter.arguments.front()))) {
+        // Pass the selected object's checked address. A Stored loan can
+        // protect either a carrier's owner or a guard enclosing the selected
+        // object. The place supplies the address in both cases, including
+        // when a base or interface parameter needs a subobject adjustment.
         return {.kind = parameter.referenceAccess == AccessMode::Mutable
                             ? MirOperandKind::BorrowWrite
                             : MirOperandKind::BorrowRead,
@@ -8915,7 +8907,7 @@ private:
                 .type = parameter};
       }
       return {.kind = MirOperandKind::Loan,
-              .place = upcastCarrier ? 0 : runtimePlace,
+              .place = exactPlace ? runtimePlace : 0,
               .loan = existing,
               .type = parameter};
     }

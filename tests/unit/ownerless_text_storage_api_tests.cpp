@@ -166,6 +166,35 @@ namedFunction(const lang::FrontendResult &result, std::string_view name) {
   return nullptr;
 }
 
+// Follow a fixture's call to the exact instantiation it exercised. Other
+// instantiations of the same generic can enter the program through stdlib.
+const lang::MirFunctionInstance *
+calledSourceFunction(const lang::FrontendResult &result,
+                     const lang::MirFunctionInstance *caller,
+                     std::string_view name) {
+  if (!caller)
+    return nullptr;
+  const lang::MirFunctionInstance *match = nullptr;
+  for (const auto &block : caller->body.blocks)
+    for (const auto &instruction : block.instructions) {
+      if (instruction.tombstone ||
+          instruction.kind != lang::MirInstructionKind::Call ||
+          !instruction.functionTarget)
+        continue;
+      const auto *callee =
+          result.mir.findFunctionInstance(*instruction.functionTarget);
+      if (!callee || callee->definitionKind != lang::MirDefinitionKind::Source)
+        continue;
+      const auto *info = result.semantics.findFunction(callee->declaration);
+      if (!info || info->qualifiedName != name)
+        continue;
+      if (match && match != callee)
+        return nullptr;
+      match = callee;
+    }
+  return match;
+}
+
 // Whether a program is rejected at source with `code` and no internal error.
 bool rejectedAtSource(const lang::FrontendResult &result,
                       const std::string &code) {
@@ -1918,13 +1947,15 @@ int main() {
                                    "referent dependencies separately");
   if (!result.canGenerateCode())
     return;
-  const auto *reader = namedFunction(result, "std::borrow_owned_at");
-  expect(reader != nullptr, "wrapper contents proof reaches its source reader");
-  if (!reader)
-    return;
-  const auto *wrapper = namedFunction(result, "read_slot");
+  const auto *wrapper =
+      calledSourceFunction(result, namedFunction(result, "main"), "read_slot");
   expect(wrapper != nullptr, "contents-forwarding wrapper is represented");
   if (!wrapper)
+    return;
+  const auto *reader =
+      calledSourceFunction(result, wrapper, "std::borrow_owned_at");
+  expect(reader != nullptr, "wrapper contents proof reaches its source reader");
+  if (!reader)
     return;
   auto cycle = result.mir;
   auto *cyclicWrapper = const_cast<lang::MirFunctionInstance *>(
@@ -2053,7 +2084,8 @@ int main() {
     return;
   auto forged = result.mir;
   bool changed = false;
-  const auto *reader = namedFunction(result, "std::borrow_owned_at");
+  const auto *reader = calledSourceFunction(
+      result, namedFunction(result, "main"), "std::borrow_owned_at");
   expect(reader != nullptr, "multiple-record accessor is represented");
   if (!reader)
     return;
@@ -2329,7 +2361,8 @@ int main() {
                                    "referent dependencies separately");
   if (!result.canGenerateCode())
     return;
-  const auto *reader = namedFunction(result, "std::borrow_owned_at");
+  const auto *reader = calledSourceFunction(
+      result, namedFunction(result, "main"), "std::borrow_owned_at");
   expect(reader != nullptr, "owner-aware reader has a checked source body");
   if (!reader)
     return;
@@ -2599,7 +2632,8 @@ int main() {
   expect(result.canGenerateCode(),
          "typed raw cleanup preserves a retaining method contract");
   const auto *writer = namedFunction(result, "RawBox::write");
-  const auto *destroyer = namedFunction(result, "std::destroy_at");
+  const auto *destroyer =
+      calledSourceFunction(result, writer, "std::destroy_at");
   expect(writer && destroyer,
          "explicit destruction and retaining writer are lowered");
   if (!writer || !destroyer)
