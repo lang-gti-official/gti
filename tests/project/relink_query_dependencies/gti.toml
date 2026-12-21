@@ -1,0 +1,11 @@
+manifest-version = 1
+[package]
+name = "relink-query-dependencies"
+version = "1.0.0"
+
+[targets.app]
+kind = "executable"
+root = "main.gti"
+
+[package.native]
+libraries = ["m"]

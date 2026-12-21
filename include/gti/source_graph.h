@@ -195,6 +195,9 @@ struct SourceUnit {
   std::optional<SourceSpan> moduleDeclarationSpan;
   std::optional<Token> implementationDeclaration;
   std::optional<SourceSpan> implementationDeclarationSpan;
+  // True only when the current parser inputs and any restored bodies
+  // establish no explicit macro invocation sites in this unit.
+  bool stagedMacroCallsKnownAbsent = false;
   // Parser-derived declaration ranges carrying an explicit/inherited export.
   // Namespace names are retained separately so exporting one child does not
   // expose its private siblings. Invalid exports are rejected by semantics.

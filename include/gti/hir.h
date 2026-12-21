@@ -245,10 +245,22 @@ struct HirAwaitPlan {
   CallerLocationOrigin location;
 };
 
+// An owned observation for the incremental caller index. The AST for a
+// concrete generic instance may be gone by the time the driver saves HIR.
+struct HirWrittenUse {
+  std::string lexeme;
+  TokenSourceName source;
+  std::size_t position = 0;
+  std::size_t callPosition = 0;
+  int callLine = 0;
+  bool functionItemParameter = false;
+};
+
 struct HirValue {
   HirValueId id = 0;
   HirValueKind kind = HirValueKind::Literal;
   const Expr *source = nullptr;
+  OptionalPayload<HirWrittenUse> writtenUse;
   ExpressionInfo info;
   UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None;
   SymbolId symbol = 0;
@@ -1327,6 +1339,7 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.
   bool executableRootsOnly = false;

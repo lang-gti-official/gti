@@ -1,0 +1,33 @@
+// A body edit preserves a direct caller until the callee's failure facts change.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 11
+$ python3 edit.py "return 10;" "return 20;"
+$ gti run --verbose
+? 21
+stderr: compiled only 1 edited function
+$ python3 edit.py "return 20;" "return 10 / divisor;"
+$ gti run --verbose
+? 70
+stderr: compiled only 4 edited functions
+stderr: GTI-R0002
+// The macro generates the callee name. An effect change needs a full build.
+$ cp generated.gti src/main.gti
+$ python3 edit.py "return 10 / divisor;" "return 10;"
+$ gti run
+? 10
+$ python3 edit.py "return 10;" "return 10 / divisor;"
+$ gti run --verbose
+? 70
+stderr: compiled every function, because a generated or implicit call uses an edited function
+stderr: GTI-R0002
+// A generated function item passed through a generic is still an opaque use.
+$ cp item.gti src/main.gti
+$ python3 edit.py "return 10 / divisor;" "return 10;"
+$ gti run
+? 11
+$ python3 edit.py "return 10;" "return 10 / divisor;"
+$ gti run --verbose --progress=never
+? 70
+stderr: compiled every function, because a generated or implicit call uses an edited function
+stderr: GTI-R0002

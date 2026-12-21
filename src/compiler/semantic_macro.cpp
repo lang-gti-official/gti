@@ -563,12 +563,19 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       }
     }
     const bool independent = reusable && !packaged && cache;
+    const bool independentlyObserved =
+        independent && cache->independentExpansion(function->sourceUnit);
     std::string dependencyKey;
     std::optional<ProceduralCachedExpansion> restored;
     const auto *reused =
         local == proceduralExpansions.end() ? nullptr : &*local;
-    if (!reused && (packaged || (independent && eligible &&
-                                 cache->fixed(function->sourceUnit)))) {
+    const bool fixedDefinition =
+        independent && eligible && cache->fixed(function->sourceUnit);
+    const auto projectInput =
+        !reused && independent && eligible && !fixedDefinition
+            ? cache->projectMacroInput(function->sourceUnit)
+            : std::string_view{};
+    if (!reused && (packaged || fixedDefinition || !projectInput.empty())) {
       if (packaged) {
         const auto add = [&](std::string_view value) {
           dependencyKey += std::to_string(value.size()) + ":";
@@ -581,17 +588,28 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         add(std::to_string(written.start));
         add(std::string_view(portableKey).substr(argumentOffset));
       } else {
-        dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
-                        std::to_string(definition.name().position) + ":" +
-                        portableKey;
+        dependencyKey = projectInput.empty() ? "macro:" : "project-macro:";
+        dependencyKey += std::to_string(function->sourceUnit) + ":" +
+                         std::to_string(definition.name().position) + ":";
+        dependencyKey.append(projectInput);
+        dependencyKey += portableKey;
       }
-      auto saved = cache->find(dependencyKey);
-      if (auto decoded = decodeStagedExpansion(saved)) {
+      auto saved = independentlyObserved
+                       ? cache->findObservedExpansion(dependencyKey)
+                       : std::string_view{};
+      const bool fromObservedTable = !saved.empty();
+      if (!fromObservedTable)
+        saved = cache->find(dependencyKey);
+      if (auto decoded = decodeStagedExpansion(saved);
+          decoded && (!fromObservedTable || !decoded->observations.empty())) {
         auto syntax =
             std::make_shared<SyntaxCapture>(std::move(decoded->syntax));
         Parser parser(syntax);
         auto expression = parser.parseExpression();
-        if (expression && !parser.hadError()) {
+        if (expression && !parser.hadError() &&
+            (decoded->observations.empty() ||
+             (fromObservedTable && fileInputs.snapshot &&
+              fileInputs.snapshot->replay(decoded->observations)))) {
           restored.emplace(ProceduralCachedExpansion{
               .sealed = {std::move(expression), std::move(syntax), {}},
               .caller = decoded->caller,
@@ -603,13 +621,17 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
               .source = decoded->source,
               .sourceBegin = decoded->start,
               .sourceEnd = decoded->start + written.text.size(),
-              .sourceLine = decoded->line});
+              .sourceLine = decoded->line,
+              .observations = std::move(decoded->observations)});
           reused = &*restored;
           relocated = true;
           if (packaged) {
             ++proceduralVerificationCache->packageExpansionHits;
           } else {
-            cache->retain(dependencyKey, saved);
+            if (fromObservedTable)
+              cache->retainObservedExpansion(dependencyKey, saved);
+            else
+              cache->retain(dependencyKey, saved);
             ++cache->expansions;
           }
         }
@@ -907,12 +929,6 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       currentType = SemanticType::Unknown;
       return true;
     }
-    // An expansion that read files is valid only while those files are
-    // unchanged. The persistent tables cannot yet validate observations
-    // (RFC 0018, slice 3), so such a result stays within this analysis. Its
-    // verified program may still be kept: a replay executes, and reads, again.
-    const bool observedFiles =
-        pendingCache && !pendingCache->observations.empty();
     if (!programKey.empty() && !request.programReference.empty()) {
       writeBodyDependentCache([cache, key = std::move(programKey),
                                value = std::move(request.programReference)] {
@@ -921,8 +937,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     }
     if (pendingCache) {
       // Never import an expansion identity that this invocation cannot rebind.
-      if (!dependencyKey.empty() && !observedFiles &&
+      if (!dependencyKey.empty() &&
+          (pendingCache->observations.empty() || independentlyObserved) &&
           pendingCache->warnings.empty() &&
+          std::ranges::none_of(pendingCache->observations,
+                               [](const auto &file) {
+                                 return file.path.starts_with("build/gti/");
+                               }) &&
           std::ranges::all_of(
               pendingCache->sealed.syntax->tokens, [&](const Token &token) {
                 return !token.expansion || token.expansion == callerContext ||
@@ -941,10 +962,16 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
              .nativeObjectLayout = pendingCache->nativeObjectLayout,
              .source = pendingCache->source,
              .start = pendingCache->sourceBegin,
-             .line = pendingCache->sourceLine});
+             .line = pendingCache->sourceLine,
+             .observations = pendingCache->observations});
         writeBodyDependentCache(
-            [cache, key = std::move(dependencyKey), bytes = std::move(bytes)] {
-              cache->retain(key, bytes);
+            [cache, key = std::move(dependencyKey), bytes = std::move(bytes),
+             observed =
+                 independentlyObserved && !pendingCache->observations.empty()] {
+              if (observed)
+                cache->retainObservedExpansion(key, bytes);
+              else
+                cache->retain(key, bytes);
             });
       }
       proceduralCacheBytes += pendingCache->retainedBytes;

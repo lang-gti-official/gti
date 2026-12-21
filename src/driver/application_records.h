@@ -35,6 +35,7 @@ public:
       : file_(std::move(file)), producer_(std::move(producer)),
         testSuite_(testSuite), currentMacroInputs_(macroInputs) {}
 
+  [[nodiscard]] bool canSave() const { return !file_.empty(); }
   void save(const FrontendResult &, const LlvmBaseDefinitions &,
             const std::vector<Diagnostic> &warnings,
             const std::vector<std::string> &objects,
@@ -74,17 +75,26 @@ private:
     CheckedPackageFunction checked;
     Recheck recheck = Recheck::Compare;
   };
+  struct FunctionUse {
+    std::size_t position = 0;
+    SourceName target;
+  };
   struct Unit {
     std::string path;
     std::uint64_t digest = 0;
     std::string embedded;
     std::string logicalName;
-    std::size_t lastSourceLine = 0;
+    // Last line used by an observer that cannot be recompiled on its own.
+    std::size_t lastUnboundSourceLine = 0;
+    // Written location token and the declaration whose native code embeds it.
+    std::vector<std::pair<std::size_t, std::size_t>> sourceObservers;
     // Only for the application's own files.
     std::string text;
     std::vector<Body> bodies;
-    // Direct call name offset -> resolved definition in the complete build.
-    std::map<std::size_t, SourceName> calls;
+    // Reverse query candidates. A resolved target narrows a candidate only
+    // while declaration lookup and the consumer source remain unchanged.
+    std::map<std::string, std::vector<FunctionUse>, std::less<>> functionUses;
+    bool indexedUses = false;
     // Not the compiler's own.
     bool ordinary = false;
   };
@@ -133,6 +143,9 @@ private:
   std::vector<std::string> objects_;
   const SourceManager *sources_ = nullptr;
   std::map<std::string, std::optional<SourceText>> read_;
+  std::set<std::string> changedUnits_;
+  // Callees with checked uses the source index cannot locate.
+  std::set<std::string> opaqueCallees_;
   // The functions to compile, and the names whose users are among them.
   std::set<SourceName> edited_;
   std::map<SourceName, Recheck> unrecorded_;

@@ -174,6 +174,11 @@ struct FrontendOptions {
   // TrustedBodyAnalysis. `Deferred` is a test mode; artifacts and editor
   // snapshots may use `Reachable`. Full checks retain `Complete`.
   TrustedBodyAnalysis trustedBodies = TrustedBodyAnalysis::Complete;
+  // Schedule the all-source lowering used after a conservative package
+  // rejection first. The caller must repeat the ordinary route if a
+  // preferred attempt fails or has diagnostics.
+  bool preferPackageSources = false;
+  bool recordWrittenUses = false;
   // Bounded (`Reachable`) analysis, and the bucketing of a trusted prefix
   // preamble, defer trusted constexpr definitions like other trusted bodies;
   // the compile-time path that reaches one demands it (#398). Test-only:
@@ -265,6 +270,10 @@ struct FrontendResult {
   // primary type checking. Later checks can also emit Semantics errors.
   bool stoppedAtPrimaryCheck = false;
   bool confirmedWithLibraryBodies = false;
+  // A complete build consumed the caller's source-first scheduling hint.
+  bool preferredPackageSources = false;
+  // The ordinary complete build rejected package effects and tried source.
+  bool retriedPackageSources = false;
 
   [[nodiscard]] bool
   needsLibraryBodyConfirmation(std::size_t omittedBodies) const {

@@ -442,8 +442,11 @@ public:
   }
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
+  MIR_RECEIPT_FIELDS(MacroObservation, package, path, kind, digest,
+                     contentSha256)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
-                     storage, steps, nativeObjectLayout, source, start, line)
+                     storage, steps, nativeObjectLayout, source, start, line,
+                     observations)
   MIR_RECEIPT_FIELDS(StagedConstantAnswer, value, bindings, steps, depth,
                      nativeObjectLayout)
   template <class V>
@@ -590,9 +593,55 @@ StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
 
 namespace lang {
 namespace {
-constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-3\n";
+constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-5\n";
+constexpr std::string_view observedExpansionFormat =
+    "GTI-STAGED-OBSERVED-EXPANSIONS-2\n";
 constexpr std::size_t maxResultBytes = 8 * 1024 * 1024;
 constexpr std::size_t maxResultRows = 8192;
+using ResultRows = std::unordered_map<std::string, std::string>;
+
+ResultRows readResultRows(std::string_view authenticated,
+                          std::string_view format, std::string_view outline) {
+  if (!authenticated.starts_with(format))
+    return {};
+  try {
+    mir_detail::Archive<true> in;
+    in.input = authenticated.substr(format.size());
+    in.budget = maxResultBytes * 2;
+    std::string saved;
+    in.field(saved);
+    if (saved != outline)
+      return {};
+    const auto count = in.number();
+    if (count > maxResultRows)
+      return {};
+    ResultRows loaded;
+    for (std::size_t i = 0; i < count; ++i) {
+      std::string key, value;
+      in.fields(key, value);
+      if (!loaded.emplace(std::move(key), std::move(value)).second)
+        return {};
+    }
+    if (in.input.empty())
+      return loaded;
+  } catch (const mir_detail::BadArchive &) {
+    // A miss never changes the ordinary compilation path.
+  }
+  return {};
+}
+
+std::string writeResultRows(const ResultRows &rows, std::string_view format,
+                            const std::string &outline) {
+  if (outline.empty() || rows.empty())
+    return {};
+  mir_detail::Archive<false> out;
+  out.output = format;
+  out.field(outline);
+  out.number(rows.size());
+  for (const auto &[key, value] : rows)
+    out.fields(key, value);
+  return std::move(out.output);
+}
 } // namespace
 
 void StagedDependencyCache::prepare(std::string outline,
@@ -602,34 +651,79 @@ void StagedDependencyCache::prepare(std::string outline,
   identity = std::move(outline);
   programUnits = std::move(programsFixed);
   fixedUnits = std::move(fixed);
-  previous.clear();
+  setProjectUnits({});
+  previous = readResultRows(authenticated, resultFormat, identity);
   current.clear();
+  observedPrevious.clear();
+  observedCurrent.clear();
+  independentExpansionUnits.clear();
   expansions = programs = constants = bytes = 0;
-  if (!authenticated.starts_with(resultFormat))
-    return;
-  try {
-    mir_detail::Archive<true> in;
-    in.input = authenticated.substr(resultFormat.size());
-    in.budget = maxResultBytes * 2;
-    std::string saved;
-    in.field(saved);
-    if (saved != identity)
-      return;
-    const auto count = in.number();
-    if (count > maxResultRows)
-      return;
-    decltype(previous) loaded;
-    for (std::size_t i = 0; i < count; ++i) {
-      std::string key, value;
-      in.fields(key, value);
-      if (!loaded.emplace(std::move(key), std::move(value)).second)
-        return;
-    }
-    if (in.input.empty())
-      previous = std::move(loaded);
-  } catch (const mir_detail::BadArchive &) {
-    // A miss never changes the ordinary compilation path.
+}
+
+void StagedDependencyCache::prepareObservedExpansions(
+    std::string_view authenticated, std::vector<bool> independentUnits) {
+  independentExpansionUnits = std::move(independentUnits);
+  observedPrevious =
+      readResultRows(authenticated, observedExpansionFormat, identity);
+}
+
+std::string_view
+StagedDependencyCache::findObservedExpansion(const std::string &key) const {
+  const auto it = observedPrevious.find(key);
+  return it == observedPrevious.end() ? std::string_view{} : it->second;
+}
+
+void StagedDependencyCache::retainObservedExpansion(const std::string &key,
+                                                    std::string_view value) {
+  retain(observedCurrent, key, value);
+}
+
+std::string StagedDependencyCache::observedExpansionSnapshot() const {
+  return writeResultRows(observedCurrent, observedExpansionFormat, identity);
+}
+
+void StagedDependencyCache::setProjectUnits(std::vector<ProjectUnit> units) {
+  projectUnits = std::move(units);
+  projectMacroInputs.clear();
+}
+
+std::string_view StagedDependencyCache::projectMacroInput(std::size_t unit) {
+  if (!unit || unit >= projectUnits.size())
+    return {};
+  auto [entry, inserted] = projectMacroInputs.try_emplace(unit);
+  if (!inserted)
+    return entry->second;
+
+  std::vector<bool> seen(projectUnits.size());
+  std::vector<std::size_t> pending{unit};
+  while (!pending.empty()) {
+    const auto current = pending.back();
+    pending.pop_back();
+    if (!current || current >= projectUnits.size() ||
+        projectUnits[current].sourceDigest.size() != 64)
+      return {};
+    if (seen[current])
+      continue;
+    seen[current] = true;
+    const auto &dependencies = projectUnits[current].dependencies;
+    pending.insert(pending.end(), dependencies.begin(), dependencies.end());
   }
+
+  // The surrounding authenticated outline binds the graph, its order,
+  // target, embeddings and declarations. This row adds the exact source
+  // bytes omitted from that outline for editable bodies in the closure.
+  llvm::SHA256 hash;
+  for (std::size_t i = 1; i < projectUnits.size(); ++i)
+    if (seen[i]) {
+      const auto &digest = projectUnits[i].sourceDigest;
+      hash.update(llvm::ArrayRef<std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(digest.data()),
+          digest.size()));
+    }
+  const auto digest = hash.final();
+  entry->second.assign(reinterpret_cast<const char *>(digest.data()),
+                       digest.size());
+  return entry->second;
 }
 
 std::string_view StagedDependencyCache::find(const std::string &key) const {
@@ -639,11 +733,17 @@ std::string_view StagedDependencyCache::find(const std::string &key) const {
 
 void StagedDependencyCache::retain(const std::string &key,
                                    std::string_view value) {
-  if (key.empty() || value.empty() || current.size() >= maxResultRows ||
+  retain(current, key, value);
+}
+
+void StagedDependencyCache::retain(Rows &rows, const std::string &key,
+                                   std::string_view value) {
+  if (key.empty() || value.empty() ||
+      current.size() + observedCurrent.size() >= maxResultRows ||
       key.size() > maxResultBytes - bytes ||
       value.size() > maxResultBytes - bytes - key.size())
     return;
-  if (current.try_emplace(key, value).second)
+  if (rows.try_emplace(key, value).second)
     bytes += key.size() + value.size();
 }
 
@@ -657,13 +757,7 @@ std::string StagedDependencyCache::snapshot() {
     for (const auto &[key, value] : previous)
       if (key.starts_with(programPrefix))
         retain(key, value);
-  mir_detail::Archive<false> out;
-  out.output = resultFormat;
-  out.field(identity);
-  out.number(current.size());
-  for (const auto &[key, value] : current)
-    out.fields(key, value);
-  return std::move(out.output);
+  return writeResultRows(current, resultFormat, identity);
 }
 
 std::string stagedQueryIdentity(StagedConstantQuery q) {

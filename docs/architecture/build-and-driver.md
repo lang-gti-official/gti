@@ -1057,7 +1057,9 @@ declarations and concrete instances by their source and checked arguments
 even when the consumer numbered them differently. The verifier reconstructs
 the current flow of borrowed values through
 calls and storage. It can reuse a successful body-local borrow check when that
-flow also matches. A change to a callee can invalidate its unchanged callers.
+flow and its program queries match. The receipt covers the cleanup observation
+policy, immutable static sources and static text destinations consulted by the
+body. A change to a callee can invalidate its unchanged callers.
 Whole-program lifetime and persistent-storage checks still run. The driver publishes proofs
 only after a successful compilation. A bounded set of per-user stamps in the
 system temporary directory ties each project record and its expression-boundary
@@ -1098,21 +1100,40 @@ For a body-only edit the driver can reuse the output of an imported procedural
 macro before staging its program. It authenticates a bounded table of results
 with a separate private stamp. Its identity includes the compiler and build
 settings, the application declaration environment and the full sources of
-dependencies. The driver excludes any producer that can reach an editable
-application unit through imports or an interface and implementation pair.
-Only results from a successful diagnostic-free check are published. A miss,
-damaged entry or disabled cache leaves normal evaluation in place. Verbose
-output counts reused expansions separately from restored programs.
+dependencies. An expansion from an editable producer additionally binds the
+exact source digests of that producer and its transitive imports, including
+interface and implementation peers. The current source graph determines this
+closure. Only results from a successful diagnostic-free check are published.
 
-When the invocation tokens change, that same table can link a macro in
+An expansion can record package-relative file reads and absences in order
+of first observation. The project keeps these expansion rows in a separately
+authenticated table keyed by the declaration outline and build context, so
+a target-wide asset change can preserve an expansion that did not read the
+changed file. Before using that table, the parser checks the producer's
+source, transitive imports, implementations and implicit prelude for macro
+invocation sites, including bodies restored from syntax recipes. A helper or
+initializer can already contain a value from a different expansion, whose
+observations the outer macro cannot supply. A file-reading expansion with
+a possible invocation or missing syntax evidence executes again. The ordinary
+table for constants, program references and expansions without direct
+observations retains the full target asset identity. Before replay,
+the compiler resolves package identities in the current owner registry and
+checks file content SHA-256 digests and absences in the shared macro input
+snapshot. A hit records the host inputs and uses the ordinary shared byte
+budget. A mismatch restores the snapshot before fresh execution. Observations
+from a compiled library and paths under `build/gti/` stay on the execution
+path, where the compiler can issue output-tree warnings.
+A miss, damaged entry or disabled cache leaves normal evaluation in place.
+Verbose output counts reused expansions separately from restored programs.
+
+When the invocation tokens change, the ordinary table can link a macro in
 a fixed dependency to its authenticated, verified interpreter program.
 An imported local module also qualifies for program reuse when the
 authenticated outline covers its full source and every transitive import,
 including implementation peers. The entry unit and units with omitted
-bodies cannot participate. This authority is limited to interpreter programs.
-Only portable top-level calls to fixed dependencies can import a saved
-expansion. A generated or nested call can run the program with its own
-tokens. The record binds the definition, input grammar, limits, local
+bodies cannot participate in program reuse. Only portable top-level calls can
+import a saved expansion. A generated or nested call can run a saved program
+with its own tokens. The record binds the definition, input grammar, limits, local
 symbols and staging cost. Both records must authenticate.
 The interpreter checks declaration ownership and reissues intrinsic
 contracts against the current model. Its private copy has no current
@@ -1257,11 +1278,12 @@ binding or raw-pointer audit requires a complete build. A filter chooses
 which cases run and cannot hide a compilation error in another case of a
 selected suite. Suites with a handwritten `main` use the same edit checks.
 
-A suite record includes all files its procedural macros read or found
+Both executable and suite records include all files their macros read or found
 absent. The current observations must match the complete build. An edited
 function that reads a new file requires a complete build. When unchanged
 functions skip macro expansion, their validated file dependencies remain
-part of the executable cache key.
+part of the executable cache key. A system library that forces a fresh link
+can still use application records. The linker must resolve it on each build.
 
 **What a complete build leaves.** It defines each function weakly and saves a
 record under `records-v1` in the build cache (`ApplicationRecords`). For each
@@ -1292,11 +1314,20 @@ facts are installed and its body is neither checked nor lowered. An edited
 function that the recorded program did not reach has no facts, so whatever
 mentions it counts as affected. A direct call in a non-generic free function
 can have a recorded HIR target. When declarations and the calling file are
-unchanged, that target distinguishes same-named free functions. Module headers
+unchanged, that target distinguishes same-named free functions. HIR lowering
+copies the written name and position while the instance syntax is alive. A
+function item supplied to a generic has its own use at the selection site.
+If a changed contract has a generated use whose caller cannot be identified,
+the compiler checks the entire application. Module headers
 are never calls. Other references, including dispatch and macro expansions,
 still conservatively count by name. When an unchanged function moves, the
-build updates its failure table to report current lines without recompiling
-its body.
+build updates its failure table to report current lines. A function that embeds
+a source line is checked and emitted again when the recorded observation token
+moves to a different line. This applies when the compiler binds the location
+to a written call in a separately replaceable function, including a location
+passed as a caller-side default. A line change that could affect an unbound
+observer, such as a lambda, generic instance or macro-generated call, takes
+the complete build path.
 
 Some code depends on an edit without mentioning it by name. An instance that
 has a lambda or a named function among its type arguments contains a call to
@@ -4461,8 +4492,13 @@ calls and accesses, including cycles, and emits an entry only if the summary
 covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
-the package's sources instead, which say which part of the storage is used. The
-application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
+the package's sources instead, which say which part of the storage is used.
+After a clean source retry, an incremental build can remember to try that
+route first on the next complete build. The hint only selects the order of
+analysis. It still checks the current source, and a failure or diagnostic
+from the preferred route sends the request through the ordinary package-first
+path. Partial builds from application records use their own checked closure.
+The application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
 location, so writes from either side are visible to the other. A missing
 or ambiguous root, or storage without a name of its own, such as a static member
 or an internal global, prevents reuse of the affected closure.

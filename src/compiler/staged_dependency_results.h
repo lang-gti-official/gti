@@ -1,4 +1,5 @@
 #pragma once
+#include "gti/macro_inputs.h"
 #include "gti/procedural_syntax.h"
 #include "gti/semantic_model.h"
 
@@ -17,6 +18,7 @@ struct StagedExpansion {
   TokenSourceName source;
   std::size_t start = 0;
   int line = 0;
+  std::vector<MacroObservation> observations;
 };
 
 std::string encodeStagedExpansion(const StagedExpansion &result);
