@@ -1,0 +1,11 @@
+import std.functional;
+import deplambda;
+
+int invoke(std::function_ptr<int(int)> f) {
+  mut int& held = dep::state;
+  int result = 8;
+  held = held + result;
+  return held;
+}
+
+int main() { return invoke(dep::make_dep()); }

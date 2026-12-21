@@ -1,0 +1,7 @@
+export module deplambda;
+import std.functional;
+export namespace dep {
+std::function_ptr<int(int)> make_dep() {
+  return std::function_ptr<int(int)>([](int value) -> int { return value; });
+}
+}

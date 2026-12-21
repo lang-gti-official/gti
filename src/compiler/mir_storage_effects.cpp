@@ -261,8 +261,14 @@ bool unknownSourceInvocation(const MirProgram &program, const MirBody &body,
                              const MirInvocationTargets &targets) {
   if (targets.boundary &&
       instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke &&
-      !program.assumedPointerTargets().empty())
-    return true;
+      !program.assumedPointerTargets().empty()) {
+    // The ordinary call graph keeps its boundary. For ambient storage only,
+    // absent dependency lambdas can contribute the verified empty set.
+    // Named targets must still be present, and all visible edges are visited.
+    const auto &assumed = program.assumedPointerTargets();
+    return assumed.incomplete || !assumed.pointerLambdasStorageFree ||
+           (!assumed.missingLambda && assumed.lambdas.empty());
+  }
   if (!targets.boundary || certifiedDirectCall(program, instruction))
     return false;
   if (instruction.nativeCalleeType || instruction.nativeCallbackAdapter)
@@ -438,6 +444,48 @@ void requireClassInventory(
   for (std::size_t index = 0; index < count; ++index)
     if (order[index] == unvisited)
       nodes[index].requiresClassInventory = true;
+}
+
+std::optional<std::vector<MirBodyAddress>>
+storageFreePointerClosure(const MirProgram &program,
+                          const std::vector<Node> &nodes,
+                          const std::map<AddressKey, std::size_t> &indices) {
+  std::vector<bool> visited(nodes.size());
+  std::vector<std::size_t> pending;
+  const auto enqueue = [&](std::size_t index) {
+    if (!visited[index]) {
+      visited[index] = true;
+      pending.push_back(index);
+    }
+  };
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const auto *body = findMirBody(program, address);
+    if (!body)
+      continue;
+    // Match indirect target discovery, including formations in unreachable
+    // blocks. Only tombstones have left the target inventory.
+    for (const auto &block : body->blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone || !instruction.functionPointerLambdaTarget)
+          continue;
+        const auto found = indices.find(
+            {MirBodyKind::Lambda, *instruction.functionPointerLambdaTarget});
+        if (found == indices.end())
+          return std::nullopt;
+        enqueue(found->second);
+      }
+  }
+  std::vector<MirBodyAddress> closure;
+  for (std::size_t next = 0; next < pending.size(); ++next) {
+    const auto &node = nodes[pending[next]];
+    if (node.unknown || node.conditionalEffects || !node.summary.empty())
+      return std::nullopt;
+    closure.push_back(node.address);
+    for (const auto &invocation : node.invocations)
+      for (const auto target : invocation.targets)
+        enqueue(target);
+  }
+  return closure;
 }
 
 // With `findings`, every rejected invocation is collected (the audit form);
@@ -740,12 +788,18 @@ MirVerificationResult analyzePersistentStorageEffects(
     if (checkInventory)
       requireClassInventory(nodes, adapterEdges, indices, program,
                             carrierAnalysis, wanted);
+    if (checkInventory && !wanted && program.assumedPointerTargets().empty())
+      exports->storageFreePointerClosure =
+          storageFreePointerClosure(program, nodes, indices);
     exports->functions.resize(program.functionInstances().size());
     exports->constructors.resize(program.constructorInstances().size());
     exports->destructors.resize(program.destructorInstances().size());
     if (checkInventory)
       exports->lambdas.resize(program.lambdaInstances().size());
     for (auto &node : nodes) {
+      if (wanted && !node.unknown && !node.conditionalEffects &&
+          node.summary.empty())
+        exports->storageFreeBodies.push_back(node.address);
       auto *rows =
           node.address.kind == MirBodyKind::Function ? &exports->functions
           : node.address.kind == MirBodyKind::Constructor

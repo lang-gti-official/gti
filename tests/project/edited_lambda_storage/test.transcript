@@ -1,0 +1,34 @@
+// Adding the first callback invocation to an edited function checks the
+// storage effects of a lambda whose address is taken in a dependency.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 8
+$ python3 edit.py "int result = 8;" "int result = f(9);"
+$ gti run --verbose
+? 9
+stderr: compiled only
+stderr: gti edit compare:
+$ cp src/main.gti original
+// Even an uncalled function can form a target in the diagnostic program.
+$ cp unused.gti src/main.gti
+$ gti run
+? 8
+$ python3 edit.py "int result = 8;" "int result = f(9);"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]
+$ cp original src/main.gti
+// Warm a new base with no invocation and a loan of the dependency's slot.
+$ cp conflicting_lib.gti lib/src/lib.gti
+$ python3 edit.py "held = fresh;" "held = dep::dep_global;"
+$ python3 edit.py "int result = f(9);" "int result = 8;"
+$ gti run
+? 8
+// The omitted callback can now write the borrowed slot.
+$ python3 edit.py "int result = 8;" "int result = f(9);"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path

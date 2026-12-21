@@ -1102,6 +1102,12 @@ For range-based loops the staged input key includes the generated
 dereference's range owner and the roles of the lowered loop declarations.
 The compiled template format continues to describe written loops only.
 
+An unchanged source unit still participates in whole-application MIR
+diagnostics. Its unreachable bodies can form indirect targets or provide
+other facts used by diagnostics in a different unit. Reusing staged
+dependency evaluations does not remove those bodies from diagnostic
+coverage.
+
 For a body-only edit the driver can reuse the output of an imported procedural
 macro before staging its program. It authenticates a bounded table of results
 with a separate private stamp. Its identity includes the compiler and build
@@ -1419,17 +1425,33 @@ program takes must be one the edit took or assumed. Bodies are matched by persis
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
 
-An omitted lambda has no checked declaration to supply its effects. Before
-verification, the compiler maps the previous program's address-taken lambdas
-to the edited instances. If any is absent, ambiguous or no longer has a
-visible pointer conversion, an indirect call keeps the known targets and
-also has unknown effects. In particular, it can write any persistent storage.
-This protects live borrows through transitive callers without requiring every
-unrelated edit to materialize every lambda. Target identities and the exact
-storage effects of visible adapters still have to match the record.
-These conditions supplement the ordinary storage and
-retention checks for native dependencies. They do not change what a library
-can export to other applications.
+An omitted lambda has no checked declaration to supply its effects.
+The compiler keeps the indirect call boundary open when a previously
+address-taken lambda or its pointer conversion is missing. For ambient
+storage only, a complete build can prove that an address-taken lambda and
+its transitive callees, including cleanup, reach no persistent storage.
+When a pointer formation occurs only in the checked diagnostic program,
+the producer records it before trimming executable MIR. That receipt binds
+pointer and adapter formations to persistent body identities, records the
+application source owner where one exists, and requires a complete,
+unambiguous zero-storage closure. An application-owned lambda also needs
+the executable owner's checked facts. Missing identities, unknown or
+conditional effects, and unproved source ownership prevent the receipt.
+The frontend projects recorded pointer targets and hidden implementations
+onto each diagnostic and executable HIR prefix using that prefix's instance
+tables. MIR lowering rebinds those assumptions after trimming to reachable
+bodies. A target or implementation created only by a diagnostic suffix cannot
+silently become an executable assumption, while an omitted reachable target
+keeps the effects that the prior complete build proved.
+
+During an edit, the storage checker still follows visible calls and requires
+the named targets. The driver checks observed formations against the recorded
+receipt, rechecks changed source owners and the storage effects of every
+visible closure member, and requires omitted owners to remain unchanged.
+An unproved edge or effect requires a complete build, which checks ordinary
+unchanged project bodies as diagnostic roots. The usual inventory, adapter,
+retention and failure checks still apply. This proof cannot close a call for
+optimization or change what a library exports.
 
 While checking a recorded edit, the compiler can defer inline overrides in
 a verified package whose declarations have matching checked contracts.
