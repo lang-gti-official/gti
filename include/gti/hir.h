@@ -1066,10 +1066,15 @@ public:
     // All of them by persistent identity, with or without an instance.
     std::set<std::string> recorded;
     bool incomplete = false;
+    // A recorded lambda needs both a matching instance and a live address
+    // formation. An invocation missing either has unknown effects.
+    std::set<HirLambdaId> lambdas;
+    bool missingLambda = false;
     friend bool operator==(const AssumedPointerTargets &,
                            const AssumedPointerTargets &) = default;
     [[nodiscard]] bool empty() const {
-      return functions.empty() && !incomplete;
+      return functions.empty() && !incomplete && lambdas.empty() &&
+             !missingLambda;
     }
   };
   [[nodiscard]] const AssumedPointerTargets &assumedPointerTargets() const {

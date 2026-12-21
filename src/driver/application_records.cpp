@@ -1199,8 +1199,10 @@ ApplicationRecords::entries() const {
   result->edited = edited_;
   if (inventory_)
     result->implementations = inventory_->implementations;
-  if (indirect_)
+  if (indirect_) {
     result->pointerFunctions = indirect_->pointerFunctions;
+    result->addressTakenLambdas = indirect_->addressTakenLambdas;
+  }
   std::map<std::string, CheckedPackageFunctions> checked;
   for (const auto &unit : units_)
     if (!unit.text.empty())
@@ -1391,13 +1393,6 @@ ApplicationRecords::replacement(const FrontendResult &built,
   if (!indirect_ || !targets || !indirect_->covers(*targets))
     return miss("the indirect call targets could not be proved unchanged"),
            std::nullopt;
-  // Named functions can be assumed via their recorded entries. Lambdas
-  // have no such entry. A partial indirect call must include the targets
-  // that a full verification would union into its effect query.
-  if (targets->invokesPointer &&
-      !std::ranges::includes(targets->addressTakenLambdas,
-                             indirect_->addressTakenLambdas))
-    return miss("an indirect call needs omitted lambda targets"), std::nullopt;
   for (const auto id : edited.functions) {
     const auto &row = hir.functionInstances()[id - 1];
     if (ids.functions[id - 1].empty())

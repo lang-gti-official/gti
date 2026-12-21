@@ -74,7 +74,6 @@ struct IndirectTargets {
   std::set<std::string> adapterFunctions;
   // A rechecked pointer invocation sees the addresses actually formed.
   // Include application and dependency lambdas, excluding task-only targets.
-  bool invokesPointer = false;
   std::set<std::string> addressTakenLambdas;
   // Dependency lambdas by persistent identity.
   std::set<std::string> pointerLambdas;

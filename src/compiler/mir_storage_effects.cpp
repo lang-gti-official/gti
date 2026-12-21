@@ -259,6 +259,10 @@ bool representedForStorageExport(const MirInstruction &instruction) {
 bool unknownSourceInvocation(const MirProgram &program, const MirBody &body,
                              const MirInstruction &instruction,
                              const MirInvocationTargets &targets) {
+  if (targets.boundary &&
+      instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke &&
+      !program.assumedPointerTargets().empty())
+    return true;
   if (!targets.boundary || certifiedDirectCall(program, instruction))
     return false;
   if (instruction.nativeCalleeType || instruction.nativeCallbackAdapter)

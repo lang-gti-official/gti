@@ -2970,12 +2970,15 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     for (const auto &entries : unit.packageEntries)
       if (entries && entries->application &&
           (!entries->implementations.empty() ||
-           !entries->pointerFunctions.empty()))
+           !entries->pointerFunctions.empty() ||
+           !entries->addressTakenLambdas.empty()))
         previous = entries.get();
   // So may an indirect call reach each function whose address it takes.
-  if (previous != nullptr && !previous->pointerFunctions.empty()) {
-    const auto names =
-        persistentInstanceIdentities(semantic.model(), hir.program).functions;
+  if (previous != nullptr && (!previous->pointerFunctions.empty() ||
+                              !previous->addressTakenLambdas.empty())) {
+    const auto ids =
+        persistentInstanceIdentities(semantic.model(), hir.program);
+    const auto &names = ids.functions;
     HirProgram::AssumedPointerTargets assumed;
     std::set<std::string> found;
     for (std::size_t index = 0; index < names.size(); ++index)
@@ -2984,6 +2987,17 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         assumed.functions.insert(index + 1);
     assumed.incomplete = found.size() != previous->pointerFunctions.size();
     assumed.recorded = previous->pointerFunctions;
+    found.clear();
+    for (std::size_t index = 0; index < ids.lambdas.size(); ++index) {
+      const auto &name = ids.lambdas[index];
+      if (previous->addressTakenLambdas.contains(name)) {
+        if (!found.insert(name).second)
+          assumed.missingLambda = true;
+        assumed.lambdas.insert(index + 1);
+      }
+    }
+    assumed.missingLambda |=
+        found.size() != previous->addressTakenLambdas.size();
     if (hir.borrowChecked) {
       auto prefix = assumed;
       std::erase_if(prefix.functions, [&](const auto id) {
@@ -2991,6 +3005,10 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       });
       prefix.incomplete = prefix.incomplete ||
                           prefix.functions.size() != assumed.functions.size();
+      std::erase_if(prefix.lambdas, [&](const auto id) {
+        return id > hir.borrowChecked->lambdaInstances().size();
+      });
+      prefix.missingLambda |= prefix.lambdas.size() != assumed.lambdas.size();
       hir.borrowChecked->setAssumedPointerTargets(std::move(prefix));
     }
     hir.program.setAssumedPointerTargets(std::move(assumed));

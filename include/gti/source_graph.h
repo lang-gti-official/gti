@@ -158,6 +158,7 @@ struct CheckedPackageEntries {
   // identity. An edited program that omits where it is taken still assumes
   // an indirect call may reach each.
   std::set<std::string> pointerFunctions;
+  std::set<std::string> addressTakenLambdas;
   std::set<std::pair<std::string, std::size_t>> edited;
   std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };

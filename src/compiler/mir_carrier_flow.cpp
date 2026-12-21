@@ -7371,7 +7371,6 @@ indirectTargets(const SourceGraph &graph, const HirProgram &hir,
         if (inst.intrinsic == IntrinsicKind::FunctionPointerInvoke) {
           if (incomplete)
             return std::nullopt;
-          result.invokesPointer = true;
         }
         if (inst.functionPointerFunctionTarget &&
             !function(*inst.functionPointerFunctionTarget,

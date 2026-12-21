@@ -1411,9 +1411,17 @@ verified MIR of every compiled body are equal. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
-writes the two canonical texts of the first differing body there. An edited body with a function pointer invocation has to see all
-previously address-taken lambdas. Unlike named functions, an omitted lambda
-has no checked declaration that can stand in for its effects. These conditions supplement the ordinary storage and
+writes the two canonical texts of the first differing body there.
+
+An omitted lambda has no checked declaration to supply its effects. Before
+verification, the compiler maps the previous program's address-taken lambdas
+to the edited instances. If any is absent, ambiguous or no longer has a
+visible pointer conversion, an indirect call keeps the known targets and
+also has unknown effects. In particular, it can write any persistent storage.
+This protects live borrows through transitive callers without requiring every
+unrelated edit to materialize every lambda. Target identities and the exact
+storage effects of visible adapters still have to match the record.
+These conditions supplement the ordinary storage and
 retention checks for native dependencies. They do not change what a library
 can export to other applications.
 
