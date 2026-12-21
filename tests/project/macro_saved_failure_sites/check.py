@@ -32,7 +32,7 @@ def run(limit, proof, reuse, **settings):
     assert re.findall(r"^macro-proof request=\d+ state=(\w+) ", log, re.M) == proof, log
     library = re.findall(r"^macro-library request=\d+ key=\w+ state=(\w+) ", log, re.M)
     replayed = re.findall(r"^macro-(replay) request=\d+ engine=aot ", log, re.M)
-    assert library + replayed == reuse, (reuse, log)
+    assert reuse is None or library + replayed == reuse, (reuse, log)
     row, = re.findall(r"^macro-execution engine=\w+ (.*)$", log, re.M)
     assert " failure=4 " in row and row.endswith(" instruction=0"), log
     return row, [line for line in log.splitlines()
@@ -51,6 +51,16 @@ try:
                                        ("hit", "hit", aot), ("hit", "replay", aot)):
             actual = run(limit, [proof], [reuse], **settings)
             assert actual == expected, (limit, proof, reuse, expected, actual)
+    # A line added above the caller keeps the proof, one above the macro makes
+    # another. Either way the saved stop is reported where the code is now.
+    loaded = dict(GTI_MACRO_ENGINE="aot", GTI_MACRO_DISABLE_REPLAY="1")
+    for name, proof in (("main.gti", "hit"), ("library.gti", "miss")):
+        moved = Path(name)
+        moved.write_text("\n" + moved.read_text())
+        expected = run(20, [], [], GTI_MACRO_ENGINE="interpreter")
+        first = run(20, [proof], None, **loaded)
+        assert first == run(20, ["hit"], ["hit"], **loaded) == expected, (name, first, expected)
+    assert "library.gti:17:14: note: Evaluation stopped here." in "\n".join(expected[1])
 finally:
     for root in roots:
         shutil.rmtree(root, ignore_errors=True)
