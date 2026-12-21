@@ -2,7 +2,7 @@ export module local;
 import std.syntax;
 import lib;
 
-constexpr int limit(int n) {
+export constexpr int limit(int n) {
   int unchanged = n;
   return unchanged * 2;
 }

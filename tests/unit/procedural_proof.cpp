@@ -25,14 +25,21 @@ GTI_UNIT_TEST(procedural_proof) {
 
   using Codec = mir_detail::StagedProgramCodec;
   static std::string saved;
-  StagedEffects effects{.program = "Hown",
-                        .receipts = {{std::string(33, 'S'), true},
-                                     {std::string(33, 'L'), false}}};
+  const std::string body(33, 'S'), loan(33, 'L');
+  StagedEffects effects{.program = "Hown"};
+  effects.keep({.key = "constexpr:Hnested",
+                .bytes = "first",
+                .prepared = 1,
+                .verified = false});
+  StagedEffects::Program own{.key = "Hown",
+                             .bytes = "second",
+                             .prepared = 1,
+                             .macro = true,
+                             .receipts = {{body, true}, {loan, false}}};
   for (const auto &boundary : {std::vector<std::size_t>{3}, {1, 2}, {3}})
-    effects.check(boundary);
-  effects.keep("constexpr:Hnested", "first");
-  effects.keep("Hown", "second");
-  effects.reside("result", {.depth = 2, .pendingCallees = {5}});
+    own.check(body, boundary, boundary.size() == 1);
+  effects.keep(own);
+  effects.reside("result", {.depth = 2, .pendingCallees = {5}, .native = true});
   saved = Codec::seal({unit, 41, true, {}, {3, 7}, effects, {4, 9}});
   require(!saved.empty());
   // Installable once per process: each case has its own process.
@@ -52,14 +59,16 @@ GTI_UNIT_TEST(procedural_proof) {
   // What staging the producer published comes back whole and in order.
   const auto &kept = proof->effects;
   require(proof->consulted == std::vector<FunctionId>{4, 9} &&
-          kept.program == effects.program &&
-          kept.receipts == effects.receipts &&
-          kept.orderedBoundaries() == effects.orderedBoundaries() &&
-          kept.boundaries.size() == 2 && kept.programs.size() == 2 &&
+          kept.program == effects.program && kept.programs.size() == 2 &&
           kept.programs[0].key == "constexpr:Hnested" &&
-          kept.programs[0].bytes == "first" && kept.programs[0].prepared == 1 &&
-          kept.programs[1].key == "Hown" && kept.residents.size() == 1 &&
+          kept.programs[0].bytes == "first" && !kept.programs[0].verified &&
+          kept.programs[1].key == "Hown" && kept.programs[1].macro &&
+          kept.programs[1].prepared == 1 && kept.programs[1].verified &&
+          kept.programs[1].receipts == own.receipts &&
+          kept.programs[1].ordered() == own.ordered() &&
+          own.ordered().size() == 2 && kept.residents.size() == 1 &&
           kept.residents.at("result").depth == 2 &&
+          kept.residents.at("result").native &&
           kept.residents.at("result").pendingCallees ==
               std::vector<std::size_t>{5});
   const auto &restored = *proof->unit;
@@ -101,7 +110,7 @@ GTI_UNIT_TEST(procedural_proof) {
   refused("constexpr:Hnested", "constexpr:Hnestee");
   // A receipt of the wrong shape is not saved at all.
   auto malformed = effects;
-  malformed.receipts.emplace("Sshort", true);
+  malformed.programs[1].receipts.emplace("Sshort", true);
   require(Codec::seal({unit, 41, true, {}, {}, malformed, {}}).empty());
 
   // A damaged record is no proof.

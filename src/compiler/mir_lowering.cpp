@@ -350,12 +350,16 @@ MirLowerer::lowerVerified(const HirProgram &source,
   MirCarrierAnalysis analysis(result.program);
   const MirCarrierAnalysisScope scope(analysis);
   const auto effects = deriveMirDefinedFailureEffects(result.program);
+  if (verification)
+    verification->finishedProgram(true);
   const auto proof =
       retention == ProofRetention::Discard
           ? mir_detail::verifyMirProgramWithVerifiedBodies(
                 result.program, nullptr, verification)
           : verifyMirProgram(result.program, requiredMirVerificationComponents,
                              verification);
+  if (verification)
+    verification->finishedProgram(false);
   for (const auto &error : proof.errors)
     result.errors.push_back({.body = {error.bodyKind, error.owner},
                              .block = error.block,

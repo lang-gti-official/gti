@@ -3,6 +3,7 @@
 #include "gti/frontend_work.h"
 #include "gti/mir_dominance.h"
 #include "gti/mir_verification_cache.h"
+#include "staged_effects.h"
 
 #include <memory>
 #include <mutex>
@@ -31,6 +32,18 @@ public:
   unsigned bodyJobs = 1;
   // Set while preparing a staged closure whose effects a proof may keep.
   StagedEffects *effects = nullptr;
+  // The effects may enter a proof. The project's own records and a package's
+  // receipts are trusted less than the proof store, so prove again whatever
+  // they supplied. The build still reports and keeps it as reused. Without
+  // this, effects that rest on such a record are marked incomplete.
+  bool proveAgain = false;
+  // What this program adds to the effects.
+  StagedEffects::Program recording;
+  // Prove everything here and add it to the effects only.
+  bool effectsOnly = false;
+  void beginBody();
+  // Between these calls the finished program is checked as a whole.
+  void finishedProgram(bool checking);
   void recordBodyWorkers(unsigned workers) {
     if (work && work->mirVerificationWorkers < workers)
       work->mirVerificationWorkers = workers;
@@ -58,6 +71,8 @@ public:
   void rememberExclusiveBoundaries(std::vector<std::size_t> key);
 
 private:
+  bool finished = false;
+  bool provenHere(bool proven);
   void noteReceipt(const std::string &key);
   void noteBoundaries(const std::vector<std::size_t> &key);
   std::mutex effectsMutex; // Bodies are verified on several threads.

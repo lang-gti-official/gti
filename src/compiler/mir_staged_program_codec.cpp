@@ -580,6 +580,63 @@ StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
   }
 }
 
+namespace {
+// Write or read every fact a build publishes from a proof.
+template <class Effects, class A> void publications(Effects &effects, A &a) {
+  auto &[program, programs, residents, complete] = effects;
+  // Only complete effects are saved.
+  static_cast<void>(complete);
+  auto rows = programs.size(), kept = residents.size();
+  a.fields(program, rows, kept);
+  const auto facts = [&](auto &row) {
+    auto &[key, bytes, prepared, macro, verified, receipts, boundaries,
+           checks] = row;
+    // The rows below keep the order of the checks.
+    static_cast<void>(boundaries);
+    static_cast<void>(checks);
+    a.fields(key, bytes, prepared, macro, verified);
+    return receipts.size();
+  };
+  if constexpr (std::is_const_v<Effects>) {
+    for (const auto &row : programs) {
+      auto count = facts(row);
+      a.fields(count);
+      for (const auto &[receipt, finished] : row.receipts)
+        a.fields(receipt, finished);
+      const auto checks = row.ordered();
+      count = checks.size();
+      a.fields(count);
+      for (const auto &[boundary, finished] : checks)
+        a.fields(boundary.first, boundary.second, finished);
+    }
+    for (const auto &[query, resident] : residents)
+      a.fields(query, resident.depth, resident.pendingCallees, resident.native);
+  } else {
+    while (rows--) {
+      auto &row = programs.emplace_back();
+      auto count = facts(row);
+      std::string name;
+      bool finished = false;
+      for (a.fields(count); count; --count) {
+        a.fields(name, finished);
+        row.receipts.emplace(name, finished);
+      }
+      std::vector<std::size_t> boundary;
+      for (a.fields(count); count; --count) {
+        a.fields(name, boundary, finished);
+        row.check(name, boundary, finished);
+      }
+    }
+    while (kept--) {
+      std::string query;
+      StagedEffects::Resident resident;
+      a.fields(query, resident.depth, resident.pendingCallees, resident.native);
+      residents.emplace(std::move(query), std::move(resident));
+    }
+  }
+}
+} // namespace
+
 template <class Unit, class Proof, class A>
 void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
   // The complete verified graph, including dormant helpers and failure maps.
@@ -592,12 +649,6 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
          services, restrictions, identity, sources] = unit;
   auto &[proved, steps, native, warnings, pendingCallees, effects, consulted] =
       proof;
-  auto &[program, programs, receipts, boundaries, checks, residents, complete] =
-      effects;
-  // Only the order of the checks matters, and only a complete record is saved.
-  static_cast<void>(checks);
-  static_cast<void>(complete);
-  auto orderedBoundaries = effects.orderedBoundaries();
   // Every unit takes the running compiler's host when it is constructed.
   static_cast<void>(host);
   // The unit itself: seal() passes it here and load() attaches it.
@@ -612,37 +663,8 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
   // show their loss: they only add the location of empty jump blocks, and no
   // step budget tried stops there. procedural_proof checks the archive itself.
   a.fields(statements, names, services, restrictions, identity, sources, steps,
-           native, warnings, pendingCallees, consulted, program,
-           orderedBoundaries);
-  auto used = receipts.size(), rows = programs.size(), kept = residents.size();
-  a.fields(used, rows, kept);
-  if constexpr (std::is_const_v<Proof>) {
-    for (const auto &[key, procedural] : receipts)
-      a.fields(key, procedural);
-    for (const auto &[key, bytes, prepared] : programs)
-      a.fields(key, bytes, prepared);
-    for (const auto &[query, resident] : residents)
-      a.fields(query, resident.depth, resident.pendingCallees);
-  } else {
-    for (const auto &boundary : orderedBoundaries)
-      effects.check(boundary);
-    while (used--) {
-      std::string key;
-      bool procedural = false;
-      a.fields(key, procedural);
-      receipts.emplace(std::move(key), procedural);
-    }
-    while (rows--) {
-      auto &[key, bytes, prepared] = programs.emplace_back();
-      a.fields(key, bytes, prepared);
-    }
-    while (kept--) {
-      std::string query;
-      StagedEffects::Resident resident;
-      a.fields(query, resident.depth, resident.pendingCallees);
-      residents.emplace(std::move(query), std::move(resident));
-    }
-  }
+           native, warnings, pendingCallees, consulted);
+  publications(effects, a);
 }
 
 namespace {
@@ -880,21 +902,17 @@ std::string publicationBinding(const MirProgram &program,
   Archive<false> a;
   for (const auto &function : program.functionInstances())
     a.fields(functionBodyBindingKey(function.body, program));
-  for (const auto &[receipt, procedural] : effects.receipts) {
-    if (receipt.size() != functionReceiptBytes ||
-        (receipt.front() != structureReceiptTag &&
-         receipt.front() != loanReceiptTag))
+  for (const auto &row : effects.programs) {
+    if (row.key.empty() != row.bytes.empty())
       return {};
-    a.fields(receipt, procedural);
+    for (const auto &[receipt, finished] : row.receipts)
+      if (receipt.size() != functionReceiptBytes ||
+          (receipt.front() != structureReceiptTag &&
+           receipt.front() != loanReceiptTag))
+        return {};
   }
-  a.fields(consulted, effects.program, effects.orderedBoundaries());
-  for (const auto &[key, bytes, prepared] : effects.programs) {
-    if (key.empty() || bytes.empty())
-      return {};
-    a.fields(key, bytes, prepared);
-  }
-  for (const auto &[query, resident] : effects.residents)
-    a.fields(query, resident.depth, resident.pendingCallees);
+  a.fields(consulted);
+  publications(effects, a);
   const auto digest = llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
       reinterpret_cast<const std::uint8_t *>(a.output.data()),
       a.output.size()));

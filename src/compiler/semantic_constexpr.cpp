@@ -1491,9 +1491,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                               (!priorConstants->preparing.empty() ||
                                !priorConstants->restored.residents.empty());
   const bool trackVisibility =
-      proofHost || namesResidents ||
-      (cache && !context.procedural && !expressionRoot && !enclosingDepth &&
-       !concreteReanalysis());
+      proofHost || (cache && !context.procedural && !expressionRoot &&
+                    !enclosingDepth && !concreteReanalysis());
   std::vector<FunctionId> visibleFunctions;
   std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
@@ -1501,7 +1500,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   for (const auto *declaration : constexprConstructorsAnalyzed) {
     if (const auto *candidate = stagingModel.findConstructor(*declaration)) {
       constructors.push_back(candidate->id);
-      if (trackVisibility && declaredBeforeCurrent(declaration))
+      if ((trackVisibility || namesResidents) &&
+          declaredBeforeCurrent(declaration))
         visibleConstructors.push_back(candidate->id);
     }
   }
@@ -1515,7 +1515,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const auto *declaration : constexprDefinitionsAnalyzed) {
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         completed.push_back(candidate->id);
-        if (trackVisibility && declaredBeforeCurrent(declaration))
+        if ((trackVisibility || namesResidents) &&
+            declaredBeforeCurrent(declaration))
           visibleFunctions.push_back(candidate->id);
       }
     }
@@ -1525,7 +1526,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const FunctionDecl *declaration : pendingConstexprDefinitions())
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         keyCompleted.push_back(candidate->id);
-        if (trackVisibility && declaredBeforeCurrent(declaration))
+        if ((trackVisibility || namesResidents) &&
+            declaredBeforeCurrent(declaration))
           visibleFunctions.push_back(candidate->id);
         if (trackPendingMacro)
           pendingMacroDefinitions.emplace(candidate->id, declaration);
@@ -1609,18 +1611,27 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const auto resultIdentity =
       context.procedural ? std::string{} : residentIdentity(false);
   const auto closureIdentity = residentIdentity(true);
+  // Only a warm build may have restored residents, so the other keys must not
+  // see lists that were collected just to name them.
+  if (!trackVisibility) {
+    visibleFunctions.clear();
+    visibleConstructors.clear();
+  }
   // Only for a build's own evaluation. A producer staged now records what its
   // nested evaluations publish.
-  const auto restoredResident = [&](const std::string &identity) {
+  const auto restoredResident =
+      [&](const std::string &identity) -> const StagedEffects::Resident * {
     if (identity.empty() || !stagedConstants->preparing.empty())
-      return false;
+      return nullptr;
     const auto &residents = stagedConstants->restored.residents;
     const auto found = residents.find(identity);
-    return found != residents.end() && found->second.depth >= depth &&
-           std::ranges::none_of(
-               found->second.pendingCallees, [&](std::size_t callee) {
-                 return std::ranges::find(completed, callee) != completed.end();
-               });
+    const bool usable =
+        found != residents.end() && found->second.depth >= depth &&
+        std::ranges::none_of(
+            found->second.pendingCallees, [&](std::size_t callee) {
+              return std::ranges::find(completed, callee) != completed.end();
+            });
+    return usable ? &found->second : nullptr;
   };
   if (reuseKey && !context.procedural) {
     const auto *reused = stagedConstants->find(*reuseKey);
@@ -1749,8 +1760,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 *closureKey, depth,
                 compileLimits.constexprSteps - context.work->steps, completed)
           : nullptr;
-  const bool closureResident =
-      resultResident || (!closure && restoredResident(closureIdentity));
+  const auto *restoredClosure =
+      closure ? nullptr : restoredResident(closureIdentity);
+  const bool closureResident = resultResident || restoredClosure;
   using Codec = mir_detail::StagedProgramCodec;
   const auto proofStart = std::chrono::steady_clock::now();
   const auto proofKey = [&]() -> std::string {
@@ -1774,6 +1786,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // Strict differs from warn only in how findings are reported later.
     if (rawAuditEnabled())
       inputs += "raw-pointer-audit";
+    // The closure inherits this requirement, and so does its program's key.
+    if (stagingModel.requiresNativeObjectLayout())
+      inputs += "native-object-layout";
     // A build that keeps no staged programs or receipts saved no such effects.
     if (verificationCache)
       if (const auto *entry = sourceGraph->findUnit(sourceGraph->entryUnit()))
@@ -1902,7 +1917,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     stagedConstants->noteEffects(closure->effects,
                                  std::string_view(proofState) != "hit");
     stagedConstants->noteResident(closureIdentity, closure->depth,
-                                  closure->pendingCallees);
+                                  closure->pendingCallees,
+                                  closure->nativeObjectLayout);
     if (closure->nativeObjectLayout)
       semanticModel.requireNativeObjectLayout();
     if (workMetrics != nullptr) {
@@ -1922,6 +1938,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const auto effects = macroProofAccess() && stagedConstants->enabled
                              ? std::make_shared<StagedEffects>()
                              : nullptr;
+    const bool provesAgain =
+        effects && (!proofKey.empty() || !stagedConstants->preparing.empty());
     struct PreparationScope {
       StagedConstantResults &results;
       const std::shared_ptr<StagedEffects> &effects;
@@ -2161,9 +2179,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       // MIR bodies share the project's existing worker budget.
       if (projectMacro)
         reuse.bodyJobs = stagedConstants->proceduralBodyJobs;
-      if (stored)
+      if (stored) {
         reuse.effects = effects.get();
-      else if (closureResident && effects)
+        reuse.proveAgain = provesAgain;
+      } else if (closureResident && effects)
         effects->complete = false;
       // A known unlowerable closure can wait for its current body needs.
       // Only this macro path retries without interpreting MIR diagnostics.
@@ -2226,7 +2245,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const auto duplicates = std::ranges::unique(lowered->pendingCallees);
     lowered->pendingCallees.erase(duplicates.begin(), duplicates.end());
     lowered->warnings = hir.diagnostics;
-    lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
+    lowered->nativeObjectLayout =
+        restoredClosure ? restoredClosure->native
+                        : hir.program.requiresNativeObjectLayout();
     lowered->effects = effects;
     if (!context.procedural)
       lowered->hir = std::move(hir.program);
@@ -2265,7 +2286,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // around it, if any, that the closure stays resident.
   if (leavesClosure)
     stagedConstants->noteResident(closureIdentity, closure->depth,
-                                  closure->pendingCallees);
+                                  closure->pendingCallees,
+                                  closure->nativeObjectLayout);
   const HirProgram &hirProgram = closure->hir;
   const MirProgram &mirProgram = closure->program();
   const MirBodyAddress root = closure->root;

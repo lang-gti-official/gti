@@ -2366,15 +2366,19 @@ private:
     std::vector<Preparation> preparing;
     void noteEffects(const std::shared_ptr<const StagedEffects> &nested,
                      bool resident) {
+      if (!nested && !preparing.empty())
+        preparing.back().effects->complete = false;
       if (nested && !preparing.empty() &&
           (preparing.back().merged.insert(nested).second || !resident))
         preparing.back().effects->merge(*nested, resident);
     }
     void noteResident(const std::string &identity, std::size_t depth,
-                      const std::vector<FunctionId> &pendingCallees = {}) {
+                      const std::vector<FunctionId> &pendingCallees = {},
+                      bool native = false) {
       if (!preparing.empty())
         preparing.back().effects->reside(
-            identity, {depth, {pendingCallees.begin(), pendingCallees.end()}});
+            identity,
+            {depth, {pendingCallees.begin(), pendingCallees.end()}, native});
     }
     // What staging the producers of restored proofs would have left resident.
     // An evaluation that finds itself here runs, but publishes nothing.

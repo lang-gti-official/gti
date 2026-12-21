@@ -25,18 +25,27 @@ ERROR = ("lib/src/helpers.gti", "int unchanged = n;", "int unchanged = missing;"
 # the same macro's proof but keeps none of the records a project build keeps.
 ALONE = (("app/src/local.gti", "import lib;\n", ""), ("app/src/local.gti", "lib::value(4)", "limit(5)"),
          ("app/src/local.gti", "!= 11", "!= 14"),
-         ("app/src/main.gti", "import lib;\n", ""), ("app/src/main.gti", "lib::value(4)", "3"),
-         ("app/src/main.gti", " + lib::answer() + lib::again() +\n         same!({5}) - 82", " - 28"))
+         ("app/src/main.gti", "import lib;\n", ""), ("app/src/main.gti", "lib::value(", "limit("),
+         ("app/src/main.gti", " + lib::answer() + lib::again() +\n         same!({5}) - 120", " - 67"))
 CASES = {"clean": (), "warned": (WARNING, OUTPUT, IMPORT), "rejected": (ERROR,), "audited": (),
-         "direct": ALONE}
+         "direct": ALONE, "seeded": ()}
 # The second build of a project calls the packaged macro with a new input.
 EDIT = ("app/src/main.gti", "same!({5})", "same!({3 + 2})")
 
 
 def edit(path, old, new):
     text = (work / path).read_text()
-    assert text.count(old) == 1, (path, old)
+    assert old in text, (path, old)
     (work / path).write_text(text.replace(old, new))
+
+
+def fresh(edits):
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    for part in ("app", "lib"):
+        shutil.copytree(source / part, work / part)
+    for change in edits:
+        edit(*change)
 
 
 def files():
@@ -80,12 +89,15 @@ for case in sys.argv[2:]:
     try:
         expected = None
         for mode, settings in MODES.items():
-            shutil.rmtree(work, ignore_errors=True)
-            work.mkdir()
-            for part in ("app", "lib"):
-                shutil.copytree(source / part, work / part)
-            for change in edits:
-                edit(*change)
+            if case == "seeded" and mode == "cold":
+                # Save the proofs in a project that already holds its own
+                # records: they must serve one that starts with none.
+                fresh(edits)
+                assert build(namespace, MODES["off"], case)[0] == 0
+                edit(*EDIT)
+                status, report, states = build(namespace, settings, case)
+                assert status == 0 and "miss" in states, "\n".join(report)
+            fresh(edits)
             seen = []
             for step in ("fresh", "edited")[:2 if case == "clean" else 1]:
                 if step == "edited":
@@ -101,7 +113,7 @@ for case in sys.argv[2:]:
                 needed = {"clean": ("compiled procedural macro program",),
                           "warned": ("GTI-S2096", "GTI-S2142"),
                           "rejected": ("GTI-S2001", "GTI-S2124"),
-                          "audited": (), "direct": ()}[case]
+                          "audited": (), "direct": (), "seeded": ()}[case]
                 assert all(text in built for text in needed), built
                 continue
             for step, (was, now) in enumerate(zip(expected, seen)):

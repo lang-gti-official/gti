@@ -88,6 +88,25 @@ struct MirVerificationCache::Storage {
   bool authenticatedBoundaries = false;
   mutable std::mutex functionMutex;
   std::set<std::string> restoredFunctions, currentFunctions;
+  // Restored facts this invocation proved again, or that a macro proof holds.
+  std::set<std::string> provenFunctions;
+  std::set<std::vector<std::size_t>> provenBoundaries;
+  bool provenReceipt(const std::string &key) {
+    std::lock_guard lock(functionMutex);
+    return !restoredFunctions.contains(key) || provenFunctions.contains(key);
+  }
+  void proveReceipt(const std::string &key) {
+    if (restoredFunctions.contains(key))
+      provenFunctions.insert(key);
+  }
+  bool provenBoundary(const std::vector<std::size_t> &key) {
+    std::lock_guard lock(functionMutex);
+    return provenBoundaries.contains(key);
+  }
+  void proveBoundary(const std::vector<std::size_t> &key) {
+    std::lock_guard lock(functionMutex);
+    provenBoundaries.insert(key);
+  }
   std::size_t functionHits = 0, loanHits = 0;
   // Whether this invocation proved the receipt or restored it.
   bool reuseReceipt(const std::string &key, bool procedural) {
@@ -124,38 +143,51 @@ MirVerificationCache::sharedStagedMacroStore() const {
   return storage->programs;
 }
 
-void StagedEffects::keep(std::string_view key, std::string_view bytes) {
-  if (key.empty() || bytes.empty())
-    return;
-  auto row = std::ranges::find(programs, key, &Program::key);
+void StagedEffects::Program::check(std::string body,
+                                   std::vector<std::size_t> boundary,
+                                   bool finished) {
+  auto &row = boundaries[{std::move(body), std::move(boundary)}];
+  row.order = ++checks;
+  row.finished |= finished;
+}
+std::vector<std::pair<StagedEffects::Program::Boundary, bool>>
+StagedEffects::Program::ordered() const {
+  std::map<std::size_t, std::pair<Boundary, bool>> byOrder;
+  for (const auto &[boundary, check] : boundaries)
+    byOrder.emplace(check.order, std::pair{boundary, check.finished});
+  std::vector<std::pair<Boundary, bool>> rows;
+  for (auto &[_, row] : byOrder)
+    rows.push_back(std::move(row));
+  return rows;
+}
+void StagedEffects::Program::merge(const Program &other) {
+  prepared += other.prepared;
+  for (const auto &[key, finished] : other.receipts)
+    receipts[key] |= finished;
+  for (const auto &[boundary, finished] : other.ordered())
+    if (!boundaries.contains(boundary))
+      check(boundary.first, boundary.second, finished);
+}
+void StagedEffects::keep(Program program) {
+  // Without a key there is nothing to match it with.
+  const auto row =
+      program.key.empty()
+          ? programs.end()
+          : std::ranges::find(programs, program.key, &Program::key);
   if (row == programs.end())
-    row = programs.insert(row, {std::string(key), std::string(bytes)});
-  ++row->prepared;
+    programs.push_back(std::move(program));
+  else
+    row->merge(program);
 }
 void StagedEffects::merge(const StagedEffects &nested, bool resident) {
-  for (const auto &program : nested.programs) {
-    auto row = std::ranges::find(programs, program.key, &Program::key);
-    if (row == programs.end())
-      row = programs.insert(row, {program.key, program.bytes});
-    if (!resident)
-      row->prepared += program.prepared;
+  for (auto program : nested.programs) {
+    if (resident)
+      program.prepared = 0;
+    keep(std::move(program));
   }
-  receipts.insert(nested.receipts.begin(), nested.receipts.end());
-  for (const auto &boundary : nested.orderedBoundaries())
-    if (!resident || !boundaries.contains(boundary))
-      check(boundary);
   complete &= nested.complete;
   for (const auto &[identity, left] : nested.residents)
     reside(identity, left);
-}
-std::vector<std::vector<std::size_t>> StagedEffects::orderedBoundaries() const {
-  std::vector<std::vector<std::size_t>> ordered;
-  std::map<std::size_t, const std::vector<std::size_t> *> byCheck;
-  for (const auto &[boundary, at] : boundaries)
-    byCheck.emplace(at, &boundary);
-  for (const auto &[_, boundary] : byCheck)
-    ordered.push_back(*boundary);
-  return ordered;
 }
 void StagedEffects::reside(const std::string &identity, Resident resident) {
   if (identity.empty())
@@ -166,12 +198,14 @@ void StagedEffects::reside(const std::string &identity, Resident resident) {
 }
 std::size_t StagedEffects::retainedBytes() const {
   std::size_t bytes = sizeof(*this) + program.size();
-  for (const auto &row : programs)
+  for (const auto &row : programs) {
     bytes += sizeof(row) + row.key.size() + row.bytes.size();
-  for (const auto &row : receipts)
-    bytes += sizeof(row) + row.first.size();
-  for (const auto &row : boundaries)
-    bytes += sizeof(row) + row.first.size() * sizeof(std::size_t);
+    for (const auto &receipt : row.receipts)
+      bytes += sizeof(receipt) + receipt.first.size();
+    for (const auto &[boundary, _] : row.boundaries)
+      bytes += sizeof(boundary) + boundary.first.size() +
+               boundary.second.size() * sizeof(std::size_t);
+  }
   for (const auto &row : residents)
     bytes += sizeof(row) + row.first.size() +
              row.second.pendingCallees.size() * sizeof(std::size_t);
@@ -184,36 +218,56 @@ std::string MirVerificationCache::effectsProfile(std::string_view entry) const {
           store && store->cachesPackageConstants() ? '1' : '0',
           store && store->containsPackageSource(entry) ? '1' : '0'};
 }
+// Repeat what StagedMirProgram::prepare does to this build's caches for each
+// program: restore and verify the stored one, or lower it and store it.
 bool MirVerificationCache::republish(const StagedEffects &effects) {
   bool present = false;
-  if (const auto *store = storage->programs.get())
-    for (const auto &[key, bytes, prepared] : effects.programs) {
-      // As in StagedMirProgram::prepare, which restores a stored program and
-      // counts it. The first preparation of an absent one stores it.
-      const bool held = store->read(key) == bytes;
+  const auto *store = storage->programs.get();
+  for (const auto &program : effects.programs) {
+    const bool kept = store && !program.key.empty() && !program.bytes.empty();
+    const bool held = kept && store->read(program.key) == program.bytes;
+    if (kept) {
       if (!held)
-        store->write(key, bytes);
-      auto &replays = key.starts_with(StagedMacroStore::constantKeyPrefix)
-                          ? storage->replayedConstants
-                          : storage->replayedPrograms;
-      replays += prepared - (!held && prepared);
-      if (key == effects.program)
+        store->write(program.key, program.bytes);
+      auto &replays =
+          program.key.starts_with(StagedMacroStore::constantKeyPrefix)
+              ? storage->replayedConstants
+              : storage->replayedPrograms;
+      replays += program.prepared - (!held && program.prepared);
+      if (program.key == effects.program)
         present = held;
     }
-  if (storage->collectFunctions)
-    for (const auto &[key, procedural] : effects.receipts)
-      if (!storage->reuseReceipt(key, procedural)) {
+    if (held && !program.verified)
+      continue;
+    std::set<std::string, std::less<>> reused;
+    if (storage->collectFunctions)
+      for (const auto &[key, finished] : program.receipts) {
+        if (held && !finished)
+          continue;
+        if (storage->reuseReceipt(key, program.macro))
+          reused.insert(key);
         std::lock_guard lock(storage->functionMutex);
+        storage->proveReceipt(key);
         if (storage->currentFunctions.size() < Storage::maxReceipts)
           storage->currentFunctions.insert(key);
       }
-  for (const auto &key : effects.orderedBoundaries()) {
-    bool restored = false;
-    if (storage->boundaries.lookup(key, &restored) &&
-        (!restored || !storage->collectFunctions ||
-         storage->authenticatedBoundaries))
-      continue;
-    storage->boundaries.store(key, {});
+    for (const auto &[boundary, finished] : program.ordered()) {
+      const auto &[body, key] = boundary;
+      const auto receipt = program.receipts.find(body);
+      if (reused.contains(body) ||
+          (held &&
+           !(receipt == program.receipts.end() ? finished : receipt->second)))
+        continue;
+      bool restored = false;
+      if (storage->boundaries.lookup(key, &restored) &&
+          (!restored || !storage->collectFunctions ||
+           storage->authenticatedBoundaries)) {
+        if (restored)
+          storage->proveBoundary(key);
+        continue;
+      }
+      storage->boundaries.store(key, {});
+    }
   }
   return present;
 }
@@ -237,6 +291,8 @@ void MirVerificationCache::restoreVerifiedFunctionSnapshot(
     storage->authenticatedBoundaries = authenticatedBoundaries;
     storage->restoredFunctions.clear();
     storage->currentFunctions.clear();
+    storage->provenFunctions.clear();
+    storage->provenBoundaries.clear();
     storage->functionHits = 0;
     storage->loanHits = 0;
   }
@@ -354,31 +410,72 @@ bool VerificationSession::functionReceiptsEnabled() const {
   return cache && cache->storage->collectFunctions;
 }
 
+// The body this thread verifies now, for the effects: its receipt, and whether
+// the build held that receipt and the body is only proved again.
+static thread_local std::string verifiedBody;
+static thread_local bool verifiedBodyHeld = false;
+
+void VerificationSession::beginBody() {
+  verifiedBody.clear();
+  verifiedBodyHeld = false;
+}
+
+void VerificationSession::finishedProgram(bool checking) {
+  if (checking) {
+    for (auto &receipt : recording.receipts)
+      receipt.second = false;
+    for (auto &boundary : recording.boundaries)
+      boundary.second.finished = false;
+  }
+  finished = checking;
+}
+
 void VerificationSession::noteReceipt(const std::string &key) {
   if (!effects)
     return;
   std::lock_guard lock(effectsMutex);
-  effects->receipts.try_emplace(key, procedural);
+  recording.receipts[key] |= finished;
 }
 
 void VerificationSession::noteBoundaries(const std::vector<std::size_t> &key) {
   if (!effects)
     return;
   std::lock_guard lock(effectsMutex);
-  effects->check(key);
+  recording.check(verifiedBody, key, finished);
+}
+
+// Whether the effects may keep a fact this invocation reuses.
+bool VerificationSession::provenHere(bool proven) {
+  if (!effects || proven)
+    return true;
+  if (proveAgain)
+    return false;
+  std::lock_guard lock(effectsMutex);
+  effects->complete = false;
+  return true;
 }
 
 bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
-  if (!cache->storage->reuseReceipt(key, procedural))
-    return false;
-  noteReceipt(key);
-  return true;
+  const bool held =
+      !effectsOnly && cache->storage->reuseReceipt(key, procedural);
+  if (held && provenHere(cache->storage->provenReceipt(key))) {
+    noteReceipt(key);
+    return true;
+  }
+  if (effects && key.front() == structureReceiptTag) {
+    verifiedBody = key;
+    verifiedBodyHeld = held;
+  }
+  return false;
 }
 
 void VerificationSession::rememberVerifiedFunction(std::string key) {
   noteReceipt(key);
+  if (effectsOnly)
+    return;
   auto &s = *cache->storage;
   std::lock_guard lock(s.functionMutex);
+  s.proveReceipt(key);
   if (s.currentFunctions.size() < s.maxReceipts)
     s.currentFunctions.insert(std::move(key));
 }
@@ -393,7 +490,7 @@ void VerificationSession::recordEndpointBodyReuse() {
     incrementMetric(work->mirEndpointBodyReuses);
 }
 void VerificationSession::recordRoundBody(bool reused) {
-  if (cache && reused)
+  if (cache && reused && !effectsOnly)
     ++cache->storage->roundReuses;
   if (!work)
     return;
@@ -415,6 +512,8 @@ void VerificationSession::rememberDominance(std::vector<std::size_t> key,
 }
 bool VerificationSession::knowsExclusiveBoundaries(
     const std::vector<std::size_t> &key) {
+  if (effectsOnly || verifiedBodyHeld)
+    return false;
   bool restored = false;
   bool hit = cache->storage->boundaries.lookup(key, &restored).has_value();
   // An unsigned boundary snapshot cannot contribute evidence to a signed
@@ -424,6 +523,8 @@ bool VerificationSession::knowsExclusiveBoundaries(
     hit = false;
   if (hit && restored)
     ++cache->storage->restoredHits;
+  if (hit && restored && !provenHere(cache->storage->provenBoundary(key)))
+    hit = false;
   if (hit)
     noteBoundaries(key);
   if (work) {
@@ -436,7 +537,17 @@ bool VerificationSession::knowsExclusiveBoundaries(
 void VerificationSession::rememberExclusiveBoundaries(
     std::vector<std::size_t> key) {
   noteBoundaries(key);
-  cache->storage->boundaries.store(std::move(key), {});
+  if (effectsOnly || verifiedBodyHeld)
+    return;
+  auto &s = *cache->storage;
+  bool restored = false;
+  // A usable restored row that was proved again stays as it was restored.
+  if (effects && s.boundaries.lookup(key, &restored) && restored &&
+      (!s.collectFunctions || s.authenticatedBoundaries)) {
+    s.proveBoundary(key);
+    return;
+  }
+  s.boundaries.store(std::move(key), {});
 }
 } // namespace mir_detail
 } // namespace lang

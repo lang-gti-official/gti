@@ -4885,6 +4885,13 @@ StagedMirProgram::lower(const HirProgram &source,
       new StagedMirProgram(std::move(result.program)));
 }
 
+// An ordinary constant's stored program is used without verifying it again.
+static bool trustsStoredConstant(const MirProgram &program) {
+  return !loweredProgramSealValidation() &&
+         std::ranges::none_of(program.functionInstances(),
+                              &MirFunctionInstance::proceduralFunction);
+}
+
 std::unique_ptr<StagedMirProgram>
 StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
   const auto &[hir, metadata, graph, model, errors, session, stored,
@@ -4894,9 +4901,28 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
   auto &cache = *stored;
   auto &reuse = *session;
   const bool procedural = reference != nullptr;
+  reuse.recording = {.macro = procedural};
+  const auto record = [&](const StagedMirProgram &program, std::string key,
+                          std::string bytes) {
+    if (!reuse.effects)
+      return;
+    auto &row = reuse.recording;
+    row.prepared = 1;
+    row.verified = procedural || !trustsStoredConstant(program.program());
+    if (!bytes.empty()) {
+      row.key = std::move(key);
+      row.bytes = std::move(bytes);
+    }
+    reuse.effects->keep(std::move(row));
+    row = {};
+  };
   const auto *store = cache.stagedMacroStore();
-  if (!store)
-    return lower(hir, metadata, &reuse, errors);
+  if (!store) {
+    auto result = lower(hir, metadata, &reuse, errors);
+    if (result)
+      record(*result, {}, {});
+    return result;
+  }
   mir_detail::StagedLocals locals;
   const auto key = [&] {
     const PhaseTimeScope phase("staged-program-input-key");
@@ -4924,12 +4950,11 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
         }
       } else {
         const PhaseTimeScope phase("staged-program-restore");
+        auto *const effects = std::exchange(reuse.effects, nullptr);
         auto program = mir_detail::StagedProgramCodec::decode(
             *entry, hir, metadata, model, locals);
         if (program && program->valid() &&
-            ((!procedural && !loweredProgramSealValidation() &&
-              std::ranges::none_of(program->functionInstances(),
-                                   &MirFunctionInstance::proceduralFunction)) ||
+            ((!procedural && trustsStoredConstant(*program)) ||
              (verifyFailureMetadata(metadata).valid() &&
               mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
                                                              &reuse)
@@ -4941,25 +4966,42 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
           auto result = std::unique_ptr<StagedMirProgram>(
               new StagedMirProgram(std::move(*program)));
           result->restored_ = true;
-          if (reuse.effects)
-            reuse.effects->keep(key, *entry);
+          // The project store is trusted less than a macro proof. Put what a
+          // fresh lowering proves into the proof, and only if it also gives
+          // the stored program. The build itself goes on with that one.
+          if (effects && reuse.proveAgain) {
+            const PhaseTimeScope phase("staged-program-prove-again");
+            reuse.effects = effects;
+            reuse.effectsOnly = true;
+            std::vector<MirLoweringError> ignored;
+            const auto fresh = lower(hir, metadata, &reuse, ignored);
+            reuse.effectsOnly = false;
+            if (fresh && mir_detail::StagedProgramCodec::encode(
+                             fresh->program(), model, locals) == *entry)
+              record(*fresh, key, *entry);
+            else
+              effects->complete = false;
+          } else if (effects)
+            effects->complete = false;
           return result;
         }
+        reuse.effects = effects;
       }
     }
   }
   auto result = lower(hir, metadata, &reuse, errors);
   if (!result && canRetryPending && !key.empty())
     store->writeRetryHint(key, pendingHint);
+  std::string bytes;
   if (result && !key.empty()) {
     const PhaseTimeScope phase("staged-program-encode");
-    auto bytes = mir_detail::StagedProgramCodec::encode(result->program(),
-                                                        model, locals);
+    bytes = mir_detail::StagedProgramCodec::encode(result->program(), model,
+                                                   locals);
     if (!bytes.empty())
       store->write(key, bytes);
-    if (reuse.effects)
-      reuse.effects->keep(key, bytes);
   }
+  if (result)
+    record(*result, key, std::move(bytes));
   return result;
 }
 

@@ -236,14 +236,23 @@ within the lowering. This makes the recorded preparation cost independent
 of the order in which producers were staged or restored.
 Saving must not change what a build writes. The record therefore also holds
 what staging the producer adds to the build's own caches (`StagedEffects`):
-the encoded staged programs and their reference, the function and boundary
-receipts, the library functions it looked up, and the names of the nested
+each encoded staged program with the function and boundary receipts of its
+checks, the library functions it looked up, and the names of the nested
 constant results it leaves in memory. Restoring a proof publishes these again
-without staging. The query names whether the build keeps programs and receipts
-at all, because a proof saved without them cannot serve a build that does. A
-digest ties them to the contents of the bodies in the record: a proof whose
-receipts or programs were not sealed with its own program is refused. A staged
-program read back later is still decoded and verified like any other.
+without staging, as far as this build would: one that already holds a program
+adds only the receipts of the finished program. The query names whether the
+build keeps programs and receipts at all, because a proof saved without them
+cannot serve a build that does, and whether the caller already requires the
+native object layout, which the closure inherits. A digest ties the programs
+and receipts to the contents of the bodies in the record: a proof in which
+they were not sealed together is refused. A staged macro program read back
+later is still decoded and verified like any other.
+
+The project's caches and a package's receipts are trusted less than the proof
+store. While a proof is prepared, the compiler proves again whatever they
+supplied, and lowers a program they held afresh and compares it. The build
+still counts and keeps these as reused. A proof that would rest on such a
+fact without this is not saved.
 
 Eviction may remove the in-memory closure between calls. The analysis
 retains up to 256 references to saved proofs of committed closures. A
