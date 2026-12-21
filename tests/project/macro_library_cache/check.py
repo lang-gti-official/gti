@@ -74,24 +74,39 @@ try:
     main.write_text(source.replace("{local}", "{local + 1}"))
     command = [sys.argv[1], "main.gti", "--emit-mir", "-o", "abort.mir",
                "--constexpr-steps", "4000000000"]
-    with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True) as proc:
-        log = []
-        killed = False
-        for line in proc.stderr:
-            log.append(line)
-            worker = re.match(r"macro-worker request=\d+ pid=(\d+) parent=(\d+) ", line)
-            if worker and int(worker[2]) == proc.pid:
-                assert not killed
-                os.kill(int(worker[1]), signal.SIGKILL)
-                killed = True
-        assert proc.wait(timeout=10) != 0 and killed, log
+
+    def stop(number):
+        with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True) as proc:
+            log = []
+            stopped = False
+            for line in proc.stderr:
+                log.append(line)
+                worker = re.match(r"macro-worker request=\d+ pid=(\d+) parent=(\d+) ", line)
+                if worker and int(worker[2]) == proc.pid:
+                    assert not stopped
+                    os.kill(int(worker[1]), number)
+                    stopped = True
+            assert proc.wait(timeout=10) != 0 and stopped, log
+        return "".join(log)
+
+    log = stop(signal.SIGKILL)
     assert "macro-host-unavailable engine=aot reason=procedural worker killed by "\
-        "signal 9 (SIGKILL)" in "".join(log), log
+        "signal 9 (SIGKILL)" in log, log
     saved = other.read_bytes()
     assert record.exists() and not list(root.glob(".pending-[0-9a-f]*")), list(root.iterdir())
     main.write_text(source)
     assert run("retry") == "hit"
     assert other.read_bytes() == saved
+
+    # A fault looks the same whoever raised it. It may be the image's own, so
+    # the image goes and the next compile makes another.
+    main.write_text(source.replace("{local}", "{local + 1}"))
+    log = stop(signal.SIGSEGV)
+    assert "terminated by signal 11 (SIGSEGV)" in log and "host-unavailable" not in log, log
+    assert record.exists() and not other.exists(), list(root.iterdir())
+    main.write_text(source)
+    assert run("rebuilt") == "miss"
+    assert run("reused") == "hit"
 finally:
     shutil.rmtree(root, ignore_errors=True)
     shutil.rmtree(proofs, ignore_errors=True)
