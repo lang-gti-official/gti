@@ -24,6 +24,18 @@ source is a field of a reference parameter, a local, a global or a
 `mut std::vector<int>&` parameter. A change of the source before that use
 must be rejected; the use first, then the change, must compile.
 
+The `assigned_` family reads an element through the `mut` reference a carrier
+stores (`holder.items[0u64]`), stores a borrow made from it into an existing
+local, a field, a vector or through a helper, on one branch or in a loop, and
+then writes through the carrier (`holder.drop_all()`) before using it. Such a
+store can drop the borrow's link to the carrier, or its loan can end with the
+loop body, so the write does not see it. These programs must not compile. They
+stop with GTI-S2017 or, where the verifier refuses the read itself, with
+GTI-B0001 as on main. The same programs that only read, or write after the
+last use, compile where the link is kept. `assigned_nested_` programs write
+through a carrier that is a by-value field of another (`pair.inner.drop_all()`),
+which is not a use of the outer carrier's loan.
+
 rustc 1.99 gives the same verdict for the Rust analog of every case.
 
 Not generated here:
@@ -38,7 +50,10 @@ Not generated here:
   rejected (GTI-B0001 on main): the outer carrier's loan is not derived from
   the parameter's;
 - the accepted `built_` programs in `BUILT_UNSUPPORTED`, which GTI rejects on
-  main as well.
+  main as well;
+- `assigned_` programs that read through a method instead
+  (`wrap(holder.front())`, then `holder.drop_all()`), which main accepts too
+  (#1202), and those that only read but stop with GTI-B0001 on main and here.
 """
 
 import argparse
@@ -185,6 +200,122 @@ BUILT_UNSUPPORTED = {
 }
 
 
+ASSIGNED_HEAD = """import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } int&<a> ref() { return this.value; } };
+struct Box<lifetime a> { mut View<a> v; Box(View<a> v) : v(v) {} };
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  void drop_all() mut { this.items.clear(); this.items.shrink_to_fit(); }
+};
+class Names<lifetime a> {
+public:
+  mut std::vector<std::string>&<a> items;
+  Names(mut std::vector<std::string>&<a> items) : items(items) {}
+  void drop_all() mut { this.items.clear(); this.items.shrink_to_fit(); }
+};
+struct Pair<lifetime a> { mut Holder<a> inner; Pair(Holder<a> h) : inner(std::move(h)) {} };
+void drop_through(mut Holder<_>& holder) { holder.drop_all(); }
+void consume(mut Holder<_> holder) { holder.drop_all(); }
+View<a> wrap<lifetime a>(int&<a> x) { return View<a>(x); }
+View<a> again<lifetime a>(View<a> v) { return v; }
+void put<lifetime a>(mut View<a>& dst, View<a> v) { dst = v; }
+std::string_view text_of(std::string& s) { return s.view(); }
+"""
+# How a borrow is made from the element: statements before the store, value.
+ASSIGNED_VALUES = {
+    "wrap": ("", "wrap(holder.items[0u64])"),
+    "again": ("", "again(wrap(holder.items[0u64]))"),
+    "ref": ("int& e = holder.items[0u64]; ", "wrap(e)"),
+    "view": ("View<_> t = wrap(holder.items[0u64]); ", "wrap(t.ref())"),
+    "copy": ("View<_> t = wrap(holder.items[0u64]); ", "t"),
+}
+# Where it is stored: %(p)s statements before, %(x)s the value, %(w)s a write.
+ASSIGNED_LOCAL = "mut View<_> view = View<_>(other); "
+ASSIGNED_STORES = {
+    "init": "%(p)sView<_> view = %(x)s; %(w)s return view.get();",
+    "set": ASSIGNED_LOCAL + "%(p)sview = %(x)s; %(w)s return view.get();",
+    "if": ASSIGNED_LOCAL + "if (other > 0) { %(p)sview = %(x)s; } %(w)s return view.get();",
+    "else": ASSIGNED_LOCAL + "if (other > 5) { view = View<_>(other); } else { %(p)sview = %(x)s; } %(w)s return view.get();",
+    "loop": ASSIGNED_LOCAL + "for (mut int i = 0; i < 2; i += 1) { %(p)sview = %(x)s; } %(w)s return view.get();",
+    "next_iteration": ASSIGNED_LOCAL + "mut int sum = 0; for (mut int i = 0; i < 2; i += 1) { if (i > 0) { %(w)s sum += view.get(); } %(p)sview = %(x)s; } return sum;",
+    "field": "mut Box<_> box{View<_>(other)}; %(p)sbox.v = %(x)s; %(w)s return box.v.get();",
+    "push": "mut std::vector<View<_>> views{}; %(p)sviews.push_back(%(x)s); %(w)s return views[0u64].get();",
+    "element": "mut std::vector<View<_>> views{}; views.push_back(View<_>(other)); %(p)sviews[0u64] = %(x)s; %(w)s return views[0u64].get();",
+    "helper": ASSIGNED_LOCAL + "%(p)sput(view, %(x)s); %(w)s return view.get();",
+    "chain": ASSIGNED_LOCAL + "mut View<_> first = View<_>(other); %(p)sfirst = %(x)s; view = first; %(w)s return view.get();",
+    "used_first": ASSIGNED_LOCAL + "%(p)sview = %(x)s; int got = view.get(); %(w)s return got;",
+}
+ASSIGNED_TEXT_VALUES = {
+    "view": ("", "holder.items[0u64].view()"),
+    "function": ("", "text_of(holder.items[0u64])"),
+    "ref": ("std::string& e = holder.items[0u64]; ", "e.view()"),
+}
+ASSIGNED_TEXT = 'mut std::string_view text = "x"; '
+ASSIGNED_TEXT_STORES = {
+    "init": "%(p)sstd::string_view text = %(x)s; %(w)s return int(text.size());",
+    "set": ASSIGNED_TEXT + "%(p)stext = %(x)s; %(w)s return int(text.size());",
+    "if": ASSIGNED_TEXT + "if (other > 0) { %(p)stext = %(x)s; } %(w)s return int(text.size());",
+    "loop": ASSIGNED_TEXT + "for (mut int i = 0; i < 2; i += 1) { %(p)stext = %(x)s; } %(w)s return int(text.size());",
+    "push": "mut std::vector<std::string_view> texts{}; %(p)stexts.push_back(%(x)s); %(w)s return int(texts[0u64].size());",
+}
+# Programs that keep the link, so the ones that never write compile. A write
+# after the last use compiles for these values as well.
+ASSIGNED_ACCEPTED = {
+    "wrap": {"init"},
+    "ref": {"init"},
+    "copy": {"init"},
+    "view": {"init", "set", "field", "chain", "helper", "used_first"},
+}
+
+
+def assigned_cases(out):
+    def emit(name, expect, setup, body):
+        out[name] = (expect, ASSIGNED_HEAD + "int main() {\n  int other = 1;\n"
+                     + setup + "  " + body + "\n}\n")
+
+    writes = {"write": "holder.drop_all();",
+              "field_write": "holder.items.clear();"}
+    numbers = ("  mut std::vector<int> owner{};\n  owner.push_back(41);\n"
+               "  mut Holder<_> holder{owner};\n")
+    names = ("  mut std::vector<std::string> owner{};\n"
+             "  owner.push_back(std::string(\"text\"));\n"
+             "  mut Names<_> holder{owner};\n")
+    for family, setup, values, stores, accepted in (
+            ("assigned", numbers, ASSIGNED_VALUES, ASSIGNED_STORES, ASSIGNED_ACCEPTED),
+            ("assigned_text", names, ASSIGNED_TEXT_VALUES, ASSIGNED_TEXT_STORES,
+             dict.fromkeys(ASSIGNED_TEXT_VALUES, {"init"}))):
+        for value, (before, made) in values.items():
+            for store, body in stores.items():
+                kept = store in accepted.get(value, ())
+                for write, statement in writes.items():
+                    if store != "used_first":
+                        emit(f"{family}_{value}_{store}_{write}", "stop", setup,
+                             body % {"p": before, "x": made, "w": statement})
+                    elif kept:
+                        emit(f"{family}_{value}_{store}_{write}", "accept", setup,
+                             body % {"p": before, "x": made, "w": statement})
+                if kept:
+                    emit(f"{family}_{value}_{store}_read", "accept", setup,
+                         body % {"p": before, "x": made, "w": ""})
+    pair = ("  mut std::vector<int> owner{};\n  owner.push_back(41);\n"
+            "  mut Pair<_> pair{Holder<_>(owner)};\n")
+    for use, body in {
+            "ref": "int& e = pair.inner.items[0u64]; %s return e;",
+            "view": "View<_> view = wrap(pair.inner.items[0u64]); %s return view.get();",
+            "set": ASSIGNED_LOCAL + "view = wrap(pair.inner.items[0u64]); %s return view.get();"}.items():
+        for write, statement in {
+                "method": "pair.inner.drop_all();",
+                "helper": "drop_through(pair.inner);",
+                "move": "consume(std::move(pair.inner));",
+                "field": "pair.inner.items.clear();"}.items():
+            emit(f"assigned_nested_{use}_{write}", "stop", pair, body % statement)
+
+
 def built_cases(add):
     def emit(name, source, build, use):
         setup, expr, change = BUILT_SOURCES[source]
@@ -300,6 +431,7 @@ def cases():
     add("interface_last_use_first", "accept",
         "  SizedPack c{Pack(Keep(s.data))};\n  int n = sized(c);\n  s.data.clear();\n  return n;\n")
     built_cases(add)
+    assigned_cases(out)
     return out
 
 
@@ -314,6 +446,8 @@ def check(compiler, stdlib, directory, name, expect, source):
     if expect == "accept" and result.returncode == 0:
         return None
     if expect == "reject" and result.returncode != 0 and codes == ["GTI-S2017"]:
+        return None
+    if expect == "stop" and result.returncode != 0 and codes in (["GTI-S2017"], ["GTI-B0001"]):
         return None
     return f"{name}: expected {expect}, got exit {result.returncode} {codes}"
 
@@ -331,7 +465,7 @@ def main():
             failures = [failure for failure in pool.map(
                 lambda item: check(args.compiler, args.stdlib, directory, item[0], *item[1]),
                 generated.items()) if failure]
-    rejected = sum(expect == "reject" for expect, _ in generated.values())
+    rejected = sum(expect != "accept" for expect, _ in generated.values())
     print(f"nested carrier liveness: {len(generated)} cases "
           f"({rejected} rejected, {len(generated) - rejected} accepted), "
           f"{len(failures)} failed")

@@ -3965,7 +3965,25 @@ what the last carrier holds exclusively (`c1.r.items[0]`, with `c1` storing
 unchanged. A shared read needs the last carrier's loan when that loan
 protects more than the result names, as `c1`'s loan on all of `holder` does
 for `c1.r.items[0]` with `c1` storing `Holder& r`, the way a reference
-binding's loan does. A result without that ancestry keeps the verifier's other
+binding's loan does. The same must hold for whatever the body makes through
+the result, because a use of a carrier's loan conflicts only with borrows that
+descend from it. The verifier takes the loans each borrow was made from, from
+the flow and the staged inputs, and refuses the reconstruction in three cases:
+- One of those borrows does not descend from a loan the result needs. A store
+  into an existing local roots its group at the storage it names, so with
+  `view = wrap(c.items[0])` a later `c.clear()` does not conflict with `view`.
+  An instruction with unknown inputs may have used any loan.
+  One case is exempt: when exclusive access produced what the last carrier
+  holds and its reference is shared, nothing is written through the carrier,
+  and a write through the storage conflicts with the borrow itself. It is
+  refused only when a mutable borrow a local still holds lost its link.
+- A value holding one of them is read after its loan has ended, as when a loan
+  made in a loop body ends there and the next iteration reads the value.
+- The `mut` reference belongs to a carrier that is a by-value field of the
+  local (`p.inner.items[0]`). Lending or moving that field alone, as
+  `p.inner.clear()` does, is not a use of the local's loan.
+
+A result refused this way, or without that ancestry, keeps the verifier's other
 source checks. An entry loan on the way ends
 the walk at the parameter's storage rather than leaving the input
 unreconstructed, so a chain of carriers that reaches storage behind a

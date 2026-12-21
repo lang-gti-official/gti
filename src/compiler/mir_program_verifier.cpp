@@ -3475,6 +3475,168 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
       !takes.valid())
     return takes;
   std::optional<MirCarrierFlow> carriedValues;
+  // What this body does with the borrows made through each loan, directly or
+  // through another borrow. `unlinked`: one of them does not descend from the
+  // loan. A store into an existing local roots its group at the storage it
+  // names, for example, so a write through a carrier whose loan the group was
+  // made through does not see it. `readAfterEnd`: a value still holding one of
+  // them is read after that borrow has ended, so an earlier write did not see
+  // it either. `unlinkedWriter`: the loan was made through a mutable borrow a
+  // local holds, and that borrow is `unlinked`. An instruction whose inputs
+  // are unknown may use any loan.
+  struct LoanUses {
+    std::vector<bool> unlinked;
+    std::vector<bool> readAfterEnd;
+    std::vector<bool> unlinkedWriter;
+  };
+  std::optional<LoanUses> derivedUses;
+  const auto loanUses = [&]() -> const LoanUses & {
+    if (derivedUses)
+      return *derivedUses;
+    const std::size_t count = body.loans.size() + 1;
+    derivedUses.emplace(LoanUses{std::vector<bool>(count, false),
+                                 std::vector<bool>(count, false),
+                                 std::vector<bool>(count, false)});
+    if (!carriedValues)
+      carriedValues = carrierAnalysis.flow(body);
+    // The loans each loan is a reborrow of, which a use of theirs conflicts
+    // with, and those together with every loan it was made from.
+    std::vector<std::vector<MirLoanId>> parents(count);
+    for (const MirLoan &loan : body.loans) {
+      auto &above = parents[loan.id];
+      above = {loan.parent};
+      for (const auto &dependency : loan.additionalDependencies)
+        above.push_back(dependency.parent);
+    }
+    auto origins = parents;
+    for (const MirLoan &loan : body.loans)
+      origins[loan.id].push_back(loan.storedDependency);
+    const auto reach = [&](std::vector<MirLoanId> pending, const auto &edges) {
+      std::vector<MirLoanId> found;
+      std::unordered_set<MirLoanId> seen;
+      while (!pending.empty()) {
+        const MirLoanId next = pending.back();
+        pending.pop_back();
+        if (next == 0 || next >= count || !seen.insert(next).second)
+          continue;
+        found.push_back(next);
+        pending.insert(pending.end(), edges[next].begin(), edges[next].end());
+      }
+      return found;
+    };
+    // The loans an operand reads, and the one its place goes through: a staged
+    // reference to a value that holds no borrow is read through that loan.
+    const std::function<bool(const MirOperand &, std::vector<MirLoanId> &)>
+        accessed = [&](const MirOperand &operand,
+                       std::vector<MirLoanId> &loans) {
+          loans.push_back(operand.loan);
+          if (const auto *place = body.findPlace(operand.place))
+            loans.push_back(place->loan);
+          if (operand.kind != MirOperandKind::Value)
+            return true;
+          const auto *input = definitionFor(body, operand.value);
+          if (!input || input->kind != MirInstructionKind::CallInput)
+            return true;
+          const auto read = carriedValues->reads.find(input->id);
+          if (read == carriedValues->reads.end() || !read->second)
+            return false;
+          loans.insert(loans.end(), read->second->begin(), read->second->end());
+          return std::all_of(
+              input->operands.begin(), input->operands.end(),
+              [&](const auto &source) { return accessed(source, loans); });
+        };
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &made : block.instructions) {
+        if (!block.reachable || !made.loan || *made.loan >= count ||
+            made.kind == MirInstructionKind::EndBorrow)
+          continue;
+        std::vector<MirLoanId> inputs;
+        const auto read = carriedValues->reads.find(made.id);
+        bool known = read != carriedValues->reads.end() && read->second;
+        if (known)
+          inputs = *read->second;
+        for (const auto &operand : made.operands)
+          known = accessed(operand, inputs) && known;
+        if (made.receiver)
+          known = accessed(*made.receiver, inputs) && known;
+        if (!known)
+          for (const MirLoan &loan : body.loans)
+            inputs.push_back(loan.id);
+        inputs.push_back(body.findLoan(*made.loan)->storedDependency);
+        // The first borrow on the way from a loan that does not descend from
+        // it was made from one that does.
+        const auto kept = reach({*made.loan}, parents);
+        const std::unordered_set<MirLoanId> keeps(kept.begin(), kept.end());
+        for (const MirLoanId from : reach(inputs, parents))
+          if (!keeps.contains(from))
+            derivedUses->unlinked[from] = true;
+        auto &from = origins[*made.loan];
+        from.insert(from.end(), inputs.begin(), inputs.end());
+      }
+    // Passive destruction or replacement of a value does not read what it
+    // holds, as in the borrow check.
+    const auto passiveCleanup = [&](const MirInstruction &instruction) {
+      if ((instruction.kind != MirInstructionKind::Drop &&
+           instruction.kind != MirInstructionKind::CleanupBeforeAssign) ||
+          !instruction.operands.empty() || instruction.receiver ||
+          mirCleanupObservesContents(&program, body, instruction))
+        return false;
+      const auto held = carriedValues->reads.find(instruction.id);
+      return held == carriedValues->reads.end() || !held->second ||
+             std::none_of(held->second->begin(), held->second->end(),
+                          [&](MirLoanId id) {
+                            const auto *loan = body.findLoan(id);
+                            return loan && loan->lifecycleBound;
+                          });
+    };
+    std::vector<MirLoanId> ended;
+    const auto readsEnded = [&](const auto &reads, auto id) {
+      const auto expired = reads.find(id);
+      if (expired != reads.end() && expired->second)
+        ended.insert(ended.end(), expired->second->begin(),
+                     expired->second->end());
+    };
+    for (const MirBlock &block : body.blocks) {
+      for (const MirInstruction &instruction : block.instructions)
+        if (!instruction.tombstone && !passiveCleanup(instruction))
+          readsEnded(carriedValues->unavailableReads, instruction.id);
+      readsEnded(carriedValues->unavailableExits, block.id);
+    }
+    for (const MirLoanId id : reach(std::move(ended), origins))
+      derivedUses->readAfterEnd[id] = true;
+    // A mutable borrow only a temporary holds is over with its expression. A
+    // caller's loan writes to the storage a rooted borrow itself names.
+    std::vector<bool> held(count, false);
+    const auto hold = [&](const MirCarriedLoans &loans) {
+      if (!loans)
+        held.assign(count, true);
+      else
+        for (const MirLoanId id : *loans)
+          if (id < count)
+            held[id] = true;
+    };
+    for (const auto &[block, roots] : carriedValues->entryRoots)
+      for (const auto &[root, loans] : roots)
+        hold(loans);
+    for (const auto &[store, loans] : carriedValues->stores)
+      hold(loans);
+    for (const auto &[store, loans] : carriedValues->storeInputs)
+      hold(loans);
+    std::vector<MirLoanId> writers;
+    std::vector<std::vector<MirLoanId>> made(count);
+    for (const MirLoan &loan : body.loans) {
+      if (loan.access == AccessMode::Mutable && !loan.entry &&
+          (held[loan.id] || !loan.carriers.empty()) &&
+          derivedUses->unlinked[loan.id])
+        writers.push_back(loan.id);
+      for (const MirLoanId from : origins[loan.id])
+        if (from < count)
+          made[from].push_back(loan.id);
+    }
+    for (const MirLoanId id : reach(std::move(writers), made))
+      derivedUses->unlinkedWriter[id] = true;
+    return *derivedUses;
+  };
   std::unordered_map<HirBindingId, std::vector<MirLoanId>> bindingLoans;
   for (const MirLoan &loan : body.loans) {
     for (const HirBindingId carrier : loan.carriers) {
@@ -5858,6 +6020,12 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         // last of them lends exclusively.
         std::vector<MirLoanId> traversed;
         bool exclusiveHop = false;
+        // Whether that carrier is a by-value field of the local whose loan it
+        // lends. Lending or moving the field alone (`p.inner.clear()`) is not
+        // a use of the local's loan, so no borrow sees a write made that way.
+        bool nestedLender = false;
+        // Whether that carrier's own reference can be written through.
+        bool mutableHop = false;
         for (std::size_t depth = 0; depth <= body.loans.size() && !exclusive;
              ++depth) {
           const auto indirection =
@@ -5922,6 +6090,8 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
               break;
             const auto referent =
                 mirHeldFieldReferent(*held, fields, paths->size() == 1);
+            mutableHop = path->reference.referenceAccess == AccessMode::Mutable;
+            nestedLender = mutableHop && fields.size() > 1;
             // Only the carrier itself can lend what it holds exclusively: a
             // mutable reference, or one obtained through exclusive access
             // (a mutable `operator[]`), whose result reborrows the carrier's
@@ -5968,6 +6138,8 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         // with `c1` storing `Holder& r`, as a reference binding's loan does.
         // A result without that ancestry keeps the other source checks.
         if (directReceiver && !traversed.empty()) {
+          if (nestedLender)
+            return std::nullopt;
           std::vector<MirLoanId> required;
           if (exclusiveHop)
             required = traversed;
@@ -5987,6 +6159,21 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             return false;
           };
           if (!std::all_of(required.begin(), required.end(), reborrowedFrom))
+            return std::nullopt;
+          // The same holds for whatever is made through the result, with one
+          // exception. When exclusive access produced what the last carrier
+          // holds and its reference is shared, no write goes through the
+          // carrier, and one through the storage conflicts with every borrow
+          // made from it. Only a mutable borrow the carrier was made through
+          // and a local still holds can change that storage unseen.
+          const LoanUses &uses = loanUses();
+          if (uses.readAfterEnd[loan->id] ||
+              ((mutableHop || !exclusiveHop) &&
+               std::any_of(required.begin(), required.end(),
+                           [&](MirLoanId id) { return uses.unlinked[id]; })) ||
+              std::any_of(
+                  traversed.begin(), traversed.end(),
+                  [&](MirLoanId id) { return uses.unlinkedWriter[id]; }))
             return std::nullopt;
         }
         return source->id;
