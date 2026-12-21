@@ -1384,8 +1384,7 @@ the exact copied SSA value. Its original entry remains live until physical
 references retire child-first, and must end on both value-return and failure
 exits. These rules are verified before C++ representation admission. Optimizer
 protected-source queries include dependency edges; unsupported profiles such as
-constant evaluation remain conservative. Full campaign validation is tracked
-in the implementation sequence, independently of this represented contract.
+constant evaluation remain conservative.
 Program v82 reconciles SIMD intrinsic identities with structural relocation
 traits in one program contract; it supersedes the separate v81 development
 snapshots without changing the body-v69 format.
@@ -5680,8 +5679,8 @@ from a snapshot. Prefix failure disables the passive base gate, so no source
 base constructor or destructor runs before successful preparation. Neither path
 reconstructs source expressions in a native initializer list.
 This preparation family does not transport owned/borrowed inputs, generic
-carriers, or recursively owning/nested base shells; those remain named frame,
-loan/transfer and inactive-shell prerequisites in the implementation sequence.
+carriers, or recursively owning/nested base shells. Supporting them requires
+frame, loan, transfer and inactive-shell evidence.
 Passive field defaults include plain read-only enum values. For the selected
 aggregate schedule, observable base cleanup runs at the explicit MIR `Drop`
 and returns its secondary record before the caller tears down the empty native

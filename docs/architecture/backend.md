@@ -2478,7 +2478,7 @@ instantiated with a lexical closure type, would need template specialization of
 those members and remains refused. Owned or borrowed derived parameters and
 base arguments, retained generic carrier templates and recursively inactive
 owning/nested bases need the frame, transfer/loan and shell prerequisites
-recorded in the implementation sequence. They are not accepted through native
+described in the archived sequence. They are not accepted through native
 C++ delegation shortcuts.
 
 When a field or static initializer selects a failure-capable source

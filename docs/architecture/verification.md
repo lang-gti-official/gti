@@ -8356,8 +8356,8 @@ staged toolchain: zero errors and one existing unreachable-code warning.
 Formatting checks all 390 first-party C++ files; patch whitespace checks pass.
 This is local macOS evidence, not alternate-platform verification. The optional
 non-gating full language audit was not rerun; deterministic corpus and
-differential gates were. Broader constructor/capability limitations remain
-explicit in the implementation sequence rather than being claimed fixed.
+differential gates were. This evidence does not establish broader
+constructor or capability support.
 
 ## Exact-receiver optimization validation
 

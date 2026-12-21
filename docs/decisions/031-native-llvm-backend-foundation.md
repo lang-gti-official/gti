@@ -2,6 +2,10 @@
 
 Status: Accepted
 
+LLVM is now the shipped default on all supported targets and the only backend
+under development. The [C++ backend separation](#c-backend-separation-2026-11-10)
+supersedes the earlier default, comparison and migration instructions below.
+
 ## Context
 
 When this foundation was introduced, GTI's production compiler lowered the
