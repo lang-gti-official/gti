@@ -1,0 +1,4 @@
+interface:
+  display_name: "GTI Compiler Engineering Research"
+  short_description: "Compare compiler techniques and their fit for GTI"
+  default_prompt: "Use $compiler-engineering-research to compare established approaches to this compiler problem and recommend a design for GTI."
