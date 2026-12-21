@@ -383,6 +383,7 @@ auto SemanticVisitor::Impl::reachPreambleBodies(
     return false;
   const std::unordered_set<const FunctionDecl *> newly(reached.begin(),
                                                        reached.end());
+  const bool alreadyFailed = hadError();
   bool errors = false;
   for (const FunctionDecl *declaration : requestSession.preambleBodyOrder) {
     if (!newly.contains(declaration))
@@ -395,9 +396,9 @@ auto SemanticVisitor::Impl::reachPreambleBodies(
   }
   // An analysis settles its omitted refusals at its end; what is reached
   // after that end is settled here.
-  if (lateDemandReady && !hadError()) {
+  if (lateDemandReady) {
     settleOmittedRefusals();
-    errors = hadError();
+    errors = errors || (!alreadyFailed && hadError());
   }
   if (workMetrics != nullptr && countsPreambleReach)
     workMetrics->semanticPreambleReachedBodies += reached.size();

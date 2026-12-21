@@ -155,6 +155,8 @@ bool SemanticVisitor::applyProgramRequest(const Program &program,
 bool SemanticVisitor::hadError() const { return impl->hadError(); }
 
 const std::vector<SemanticDiagnostic> &SemanticVisitor::errors() const {
+  // Whatever path reported last, no omitted refusal leaves the analysis.
+  impl->settleOmittedRefusals();
   return impl->errors();
 }
 

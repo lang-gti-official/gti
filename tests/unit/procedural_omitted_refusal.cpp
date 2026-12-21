@@ -129,7 +129,7 @@ MirProceduralEvaluation execute(std::shared_ptr<const VerifiedMacroUnit> unit,
   }
   // The second macro call runs in the middle of the same analysis.
   if (analysis && fault == Fault::DropError) {
-    auto &errors = const_cast<std::vector<Diagnostic> &>(analysis->errors());
+    auto &errors = sessionOf(implOf(*analysis)).diagnostics;
     dropped += std::erase_if(
         errors, [](const auto &each) { return !each.omittedRefusal; });
   } else if (analysis &&
@@ -224,6 +224,18 @@ int main() {
   };
   // The error explains the refusal and is reported alone.
   require(explained(check(Fault::None, TrustedBodyAnalysis::Complete)));
+  // An observer of the running analysis does not see the refusal either.
+  auto observed = visitorFor(program, TrustedBodyAnalysis::Complete);
+  std::vector<Diagnostic> seen;
+  fault = Fault::None;
+  require(!observed.check(
+      program.program,
+      [&](std::span<const Diagnostic> each) {
+        seen.insert(seen.end(), each.begin(), each.end());
+      },
+      [] {}));
+  require(std::ranges::none_of(
+      seen, [](const auto &each) { return each.code == "GTI-S2124"; }));
   // Without it the refusal is reported, so the analysis still fails.
   require(refusal(check(Fault::DropError, TrustedBodyAnalysis::Complete)));
   require(dropped == 1);
@@ -279,6 +291,8 @@ GTI_UNIT_TEST(procedural_omitted_refusal_attempt) {
                          sessionOf(impl).diagnostics.empty()
                    : rounds == 1 && omitted(impl) == 1 &&
                          sessionOf(impl).diagnostics.size() == 2);
+    // Reading the diagnostics settles what no end of an analysis did.
+    require(visitor.errors().size() == (repeat ? 0 : 1) && !omitted(impl));
   }
   return 0;
 }
@@ -352,9 +366,23 @@ GTI_UNIT_TEST(procedural_omitted_refusal_preamble) {
       visitor.adoptPreamble(preamble, declarations.size());
       require(visitor.check(program.program) == !reached);
       const auto &errors = visitor.errors();
-      if (!reached)
+      if (!reached) {
         require(errors.empty());
-      else if (injected == Fault::Refuse)
+        // Reached after the analysis, the body reports what it held back.
+        const FunctionDecl *caller = nullptr;
+        for (const auto &declaration : declarations)
+          if (const auto *body =
+                  dynamic_cast<const FunctionDecl *>(declaration.get());
+              body && body->name().lexeme == "caller")
+            caller = body;
+        require(caller);
+        auto &impl = implOf(visitor);
+        const FunctionDecl *const roots[] = {caller};
+        require(impl.reachPreambleBodies(roots, false) && !omitted(impl) &&
+                sessionOf(impl).diagnostics.size() == 1);
+        require(injected == Fault::Refuse ? errors.front().code == "GTI-TEST"
+                                          : refusal(errors));
+      } else if (injected == Fault::Refuse)
         require(errors.size() == 1 && errors.front().code == "GTI-TEST");
       else
         require(refusal(errors));

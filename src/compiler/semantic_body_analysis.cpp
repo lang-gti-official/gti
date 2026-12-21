@@ -5696,7 +5696,14 @@ auto SemanticVisitor::Impl::processLexicalLeaf(const StmtPtr &statement,
   if (entryDiagnosticObserver && heldDiagnostics.empty() && sourceGraph &&
       leafUnit == sourceGraph->entryUnit() &&
       diagnostics.size() > firstDiagnostic && unmetBodyDemandList().empty()) {
-    (*entryDiagnosticObserver)(std::span(diagnostics).subspan(firstDiagnostic));
+    // The analysis goes on, so its omitted refusals stay undecided.
+    std::vector<Diagnostic> reported;
+    std::copy_if(diagnostics.begin() +
+                     static_cast<std::ptrdiff_t>(firstDiagnostic),
+                 diagnostics.end(), std::back_inserter(reported),
+                 std::not_fn(std::mem_fn(&Diagnostic::omittedRefusal)));
+    if (!reported.empty())
+      (*entryDiagnosticObserver)(reported);
   }
   measureTopLevelStatements = measure;
   if (measure && workMetrics != nullptr) {
