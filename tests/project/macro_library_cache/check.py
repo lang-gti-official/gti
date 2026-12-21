@@ -73,8 +73,10 @@ try:
     # private directory.
     os.chmod(record, 0o644)
     assert run("readable") == "invalid" and run("private") == "hit"
-    os.link(record, temporary / "second-name")
+    second = root / ".second-name"
+    os.link(record, second)
     assert run("linked") == "invalid" and run("single") == "hit"
+    second.unlink()
     os.chmod(root, 0o755)
     assert run("open-directory") == "unavailable"
     os.chmod(root, 0o700)
