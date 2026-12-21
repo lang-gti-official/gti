@@ -24,6 +24,7 @@
 #include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
 #include "mir_carrier_flow.h"
+#include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -48,6 +50,250 @@
 
 namespace lang {
 namespace {
+std::optional<DiagnosticPointerReceipt>
+captureDiagnosticPointers(const SourceGraph &graph, const SemanticModel &model,
+                          const HirProgram &hir, const MirProgram &mir,
+                          bool whole) {
+  DiagnosticPointerReceipt receipt;
+  using BodyName = DiagnosticPointerReceipt::BodyName;
+  const auto ids = persistentInstanceIdentities(model, hir);
+  auto indirect = indirectTargets(graph, hir, mir, ids);
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!indirect || !entry)
+    return std::nullopt;
+  receipt.indirect = std::move(*indirect);
+  receipt.functions = receipt.indirect.pointerFunctions;
+  receipt.lambdas = receipt.indirect.addressTakenLambdas;
+
+  const auto names = [&](MirBodyKind kind) -> const std::vector<std::string> * {
+    switch (kind) {
+    case MirBodyKind::Function:
+      return &ids.functions;
+    case MirBodyKind::Constructor:
+      return &ids.constructors;
+    case MirBodyKind::Destructor:
+      return &ids.destructors;
+    case MirBodyKind::Lambda:
+      return &ids.lambdas;
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers:
+      return &ids.classes;
+    default:
+      return nullptr;
+    }
+  };
+  std::set<BodyName> unique;
+  for (const auto address : enumerateMirBodyAddresses(mir)) {
+    const auto *rows = names(address.kind);
+    if (!rows || !address.owner || address.owner > rows->size())
+      continue;
+    const auto &identity = (*rows)[address.owner - 1];
+    if (identity.empty())
+      continue;
+    BodyName key{unsigned(address.kind), identity};
+    if (!unique.insert(key).second)
+      receipt.ambiguousBodies.insert(key);
+    if (const auto *body = findMirBody(mir, address);
+        body && !body->blocks.empty())
+      receipt.visibleBodies.insert(std::move(key));
+  }
+
+  std::map<std::string, const SourceUnit *, std::less<>> units;
+  for (const auto &key : receipt.ambiguousBodies)
+    receipt.visibleBodies.erase(key);
+  for (const auto &unit : graph.sourceUnits()) {
+    auto [found, uniquePath] = units.try_emplace(unit.path.string(), &unit);
+    if (!uniquePath)
+      found->second = nullptr;
+  }
+  const auto writtenUnit = [&](const Token &token,
+                               const std::optional<SourceSpan> &extent,
+                               const SourceUnit *expected = nullptr) {
+    const auto path = token.source.text();
+    if (token.generated || token.expansion != 0 || path.empty() || !extent ||
+        extent->source != path || token.position < extent->start ||
+        token.position >= extent->end)
+      return static_cast<const SourceUnit *>(nullptr);
+    const auto found = units.find(path);
+    if (found == units.end() || (expected && expected != found->second))
+      return static_cast<const SourceUnit *>(nullptr);
+    return found->second;
+  };
+  constexpr auto wholeFile = std::numeric_limits<std::size_t>::max();
+  const auto keyFor = [&](MirBodyAddress address,
+                          bool guard) -> std::optional<BodyName> {
+    const auto *rows = names(address.kind);
+    if (!rows || !address.owner || address.owner > rows->size())
+      return std::nullopt;
+    const auto i = address.owner - 1;
+    BodyName key{unsigned(address.kind), (*rows)[i]};
+    if (key.second.empty() || receipt.ambiguousBodies.contains(key))
+      return std::nullopt;
+    if (!guard || receipt.applicationOwners.contains(key))
+      return key;
+    const SourceUnit *unit = nullptr;
+    std::size_t position = wholeFile;
+    switch (address.kind) {
+    case MirBodyKind::Function: {
+      const auto &fn = hir.functionInstances()[i];
+      const auto *expected = graph.findUnit(fn.sourceUnit);
+      if (!expected || !fn.source)
+        break;
+      unit = writtenUnit(fn.source->name(), fn.source->extent(), expected);
+      if (const auto &body = fn.source->body();
+          body && (!body->extent() ||
+                   body->extent()->source != fn.source->name().source.text()))
+        return std::nullopt;
+      position = fn.source->name().position;
+      break;
+    }
+    case MirBodyKind::Constructor: {
+      const auto &ctor = hir.constructorInstances()[i];
+      const auto *expected = graph.findUnit(ctor.sourceUnit);
+      if (!expected)
+        break;
+      if (ctor.source) {
+        unit =
+            writtenUnit(ctor.source->name(), ctor.source->extent(), expected);
+      } else if (ctor.generatedDefault && ctor.owner &&
+                 ctor.owner <= hir.classInstances().size()) {
+        const auto *source = hir.classInstances()[ctor.owner - 1].source;
+        if (source)
+          unit = writtenUnit(source->name(), source->extent(), expected);
+      }
+      break;
+    }
+    case MirBodyKind::Destructor: {
+      const auto &dtor = hir.destructorInstances()[i];
+      const auto *expected = graph.findUnit(dtor.sourceUnit);
+      if (dtor.source && expected)
+        unit =
+            writtenUnit(dtor.source->name(), dtor.source->extent(), expected);
+      break;
+    }
+    case MirBodyKind::Lambda: {
+      const auto *lambda = hir.lambdaInstances()[i].source;
+      if (!lambda)
+        break;
+      const auto &bracket = lambda->bracket();
+      const auto &arrow = lambda->arrow();
+      if (bracket.generated || bracket.expansion != 0 || arrow.generated ||
+          arrow.expansion != 0 || bracket.source.text() != arrow.source.text())
+        break;
+      const auto found = units.find(bracket.source.text());
+      if (found != units.end())
+        unit = found->second;
+      if (!unit || unit->role != SourceUnitRole::Application ||
+          unit->packageIdentity != entry->packageIdentity)
+        break;
+      const FunctionDecl *owner = nullptr;
+      bool ambiguousOwner = false;
+      for (const auto &fn : hir.functionInstances()) {
+        if (!fn.source || !fn.source->body() || fn.sourceUnit != unit->id ||
+            !writtenUnit(fn.source->name(), fn.source->extent(), unit))
+          continue;
+        const auto &extent = fn.source->body()->extent();
+        if (!extent || extent->source != bracket.source.text() ||
+            bracket.position < extent->start || bracket.position >= extent->end)
+          continue;
+        if (!owner || extent->start > owner->body()->extent()->start) {
+          owner = fn.source;
+          ambiguousOwner = false;
+        } else if (extent->start == owner->body()->extent()->start &&
+                   fn.source != owner) {
+          ambiguousOwner = true;
+        }
+      }
+      if (owner && !ambiguousOwner)
+        position = owner->name().position;
+      break;
+    }
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers: {
+      const auto &type = hir.classInstances()[i];
+      const auto *expected = graph.findUnit(type.sourceUnit);
+      if (type.source && expected)
+        unit =
+            writtenUnit(type.source->name(), type.source->extent(), expected);
+      break;
+    }
+    default:
+      break;
+    }
+    if (!unit)
+      return std::nullopt;
+    if (unit->role == SourceUnitRole::Application &&
+        unit->packageIdentity == entry->packageIdentity)
+      receipt.applicationOwners.emplace(
+          key, std::pair(unit->path.string(), position));
+    return key;
+  };
+  for (const auto address : enumerateMirBodyAddresses(mir)) {
+    const auto *body = findMirBody(mir, address);
+    if (!body)
+      continue;
+    for (const auto &block : body->blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        const auto record = [&](auto &rows, MirBodyKind kind, auto owner) {
+          const auto from = keyFor(address, whole);
+          const auto to = keyFor({kind, owner}, whole);
+          if (!from || !to)
+            return false;
+          rows[*to].insert(*from);
+          return true;
+        };
+        if (instruction.functionPointerFunctionTarget &&
+            !record(receipt.formations, MirBodyKind::Function,
+                    *instruction.functionPointerFunctionTarget))
+          return std::nullopt;
+        if (instruction.functionPointerLambdaTarget &&
+            !record(receipt.formations, MirBodyKind::Lambda,
+                    *instruction.functionPointerLambdaTarget))
+          return std::nullopt;
+        if (instruction.nativeCallbackAdapter) {
+          const auto *adapter =
+              mir.findNativeCallbackAdapter(*instruction.nativeCallbackAdapter);
+          if (!adapter || !record(receipt.adapterFormations,
+                                  MirBodyKind::Function, adapter->target))
+            return std::nullopt;
+        }
+        if (instruction.threadTaskAdapter) {
+          const auto *adapter =
+              mir.findThreadTaskAdapter(*instruction.threadTaskAdapter);
+          if (!adapter ||
+              (adapter->functionTarget &&
+               !record(receipt.adapterFormations, MirBodyKind::Function,
+                       *adapter->functionTarget)) ||
+              (adapter->lambdaTarget &&
+               !record(receipt.adapterFormations, MirBodyKind::Lambda,
+                       *adapter->lambdaTarget)))
+            return std::nullopt;
+        }
+      }
+  }
+
+  const std::vector<MirBodyAddress> partial;
+  const auto summaries =
+      packageStorageSummaries(mir, whole ? nullptr : &partial);
+  if (summaries.storageFreePointerClosure) {
+    receipt.storageFreeClosure.emplace();
+    for (const auto address : *summaries.storageFreePointerClosure) {
+      const auto key = keyFor(address, true);
+      if (!key) {
+        receipt.storageFreeClosure.reset();
+        break;
+      }
+      receipt.storageFreeClosure->insert(*key);
+    }
+  }
+  for (const auto address : summaries.storageFreeBodies)
+    if (const auto key = keyFor(address, false))
+      receipt.storageFreeBodies.insert(*key);
+  return receipt;
+}
+
 std::string testCaseName(const std::string &scope, const FunctionDecl &function,
                          const FunctionAttribute &attribute) {
   auto name = scope + function.name().lexeme;
@@ -2919,9 +3165,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
         if (!unit.recordedBodies &&
-            (unit.entry ||
-             (!result.sourceGraph.isCompilerTrusted(unit.id) &&
-              !unit.verifiedPackageBodies && !unit.verifiedProjectBodies)) &&
+            (unit.entry || (!result.sourceGraph.isCompilerTrusted(unit.id) &&
+                            !unit.verifiedPackageBodies)) &&
             unit.declarationCount != 0) {
           complete.emplace_back(unit.declarationStart, unit.declarationCount);
         }
@@ -3192,9 +3437,25 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     }
     return formed;
   };
+  const auto hasPointerLambda = [](const PointerSet &targets) {
+    return std::ranges::any_of(targets, [](const auto &target) {
+      return target.first == MirBodyKind::Lambda;
+    });
+  };
+  const bool partialApplication = std::ranges::any_of(
+      result.sourceGraph.sourceUnits(), [](const auto &unit) {
+        return std::ranges::any_of(unit.packageEntries,
+                                   [](const auto &entries) {
+                                     return entries && entries->application;
+                                   });
+      });
+  const bool capturePointers = options.recordWrittenUses || partialApplication;
+  const bool checksDiagnosticPrefix =
+      hir.reachable && !options.retainApplicationBodies;
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
-  if (hir.reachable && !options.retainApplicationBodies) {
+  result.diagnosticPointers.reset();
+  if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
     const HirProgram &checked =
@@ -3248,8 +3509,14 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       } else {
         if (rejectedAwaitHolds(complete.program, checked))
           return;
-        if (options.recordWrittenUses)
+        if (capturePointers) {
           diagnosticPointers = pointers(complete.program);
+          if (partialApplication || hasPointerLambda(diagnosticPointers))
+            result.diagnosticPointers = captureDiagnosticPointers(
+                result.sourceGraph, model, checked, complete.program,
+                !partialApplication &&
+                    complete.program.assumedPointerTargets().empty());
+        }
         checkedApplication.emplace(std::move(complete.program));
       }
     }
@@ -3394,8 +3661,13 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     result.diagnostics.push_back(std::move(diagnostic));
     return;
   }
-  if (!awaitsAudited)
-    (void)rejectedAwaitHolds(result.mir, result.hir);
+  if (!awaitsAudited && rejectedAwaitHolds(result.mir, result.hir))
+    return;
+  if (capturePointers && !checksDiagnosticPrefix &&
+      (partialApplication || hasPointerLambda(pointers(result.mir))))
+    result.diagnosticPointers = captureDiagnosticPointers(
+        result.sourceGraph, model, result.hir, result.mir,
+        !partialApplication && result.mir.assumedPointerTargets().empty());
 }
 
 void Frontend::appendParserDiagnostics(

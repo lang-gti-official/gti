@@ -111,6 +111,10 @@ private:
     std::string facts;
   };
 
+  [[nodiscard]] bool
+  checkDiagnosticPointers(const FrontendResult &,
+                          const std::set<BodyName> &compiled,
+                          const std::set<BodyName> &reverifiedFormers);
   [[nodiscard]] bool read();
   [[nodiscard]] const SourceText *read(const std::string &path);
   [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
@@ -136,6 +140,7 @@ private:
   std::optional<ApplicationInventory> inventory_;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
+  std::optional<DiagnosticPointerReceipt> diagnosticPointers_;
   std::map<std::string, std::string> adapterStorage_;
   // Nonempty only for a complete, uniquely named zero-storage closure.
   std::set<BodyName> pointerClosure_;

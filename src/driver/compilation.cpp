@@ -205,7 +205,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     queries.preferredSources = result.preferredPackageSources;
     queries.retriedSources = result.retriedPackageSources;
     if (!clean() || result.cancelled)
-      queries.current.clear();
+      queries.sourceOutline.clear();
   }
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);

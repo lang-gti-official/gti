@@ -230,9 +230,6 @@ struct SourceUnit {
   // except the functions edited since.
   bool recordedBodies = false;
   std::vector<std::shared_ptr<const CheckedPackageEntries>> packageEntries;
-  // A previous build verified all bodies in this exact dependency closure.
-  // This is scheduling evidence only, never compiler or package authority.
-  bool verifiedProjectBodies = false;
   std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
   std::shared_ptr<const CheckedPackageTypes> checkedTypes;
   // Sorted function-name byte offsets in the admitted, generated facade.
@@ -307,7 +304,6 @@ public:
   markVerifiedPackageBodies(SourceUnitId,
                             std::shared_ptr<const CheckedPackageFunctions>,
                             std::shared_ptr<const CheckedPackageTypes> types);
-  void markVerifiedProjectBodies(SourceUnitId id);
   void attachPackageEntries(SourceUnitId,
                             std::shared_ptr<const CheckedPackageEntries>);
   // Binds every unit's unedited functions to the previous build's.
