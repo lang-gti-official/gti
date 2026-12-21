@@ -8,8 +8,9 @@
 
 namespace lang::driver::worker {
 
-// Identifies the compiler, its embedded worker services and the linker. Only the executable
-// contents matter, not the path by which this process was launched.
+// Identifies the compiler, its embedded worker services and the linker. Only
+// the executable contents matter, not the path by which this process was
+// launched.
 struct LibraryEnvironment {
   LlvmBackendIdentity backend;
   FileDigest image;
@@ -46,8 +47,8 @@ libraryIdentity(const ProceduralLowering &plan, const LibraryEnvironment &env) {
                instrumentation] = env.backend;
   if (!plan.isMacro() || plan.host() != TargetInfo::host() || schema.empty() ||
       llvm.empty() || triple.empty() || layout.empty() || partitioner.empty() ||
-      instrumentation.empty() || env.linker.empty() || !units || !env.image.size ||
-      env.image.hash.size() != 64 ||
+      instrumentation.empty() || env.linker.empty() || !units ||
+      !env.image.size || env.image.hash.size() != 64 ||
       env.image.hash.find_first_not_of("0123456789abcdef") != std::string::npos)
     return std::nullopt;
 
