@@ -4830,13 +4830,18 @@ and destructors. This preserves diagnostic lookup order after the request
 releases the full HIR. Resource-limit diagnostics obtain the callee and owner
 from the corresponding verified MIR instances.
 
-Pending and published closures share a request-local budget of 256 entries and
-256 MiB of estimated retained IR. A deferred write reserves its share until
-the body attempt commits or discards it. Admission and eviction account for preparation
-cost per estimated byte, recent use and reuse frequency. A closure larger than
-the byte budget still executes for its caller. Procedural macros can reuse
-portable expansions for identical written arguments. Across project builds
-this requires a fixed imported definition and dependency graph, the same
+Pending and published closures share a request-local limit of 256 entries.
+The ordinary budget is 256 MiB of estimated retained IR. To avoid repeated
+lowering when large implementations alternate, one published implementation
+that has already been reused can contribute up to 128 MiB of its own size
+outside that budget. The combined limit is 384 MiB. Eviction recalculates
+the allowance from the remaining entries. Pending writes always fit within
+the ordinary budget and reserve their share until commit or discard.
+Eviction considers preparation cost per estimated byte and reuse frequency
+and recency. A closure larger than 256 MiB still executes for its caller.
+
+Procedural macros can reuse portable expansions for identical written
+arguments. Across project builds this requires a fixed imported definition and dependency graph, the same
 limits, matching tokens and relative positions, and a top-level invocation.
 The result contains syntax and resource costs. The frontend parses it,
 relocates spans, assigns current hygiene contexts, charges the original work

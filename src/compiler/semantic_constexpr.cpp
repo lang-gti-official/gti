@@ -996,8 +996,14 @@ auto SemanticVisitor::Impl::StagedConstantResults::reserveClosure(
   // Pending writes and published entries share both limits. Pending work is
   // invisible and non-evictable. A fresh implementation can displace cold
   // published work even when the cache was full before verification.
-  while (closures.size() > pendingClosures.remainingCount() ||
-         closureBytes > pendingClosures.remainingBytes()) {
+  const auto hasReused = [&](std::size_t excess) {
+    return std::ranges::any_of(closures, [excess](const auto &row) {
+      const auto &entry = row.second;
+      return entry.uses > 1 && entry.closure->estimatedBytes >= excess;
+    });
+  };
+  while (!pendingClosures.fitsPublished(closures.size(), closureBytes,
+                                        hasReused)) {
     const auto victim = std::min_element(
         closures.begin(), closures.end(), [](const auto &a, const auto &b) {
           return a.second.priority < b.second.priority;
