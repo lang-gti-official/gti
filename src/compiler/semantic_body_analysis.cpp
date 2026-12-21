@@ -137,7 +137,6 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   proceduralWork.reset();
   proceduralSyntaxBudget.reset();
   diagnostics.clear();
-  omittedRefusal.reset();
   catalog.clear();
   valueFlow.clear();
   reportedCompilerPrivateAccess.clear();
@@ -367,7 +366,7 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
   // concrete requests that follow stage against the completed model.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
-  settleOmittedRefusal();
+  settleOmittedRefusals();
   return !hadError();
 }
 
@@ -565,14 +564,18 @@ auto SemanticVisitor::Impl::check(const Expr &expr) -> bool {
   analyze(expr);
   endScope();
   semanticModel.finalizeOccurrences();
-  settleOmittedRefusal();
+  settleOmittedRefusals();
   return !hadError();
 }
 
-auto SemanticVisitor::Impl::settleOmittedRefusal() -> void {
-  auto refusal = std::exchange(omittedRefusal, std::nullopt);
-  if (refusal && !hadError())
-    diagnostics.push_back(std::move(*refusal));
+auto SemanticVisitor::Impl::settleOmittedRefusals() -> void {
+  if (hadError()) {
+    std::erase_if(diagnostics, std::mem_fn(&Diagnostic::omittedRefusal));
+    return;
+  }
+  for (auto &diagnostic : diagnostics)
+    if (std::exchange(diagnostic.omittedRefusal, false))
+      diagnostic.severity = DiagnosticSeverity::Error;
 }
 
 auto SemanticVisitor::Impl::hadError() const -> bool {
@@ -4866,9 +4869,6 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
       buildingPreamble && sourceGraph && currentSourceUnit &&
       !sourceGraph->isCompilerTrusted(currentSourceUnit);
   std::unordered_set<FunctionId> preambleDemands;
-  std::optional<SemanticDiagnostic> enclosingRefusal;
-  if (bucketForPreamble)
-    enclosingRefusal = std::exchange(omittedRefusal, std::nullopt);
   FunctionDemandScope demandScope(
       semanticModel,
       bucketForPreamble ? &preambleDemands
@@ -5058,9 +5058,6 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
         requestSession.preambleBodies[&stmt];
     bucket.demands.assign(preambleDemands.begin(), preambleDemands.end());
     std::sort(bucket.demands.begin(), bucket.demands.end());
-    // The refusal waits with its body, and is settled once that is reached.
-    bucket.omittedRefusal =
-        std::exchange(omittedRefusal, std::move(enclosingRefusal));
     bucket.diagnostics.assign(
         std::make_move_iterator(
             diagnostics.begin() +
@@ -5973,8 +5970,7 @@ auto SemanticVisitor::Impl::captureAttemptCheckpoint() const
       .requirementQueryWork = requirementQueryWork,
       .requirementQueryCharged =
           requirementQueryWork ? *requirementQueryWork : 0,
-      .nativeObjectLayout = semanticModel.nativeObjectLayoutMarked(),
-      .omittedRefusal = omittedRefusal};
+      .nativeObjectLayout = semanticModel.nativeObjectLayoutMarked()};
   if (const auto &work = requestSession.constexprWork) {
     checkpoint.constexprSteps = work->steps;
     checkpoint.exhaustion = work->exhaustion;
@@ -5992,7 +5988,6 @@ auto SemanticVisitor::Impl::restoreAttemptCheckpoint(
   if (requirementQueryWork)
     *requirementQueryWork = checkpoint.requirementQueryCharged;
   semanticModel.restoreNativeObjectLayoutMark(checkpoint.nativeObjectLayout);
-  omittedRefusal = checkpoint.omittedRefusal;
 }
 
 auto SemanticVisitor::Impl::reapplyAttemptCharges(const AttemptCheckpoint &from,
@@ -6013,8 +6008,6 @@ auto SemanticVisitor::Impl::reapplyAttemptCharges(const AttemptCheckpoint &from,
   }
   if (to.nativeObjectLayout)
     semanticModel.requireNativeObjectLayout();
-  if (to.omittedRefusal)
-    omittedRefusal = to.omittedRefusal;
 }
 
 SemanticVisitor::Impl::BodyAttemptScope::BodyAttemptScope(
@@ -6186,7 +6179,7 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
       equivalent = false;
   }
   finalizeLateDemand(scope);
-  settleOmittedRefusal();
+  settleOmittedRefusals();
   if (hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart)))
     equivalent = false;
   lateDemandedBodies.insert(lateDemandedBodies.end(), analyzed.begin(),

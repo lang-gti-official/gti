@@ -778,11 +778,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                   {tokenSpan(result->location), "Evaluation stopped here."});
           }
           // A refusal adds nothing to the error that caused it, and the
-          // interpreter reports only that error. It is kept until the
-          // analysis ends (settleOmittedRefusal).
+          // interpreter reports only that error. It stays in the list, out
+          // of sight, until the analysis ends (settleOmittedRefusals).
           if (context.refusalExplained) {
-            omittedRefusal = std::move(diagnostics.back());
-            diagnostics.pop_back();
+            diagnostics.back().omittedRefusal = true;
+            diagnostics.back().severity = DiagnosticSeverity::Warning;
           }
           currentType = SemanticType::Unknown;
           return true;

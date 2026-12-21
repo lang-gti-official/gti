@@ -20,12 +20,18 @@ using namespace lang;
 struct ImplKey {};
 struct AttemptKey {};
 struct SessionKey {};
+struct OutcomeKey {};
+struct BeginKey {};
+struct EndKey {};
 template <typename Key, auto Member> struct Expose {
   friend auto expose(Key) { return Member; }
 };
 auto expose(ImplKey);
 auto expose(AttemptKey);
 auto expose(SessionKey);
+auto expose(OutcomeKey);
+auto expose(BeginKey);
+auto expose(EndKey);
 template struct Expose<ImplKey, &SemanticVisitor::impl>;
 auto &implOf(SemanticVisitor &visitor) { return *(visitor.*expose(ImplKey{})); }
 using Impl = std::remove_reference_t<decltype(implOf(
@@ -33,6 +39,9 @@ using Impl = std::remove_reference_t<decltype(implOf(
 using Attempt = std::function<int()>;
 template struct Expose<AttemptKey, &Impl::withBodyDemands<Attempt &>>;
 template struct Expose<SessionKey, &Impl::requestSession>;
+template struct Expose<OutcomeKey, &Impl::concreteClassAssertionsFail>;
+template struct Expose<BeginKey, &Impl::beginAssertionTracking>;
+template struct Expose<EndKey, &Impl::endAssertionTracking>;
 auto &sessionOf(Impl &impl) { return impl.*expose(SessionKey{}); }
 
 enum class Fault {
@@ -48,6 +57,13 @@ SemanticVisitor *analysis = nullptr;
 const FunctionDecl *finished = nullptr; // a body no analysis can complete
 Fault fault = Fault::None;
 int refused = 0, dropped = 0, attempts = 0;
+
+// The refusals the analysis has left out so far.
+std::size_t omitted(Impl &impl) {
+  return std::ranges::count_if(
+      sessionOf(impl).diagnostics,
+      [](const Diagnostic &diagnostic) { return diagnostic.omittedRefusal; });
+}
 
 void require(bool ok, int line = __builtin_LINE()) {
   if (ok)
@@ -67,7 +83,10 @@ Diagnostic problem(const char *code, const char *text) {
 // What an attempt leaves when its macro is refused for an error it reported.
 void refuseIn(Impl &impl) {
   sessionOf(impl).diagnostics.push_back(problem("GTI-TEST", "artefact"));
-  impl.omittedRefusal = problem("GTI-S2124", "no native form");
+  auto refusal = problem("GTI-S2124", "no native form");
+  refusal.severity = DiagnosticSeverity::Warning;
+  refusal.omittedRefusal = true;
+  sessionOf(impl).diagnostics.push_back(std::move(refusal));
 }
 
 // An attempt that needs a body: the loop completes that body and repeats the
@@ -78,7 +97,7 @@ void attemptIn(SemanticVisitor &visitor) {
   const auto *needed = fault == Fault::RepeatAttempt
                            ? context->unfinishedBodies().front()
                            : finished;
-  require(needed && !impl.omittedRefusal);
+  require(needed && !omitted(impl));
   const auto before = sessionOf(impl).diagnostics.size();
   attempts = 0;
   Attempt attempt = [&] {
@@ -90,11 +109,11 @@ void attemptIn(SemanticVisitor &visitor) {
   };
   (impl.*expose(AttemptKey{}))(attempt);
   if (fault == Fault::RepeatAttempt)
-    require(attempts == 2 && !impl.omittedRefusal &&
+    require(attempts == 2 && !omitted(impl) &&
             sessionOf(impl).diagnostics.size() == before);
   else
-    require(impl.omittedRefusal &&
-            sessionOf(impl).diagnostics.size() == before + 1);
+    require(omitted(impl) == 1 &&
+            sessionOf(impl).diagnostics.size() == before + 2);
 }
 
 MirProceduralEvaluation execute(std::shared_ptr<const VerifiedMacroUnit> unit,
@@ -111,14 +130,15 @@ MirProceduralEvaluation execute(std::shared_ptr<const VerifiedMacroUnit> unit,
   // The second macro call runs in the middle of the same analysis.
   if (analysis && fault == Fault::DropError) {
     auto &errors = const_cast<std::vector<Diagnostic> &>(analysis->errors());
-    dropped += errors.size() == 1;
-    errors.clear();
+    dropped += std::erase_if(
+        errors, [](const auto &each) { return !each.omittedRefusal; });
   } else if (analysis &&
              (fault == Fault::Refuse || fault == Fault::RefuseAlone)) {
     ++attempts;
     refuseIn(implOf(*analysis));
     if (fault == Fault::RefuseAlone)
-      sessionOf(implOf(*analysis)).diagnostics.pop_back();
+      std::erase_if(sessionOf(implOf(*analysis)).diagnostics,
+                    [](const auto &each) { return !each.omittedRefusal; });
   } else if (analysis && fault != Fault::None) {
     attemptIn(*analysis);
   }
@@ -255,11 +275,57 @@ GTI_UNIT_TEST(procedural_omitted_refusal_attempt) {
       }
       return SemanticInstanceAnalysis{};
     });
-    require(repeat ? rounds == 2 && !impl.omittedRefusal &&
+    require(repeat ? rounds == 2 && !omitted(impl) &&
                          sessionOf(impl).diagnostics.empty()
-                   : rounds == 1 && impl.omittedRefusal &&
-                         sessionOf(impl).diagnostics.size() == 1);
+                   : rounds == 1 && omitted(impl) == 1 &&
+                         sessionOf(impl).diagnostics.size() == 2);
   }
+  return 0;
+}
+
+// Two places analyse a class's static assertions and then erase what they
+// reported. A refusal left out there leaves with the error that explained it.
+GTI_UNIT_TEST(procedural_omitted_refusal_assertions) {
+  installProceduralExecutor(execute, nullptr);
+  const auto program = load(passing, "", R"gti(import "library.gti";
+class Guard<T> {
+  static_assert(passes!({true}));
+public:
+  mut T v;
+  constexpr Guard(T t) : v(t) {}
+};
+int main() { Guard<int> guard = Guard<int>(1); return guard.v; }
+)gti");
+  auto visitor = visitorFor(program, TrustedBodyAnalysis::Complete);
+  fault = Fault::None;
+  require(visitor.check(program.program));
+  auto &impl = implOf(visitor);
+  auto &session = sessionOf(impl);
+  const ClassDecl *guard = nullptr;
+  for (const auto &declaration : program.program.declarations())
+    if (const auto *type = dynamic_cast<const ClassDecl *>(declaration.get());
+        type && type->name().lexeme == "Guard")
+      guard = type;
+  require(guard);
+  const auto id = visitor.model().findClassType(*guard)->id;
+
+  // Only the outcome of the assertions is wanted.
+  session.classAssertionOutcomes.clear();
+  analysis = &visitor;
+  fault = Fault::Refuse;
+  attempts = 0;
+  require((impl.*expose(OutcomeKey{}))(id, {SemanticType(SemanticType::Int32)},
+                                       {}));
+  analysis = nullptr;
+  require(attempts == 1 && session.diagnostics.empty());
+
+  // A rejected owner keeps only what its assertions reported.
+  (impl.*expose(BeginKey{}))();
+  refuseIn(impl);
+  (impl.*expose(EndKey{}))(true);
+  require(session.diagnostics.empty());
+  impl.settleOmittedRefusals();
+  require(visitor.errors().empty());
   return 0;
 }
 

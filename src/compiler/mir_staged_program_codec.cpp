@@ -465,7 +465,7 @@ public:
                      applicability, repairId)
   MIR_RECEIPT_FIELDS(Diagnostic, code, phase, severity, group, primary, message,
                      related, fixes, hints, tags, missing, enumerator,
-                     constructor, local)
+                     constructor, local, omitted)
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,

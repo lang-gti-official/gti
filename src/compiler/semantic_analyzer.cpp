@@ -40,7 +40,7 @@ void SemanticVisitor::Impl::finishLimitedAnalysis() {
     diagnostics.insert(diagnostics.end(), std::make_move_iterator(held.begin()),
                        std::make_move_iterator(held.end()));
   heldDiagnostics.clear();
-  settleOmittedRefusal();
+  settleOmittedRefusals();
   enforceErrorLimit = false;
 }
 
