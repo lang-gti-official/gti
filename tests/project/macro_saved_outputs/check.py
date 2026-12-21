@@ -62,7 +62,7 @@ def files():
     return result
 
 
-def build(namespace, settings, case):
+def build(namespace, settings, case, command=("build", "app")):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
                GTI_MACRO_CACHE_NAMESPACE=namespace, **settings)
@@ -70,7 +70,7 @@ def build(namespace, settings, case):
         subprocess.run([sys.argv[1], "src/main.gti", "--emit-mir", "-o", os.devnull],
                        cwd=work / "app", env=env, check=True, capture_output=True, timeout=60)
     options = ["--raw-pointer-audit=warn"] if case == "audited" else []
-    result = subprocess.run([sys.argv[1], "build", "app", "-v", "--offline", "--jobs", "1",
+    result = subprocess.run([sys.argv[1], *command, "-v", "--offline", "--jobs", "1",
                              "--progress=never", "--color=never", *options],
                             cwd=work / "app", env=env, text=True, capture_output=True, timeout=60)
     log = result.stdout + result.stderr
@@ -87,8 +87,8 @@ def proofs(namespace):
     return [path for path in (STORES[0] / namespace).rglob("*") if path.is_file()]
 
 
-# What an earlier build can leave below build/gti/cache that this one reads
-# while it analyses the program.
+# What an earlier build can leave below build/gti that this one reads while it
+# analyses the program.
 RECORDS = {"parsed bodies": "parsed-bodies-v1/*",
            "evaluations": "verified-units-v1/*.evaluations",
            "checked units": "verified-units-v1/*.units",
@@ -97,6 +97,8 @@ RECORDS = {"parsed bodies": "parsed-bodies-v1/*",
            "receipts and HIR": "frontend-v3/*",
            "application records": "records-v1/*",
            "checked libraries": "checked-v1/*"}
+RECORDS = {kind: f"cache/{pattern}" for kind, pattern in RECORDS.items()}
+RECORDS["compiled packages"] = "packages/**/*"
 
 
 def records():
@@ -107,7 +109,7 @@ def records():
         fresh(())
         status, report, states = build(namespaces[0], {}, "records")
         assert status == 0 and len(proofs(namespaces[0])) >= 2, "\n".join(report)
-        cache = work / "app/build/gti/cache"
+        cache = work / "app/build/gti"
         kept = source / "kept"
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(cache, kept)
@@ -130,9 +132,38 @@ def records():
                 shutil.rmtree(store / namespace, ignore_errors=True)
 
 
+def targets():
+    """A target built second restores what the first one recorded. Its proofs
+    are those of a build of that target alone."""
+    namespace = secrets.token_hex(32)
+    saved = []
+    try:
+        for selected in ((), ("second",)):
+            fresh(())
+            app = work / "app"
+            for name in ("first", "second"):
+                with (app / "gti.toml").open("a") as manifest:
+                    manifest.write(f'\n[targets.{name}]\nkind = "test"\nroot = "src/{name}.gti"\n')
+                (app / f"src/{name}.gti").write_text(
+                    (app / "src/main.gti").read_text().replace("int main()", "int total()")
+                    + "\n[[test]] void runs() { int sum = total(); }\n")
+            status, report, states = build(namespace, {}, "targets", ("test", *selected))
+            assert status == 0, "\n".join(report)
+            saved.append({path.name: path.read_bytes() for path in proofs(namespace)})
+            for store in STORES:
+                shutil.rmtree(store / namespace, ignore_errors=True)
+        both, alone = saved
+        assert alone and len(both) > len(alone), (len(both), len(alone))
+        assert all(both.get(name) == proof for name, proof in alone.items()), [
+            (name, len(proof), len(both.get(name, b""))) for name, proof in alone.items()]
+    finally:
+        for store in STORES:
+            shutil.rmtree(store / namespace, ignore_errors=True)
+
+
 for case in sys.argv[2:]:
-    if case == "records":
-        records()
+    if case in ("records", "targets"):
+        records() if case == "records" else targets()
         continue
     edits = CASES[case]
     namespace = secrets.token_hex(32)

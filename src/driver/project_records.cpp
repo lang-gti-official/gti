@@ -24,13 +24,16 @@ std::set<std::string, std::less<>> written;
 void ProjectRecords::open(const std::filesystem::path &cache) {
   const auto path = cache.lexically_normal();
   const std::scoped_lock lock(mutex);
-  if (!opened.insert(path).second)
-    return;
-  std::error_code error;
-  const auto status = std::filesystem::symlink_status(path, error);
-  // An error other than a missing directory leaves the question open.
-  if (status.type() != std::filesystem::file_type::not_found)
-    foreign = true;
+  // Compiled packages lie beside the cache and are reused without it.
+  for (const auto &place : {path, path.parent_path() / "packages"}) {
+    if (!opened.insert(place).second)
+      continue;
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(place, error);
+    // An error other than a missing directory leaves the question open.
+    if (status.type() != std::filesystem::file_type::not_found)
+      foreign = true;
+  }
 }
 
 void ProjectRecords::wrote(std::string_view record) {

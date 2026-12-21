@@ -5217,6 +5217,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       const auto text = std::filesystem::exists(file, missing)
                             ? readTextFile(file, ignored)
                             : std::nullopt;
+      if (text)
+        ProjectRecords::read(*text);
       const auto recorded = text ? parseMacroHostInputs(*text) : std::nullopt;
       const BuildInputs::Unnoted unnoted;
       for (const auto &input :
@@ -6397,11 +6399,14 @@ LocalPackageProof findLocalCompiledPackage(std::string_view digest) {
     return {};
   const auto receipts = packageReceipts(*stamp);
   for (std::size_t at = 0; at < receipts.size(); at += key.size())
-    if (receipts.compare(at, key.size(), key) == 0)
+    if (receipts.compare(at, key.size(), key) == 0) {
+      ProjectRecords::read(digest);
       return std::make_shared<CompiledPackageProof>(digest);
+    }
   return {};
 }
 LocalPackageProof recordLocalCompiledPackage(std::string_view digest) {
+  ProjectRecords::wrote(digest);
   const auto key = digestText("gti.local-package.1:" + std::string(digest));
   if (const auto stamp = packageStamp(key)) {
     const auto known = packageReceipts(*stamp);

@@ -22,7 +22,7 @@ std::filesystem::path fresh(const char *name) {
 
 // Each case has its own process: the answer covers the whole process.
 GTI_UNIT_TEST(project_records_own) {
-  const auto cache = fresh("project-records-own");
+  const auto cache = fresh("project-records-own") / "cache";
   ProjectRecords::open(cache);
   std::filesystem::create_directories(cache);
   ProjectRecords::open(cache);
@@ -34,15 +34,24 @@ GTI_UNIT_TEST(project_records_own) {
   require(!ProjectRecords::ownOnly(), "another build's record does not count");
   ProjectRecords::wrote("another");
   require(!ProjectRecords::ownOnly(), "the answer must not change back");
-  std::filesystem::remove_all(cache);
+  std::filesystem::remove_all(cache.parent_path());
   return 0;
 }
 
 GTI_UNIT_TEST(project_records_earlier) {
-  const auto cache = fresh("project-records-earlier");
+  const auto cache = fresh("project-records-earlier") / "cache";
   std::filesystem::create_directories(cache);
   ProjectRecords::open(cache);
   require(!ProjectRecords::ownOnly(), "an earlier directory does not count");
-  std::filesystem::remove_all(cache);
+  std::filesystem::remove_all(cache.parent_path());
+  return 0;
+}
+
+GTI_UNIT_TEST(project_records_packages) {
+  const auto build = fresh("project-records-packages");
+  std::filesystem::create_directories(build / "packages");
+  ProjectRecords::open(build / "cache");
+  require(!ProjectRecords::ownOnly(), "an earlier package does not count");
+  std::filesystem::remove_all(build);
   return 0;
 }
