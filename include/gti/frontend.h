@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/application_functions.h"
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/diagnostic.h"
@@ -274,6 +275,9 @@ struct FrontendResult {
   bool preferredPackageSources = false;
   // The ordinary complete build rejected package effects and tried source.
   bool retriedPackageSources = false;
+  // A reachable prefix cannot certify call targets lost from diagnostic MIR.
+  bool omittedPointerFormations = false;
+  std::optional<DiagnosticPointerReceipt> diagnosticPointers;
 
   [[nodiscard]] bool
   needsLibraryBodyConfirmation(std::size_t omittedBodies) const {

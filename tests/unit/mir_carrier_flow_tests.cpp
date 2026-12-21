@@ -121,7 +121,7 @@ void incompleteInvocationEffects() {
   MirProgramTestAccess::functions(program, {target, caller});
   HirProgram::AssumedPointerTargets assumed;
   assumed.functions.insert(1);
-  auto check = [&](bool incomplete) {
+  auto check = [&](bool incomplete, bool storageProven = false) {
     MirProgramTestAccess::assumed(program, assumed);
     const auto edges = mirInvocationTargets(program, caller.body, invoke);
     expect(edges.addresses.size() == 1 && edges.boundary == incomplete,
@@ -133,12 +133,20 @@ void incompleteInvocationEffects() {
            "an indirect call is never a closed library export");
     const auto rows = packageStorageSummaries(program).functions;
     expect(rows.size() == 2 && !rows[0].unknown &&
-               rows[1].unknown == incomplete,
+               rows[1].unknown == (incomplete && !storageProven),
            "a hidden callback makes only the caller's storage effects unknown");
   };
   check(false);
   assumed.missingLambda = true;
   check(true);
+  // The certificate proves only the missing lambdas' storage. The shared
+  // call boundary stays open, and a missing named target defeats the proof.
+  assumed.pointerLambdasStorageFree = true;
+  check(true, true);
+  assumed.incomplete = true;
+  check(true);
+  assumed.incomplete = false;
+  assumed.pointerLambdasStorageFree = false;
   assumed.missingLambda = false;
   assumed.lambdas.insert(1); // The pointer conversion was omitted.
   check(true);
