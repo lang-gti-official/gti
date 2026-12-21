@@ -195,7 +195,8 @@ bool sameInitializerMacros(std::span<const Token> before,
   if (before.size() != after.size())
     return false;
   for (std::size_t i = 0; i < before.size(); ++i) {
-    if (before[i].kind != after[i].kind)
+    if (before[i].kind != after[i].kind ||
+        before[i].proceduralSource != after[i].proceduralSource)
       return false;
     if (before[i].kind == TokenKind::BANG &&
         !sameMacroArgument(before, i, beforeText, after, i, afterText))
@@ -216,14 +217,35 @@ const SourceFunction *SourceText::find(std::size_t position) const {
   return found == functions.end() ? nullptr : &*found;
 }
 
-std::optional<SourceText> readSource(const std::string &text,
-                                     const std::string &path) {
+std::optional<SourceText>
+readSource(const std::string &text, const std::string &path,
+           std::span<const std::size_t> proceduralSourceGroups) {
   SourceText result;
+  std::size_t previous = 0;
+  for (std::size_t i = 0; i < proceduralSourceGroups.size(); ++i) {
+    const auto position = proceduralSourceGroups[i];
+    if (position >= text.size() || text[position] != '{' ||
+        (i != 0 && position <= previous))
+      return std::nullopt;
+    previous = position;
+  }
   Lexer lexer;
   lexer.setErrorLimit(1);
+  std::vector<std::size_t> selected;
+  lexer.selectProceduralSource(
+      [&](const std::vector<Token> &, std::size_t) {
+        const auto position = lexer.scanOffset();
+        if (!std::ranges::binary_search(proceduralSourceGroups, position))
+          return false;
+        selected.push_back(position);
+        return true;
+      },
+      CompileLimits{});
   result.tokens = lexer.scan(text, path);
-  if (lexer.hadError())
+  if (lexer.hadError() || !std::ranges::equal(selected, proceduralSourceGroups))
     return std::nullopt;
+  result.proceduralSourceGroups.assign(proceduralSourceGroups.begin(),
+                                       proceduralSourceGroups.end());
   // The loader takes a module's header.
   auto parsed = result.tokens;
   const std::size_t exported = parsed.front().kind == TokenKind::EXPORT;
@@ -294,7 +316,8 @@ std::optional<SourceChange> compareSources(const SourceText &before,
       return std::nullopt;
     if (token) {
       if (token->kind != newToken->kind || token->lexeme != newToken->lexeme ||
-          token->numericSuffix != newToken->numericSuffix)
+          token->numericSuffix != newToken->numericSuffix ||
+          token->proceduralSource != newToken->proceduralSource)
         return std::nullopt;
       // Compare surviving calls at their matched token positions. Removed
       // declarations cannot supply arguments for a different declaration.
@@ -312,6 +335,20 @@ std::optional<SourceChange> compareSources(const SourceText &before,
     result.kept.emplace(body->position, newBody->position);
     if (beforeText.substr(body->body, body->end - body->body) ==
         afterText.substr(newBody->body, newBody->end - newBody->body)) {
+      // Text equality alone does not prove that an imported macro still
+      // selects the same input grammar for a call inside this body.
+      const auto groups = [](const SourceText &source,
+                             const SourceFunction &function) {
+        std::vector<std::size_t> offsets;
+        auto at = std::ranges::lower_bound(source.proceduralSourceGroups,
+                                           function.body);
+        for (; at != source.proceduralSourceGroups.end() && *at < function.end;
+             ++at)
+          offsets.push_back(*at - function.body);
+        return offsets;
+      };
+      if (groups(before, *body) != groups(after, *newBody))
+        return std::nullopt;
       move(body->body, body->end, newBody->body,
            linesBefore(afterText, newBody->body) -
                linesBefore(beforeText, body->body));

@@ -216,8 +216,6 @@ public:
           for (const auto &entries : unit.packageEntries)
             if (unit.entry && entries->application) {
               incompleteDemands = true;
-              const DemandScope demand(*this,
-                                       DemandRoot::Kind::EditedDeclaration);
               seedEditedFunctions(source.declarations(), *entries);
             }
     } else {
@@ -481,6 +479,7 @@ private:
     lifecycleValid = semantics.verifySourceDebug().empty();
     processedClasses = 0;
     processedFunctions = 0;
+    scannedVirtualContractFunctions = 0;
     processedConstructors = 0;
     processedDestructors = 0;
     discoveryDepth = 0;
@@ -1466,8 +1465,10 @@ private:
                           }) ||
         !recordUnresolved(DemandKind::Constructor, program.constructors,
                           [&](const auto &row) {
-                            return !row.bodyOmitted && row.source &&
-                                   written(row.source->name());
+                            return sourceOwnedGeneratedDefaultConstructor(
+                                       program, row) ||
+                                   (!row.bodyOmitted && row.source &&
+                                    written(row.source->name()));
                           }) ||
         !recordUnresolved(DemandKind::Destructor, program.destructors,
                           [&](const auto &row) {
@@ -1488,12 +1489,38 @@ private:
     // Adapter metadata has no class discovery of its own. Native and task
     // targets go through enqueueFunction or the recorded task lambda edge.
     // This covers type demand only; adapter effects are verified separately.
-    trace.complete =
-        output.valid() && !incompleteDemands &&
+    trace.closed =
+        output.valid() &&
         (reachable == instanceCounts() || output.reachable.has_value()) &&
-        output.omittedInstanceBodies == 0 &&
         covers(HirDemandTrace::Phase::Executable, reachable) &&
         covers(HirDemandTrace::Phase::Diagnostic, instanceCounts());
+    const auto gap = [&](const SemanticSourceUnitSeal &unit) {
+      if (unit.role != SourceUnitRole::Application)
+        return false;
+      if (unit.compiledScalarInterface)
+        return true;
+      return unit.declarationCount && completeDeclarations &&
+             std::ranges::none_of(*completeDeclarations, [&](auto range) {
+               const auto [start, count] = range;
+               if (unit.declarationStart < start)
+                 return false;
+               const auto offset = unit.declarationStart - start;
+               return offset <= count &&
+                      unit.declarationCount <= count - offset;
+             });
+    };
+    const auto boundPackage = [](const auto &entries) {
+      return std::ranges::any_of(entries, [](const auto &row) {
+        return !row.second.record || !row.second.record->toolchain;
+      });
+    };
+    trace.complete = trace.closed && !incompleteDemands &&
+                     output.omittedInstanceBodies == 0 &&
+                     !std::ranges::any_of(
+                         baseModel->analysisSeal().sourceGraph.units, gap) &&
+                     !boundPackage(program.packageEntries()) &&
+                     !boundPackage(program.packageConstructors()) &&
+                     !boundPackage(program.packageDestructors());
   }
 
   // Instance identities are table positions, so truncating every table keeps
@@ -2142,6 +2169,7 @@ private:
            !errorLimitReached(output.diagnostics, errorLimit) &&
            (processedClasses < output.program.classes.size() ||
             processedFunctions < output.program.functions.size() ||
+            scannedVirtualContractFunctions < output.program.functions.size() ||
             processedConstructors < output.program.constructors.size() ||
             processedDestructors < output.program.destructors.size())) {
       while (!discoveryLimitReached &&
@@ -2324,7 +2352,12 @@ private:
   // relying on a separate base-typed call to discover the interface member.
   void enqueueVirtualContractRoots() {
     const std::size_t functionCount = output.program.functions.size();
-    for (std::size_t index = 0; index < functionCount; ++index) {
+    // Function rows and their virtual roots are immutable after insertion.
+    // Later diagnostic discovery may append rows, but must not reattribute
+    // an already discovered executable contract to the diagnostic phase.
+    const std::size_t first = scannedVirtualContractFunctions;
+    scannedVirtualContractFunctions = functionCount;
+    for (std::size_t index = first; index < functionCount; ++index) {
       const HirFunctionInstance override = output.program.functions[index];
       if (!override.owner || !override.virtualMethod || override.pureVirtual ||
           !override.overrideMethod || override.virtualRoots.empty()) {
@@ -2944,19 +2977,28 @@ private:
       } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
         const FunctionInfo *info = baseModel->findFunction(*function);
         if (info && editedSince(entries, *function) &&
-            !function->isConsteval() && info->genericParameters.empty())
+            !function->isConsteval() && info->genericParameters.empty()) {
+          const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
+                                 statement->extent());
           (void)enqueueFunction(*info, {}, {}, {}, {}, info->returnType,
                                 info->parameterTypes);
+        }
       } else if (const auto *constructor =
                      stmtAs<ConstructorDecl>(statement.get())) {
         const ConstructorInfo *info = baseModel->findConstructor(*constructor);
-        if (info && editedSince(entries, *constructor))
+        if (info && editedSince(entries, *constructor)) {
+          const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
+                                 statement->extent());
           seedPackageConstructor(*constructor, *info);
+        }
       } else if (const auto *destructor =
                      stmtAs<DestructorDecl>(statement.get())) {
         const DestructorInfo *info = baseModel->findDestructor(*destructor);
-        if (info && editedSince(entries, *destructor))
+        if (info && editedSince(entries, *destructor)) {
+          const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
+                                 statement->extent());
           (void)enqueueClass(SemanticType::classType(info->owner));
+        }
       }
     }
   }
@@ -9340,6 +9382,7 @@ private:
   std::size_t processedClasses = 0;
   HirInstanceIndex instanceIndex;
   std::size_t processedFunctions = 0;
+  std::size_t scannedVirtualContractFunctions = 0;
   std::size_t processedConstructors = 0;
   std::size_t processedDestructors = 0;
   SemanticType currentReceiverType = SemanticType::Unknown;

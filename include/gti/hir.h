@@ -1255,6 +1255,12 @@ private:
   std::unordered_map<const Expr *, std::vector<HirValueId>> sourceValueIds;
 };
 
+// A structural default has no constructor declaration: its verified field
+// schedule is owned by a written class source in this same HIR snapshot.
+[[nodiscard]] bool
+sourceOwnedGeneratedDefaultConstructor(const HirProgram &,
+                                       const HirConstructorInstance &);
+
 struct HirProgramPlanVerificationResult {
   std::vector<std::string> errors;
 
@@ -1303,9 +1309,11 @@ struct HirDemandTrace {
   // These nodes have no directly attributable written body in this trace.
   // Other nodes still need independent source and binding authentication.
   std::vector<Node> unresolvedOwners;
-  // True only when this trace reconciles with the HIR in the selected
-  // lowering scope. This is structural completeness, not source coverage
-  // or owner authentication. A diagnostic phase includes executable edges.
+  // A diagnostic phase includes executable edges. Closed means the trace
+  // reconciles with its selected HIR, even if that HIR omits source bodies.
+  bool closed = false;
+  // Closed and produced without omitted application roots or package gaps.
+  // Individual unresolved owners still require independent authentication.
   bool complete = false;
 };
 

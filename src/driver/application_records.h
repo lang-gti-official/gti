@@ -88,8 +88,10 @@ private:
     std::size_t lastUnboundSourceLine = 0;
     // Written location token and the declaration whose native code embeds it.
     std::vector<std::pair<std::size_t, std::size_t>> sourceObservers;
-    // Only for the application's own files.
+    // Only for the application's own files. Braces record the producer's
+    // resolved source-input macro selection for these exact bytes.
     std::string text;
+    std::vector<std::size_t> proceduralSourceGroups;
     std::vector<Body> bodies;
     // Reverse query candidates. A resolved target narrows a candidate only
     // while declaration lookup and the consumer source remain unchanged.
@@ -140,6 +142,9 @@ private:
   std::optional<ApplicationInventory> inventory_;
   // Complete diagnostic-scope inventory; distinct from executable reachability.
   std::optional<ApplicationInventory> diagnosticInventory_;
+  bool diagnosticSuffixPresent_ = false;
+  // Stable trace from the complete producer; read alone grants no reuse.
+  std::optional<ApplicationDemandGraph> demandGraph_;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
   std::optional<DiagnosticPointerReceipt> diagnosticPointers_;
@@ -152,6 +157,7 @@ private:
   FailureTable failures_;
   std::vector<std::string> objects_;
   const SourceManager *sources_ = nullptr;
+  std::map<std::string, std::vector<std::size_t>> currentSourceGroups_;
   std::map<std::string, std::optional<SourceText>> read_;
   std::set<std::string> changedUnits_;
   // Callees with checked uses the source index cannot locate.

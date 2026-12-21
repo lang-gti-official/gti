@@ -1,0 +1,16 @@
+// A no-suffix edit must not reuse diagnostic-only borrow facts without a demand proof.
+env GTI_EDIT_COMPARE=1
+env GTI_TRACE_HIR_DEMANDS=1
+$ gti run
+? 4
+$ python3 edit.py
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
+stderr: gti diagnostic demand proof: old=1 observed=1
+stderr: suffix=1 edited=1 prefix=0 matched=0
+stderr: compiled every function, because the diagnostic demand closure changed or lacks provenance
+!stderr: gti edit compare:
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2017]

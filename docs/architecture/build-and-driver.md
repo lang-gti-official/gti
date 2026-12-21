@@ -1392,7 +1392,34 @@ implementations, so it covers the recorded one. A removed last
 implementation is indistinguishable from a hidden one and stays assumed. An
 edited fragment still cannot introduce a new implementation. A hidden
 borrow-free implementation can still have an active destructor, so a partial
-program treats dynamic cleanup as unknown. Every complete build also records, whatever its entry depends on, what
+program treats dynamic cleanup as unknown.
+
+A complete application record can retain a bounded HIR demand graph for its
+executable and diagnostic roots. The graph records repeated demands before
+instance deduplication, persistent instance identities, class and enum shapes,
+and owners whose source body cannot be established. On an edited build that
+needs the recorded diagnostic implementations, the driver checks the unchanged
+source and dependency inputs, compares every observed real root with its
+recorded demands, and substitutes only the freshly checked body closures.
+The executable and diagnostic shape sets must each agree with the complete
+build. A signature-only function bound to the same application's verified
+record retains its old dependencies only when that function was already
+executable and has no separate diagnostic demands. A generated default
+constructor is attributed to its verified class-owned initializer schedule;
+its owner, base and field-initializer demands remain in the graph. An
+unauthenticated root, unresolved owner, changed shape, or unavailable proof
+causes a full rebuild.
+The independent pointer, storage, retention and adapter checks still apply.
+The graph is not itself permission to skip a borrow check.
+
+For source-input procedural macros, the record stores the opening braces that
+the loader selected from resolved imports. Edit detection lexes both the
+producer and the current source with their respective loader selections.
+Selected grammar changes in untouched code, malformed captures and macro
+arguments outside an edited body force a complete build. The edited body's
+macro input is checked again by the ordinary frontend.
+
+Every complete build also records, whatever its entry depends on, what
 indirect calls and adapters reach without naming it: by persistent identity,
 each function whose address the program takes, each function a native
 callback or thread task adapter runs and each dependency lambda a pointer or

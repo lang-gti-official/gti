@@ -3204,7 +3204,15 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
     scope.recordWrittenUses = options.recordWrittenUses;
-    scope.recordDemands = options.recordWrittenUses;
+    scope.recordDemands =
+        options.recordWrittenUses ||
+        std::ranges::any_of(result.sourceGraph.sourceUnits(),
+                            [](const SourceUnit &unit) {
+                              return std::ranges::any_of(
+                                  unit.packageEntries, [](const auto &entry) {
+                                    return entry && entry->application;
+                                  });
+                            });
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
@@ -3217,7 +3225,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     for (const auto &entries : unit.packageEntries)
       if (entries && entries->application &&
           (!entries->implementations.empty() ||
-           !entries->pointerFunctions.empty() ||
+           !entries->diagnosticImplementations.empty() ||
+           entries->applicationDemands || !entries->pointerFunctions.empty() ||
            !entries->addressTakenLambdas.empty()))
         previous = entries.get();
   // So may an indirect call reach each function whose address it takes.
@@ -3321,13 +3330,93 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     if (hir.demands)
       std::fprintf(stderr,
                    "gti hir demands: roots=%zu edges=%zu unresolved=%zu "
-                   "closed=%d\n",
+                   "closed=%d complete=%d\n",
                    hir.demands->roots.size(), hir.demands->edges.size(),
-                   hir.demands->unresolvedOwners.size(), hir.demands->complete);
+                   hir.demands->unresolvedOwners.size(), hir.demands->closed,
+                   hir.demands->complete);
     else
       std::fprintf(stderr, "gti hir demands: unavailable\n");
   }
-  result.hirDemands = std::move(hir.demands);
+  result.applicationDemands.reset();
+  result.diagnosticInventory.reset();
+  result.reusedDiagnosticInventory = false;
+  result.diagnosticDemandProofMissing = false;
+  if (result.hirValid && hir.demands && hir.demands->closed)
+    result.applicationDemands =
+        applicationDemandGraph(model, hir.program, *hir.demands);
+  // The edited HIR omits application bodies that were checked in the
+  // producer. Its new body demands must match that producer before the old
+  // diagnostic-only dynamic implementations may be assumed by MIR's borrow
+  // check. A failed or ambiguous proof leaves the ordinary full retry intact.
+  const CheckedPackageEntries *previous = nullptr;
+  bool ambiguousApplication = false;
+  for (const SourceUnit &unit : result.sourceGraph.sourceUnits())
+    for (const auto &entry : unit.packageEntries)
+      if (entry && entry->application) {
+        if (previous && previous != entry.get())
+          ambiguousApplication = true;
+        previous = entry.get();
+      }
+  // An unavailable producer inventory is not a checked empty inventory.
+  // When the diagnostic and executable implementation maps agree, the
+  // existing executable inventory proof already covers every dynamic target.
+  // Otherwise omitted diagnostic targets require a proved closure; an absent
+  // graph or incomplete current prefix forces a full retry.
+  const bool needsDiagnosticProof =
+      previous && !options.retainApplicationBodies &&
+      (!previous->diagnosticInventoryKnown ||
+       (previous->diagnosticSuffixPresent &&
+        previous->diagnosticImplementations != previous->implementations));
+  const bool matchedDiagnosticProof =
+      needsDiagnosticProof && previous->applicationRootsStable &&
+      result.hirValid && !ambiguousApplication &&
+      previous->applicationDemands && result.applicationDemands &&
+      applicationDemandClosureMatches(*previous->applicationDemands,
+                                      *result.applicationDemands,
+                                      previous->edited);
+  result.diagnosticDemandProofMissing =
+      needsDiagnosticProof && !matchedDiagnosticProof;
+  if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+      trace && std::string_view(trace) == "1" && previous)
+    std::fprintf(
+        stderr,
+        "gti diagnostic demand proof: old=%d observed=%d "
+        "diagnostic=%zu known=%d suffix=%d edited=%zu prefix=%d matched=%d\n",
+        previous->applicationDemands != nullptr,
+        result.applicationDemands.has_value(),
+        previous->diagnosticImplementations.size(),
+        previous->diagnosticInventoryKnown, previous->diagnosticSuffixPresent,
+        previous->edited.size(), hir.reachable.has_value(),
+        matchedDiagnosticProof);
+  if (matchedDiagnosticProof) {
+    const auto shapes = applicationClassShapes(model, hir.program);
+    const auto assumeDiagnostic = [&](HirProgram &checked) {
+      const std::size_t count = checked.classInstances().size();
+      const std::set<std::string> present(shapes.begin(),
+                                          shapes.begin() + count);
+      auto hidden = checked.hiddenImplementations();
+      for (std::size_t index = 0; index < count; ++index) {
+        const auto recorded =
+            previous->diagnosticImplementations.find(shapes[index]);
+        if (shapes[index].empty() ||
+            recorded == previous->diagnosticImplementations.end())
+          continue;
+        for (const auto &[shape, borrowFree] : recorded->second) {
+          if (present.contains(shape))
+            continue;
+          const auto [found, inserted] =
+              hidden[index + 1].emplace(shape, borrowFree);
+          if (!inserted)
+            found->second = found->second && borrowFree;
+        }
+      }
+      checked.setHiddenImplementations(std::move(hidden));
+    };
+    if (hir.borrowChecked)
+      assumeDiagnostic(*hir.borrowChecked);
+    assumeDiagnostic(hir.program);
+    result.reusedDiagnosticInventory = true;
+  }
   result.hir = std::move(hir.program);
   append(result.diagnostics, hir.diagnostics);
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
@@ -3474,6 +3563,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   const bool capturePointers = options.recordWrittenUses || partialApplication;
   const bool checksDiagnosticPrefix =
       hir.reachable && !options.retainApplicationBodies;
+  result.hadSeparateDiagnosticHir = checksDiagnosticPrefix;
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
@@ -3531,7 +3621,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       } else {
         if (rejectedAwaitHolds(complete.program, checked))
           return;
-        if (options.recordWrittenUses) {
+        if (options.recordWrittenUses || result.reusedDiagnosticInventory) {
           const auto ids = persistentInstanceIdentities(model, checked);
           result.diagnosticInventory = applicationInventory(
               model, result.sourceGraph, checked, complete.program, ids);
