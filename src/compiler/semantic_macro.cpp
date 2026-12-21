@@ -758,12 +758,6 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         if (!result)
           result = std::move(context.stagingRejection);
         if (!result || !context.proceduralResult) {
-          // A refusal adds nothing to the error that caused it, and the
-          // interpreter reports only that error.
-          if (context.refusalExplained) {
-            currentType = SemanticType::Unknown;
-            return true;
-          }
           if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
           } else if (result) {
@@ -782,6 +776,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             if (!result->location.lexeme.empty())
               diagnostics.back().related.push_back(
                   {tokenSpan(result->location), "Evaluation stopped here."});
+          }
+          // A refusal adds nothing to the error that caused it, and the
+          // interpreter reports only that error. It is kept until the
+          // analysis ends (settleOmittedRefusal).
+          if (context.refusalExplained) {
+            omittedRefusal = std::move(diagnostics.back());
+            diagnostics.pop_back();
           }
           currentType = SemanticType::Unknown;
           return true;

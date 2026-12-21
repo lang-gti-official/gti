@@ -342,6 +342,13 @@ public:
                            const ProgramRequest &request);
 
   [[nodiscard]] bool hadError() const;
+  // A native refusal left out because an error already in `diagnostics`
+  // explains it. It belongs to that list and leaves with it.
+  std::optional<SemanticDiagnostic> omittedRefusal;
+  // Ends an analysis: whatever became of the error that explained an omitted
+  // refusal, a list without an error reports the refusal. An unexpanded macro
+  // can therefore never pass.
+  void settleOmittedRefusal();
 
   [[nodiscard]] const std::vector<SemanticDiagnostic> &errors() const;
 
@@ -385,6 +392,7 @@ public:
         : visitor(visitor), detachedModel(std::move(visitor.semanticModel)),
           baseModel(visitor.summaryBase ? *visitor.summaryBase : detachedModel),
           baseDiagnostics(std::move(visitor.diagnostics)),
+          baseRefusal(std::exchange(visitor.omittedRefusal, std::nullopt)),
           savedGenericParameterId(visitor.nextGenericParameterId),
           savedConstructorId(visitor.nextConstructorId),
           savedFunctionId(visitor.nextFunctionId),
@@ -450,6 +458,7 @@ public:
           visitor.nextConstructorId != savedConstructorId ||
           visitor.nextFunctionId != savedFunctionId ||
           visitor.nextLambdaId != savedLambdaId;
+      visitor.settleOmittedRefusal();
       SemanticInstanceAnalysis result{.model = std::move(visitor.semanticModel),
                                       .diagnostics =
                                           std::move(visitor.diagnostics)};
@@ -459,6 +468,7 @@ public:
       visitor.requestSession.fullExpressionStates =
           std::move(savedFullExpressionStates);
       visitor.diagnostics = std::move(baseDiagnostics);
+      visitor.omittedRefusal = std::move(baseRefusal);
       visitor.nextGenericParameterId = savedGenericParameterId;
       visitor.nextConstructorId = savedConstructorId;
       visitor.nextFunctionId = savedFunctionId;
@@ -479,6 +489,7 @@ public:
     SemanticModel detachedModel;
     const SemanticModel &baseModel;
     std::vector<SemanticDiagnostic> baseDiagnostics;
+    std::optional<SemanticDiagnostic> baseRefusal;
     GenericParameterId savedGenericParameterId;
     ConstructorId savedConstructorId;
     FunctionId savedFunctionId;
@@ -693,6 +704,7 @@ public:
       // makes them available, and it is repeated once any of them is.
       BodyContext::AttemptNeeds needs;
       const std::size_t diagnosticMark = diagnostics.size();
+      auto enclosingRefusal = omittedRefusal;
       {
         const FunctionDemandScope probe(semanticModel, &consulted);
         if (context != nullptr && context->anyUnfinished()) {
@@ -710,7 +722,10 @@ public:
       // its diagnostics are set aside so they cannot refuse the late demand
       // that completes it, and return unless the attempt is repeated.
       std::vector<Diagnostic> attemptDiagnostics;
+      std::optional<SemanticDiagnostic> attemptRefusal;
       if (!needed.empty()) {
+        attemptRefusal =
+            std::exchange(omittedRefusal, std::move(enclosingRefusal));
         attemptDiagnostics.assign(
             std::make_move_iterator(
                 diagnostics.begin() +
@@ -722,6 +737,8 @@ public:
         diagnostics.insert(diagnostics.end(),
                            std::make_move_iterator(attemptDiagnostics.begin()),
                            std::make_move_iterator(attemptDiagnostics.end()));
+        if (attemptRefusal)
+          omittedRefusal = std::move(attemptRefusal);
         for (const FunctionDecl *body : needed)
           if (context->pending(body))
             context->need(*body);
@@ -8539,6 +8556,7 @@ private:
     struct PreambleBody {
       std::vector<Diagnostic> diagnostics;
       std::vector<FunctionId> demands;
+      std::optional<Diagnostic> omittedRefusal;
     };
     std::unordered_map<const FunctionDecl *, PreambleBody> preambleBodies;
     std::vector<const FunctionDecl *> preambleBodyOrder;
@@ -8935,6 +8953,7 @@ private:
     std::shared_ptr<std::size_t> requirementQueryWork;
     std::size_t requirementQueryCharged = 0;
     bool nativeObjectLayout = false;
+    std::optional<SemanticDiagnostic> omittedRefusal;
   };
   [[nodiscard]] AttemptCheckpoint captureAttemptCheckpoint() const;
   // Restores `checkpoint` except diagnostics, which the caller manages.

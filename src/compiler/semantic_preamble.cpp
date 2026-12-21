@@ -341,6 +341,7 @@ auto SemanticVisitor::Impl::checkResumed(const Program &program) -> bool {
   // As in check(): no worker copied mid-analysis serves concrete requests.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleOmittedRefusal();
   return !hadError();
 }
 
@@ -391,6 +392,13 @@ auto SemanticVisitor::Impl::reachPreambleBodies(
       errors = errors || diagnostic.severity == DiagnosticSeverity::Error;
       diagnostics.push_back(diagnostic);
     }
+    if (const auto &refusal = bodies.at(declaration).omittedRefusal)
+      omittedRefusal = refusal;
+  }
+  // The analysis settles it at its end; after that end, it is settled here.
+  if (lateDemandReady && omittedRefusal) {
+    settleOmittedRefusal();
+    errors = errors || hadError();
   }
   if (workMetrics != nullptr && countsPreambleReach)
     workMetrics->semanticPreambleReachedBodies += reached.size();
