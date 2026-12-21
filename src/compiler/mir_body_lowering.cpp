@@ -1879,9 +1879,15 @@ private:
                  actual->second->begin(), actual->second->end(), [&](auto id) {
                    // A formal's own loan is held for the whole body.
                    const MirLoan &loan = output.loans[id - 1];
-                   return expected.contains(id) &&
-                          (joinable(id) ||
-                           (loan.kind == MirLoanKind::Parameter && loan.entry));
+                   if (expected.contains(id))
+                     return joinable(id) ||
+                            (loan.kind == MirLoanKind::Parameter && loan.entry);
+                   // The other path stored this group into the local and
+                   // ended it after the local's last use there.
+                   return joinable(id) && !loan.entry &&
+                          std::find(loan.carriers.begin(), loan.carriers.end(),
+                                    binding) != loan.carriers.end() &&
+                          !loanIsActive(scopes, id);
                  });
     };
     for (const auto &[binding, loans] : left)
@@ -13128,11 +13134,20 @@ private:
             const auto index = root.kind == MirPlaceRootKind::Binding
                                    ? effects.parameter(root)
                                    : std::nullopt;
-            if (index && *index < call.parameterTypes.size() &&
-                opaqueBorrowResult(value) &&
-                mir_detail::opaqueResultLendsReferentContents(
-                    *retainingProgram, value.info.type,
-                    call.parameterTypes[*index]))
+            // So does the receiver, when an accessor's result names it
+            // (`v[i].clone()`).
+            const auto *receiver =
+                root.kind == MirPlaceRootKind::This
+                    ? output.findPlace(placeForValue(*actual))
+                    : nullptr;
+            const bool accessedReceiver =
+                receiver != nullptr && receiver->root == MirPlaceRootKind::Loan;
+            if (opaqueBorrowResult(value) &&
+                (accessedReceiver ||
+                 (index && *index < call.parameterTypes.size() &&
+                  mir_detail::opaqueResultLendsReferentContents(
+                      *retainingProgram, value.info.type,
+                      call.parameterTypes[*index]))))
               if (const auto referent = referentLocalContents(*actual);
                   referent &&
                   std::none_of(referent->groups.begin(), referent->groups.end(),
@@ -14478,6 +14493,19 @@ private:
               dependencies->dependencies = rewritten;
           }
         }
+      }
+      // The elements keep the owners themselves borrowed, not the accessor
+      // results the call read them through (`make(owner[0])`). Another value
+      // may replace this one, or join it after a branch. A result made through
+      // an exclusive reference keeps that link: until the result ends, the
+      // owner may not even be read.
+      if (kind == MirLoanKind::Stored && opaqueBorrowResult(value)) {
+        bool exclusive = false;
+        for (auto id = output.loans[loan - 1].parent; id != 0 && !exclusive;
+             id = output.loans[id - 1].parent)
+          exclusive = output.loans[id - 1].access == AccessMode::Mutable;
+        if (!exclusive)
+          rootGroup(output.loans[loan - 1]);
       }
       // RFC 0003 M6: an opaque result's own loan borrows its suppliers, while
       // elements it copied from a supplier still hold what that supplier

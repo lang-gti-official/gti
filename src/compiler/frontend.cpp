@@ -759,6 +759,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       check.diagnostics.back().hints.emplace_back(
           "Store a copy instead, such as a std::string.");
   };
+  const std::string expiredBorrow =
+      "Cannot use a borrowed value after its owner or retained dependency has "
+      "become unavailable.";
   // A body's user rejection explains why its construction stopped; any
   // structural failure it caused in the same body is a consequence of that
   // rejection, not an internal error.
@@ -925,6 +928,23 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                              error.borrow);
         continue;
       }
+    // So does its report of an element whose borrow ended: name the read.
+    if (error.borrow.kind == MirBorrowRejectionKind::ExpiredDependency &&
+        !error.source) {
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const auto *block = lowered ? lowered->findBlock(error.block) : nullptr;
+      const HirValue *read = nullptr;
+      if (block && source)
+        for (const MirInstruction &instruction : block->instructions)
+          if (instruction.id == error.instruction && instruction.hirValue)
+            read = source->findValue(instruction.hirValue);
+      if (read && read->source) {
+        add(tokenSpan(expressionAnchorToken(*read->source)), expiredBorrow,
+            "GTI-S2017");
+        continue;
+      }
+    }
     if (error.borrow.kind == MirBorrowRejectionKind::None || !error.source) {
       check.internal = true;
       continue;
@@ -976,10 +996,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         addGuarded(tokenSpan(expressionAnchorToken(*stored->source)));
         continue;
       }
-      add(*error.source,
-          "Cannot use a borrowed value after its owner or retained dependency "
-          "has become unavailable.",
-          "GTI-S2017", &error);
+      add(*error.source, expiredBorrow, "GTI-S2017", &error);
     } else if (error.borrow.kind == MirBorrowRejectionKind::Escape)
       addExplainedEscape(*error.source, error.body.kind, error.body.owner,
                          error.borrow);

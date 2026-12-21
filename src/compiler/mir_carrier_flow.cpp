@@ -196,7 +196,13 @@ bool mirRootedGroup(const MirBody &body, const MirLoan &group,
                std::equal(lent->projections.begin(), lent->projections.end(),
                           owner->projections.begin());
       };
-      if (!mirPlainStoredDependency(next) || !owner ||
+      // A view made through another view reaches the owner through that view's
+      // own references, which the walk checks next.
+      MirLoan carrier = *next;
+      carrier.parent = 0;
+      if (carrier.storedDependency && held(carrier.storedDependency))
+        carrier.storedDependency = 0;
+      if (!mirPlainStoredDependency(&carrier) || !owner ||
           !group.additionalDependencies.empty() ||
           (!lends(next->source) &&
            std::none_of(next->additionalDependencies.begin(),

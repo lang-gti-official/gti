@@ -3363,6 +3363,33 @@ ownedCallResultContents(const MirProgram &program, const MirBody &body,
   return contract ? liveResultContents(body, call.id, flow) : std::nullopt;
 }
 
+// The dependency a reference into an owner names: the one group the owner
+// holds there, or none when it holds several. Lowering also names none when
+// another store gives the owner a different group elsewhere in the body, since
+// which group the owner holds then depends on the point. The live contents
+// were proved for this call, so naming none loses nothing.
+[[nodiscard]] bool namesOwnedContents(const MirBody &body, const MirLoan &loan,
+                                      const std::vector<MirLoanId> &contents) {
+  if (loan.storedDependency ==
+      (contents.size() == 1 ? contents.front() : MirLoanId{0}))
+    return true;
+  const auto *source = body.findPlace(loan.source);
+  if (loan.storedDependency || !source ||
+      source->root != MirPlaceRootKind::Binding)
+    return false;
+  return std::any_of(
+      body.loans.begin(), body.loans.end(), [&](const MirLoan &group) {
+        const auto dependency = group.kind == MirLoanKind::Stored
+                                    ? group.id
+                                    : group.storedDependency;
+        return dependency &&
+               std::find(contents.begin(), contents.end(), dependency) ==
+                   contents.end() &&
+               std::find(group.carriers.begin(), group.carriers.end(),
+                         source->binding) != group.carriers.end();
+      });
+}
+
 [[nodiscard]] const MirInstruction *
 uniqueLocalInitialization(const MirBody &body, const MirPlace &source) {
   // Prove the actual initializer and absence of writes independently: erased
@@ -6110,19 +6137,26 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           return std::nullopt;
         const auto *input = definitionFor(body, operand.value);
         if (!input || input->kind != MirInstructionKind::CallInput ||
-            input->callInputKind != HirCallInputKind::Value ||
+            (input->callInputKind != HirCallInputKind::Value &&
+             input->callInputKind != HirCallInputKind::MoveValue) ||
             input->operands.size() != 1 ||
             input->operands.front().kind != MirOperandKind::Value)
           return std::nullopt;
         const auto *copy = definitionFor(body, input->operands.front().value);
-        if (!copy || copy->kind != MirInstructionKind::Load ||
+        // A container is moved in rather than copied (RFC 0003 M6).
+        const bool moved =
+            copy && copy->kind == MirInstructionKind::Move &&
+            input->callInputKind == HirCallInputKind::MoveValue &&
+            opaqueBorrowResult(program, instruction.info.type);
+        if (!copy || (copy->kind != MirInstructionKind::Load && !moved) ||
             copy->operands.size() != 1 ||
-            copy->operands.front().kind != MirOperandKind::Copy)
+            copy->operands.front().kind !=
+                (moved ? MirOperandKind::Move : MirOperandKind::Copy))
           return std::nullopt;
         const auto *place = body.findPlace(copy->operands.front().place);
         if (!place || place->root != MirPlaceRootKind::Binding ||
             !place->projections.empty() ||
-            !isPotentiallyBorrowedCarrier(program, place->type))
+            (!moved && !isPotentiallyBorrowedCarrier(program, place->type)))
           return std::nullopt;
         if (!carriedValues)
           carriedValues = carrierAnalysis.flow(body);
@@ -6140,7 +6174,15 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           if (!held || std::find(held->carriers.begin(), held->carriers.end(),
                                  place->binding) == held->carriers.end())
             return std::nullopt;
-          several = several || (source && *source != held->source);
+          // Two groups may name one owner through places of the same path.
+          const auto *known = source ? body.findPlace(*source) : nullptr;
+          const auto *next = body.findPlace(held->source);
+          several = several || (source && *source != held->source &&
+                                !(known && next &&
+                                  known->root == MirPlaceRootKind::Binding &&
+                                  next->root == MirPlaceRootKind::Binding &&
+                                  known->binding == next->binding &&
+                                  known->projections == next->projections));
           source = held->source;
         }
         return several ? std::optional<MirPlaceId>{place->id} : source;
@@ -6995,9 +7037,7 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             carriedValues = carrierAnalysis.flow(body);
           if (const auto contents = ownedCallResultContents(
                   program, body, instruction, *carriedValues);
-              contents &&
-              loan->storedDependency ==
-                  (contents->size() == 1 ? contents->front() : MirLoanId{0}))
+              contents && namesOwnedContents(body, *loan, *contents))
             return true;
           // A class-region result can name the retained storage behind a
           // stored receiver reference. Its selected source was verified
@@ -7236,11 +7276,27 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             (!loan->additionalSources().empty() &&
              !exactMirCapabilityClass(program, instruction.info.type,
                                       CompilerCapabilityTypeKind::AsyncTask)) ||
-            !instruction.borrowArguments.empty())
-          return verificationFailure(
+            !instruction.borrowArguments.empty()) {
+          auto rejected = verificationFailure(
               body, owner,
               "carrier reference result requires one exact stored dependency",
               block.id, instruction.id);
+          // An element made through an exclusive reference depends on that
+          // reference, which the container holding the element does not keep.
+          if (!carriedValues)
+            carriedValues = carrierAnalysis.flow(body);
+          const auto &reads = carriedValues->resultSourceContents;
+          if (const auto read = reads.find(instruction.id);
+              carriedValues->effectsComplete && read != reads.end() &&
+              read->second)
+            for (const auto id : *read->second)
+              if (const auto *held = body.findLoan(id);
+                  held && held->kind == MirLoanKind::Stored && held->parent)
+                rejected.errors.back().borrow = {
+                    .kind = MirBorrowRejectionKind::ExpiredDependency,
+                    .loan = id};
+          return rejected;
+        }
         continue;
       }
       {
@@ -8726,9 +8782,7 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
           if (const auto contents =
                   ownedCallResultContents(program, body, call, *resultContents);
               contents && !contents->empty()) {
-            const auto expected =
-                contents->size() == 1 ? contents->front() : MirLoanId{0};
-            if (loan.storedDependency != expected)
+            if (!namesOwnedContents(body, loan, *contents))
               return verificationFailure(body, owner,
                                          "owner-aware result dependency "
                                          "differs from its post-call contents",
