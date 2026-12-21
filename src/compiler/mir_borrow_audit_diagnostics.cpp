@@ -162,9 +162,17 @@ mirRawAuditDiagnostics(const MirProgram &program, const HirProgram &hir,
 std::vector<Diagnostic>
 mirPersistentStorageDiagnostics(const MirProgram &program,
                                 const HirProgram &hir,
-                                const std::string &fallbackSource) {
+                                const std::string &fallbackSource,
+                                std::vector<MirBodyAddress> &packageSources) {
   std::vector<Diagnostic> diagnostics;
+  bool covered = true;
   for (const auto &finding : auditMirPersistentStorageBorrows(program)) {
+    covered &= finding.packageCandidateCoverageComplete &&
+               !finding.packageSourceCandidates.empty();
+    if (covered)
+      packageSources.insert(packageSources.end(),
+                            finding.packageSourceCandidates.begin(),
+                            finding.packageSourceCandidates.end());
     const bool unknown = finding.unknownEffects && !finding.accessBody;
     Diagnostic diagnostic = makeDiagnostic(
         "GTI-S2045", DiagnosticPhase::Semantics,
@@ -192,6 +200,8 @@ mirPersistentStorageDiagnostics(const MirProgram &program,
         "accessing the same storage inside the call.");
     addUnique(diagnostics, std::move(diagnostic));
   }
+  if (!covered)
+    packageSources.clear();
   return diagnostics;
 }
 

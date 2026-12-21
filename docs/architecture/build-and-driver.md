@@ -4557,9 +4557,17 @@ covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
 the package's sources instead, which say which part of the storage is used.
-After a clean source retry, an incremental build can remember to try that
-route first on the next complete build. The hint only selects the order of
-analysis. It still checks the current source, and a failure or diagnostic
+For a persistent-storage invocation, the MIR audit can identify the bound
+package functions that contributed the conflicting symbol. When their current
+source bodies and the complete contributing set are known, the frontend first
+rechecks those bodies while retaining unrelated package bindings. The ordinary
+MIR check must then accept the resulting projected effects. Unknown targets,
+missing source, a remaining rejection or any other selected-source failure
+take the complete package-source retry. A successful selective retry does not set the next-build preference
+hint because other package bindings were retained.
+After a clean complete-source retry, an incremental build can remember to try
+that route first on the next complete build. The hint only selects the order
+of analysis. It still checks the current source, and a failure or diagnostic
 from the preferred route sends the request through the ordinary package-first
 path. Partial builds from application records use their own checked closure.
 The application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage

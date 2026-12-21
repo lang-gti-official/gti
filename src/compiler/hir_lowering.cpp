@@ -40,7 +40,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache), reuse(scope.reuse),
-        packageGraph(scope.packageGraph),
+        packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
@@ -2877,7 +2877,8 @@ private:
     if (declaration == nullptr || declaration->declaration == nullptr) {
       return;
     }
-    if (packageGraph) {
+    if (packageGraph &&
+        (!packageSources || !packageSources->contains(snapshot.source))) {
       const auto *unit = packageGraph->findUnit(snapshot.sourceUnit);
       if (unit && (packageGraph->isCompilerTrusted(unit->id) ||
                    !unit->verifiedPackageBodies ||
@@ -9035,6 +9036,7 @@ private:
   HirExpressionCache *expressionCache = nullptr;
   LoweringReuse *reuse = nullptr;
   const SourceGraph *packageGraph;
+  const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;

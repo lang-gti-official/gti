@@ -410,13 +410,16 @@ private:
   static void append(std::vector<Diagnostic> &destination,
                      const std::vector<DiagnosticType> &source);
 
-  HirLoweringResult lowerHir(const FrontendResult &result,
-                             SemanticVisitor &semantic,
-                             bool includeLibraryBodies, bool bindPackages,
-                             LoweringReuse *reuse) const;
-  void verifyLowering(const std::filesystem::path &entryPath,
-                      FrontendResult &result, HirLoweringResult &hir,
-                      const SemanticModel &model, LoweringReuse *reuse) const;
+  HirLoweringResult
+  lowerHir(const FrontendResult &result, SemanticVisitor &semantic,
+           bool includeLibraryBodies, bool bindPackages,
+           const std::unordered_set<const FunctionDecl *> &packageSources,
+           LoweringReuse *reuse) const;
+  void
+  verifyLowering(const std::filesystem::path &entryPath, FrontendResult &result,
+                 HirLoweringResult &hir, const SemanticModel &model,
+                 LoweringReuse *reuse,
+                 std::unordered_set<const FunctionDecl *> &retrySources) const;
 
   FrontendOptions options;
 };
