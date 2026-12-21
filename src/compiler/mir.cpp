@@ -5152,6 +5152,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   // the same loans shares the one exclusive borrow with it, as two shared
   // reborrows of a `&mut` do in Rust, so the result does not exclude it.
   std::vector<std::vector<MirLoanId>> exclusiveThrough(body.loans.size());
+  // The results of calls that borrow an input exclusively, such as a `mut`
+  // method's receiver.
+  std::vector<bool> takesExclusiveAccess(body.loans.size(), false);
   const auto readOnlyLoan = [](const MirLoan &loan) {
     return loan.access == AccessMode::ReadOnly &&
            std::none_of(loan.additionalDependencies.begin(),
@@ -5224,7 +5227,6 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     // held `mut` stored region leaves that receiver shared: the stored loan
     // keeps the source exclusive, and the carrier's other fields stay
     // readable.
-    std::vector<bool> takesExclusiveAccess(body.loans.size(), false);
     for (const MirBlock &block : body.blocks)
       for (const MirInstruction &instruction : block.instructions)
         if (instruction.loan && *instruction.loan != 0 &&
@@ -5365,6 +5367,58 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     const auto &through = madeThrough[loan - 1];
     return std::find(through.begin(), through.end(), held) != through.end();
   };
+  // `view = View(holder.change())`, where `change` is a `mut` method, keeps
+  // `holder` exclusively borrowed while `view` is live, and so does each view
+  // made from `view`. A loan without a parent keeps no link to that call, so
+  // record the calls it was reached through and the places each one borrows.
+  struct ExclusiveOrigin {
+    MirLoanId taken;
+    MirPlaceId place;
+  };
+  std::vector<std::vector<ExclusiveOrigin>> exclusiveOrigins(body.loans.size());
+  if (std::find(takesExclusiveAccess.begin(), takesExclusiveAccess.end(),
+                true) != takesExclusiveAccess.end())
+    for (const MirLoan &loan : body.loans) {
+      if (loan.entry || loan.parent != 0 || loan.storedDependency != 0)
+        continue;
+      std::vector<ExclusiveOrigin> &origins = exclusiveOrigins[loan.id - 1];
+      std::unordered_set<MirLoanId> seen{0, loan.id};
+      std::vector<MirLoanId> next = exclusiveThrough[loan.id - 1];
+      const auto &through = madeThrough[loan.id - 1];
+      next.insert(next.end(), through.begin(), through.end());
+      while (!next.empty()) {
+        const MirLoanId id = next.back();
+        next.pop_back();
+        if (!seen.insert(id).second)
+          continue;
+        const MirLoan &from = body.loans[id - 1];
+        if (from.exclusiveSource && takesExclusiveAccess[id - 1] &&
+            exclusiveThrough[id - 1].empty()) {
+          origins.push_back({id, from.source});
+          for (const MirPlaceId carrier : exclusiveCarrierPlaces[id - 1])
+            origins.push_back({id, carrier});
+          std::unordered_set<MirLoanId> above{0};
+          std::vector<MirLoanId> ancestors{from.parent, from.storedDependency};
+          while (!ancestors.empty()) {
+            const MirLoanId held = ancestors.back();
+            ancestors.pop_back();
+            if (!above.insert(held).second)
+              continue;
+            const MirLoan &ancestor = body.loans[held - 1];
+            if (ancestor.access == AccessMode::Mutable)
+              origins.push_back({id, ancestor.source});
+            ancestors.push_back(ancestor.parent);
+            ancestors.push_back(ancestor.storedDependency);
+          }
+        }
+        next.insert(next.end(), exclusiveThrough[id - 1].begin(),
+                    exclusiveThrough[id - 1].end());
+        next.insert(next.end(), madeThrough[id - 1].begin(),
+                    madeThrough[id - 1].end());
+        next.push_back(from.parent);
+        next.push_back(from.storedDependency);
+      }
+    }
   // Sparse CFG snapshots omit inactive loans, not their proof obligations.
   // Use the original dense representation when IDs would cost more than the
   // state vector: a function with many simultaneously live loans must not pay
@@ -5924,21 +5978,89 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                 }));
           });
     };
+    // Whether `loan` was reached through `taken`: two shared borrows made from
+    // one exclusive result share it.
+    const auto madeFrom = [&](MirLoanId loan, MirLoanId taken) {
+      std::unordered_set<MirLoanId> seen{0};
+      std::vector<MirLoanId> pending{loan};
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        if (!seen.insert(id).second)
+          continue;
+        if (id == taken)
+          return true;
+        pending.push_back(body.loans[id - 1].parent);
+        pending.push_back(body.loans[id - 1].storedDependency);
+        for (const auto *made :
+             {&exclusiveThrough[id - 1], &madeThrough[id - 1]})
+          pending.insert(pending.end(), made->begin(), made->end());
+      }
+      return false;
+    };
+    // Whether reading `read` uses storage a `mut` method borrowed to make what
+    // `loan` was reached through.
+    const auto readsExclusiveOrigin = [&](const MirLoan &loan,
+                                          MirPlaceId placeId,
+                                          const MirCanonicalPlace &read) {
+      const auto &origins = exclusiveOrigins[loan.id - 1];
+      if (origins.empty())
+        return false;
+      const MirCanonicalPlace path =
+          canonicalPlace(body, placeId, bindingLoans, active, true);
+      return std::any_of(
+          origins.begin(), origins.end(), [&](const ExclusiveOrigin &origin) {
+            return origin.place != 0 &&
+                   !madeFrom(read.throughLoan, origin.taken) &&
+                   (canonicalPlacesOverlap(canonicalPlace(body, origin.place,
+                                                          bindingLoans, active),
+                                           read) ||
+                    canonicalPlacesOverlap(canonicalPlace(body, origin.place,
+                                                          bindingLoans, active,
+                                                          true),
+                                           path));
+          });
+    };
     // `view = View(holder.near())` shares the exclusive borrow that `holder`
     // holds of other storage. `holder` itself is only read, and stays readable.
+    // `view = View(holder.change())` does not leave it readable when `change`
+    // is a `mut` method.
     const auto readsLendingObject = [&](const MirLoan &loan,
-                                        const MirCanonicalPlace &read) {
-      const auto &through = exclusiveThrough[loan.id - 1];
-      return loan.access == AccessMode::ReadOnly &&
-             plainStoredDependency(loan.id) && !through.empty() &&
-             std::none_of(through.begin(), through.end(), [&](MirLoanId id) {
-               const MirLoan &taken = body.loans[id - 1];
-               return taken.access == AccessMode::Mutable &&
-                      canonicalPlacesOverlap(canonicalPlace(body, taken.source,
-                                                            bindingLoans,
-                                                            active),
-                                             read);
-             });
+                                        const MirCanonicalPlace &read,
+                                        MirLoanId reader) {
+      const auto overlapsRead = [&](MirPlaceId source) {
+        return canonicalPlacesOverlap(
+            canonicalPlace(body, source, bindingLoans, active), read);
+      };
+      std::unordered_set<MirLoanId> seen;
+      std::vector<MirLoanId> pending = exclusiveThrough[loan.id - 1];
+      if (loan.access != AccessMode::ReadOnly ||
+          !plainStoredDependency(loan.id) || pending.empty())
+        return false;
+      while (!pending.empty()) {
+        const MirLoanId id = pending.back();
+        pending.pop_back();
+        if (id == 0 || !seen.insert(id).second)
+          continue;
+        const MirLoan &from = body.loans[id - 1];
+        const std::vector<MirLoanId> &through = exclusiveThrough[id - 1];
+        // The call that made this loan had exclusive access to its source and
+        // to every object it reached that source through.
+        const bool taken = from.access == AccessMode::Mutable ||
+                           (from.exclusiveSource && through.empty() &&
+                            (takesExclusiveAccess[id - 1] ||
+                             (from.parent == 0 && from.storedDependency == 0)));
+        const auto &carriers = exclusiveCarrierPlaces[id - 1];
+        if (taken &&
+            (overlapsRead(from.source) ||
+             std::any_of(carriers.begin(), carriers.end(), overlapsRead)) &&
+            !madeFrom(reader, id))
+          return false;
+        pending.insert(pending.end(), through.begin(), through.end());
+        pending.push_back(from.parent);
+        pending.push_back(from.storedDependency);
+      }
+      return true;
     };
     // `lends` marks an access that hands out a reference to the place (a
     // borrow operand), through which its reference fields reach their
@@ -6425,7 +6547,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             !staticCarrierRootLoan(body, loan) &&
             overlapsProtected(protectedPlace, &primarySharedReach) &&
             ((write && !primarySharedReach) ||
-             (loan.excludesOtherAccess() && !readsLendingObject(loan, place)));
+             (loan.excludesOtherAccess() &&
+              !readsLendingObject(loan, place, place.throughLoan)));
         const auto &carriers = exclusiveCarrierPlaces[loan.id - 1];
         const bool carrierConflict =
             std::any_of(carriers.begin(), carriers.end(), [&](MirPlaceId id) {
@@ -6435,6 +6558,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         if (!primaryConflict && !additionalConflict && !carrierConflict &&
             !carrierFieldOverlap(place, loan.id) &&
             !reachedThroughBorrowed(loan, placeId, write) &&
+            (write || !readsExclusiveOrigin(loan, placeId, place)) &&
             (wasMadeThrough(place.throughLoan, loan.id) ||
              !reachesMadeThrough(
                  loan, place.throughLoan, write, [&](MirPlaceId source) {
@@ -6714,23 +6838,40 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                      active[child.id - 1] != MirLoanFlowState::Inactive;
             });
         // A field of the carrier lends only what that field holds.
-        if (!borrowed->projections.empty() &&
-            std::none_of(
-                body.loans.begin(), body.loans.end(), [&](const auto &child) {
-                  return child.parent == loan &&
-                         active[child.id - 1] != MirLoanFlowState::Inactive &&
-                         holdsUnder(
-                             body.loans[loan - 1], *borrowed,
-                             [&](MirPlaceId source, AccessMode access) {
-                               return access == AccessMode::Mutable &&
-                                      canonicalPlacesOverlap(
-                                          canonicalPlace(body, source,
-                                                         bindingLoans, active),
-                                          canonicalPlace(body, child.source,
-                                                         bindingLoans, active));
-                             });
-                }))
+        const bool whole = borrowed->projections.empty();
+        const auto child = std::find_if(
+            body.loans.begin(), body.loans.end(), [&](const auto &candidate) {
+              return candidate.parent == loan &&
+                     active[candidate.id - 1] != MirLoanFlowState::Inactive &&
+                     (whole ||
+                      holdsUnder(
+                          body.loans[loan - 1], *borrowed,
+                          [&](MirPlaceId source, AccessMode access) {
+                            return access == AccessMode::Mutable &&
+                                   canonicalPlacesOverlap(
+                                       canonicalPlace(body, source,
+                                                      bindingLoans, active),
+                                       canonicalPlace(body, candidate.source,
+                                                      bindingLoans, active));
+                          }));
+            });
+        if (!whole && child == body.loans.end())
           continue;
+        if (use == MirOperandKind::Move && child != body.loans.end()) {
+          MirVerificationResult rejected = failure(
+              body, owner,
+              "carrier of loan " + std::to_string(loan) +
+                  " is moved while child loan " + std::to_string(child->id) +
+                  " is active in " + context,
+              block.id, instruction);
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::Conflict,
+              .write = true,
+              .loanAccess = child->access,
+              .loan = child->id,
+              .instruction = MirInstructionKind::Move};
+          return rejected;
+        }
         if (write || exclusiveChild)
           if (auto invalid = requireActive(loan, context, instruction))
             return invalid;
@@ -9533,7 +9674,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                  !other.excludesOtherAccess()) ||
                 sharesExclusiveBorrow(other, loan) ||
                 (body.loans[loan - 1].access == AccessMode::ReadOnly &&
-                 readsLendingObject(other, childPlace));
+                 readsLendingObject(other, childPlace, loan));
             const bool compatibleReservationRead =
                 body.loans[loan - 1].access == AccessMode::ReadOnly &&
                 active[other.id - 1] == MirLoanFlowState::Reserved;

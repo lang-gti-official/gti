@@ -111,7 +111,7 @@ int read_through_a_reference() {
   mut std::vector<int> owner{};
   owner.push_back(41);
   int other = 1;
-  mut Holder<_> holder{owner};
+  Holder<_> holder{owner};
   mut View<_> view = View<_>(other);
   view = View<_>(holder.near());
   Holder<_>& alias = holder;
