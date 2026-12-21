@@ -500,7 +500,28 @@ GTI_UNIT_TEST(procedural_worker) {
   InputBroker recovered(inputPlan, retry.request, roots.request);
   for (const auto &query : queries)
     recovered.answer(query);
-  auto done = recovered.finish(roots.response);
+  std::string evidence;
+  auto done = recovered.finish(roots.response, &evidence);
+  require(evidence.size() == 128);
+  Caller replay;
+  replay.request.inputs = &inputs;
+  replay.request.cancelled = [&]() { return cancelled; };
+  auto initial = *replay.budget;
+  auto cached = roots.response;
+  cached.receipt = digest(evidence);
+  InputBroker interrupted(inputPlan, replay.request, roots.request);
+  require(interrupted.prepareReplay(cached, evidence));
+  cancelled = true;
+  refuses([&] { interrupted.finish(cached); });
+  cancelled = false;
+  InputBroker changed(inputPlan, replay.request, roots.request);
+  evidence.back() ^= 1;
+  cached.receipt = digest(evidence);
+  require(!changed.prepareReplay(cached, evidence));
+  refuses([&] { changed.finish(cached); });
+  require(replay.budget->nodes == initial.nodes &&
+          replay.budget->bytes == initial.bytes &&
+          replay.budget->tokens == initial.tokens);
   require(done.expression && done.expression->syntax->text == "v");
 
   // Abandoned reads keep the immutable snapshot without publishing build

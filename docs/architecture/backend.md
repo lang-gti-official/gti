@@ -4914,7 +4914,9 @@ retained native call chain before applying the same `track_caller` rules
 as the interpreter, including when the panic message is empty. A budget
 failure on that instruction keeps its own location and takes priority.
 
-For each forced invocation the driver emits and links a new host library.
+For each forced invocation the compiler restores or stages a verified
+producer. The driver checks for a replayable expansion before looking up
+a saved native library. A library miss requires fresh host emission and linking.
 The only permitted external definition is the versioned producer entry.
 The driver and worker inspect the linked image, including dynamic
 dependencies and initializers. Darwin permits the system umbrella.
@@ -4946,21 +4948,137 @@ bounds worker lifetime to 30 seconds. Each new request starts fresh.
 This is a restricted compiler profile, not an OS sandbox for arbitrary
 native libraries. The system compiler, linker, compiler installation and
 private temporary storage are trusted. The POSIX path targets Darwin and
-Linux with descriptor-closing spawn support. There is no resident worker,
-library cache or change to default execution.
+Linux with descriptor-closing spawn support. Each replay miss starts a new worker. The interpreter remains the default.
 
 `GTI_MACRO_ENGINE=aot GTI_TRACE_MACRO_UNITS=1 build-release/gti tests/project/verified_macro_unit/main.gti -o /tmp/choose`
 exercises the forced path. Run the output and check for exit status 20.
 The CLI and in-process source test runner share engine selection.
-Set `GTI_MACRO_DISABLE_REPLAY=1` for an independent interpreter run
-without expansion reuse. Forced AOT already disables that reuse.
+Set `GTI_MACRO_DISABLE_REPLAY=1` to force execution in the selected engine.
+AOT can still reuse a verified producer and native library in this mode.
 Match `macro-request` and `macro-outcome` against `macro-worker` and
-`macro-native` by request ID and producer. `GTI_TRACE_MACRO_INVENTORY=1`
+`macro-native` or a single `macro-replay` by request ID and producer. `GTI_TRACE_MACRO_INVENTORY=1`
 reports instruction, operation and intrinsic counts in each verified unit.
 The inventory includes dormant branches and is independent of execution. Timings in microseconds cover emission, linking,
 launch and send, time to readiness (including loading), loading,
 execution, receipt and total process/transport overhead excluding load
 and execution. The intervals overlap.
+
+#### Native expansion replay
+
+After native admission the driver looks in `.gti-macro-expansions-v1`.
+Records use the private store described below with a separate authentication
+domain and a 32 MiB cap. The key binds the native library identity, input
+spelling and ranges, binding relationships, remaining steps, syntax charges
+and limits, and call depth. Ordinary single-source inputs use relative
+coordinates so a moved invocation can hit. Mixed and generated origins keep
+exact coordinates.
+
+The record contains a validated derivation, outcome and charges. Typed
+handles use relative indices. Replay assigns the current request identity
+and generation and reconstructs syntax in a scratch arena with current
+origins, bindings and fresh names. It checks each package, dependency and
+file observation in order against the current snapshot, including missing
+files and content digests. A mismatch discards the attempt before following
+any later paths. Invalid or unavailable records also lead to native execution.
+
+The normal broker checks cancellation and validates the result or failure
+before publishing observations and charges. Caller analysis still resolves
+names and checks the expansion. Nested calls independently validate their
+own records against the same snapshot. A hit saves worker startup, loading
+and native execution while retaining syntax validation and parsing.
+`GTI_MACRO_DISABLE_CACHE=1` bypasses all three native stores.
+
+#### Checking native reuse
+
+The `macro_reuse_matrix` project exercises a successful caller and a failing
+caller of one producer. To audit additional direct source programs, supply
+entry files that each reach at least one procedural request. Use a new
+output directory for each run.
+
+```sh
+python3 scripts/build_window.py --kind suite -- python3 \
+  tests/project/macro_reuse_matrix/check_macro_reuse.py \
+  --gti build-release/gti --out build-release/reuse-audit \
+  tests/project/procedural_*/main.gti tests/project/procedural_inputs/nested.gti \
+  tests/project/procedural_inputs/read.gti
+```
+
+The audit first records native requests with replay disabled in an isolated
+namespace. It compares the interpreter, a fresh namespace, a warm process
+and storage-disabled execution against that inventory. Each request must
+have a matching producer and outcome. The comparison includes the first
+failure site, remaining budget, charged steps, sealing, diagnostics, exit
+status and emitted MIR digest. Native passes also check library identity,
+worker entry and publication. Serial cold execution must compile each
+distinct key once. Every warm request must reuse its producer and replay
+without a worker. The report counts these events separately and preserves
+per-process traces and outcomes for inspection.
+
+This direct-source audit assumes stable inputs and serial traces. Use the
+owning project tests for edits, concurrent writers, interruption and
+corruption. Repeat the admission run whenever the native profile changes.
+
+#### Native procedural library identity
+
+Set `GTI_TRACE_MACRO_LIBRARY_KEYS=1` with forced AOT to emit one
+`macro-library-key` record per admitted invocation before worker execution.
+Join it to the native trace by request and producer. The request number
+does not participate in the key. Forced AOT computes the key for reuse even when tracing is off.
+The interpreter does not compute this key.
+
+The driver hashes framed fields for the entry symbol (including the verified
+producer digest and root), grammar, ordered services and literals, worker
+protocol and syntax ABI. The compiler image digest covers the embedded
+worker services and cost implementation. The host backend contributes its
+LLVM version, object schema, CPU features, ABI, target layout and code
+generation settings. The application target is already in the producer.
+Compiler installation paths, caller tokens, fresh handles, observed files
+and per-call budgets are excluded. A file baked into the producer differs
+from a file read during execution. The latter invalidates expansion reuse
+alone.
+
+Missing compatibility evidence yields `key=unavailable` and never authorizes
+reuse. This key identifies a library candidate once a verified unit is available. It proves
+neither that staging can be skipped nor that any stored bytes are authentic.
+The driver authenticates candidate bytes separately.
+
+#### Saved native procedural libraries
+
+On supported POSIX hosts the driver resolves the effective account's home
+through the account database. It checks ownership and permissions, opens
+private directories relative to descriptors without following symlinks and
+keeps the random 32-byte key in `~/.gti-macro-authority-v1/key`. The account
+and its private home are trusted. Other programs running as that user can
+access the key. Project files and build caches cannot supply an authority.
+Deleting the key invalidates existing records.
+
+The record at `~/.gti-macro-libraries-v1/default/<library-key>` contains a
+64-character lowercase hex HMAC-SHA256 followed by the linked image.
+The tag covers the format domain, namespace, library key and all image
+bytes. Readers bound the length and reject non-private, non-regular or
+multiply linked files. Invalid records and unavailable storage take the
+fresh native path. A hit must also pass image validation. The driver copies
+the authenticated bytes into a private snapshot. The worker checks the
+digest against the request, verifies the image and loads it through the
+same read-only descriptor. It still executes against current inputs and
+limits. A failed worker or invalid reply fails the invocation without retry
+and evicts the matching generation unless the request was cancelled. A host
+that could not run the request (a missed deadline, a failed spawn, or a
+worker killed from outside) says nothing about the image, so the saved
+generation stays.
+
+After a validated response the driver writes and syncs a private temporary,
+locks the namespace, checks cancellation and atomically renames the record.
+An interrupted writer can leave an ignored temporary. Readers never select
+temporaries. Concurrent misses can compile independently. No lock is held
+during compilation or execution. The cache currently has no size eviction.
+
+Project `--no-cache`, the presence of `GTI_MACRO_DISABLE_CACHE` and internal
+object inspection bypass both reads and writes. Tests may isolate records
+with `GTI_MACRO_CACHE_NAMESPACE` (64 lowercase hex digits). The native
+unit trace includes a `macro-library` line with lookup state, compilation,
+link, load, execution and publication counts. A hit has zero compilations
+and links and one load and execution. Expansion replay remains separate.
 
 ### LLVM Target, Layout And Execution ABI
 

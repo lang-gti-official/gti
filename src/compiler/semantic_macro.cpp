@@ -742,7 +742,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       context.requireMir = true;
       context.allowVoidCompletion = true;
       context.procedural = &request;
-      if (workMetrics)
+      if (workMetrics && !proceduralExecutor())
         ++workMetrics->proceduralExecutions;
       // A program reference alone lacks current failure and source maps.
       // Rebuild the root HIR and verify restored MIR before admitting a unit.

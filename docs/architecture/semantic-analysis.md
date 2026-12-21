@@ -157,7 +157,7 @@ no HTML spelling selects a compiler path. See
 
 ### Verified procedural host units
 
-On an expansion miss, `HirLowerer::lowerConstantFunction` seeds exactly the
+On a staging miss, `HirLowerer::lowerConstantFunction` seeds exactly the
 demanded entry. Its instance worklist discovers resolved targets, including
 untaken branches, generic substitutions, lifecycle operations and required
 storage. Recursive edges reuse existing instance IDs. The existing body
@@ -176,6 +176,79 @@ diagnostics policy, the arena, cancellation, hygiene and remaining budgets.
 The interpreter receives the immutable unit and those per-call resources.
 No application analysis, HIR or staging cache participates in execution.
 
+#### Reusing a verified producer
+
+Forced native execution checks the request's in-memory closure first.
+Before constructing the staging worker it can also recover a verified unit
+from `~/.gti-macro-producers-v1/<namespace>/<key>`. The driver uses the
+[saved library store](backend.md#saved-native-procedural-libraries) with a
+separate HMAC domain and the same cache controls. The proof binds the
+compiler image, root declaration and substitution, syntax types, target
+layout and build facts, compile limits, depth, analyzed, pending and visible
+definitions and constructors, and the ordered source and import graph.
+Fingerprinting the parser inputs before token release captures configuration
+selection. Embedded bytes, compiled recipes and checked type and function
+facts also participate. This conservative proof covers new overloads and
+negative lookups. Unrelated source edits can therefore cause extra staging.
+
+Outside the producer's dependency closure the proof can omit the interiors
+of ordinary top-level application functions. The closure follows private
+and public imports, prelude roots and both directions of module implementation
+edges. The frontend uses parsed body extents and hashes the intervening source
+slices separately, retaining braces, signatures, declaration order and
+compile-time definitions. Generic, inferred-result, operator and macro bodies
+stay in the source key. The loader records whether the complete lexical
+stream contains a hash directive, including `#macro`, before processing
+directives. Cached processed units retain that fact. Hashes inside strings
+and comments do not disable caller slicing. Missing lexical evidence,
+missing or inconsistent spans, compiled recipes and configured or
+directive-bearing units fall back to conservative source identity.
+For a caller with sliced function bodies, the proof ignores leading spaces,
+tabs and line breaks and measures import spans relative to the same first
+non-whitespace byte. The live source graph retains absolute positions for
+diagnostics. Comments and whitespace between declarations remain in the
+key, as do the original positions in the producer's dependency closure.
+The narrower exception for a contiguous argument in a separate,
+unconfigured entry module still applies. The complete caller syntax
+continues to drive parsing and checking. Expansion replay separately checks
+the invocation's arguments and observations. The project verification flag
+only schedules later runtime HIR work, so it does not affect producer identity.
+Recorded body and package facts still participate in the key.
+
+Earlier tracked file observations
+are inputs because they can affect declarations. Preparation that adds a new
+observation cannot publish under the earlier key. The current invocation
+validates its own observations even when its expansion is replayed.
+
+The authenticated record contains the whole verified MIR graph, concrete
+helper and service mappings, origins, restrictions, object layouts, failure
+tables, preparation steps, warnings and native layout requirement. Its local
+numbers stay within that graph. The codec binds the current snapshot and
+reissues sealed function contracts from the current semantic model. It checks
+the root, syntax types, failure metadata and remaining budget before reuse.
+The ordinary closure path charges preparation and republishes warnings.
+Fresh lowering checks a concrete class's static assertions once for that
+closure, even if the same staging worker checked them while preparing a
+different closure. Members of the same class instance can share the result
+within the lowering. This makes the recorded preparation cost independent
+of the order in which producers were staged or restored.
+Eviction may remove the in-memory closure between calls. The analysis
+retains up to 256 references to saved proofs of committed closures. A
+different argument or a change in pending declarations can change the
+persistent key even when the in-memory closure would still match. After
+an exact miss, the compiler may reopen the original proof under the same
+request-local closure key and depth rules. It authenticates the original
+record again, checks the producer identity and charges the current budget.
+It never publishes an alias under the changed key. These references expire
+with the analysis. Missing or rejected evidence takes the normal staging
+path. Both paths run native admission before expansion or library lookup.
+
+With `GTI_TRACE_MACRO_UNITS=1`, join `macro-proof` and `macro-library`
+by request. Proof states `hit` and `memory` skip staging. A `miss` or
+`bypass` stages the producer. These counters do not imply expansion replay.
+
+#### Native producer identity and execution
+
 The versioned producer digest covers structural MIR, normalized declaration
 and symbol references, source and failure mappings, resolved imports,
 configuration, application and host targets, entry grammar and layouts.
@@ -193,8 +266,10 @@ native admission. An empty restriction set is insufficient for emission.
 The interpreter remains the default engine. An embedding host can install
 a compiler-owned executor once before analysis threads start. The CLI
 selects the [native worker](backend.md#native-procedural-macro-worker)
-with `GTI_MACRO_ENGINE=aot`. This disables local, relocated and persistent
-expansion reuse and publication. Engine selection applies when analysis
+with `GTI_MACRO_ENGINE=aot`. This bypasses interpreter expansion caches.
+[Native replay](backend.md#native-expansion-replay) follows producer
+verification and native admission. The frontend counts hits separately
+from executions and checks the resulting syntax in the current caller. Engine selection applies when analysis
 runs. Use a direct source build or disable the project build cache for
 an execution proof. An unsupported macro is a forced-mode error.
 The executor receives the same immutable producer, remaining limits,

@@ -183,6 +183,9 @@ struct SourceUnit {
   // analysis. Retain its exact roles so tooling does not need to reconstruct
   // directive grammar from neighbouring lexical tokens.
   std::vector<ConfigurationToken> configurationTokens;
+  // Proven from the complete lexical stream before directive processing.
+  // Missing lexical evidence must keep the full caller in macro proofs.
+  bool hashDirectiveFree = false;
   // Half-open byte ranges of prose, excluding all GTI interpolation groups.
   // Survives transfer of the unit tokens to the parser.
   std::vector<std::pair<std::size_t, std::size_t>> proceduralText;

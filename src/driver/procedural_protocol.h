@@ -87,7 +87,11 @@ public:
               const Request &);
   ~InputBroker();
   std::string answer(std::string_view);
-  MirProceduralEvaluation finish(const Response &);
+  // A replay is validated in a fresh scratch graph before finish() may
+  // publish any syntax, charges or tracked inputs.
+  bool prepareReplay(const Response &, std::string_view observations);
+  MirProceduralEvaluation finish(const Response &,
+                                 std::string *observations = nullptr);
 };
 MirProceduralEvaluation validate(const ProceduralLowering &,
                                  MirProceduralRequest &, const Request &,

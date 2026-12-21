@@ -16,10 +16,17 @@ namespace lang {
 namespace {
 std::atomic<ProceduralExecutor> forced{};
 }
-void installProceduralExecutor(ProceduralExecutor executor) {
+static std::atomic<const MacroProofAccess *> proofHost{};
+const MacroProofAccess *macroProofAccess() {
+  auto *host = proofHost.load();
+  return host && host->enabled() ? host : nullptr;
+}
+void installProceduralExecutor(ProceduralExecutor executor,
+                               const MacroProofAccess *host) {
   ProceduralExecutor empty = nullptr;
   if (!executor || !forced.compare_exchange_strong(empty, executor))
     throw std::logic_error("procedural executor already installed");
+  proofHost.store(host);
 }
 ProceduralExecutor proceduralExecutor() { return forced.load(); }
 
@@ -253,6 +260,11 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
   std::ranges::sort(unit->origins, {}, &Origin::value);
   std::ranges::sort(unit->statements);
   unit->sealIdentity(hir, input.graph, model);
+  unit->trace();
+  return unit;
+}
+
+void VerifiedMacroUnit::trace() const {
   if (std::getenv("GTI_TRACE_MACRO_INVENTORY")) {
     std::map<std::string_view, size_t> instructions, operations, intrinsics;
     for (auto address : enumerateMirBodyAddresses(mir)) {
@@ -269,8 +281,8 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
     auto report = [&](const char *category, const auto &counts) {
       for (const auto &[name, count] : counts)
         std::fprintf(stderr, "macro-inventory %s %s %.*s %zu\n",
-                     unit->identity.c_str(), category, int(name.size()),
-                     name.data(), count);
+                     identity.c_str(), category, int(name.size()), name.data(),
+                     count);
     };
     report("instruction", instructions);
     report("operation", operations);
@@ -280,16 +292,15 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
     std::fprintf(stderr,
                  "macro-unit %s %s %s functions=%zu constructors=%zu "
                  "destructors=%zu restrictions=%zu\n",
-                 unit->names[entry - 1].c_str(), unit->identity.c_str(),
-                 grammar == SyntaxCategory::Source ? "source" : "tokens",
-                 unit->names.size(), mir.constructorInstances().size(),
-                 mir.destructorInstances().size(), blocked.size());
-    for (auto reason : blocked)
+                 names[root - 1].c_str(), identity.c_str(),
+                 input == SyntaxCategory::Source ? "source" : "tokens",
+                 names.size(), mir.constructorInstances().size(),
+                 mir.destructorInstances().size(), restrictions.size());
+    for (auto reason : restrictions)
       std::fprintf(stderr, "macro-restriction %s\n", restrictionName(reason));
-    for (const auto &name : unit->names)
+    for (const auto &name : names)
       std::fprintf(stderr, "macro-member %s\n", name.c_str());
   }
-  return unit;
 }
 
 const Token *VerifiedMacroUnit::location(MirBodyAddress address,
