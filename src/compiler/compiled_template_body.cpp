@@ -491,10 +491,19 @@ void readMacroCapture(Input &in, Call &call) {
   call.setMacroBang(std::move(*bang));
 }
 void writeExpr(Output &out, const Expr &e) {
-  if (auto *u = exprAs<Unary>(&e); u && u->rangeObject())
-    invalid("unsupported range operand");
   out.number(static_cast<unsigned>(e.exprKind()));
   writeOrigin(out, e.writtenOrigin().get());
+  if (const auto *u = exprAs<Unary>(&e)) {
+    // A staged key also visits the synthetic dereference in a lowered
+    // range binding. Its range owner is separate from the iterator operand.
+    if (out.origins) {
+      out.number(bool(u->rangeObject()));
+      if (u->rangeObject())
+        put(out, u->rangeObject());
+    } else if (u->rangeObject()) {
+      invalid("unsupported range operand");
+    }
+  }
   switch (e.exprKind()) {
 #define GTI_TEMPLATE_EXPR(N, ...)                                              \
   case ExprKind::N:                                                            \
@@ -829,10 +838,21 @@ void writeStmt(Output &out, const Stmt &s) {
   }
   if (auto *v = stmtAs<VariableDecl>(&s)) {
     if (v->isStatic() || v->isThreadLocal() ||
-        v->linkage() != LanguageLinkage::Gti || v->isRangeBinding() ||
-        v->isRangeOwner() || v->isRangeIterator() || v->isRangeElementOwner() ||
+        v->linkage() != LanguageLinkage::Gti ||
         !v->declarationAttributes().empty())
       invalid("unsupported local declaration");
+    if (out.origins) {
+      if (v->nativeLinkName())
+        invalid("unsupported staged local linkage");
+      // Generated declarations can also occur inside the lowered loop body.
+      out.number(v->isRangeBinding());
+      out.number(v->isRangeOwner());
+      out.number(v->isRangeIterator());
+      out.number(v->isRangeElementOwner());
+    } else if (v->isRangeBinding() || v->isRangeOwner() ||
+               v->isRangeIterator() || v->isRangeElementOwner()) {
+      invalid("unsupported local declaration");
+    }
     out.number(v->isMutable());
     fields(out, v->type(), v->name());
     putMaybe(out, v->initializer());

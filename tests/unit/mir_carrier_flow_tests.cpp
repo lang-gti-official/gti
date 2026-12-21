@@ -126,7 +126,12 @@ void incompleteInvocationEffects() {
     const auto edges = mirInvocationTargets(program, caller.body, invoke);
     expect(edges.addresses.size() == 1 && edges.boundary == incomplete,
            "pointer calls retain known edges and expose missing targets");
-    const auto rows = functionStorageSummaries(program);
+    // Closed library exports reject all intrinsics. Application records
+    // use the named-storage query, which can follow a known pointer target.
+    const auto closed = functionStorageSummaries(program);
+    expect(closed.size() == 2 && !closed[0].unknown && closed[1].unknown,
+           "an indirect call is never a closed library export");
+    const auto rows = packageStorageSummaries(program).functions;
     expect(rows.size() == 2 && !rows[0].unknown &&
                rows[1].unknown == incomplete,
            "a hidden callback makes only the caller's storage effects unknown");

@@ -1095,6 +1095,9 @@ restored macro programs separately from body proofs. Each program has
 four possible locations in the same 256-slot project store so unrelated
 macros with the same initial bucket can coexist. Every location requires
 a private stamp for the exact producer, input identity and payload.
+For range-based loops the staged input key includes the generated
+dereference's range owner and the roles of the lowered loop declarations.
+The compiled template format continues to describe written loops only.
 
 For a body-only edit the driver can reuse the output of an imported procedural
 macro before staging its program. It authenticates a bounded table of results

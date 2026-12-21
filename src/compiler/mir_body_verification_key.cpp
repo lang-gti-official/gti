@@ -755,10 +755,10 @@ struct StagedProgramIdentity {
     // owners simply keep source nodes alive. The identity includes every
     // referenced node. The auxiliary lookup indices are not an input to
     // MIR construction. The analysis seal supplies target and source trust.
-    w.fields(FOREIGN, native, valid, debug, execution, kind, seal.target,
-             seal.sourceGraph, enums, symbols, classes, functions, adapters,
-             tasks, ctors, dtors, lambdas, initialization, entry, embedding,
-             module, tls, metadata);
+    w.fields(std::string_view("staged-hir-range-owners-v2"), FOREIGN, native,
+             valid, debug, execution, kind, seal.target, seal.sourceGraph,
+             enums, symbols, classes, functions, adapters, tasks, ctors, dtors,
+             lambdas, initialization, entry, embedding, module, tls, metadata);
     w.localOrder();
     return w.finish('H');
   }
