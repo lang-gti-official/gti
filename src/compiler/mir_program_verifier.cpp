@@ -7262,13 +7262,24 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                  expired !=
                      carriedValues->unavailableResultSourceContents.end() &&
                  expired->second && expired->second->empty() &&
-                 std::all_of(held->second->begin(), held->second->end(),
-                             [&](MirLoanId id) {
-                               const auto *group = body.findLoan(id);
-                               return group &&
-                                      (group->entry ||
-                                       mirPlainSharedDependency(group));
-                             });
+                 std::all_of(
+                     held->second->begin(), held->second->end(),
+                     [&](MirLoanId id) {
+                       const auto *group = body.findLoan(id);
+                       // A group made through exclusive access still
+                       // lends its contents for reading.
+                       return group &&
+                              (group->entry ||
+                               (mirPlainStoredDependency(group) &&
+                                group->access == AccessMode::ReadOnly &&
+                                std::all_of(
+                                    group->additionalDependencies.begin(),
+                                    group->additionalDependencies.end(),
+                                    [](const auto &part) {
+                                      return part.access ==
+                                             AccessMode::ReadOnly;
+                                    })));
+                     });
         };
         if ((loan->storedDependency == 0 && !independentText &&
              !completeOwnedContents && !knownContents()) ||

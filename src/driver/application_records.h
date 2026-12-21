@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,12 +29,17 @@ public:
   ApplicationRecords() = default;
   // `producer` identifies everything that the objects depend on except the
   // application's source.
-  ApplicationRecords(std::filesystem::path file, std::string producer)
-      : file_(std::move(file)), producer_(std::move(producer)) {}
+  ApplicationRecords(std::filesystem::path file, std::string producer,
+                     bool testSuite,
+                     std::span<const MacroHostInput> macroInputs)
+      : file_(std::move(file)), producer_(std::move(producer)),
+        testSuite_(testSuite), currentMacroInputs_(macroInputs) {}
 
   void save(const FrontendResult &, const LlvmBaseDefinitions &,
             const std::vector<Diagnostic> &warnings,
-            const std::vector<std::string> &objects) const;
+            const std::vector<std::string> &objects,
+            const std::vector<std::string> &testCases,
+            const std::optional<std::string> &writtenEntry) const;
 
   // Whether a build of these inputs can extend the recorded one.
   [[nodiscard]] bool load(const CompilationInputs &);
@@ -55,6 +61,9 @@ public:
   // Notes why the build compiles everything. False.
   bool miss(std::string_view reason);
   [[nodiscard]] const std::string &outcome() const { return outcome_; }
+  [[nodiscard]] const std::vector<MacroHostInput> &macroInputs() const {
+    return macroInputs_;
+  }
 
 private:
   // A source file and a position in it.
@@ -87,6 +96,8 @@ private:
     std::string symbol;
     bool raises = true;
     SourceName source;
+    // The dispatcher uses an empty selector. Named test wrappers use theirs.
+    std::optional<std::string> testSelector;
     std::string facts;
   };
 
@@ -102,6 +113,10 @@ private:
 
   std::filesystem::path file_;
   std::string producer_;
+  bool testSuite_ = false;
+  std::span<const MacroHostInput> currentMacroInputs_;
+  std::vector<MacroHostInput> macroInputs_;
+  std::vector<std::string> testCases_;
   std::vector<Unit> units_;
   std::map<std::string, Function> functions_;
   std::map<BodyName, Defined> bodies_;

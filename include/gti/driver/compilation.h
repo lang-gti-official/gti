@@ -32,7 +32,6 @@ class HirExpressionCache;
 class ParsedBodyStore;
 class MirVerificationCache;
 class StagedDependencyCache;
-struct TestCatalogHint;
 class SemanticPreambleCache;
 } // namespace lang
 
@@ -50,7 +49,6 @@ struct FrontendReuse {
   std::shared_ptr<FrontendCache> parses;
   std::shared_ptr<SemanticPreambleCache> preambles;
   std::shared_ptr<MirVerificationCache> mir;
-  std::shared_ptr<TestCatalogHint> testCatalog;
   std::shared_ptr<ParsedBodyStore> bodyStore;
 };
 

@@ -153,11 +153,11 @@ auto SemanticVisitor::Impl::constraintCallDeclaration(
 
 auto SemanticVisitor::Impl::constraintPredicateCapability(
     const Call &call, const std::vector<SemanticType> &typeArguments,
-    bool admitNegation) -> std::optional<PredicateCapability> {
+    bool forImplication) -> std::optional<PredicateCapability> {
   // This is deliberately an implication recognizer, not a second constexpr
   // interpreter. Only a transparent source call chain ending at a trusted
   // type-fact query carries proof; arbitrary predicates still use ordinary
-  // concrete semantic checking and constant evaluation. With admitNegation,
+  // concrete semantic checking and constant evaluation. With forImplication,
   // a helper may return the logical negation (`!`) of such a chain.
   std::vector<const FunctionDecl *> active;
   std::function<std::optional<PredicateCapability>(
@@ -196,9 +196,15 @@ auto SemanticVisitor::Impl::constraintPredicateCapability(
           return std::nullopt;
         result.atomic = *constraint;
       } else {
-        if (selector->value != 1)
+        // Keep the trusted two-subject query as a proposition, even when
+        // neither subject can be resolved in an open body. Only the enum
+        // relation also provides a structural operation outside implication.
+        if (forImplication && selector->value <= 2)
+          result.relation = selector->value;
+        else if (selector->value == 1)
+          result.structural = StructuralConstraintKind::EnumUnderlying;
+        else
           return std::nullopt;
-        result.structural = StructuralConstraintKind::EnumUnderlying;
       }
       for (std::size_t index = 0; index < subjects; ++index) {
         const auto type = typeOf(expression.typeArguments()[index]);
@@ -223,7 +229,7 @@ auto SemanticVisitor::Impl::constraintPredicateCapability(
       value = group->expression().get();
     bool negated = false;
     while (const auto *unary = exprAs<Unary>(value)) {
-      if (!admitNegation || unary->oper().kind != TokenKind::BANG ||
+      if (!forImplication || unary->oper().kind != TokenKind::BANG ||
           unary->rangeObject())
         return std::nullopt;
       negated = !negated;

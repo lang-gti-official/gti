@@ -4,7 +4,9 @@
 
 // `Holder(mine).consumed()` consumes a temporary whose stored reference is
 // exclusive. Its read-only class-region result borrows the referent below
-// the caller's own authority, so it outlives the consumed temporary.
+// the caller's own authority, so it outlives the consumed temporary. It
+// keeps that authority exclusive while it is live, so the owner is read
+// only outside the result's live range.
 struct Box {
   mut int value;
   Box(int v) : value(v) {}
@@ -38,8 +40,8 @@ int&<a> returned<lifetime a>(mut Box&<a> mine) {
   return Holder(mine).consumed();
 }
 int&<a> bound<lifetime a>(mut Box&<a> mine) {
-  int& kept = Holder(mine).consumed();
   int seen = mine.value;
+  int& kept = Holder(mine).consumed();
   return kept;
 }
 int&<a> paired<lifetime a, lifetime b>(mut Box&<a> mine, Box&<b> dropped) {
@@ -57,8 +59,9 @@ int main() {
     return 1;
   }
   int& relayed = returned(mine);
+  int value = relayed;
   int read = mine.value;
-  if (relayed + read != 18) {
+  if (value + read != 18) {
     return 2;
   }
   if (bound(mine) != 9) {

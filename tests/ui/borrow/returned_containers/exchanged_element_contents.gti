@@ -39,8 +39,9 @@ std::vector<Guard<a>> take_nested<lifetime a>(mut std::vector<std::vector<Guard<
 int shared() {
   mut std::vector<int> owner{};
   owner.push_back(41);
+  std::vector<int>& lens = owner;
   mut std::vector<Reader> t{};
-  t.push_back(Reader(owner[0u64]));
+  t.push_back(Reader(lens[0u64]));
   mut std::vector<std::vector<Reader>> v{};
   v.push_back(std::move(t));
   std::vector<Reader> r = std::exchange(v[0u64], std::vector<Reader>());

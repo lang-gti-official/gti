@@ -1,0 +1,68 @@
+// Through a carrier whose stored reference is shared, the referent stays
+// borrowed by the carrier's group alone. The carrier itself may be moved while
+// a reference read through it is live, and read again after the move.
+import std.utility;
+
+struct Holder {
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct SharedView {
+  Holder& r;
+  SharedView(Holder& r) : r(r) {}
+  Holder& peek() { return this.r; }
+};
+struct SharedOuter {
+  SharedView& r;
+  mut int32_t tag = 0;
+  SharedOuter(SharedView& r) : r(r) {}
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  Holder& peek() { return this.h; }
+};
+struct ViewReader {
+  View& v;
+  mut int32_t tag = 0;
+  ViewReader(View& v) : v(v) {}
+};
+
+// The reduced reproducer: both stored references are shared.
+int32_t shared_links_then_move() {
+  Holder holder{};
+  SharedView view{holder};
+  mut SharedOuter outer{view};
+  outer.tag = 1;
+  auto& e = outer.r.peek().n;
+  SharedOuter moved = std::move(outer);
+  return e - 1;
+}
+
+// The moved carrier is read again while the first reference is live.
+int32_t shared_links_then_move_and_reread() {
+  Holder holder{};
+  SharedView view{holder};
+  mut SharedOuter outer{view};
+  outer.tag = 1;
+  auto& e = outer.r.peek().n;
+  SharedOuter moved = std::move(outer);
+  auto& f = moved.r.peek().n;
+  return e + f - 2;
+}
+
+// A shared stored reference to a carrier that holds a `mut` reference.
+int32_t shared_reader_then_move() {
+  mut Holder holder{};
+  View view{holder};
+  mut ViewReader reader{view};
+  reader.tag = 1;
+  auto& e = reader.v.peek().n;
+  ViewReader moved = std::move(reader);
+  return e - 1;
+}
+
+int main() {
+  return shared_links_then_move() + shared_links_then_move_and_reread() +
+         shared_reader_then_move();
+}

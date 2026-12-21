@@ -1,0 +1,8 @@
+// A borrow used later in the statement that conflicts is explained as a later use, not as a later loop iteration, even though that statement starts before the conflicting access in source.
+//@ snapshot: diagnostics
+int main() {
+  mut int value = 1;
+  mut int& borrowed = value;
+  int total = value + borrowed;  //~ ERROR GTI-S2017
+  return total;
+}

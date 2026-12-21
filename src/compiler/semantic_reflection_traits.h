@@ -19,6 +19,9 @@ struct PredicateCapability {
   // discovery asks for negated capabilities; a negated fact is never a
   // constraint bit or a shortcut for concrete predicate checking.
   bool negated = false;
+  // Exact MetaTypeRelation selector, only for matching propositions in
+  // implication proofs. Never used to decide a concrete predicate.
+  std::optional<std::uint64_t> relation;
 };
 
 // The trusted reflection query and generic-body proof transport share this

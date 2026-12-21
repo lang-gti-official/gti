@@ -1,0 +1,34 @@
+// A text view moved into a holder whose destructor reads it keeps its loan
+// until the holder is destroyed at the end of the full expression.
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  mut int n = 0;
+  Owner() : text("d") {}
+  mut Owner& get() mut { return this; }
+  int set(int v) mut {
+    this.n = v;
+    return v;
+  }
+};
+class TB<lifetime a> {
+  std::string_view<a> t;
+public:
+  TB(std::string_view<a> t) : t(t) {}
+  ~TB() { int seen = int(this.t.size()); }
+  int read() { return 1; }
+};
+bool clear(mut Owner& o) {
+  o.text.clear();
+  o.text.shrink_to_fit();
+  return true;
+}
+bool text_set(mut Owner& o) {
+  return TB(o.get().text.view()).read() == 1 && o.set(4) == 4;  //~ ERROR GTI-S2017
+}
+bool text_clear(mut Owner& o) {
+  return TB(o.get().text.view()).read() == 1 && clear(o);  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

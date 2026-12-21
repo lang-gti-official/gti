@@ -1,0 +1,42 @@
+// The use-after-free this rule closes: a `mut` method returns a read-only
+// reference into a ref_cell's value, and a shared method then replaces that
+// value, freeing the storage the reference still points into. The `mut`
+// receiver stays exclusively borrowed while the reference is live, so the
+// shared call is rejected, whether the receiver owns the cell or relays it
+// through a stored `mut` reference.
+import std.ref_cell;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  std::vector<int>& items() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+class Cursor<lifetime o> {
+  mut Store&<o> store;
+public:
+  Cursor(mut Store&<o> store) : store(store) {}
+  std::vector<int>&<o> items() mut { return this.store.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.store.cell.replace(std::vector<int>()); }
+};
+int owned(mut Store& store) {
+  auto& items = store.items();
+  int& first = items[0u64];
+  store.reset();  //~ ERROR GTI-S2017
+  return first;
+}
+int relayed(mut Store& store) {
+  mut Cursor c = Cursor(store);
+  auto& items = c.items();
+  c.reset();  //~ ERROR GTI-S2017
+  return int(items.size());
+}
+int main() {
+  mut Store store{};
+  {
+    mut auto guard = store.cell.borrow_mut();
+    guard->push_back(7);
+  }
+  return owned(store) + relayed(store);
+}

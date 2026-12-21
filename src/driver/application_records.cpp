@@ -22,7 +22,22 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-4";
+constexpr std::string_view schema = "gti-application-records-5";
+
+std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
+  if (source) {
+    if (source->generatedTestEntry())
+      return std::string();
+    if (!source->generatedTestCaseName().empty())
+      return source->generatedTestCaseName();
+  }
+  return std::nullopt;
+}
+
+std::vector<MacroHostInput> observedMacroInputs(const SourceGraph &graph) {
+  const auto snapshot = graph.sharedMacroInputs();
+  return snapshot ? snapshot->hostInputs() : std::vector<MacroHostInput>{};
+}
 
 class Writer {
 public:
@@ -288,15 +303,18 @@ DirectCalls directCalls(const FrontendResult &built, const SourceUnit &entry) {
 
 } // namespace
 
-void ApplicationRecords::save(const FrontendResult &built,
-                              const LlvmBaseDefinitions &definitions,
-                              const std::vector<Diagnostic> &warnings,
-                              const std::vector<std::string> &objects) const {
+void ApplicationRecords::save(
+    const FrontendResult &built, const LlvmBaseDefinitions &definitions,
+    const std::vector<Diagnostic> &warnings,
+    const std::vector<std::string> &objects,
+    const std::vector<std::string> &testCases,
+    const std::optional<std::string> &writtenEntry) const {
   if (file_.empty())
     return;
   const auto &graph = built.sourceGraph;
   const auto *entry = graph.findUnit(graph.entryUnit());
-  if (!entry || !std::ranges::all_of(warnings, isRecordable))
+  if (!entry || !std::ranges::all_of(warnings, isRecordable) ||
+      (testSuite_ && !writtenEntry))
     return;
   std::map<std::string, std::size_t> lastLines;
   for (const auto address : enumerateMirBodyAddresses(built.mir))
@@ -358,16 +376,23 @@ void ApplicationRecords::save(const FrontendResult &built,
   Writer out;
   out.text(schema);
   out.text(producer_);
+  if (testSuite_)
+    out.text(renderMacroHostInputs(observedMacroInputs(graph)));
+  out.number(testCases.size());
+  for (const auto &name : testCases)
+    out.text(name);
   out.number(graph.sourceUnits().size());
   for (const auto &unit : graph.sourceUnits()) {
     const auto path = unit.path.string();
     const auto *source = built.failureMetadata.findSource(unit.id);
     out.text(path);
-    out.number(unit.sourceDigest);
+    const auto *written =
+        unit.id == entry->id && writtenEntry ? &*writtenEntry : nullptr;
+    out.number(written ? sourceTextDigest(*written) : unit.sourceDigest);
     out.text(embeddedIn(unit));
     out.text(source ? source->logicalName : "");
     out.number(lastLines[path]);
-    const auto *text = built.sources.find(path);
+    const auto *text = written ? written : built.sources.find(path);
     const bool own = text && unit.role == SourceUnitRole::Application &&
                      unit.packageIdentity == entry->packageIdentity;
     out.text(own ? *text : "");
@@ -422,7 +447,10 @@ void ApplicationRecords::save(const FrontendResult &built,
         row.facts = found->second;
     };
     if (address.first == MirBodyKind::Function) {
-      from(built.hir.functionInstances());
+      const auto &function = built.hir.functionInstances()[address.second - 1];
+      row.testSelector = generatedTestSelector(function.source);
+      if (!row.testSelector)
+        from(built.hir.functionInstances());
       if (const auto found = functions.find(address.second);
           found != functions.end())
         rows.emplace_back(identity, &found->second);
@@ -444,6 +472,9 @@ void ApplicationRecords::save(const FrontendResult &built,
     out.number(row.raises);
     out.text(row.source.first);
     out.number(row.source.second);
+    out.number(row.testSelector.has_value());
+    if (row.testSelector)
+      out.text(*row.testSelector);
     out.text(row.facts);
   }
   out.number(rows.size());
@@ -570,6 +601,16 @@ bool ApplicationRecords::read() {
   Reader in(body);
   if (in.text() != schema || in.text() != producer_)
     return miss("a dependency or the configuration changed");
+  if (testSuite_) {
+    auto observed = parseMacroHostInputs(in.text());
+    if (!observed)
+      return miss("the last build is damaged");
+    if (!std::ranges::equal(*observed, currentMacroInputs_))
+      return miss("a procedural macro file input changed");
+    macroInputs_ = std::move(*observed);
+  }
+  for (auto count = in.number(); count != 0; --count)
+    testCases_.push_back(in.text());
   units_.resize(in.number());
   for (auto &unit : units_) {
     unit.path = in.text();
@@ -606,6 +647,8 @@ bool ApplicationRecords::read() {
     row.raises = in.number() != 0;
     row.source.first = in.text();
     row.source.second = in.number();
+    if (in.number())
+      row.testSelector = in.text();
     row.facts = in.text();
   }
   for (auto count = in.number(); count != 0; --count) {
@@ -836,6 +879,8 @@ bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
     return miss("code outside functions changed");
   if (change->initializers)
     return miss("what a constructor initializes changed");
+  if (testSuite_ && (!change->added.empty() || !change->removed.empty()))
+    return miss("a declaration in the test suite changed");
   for (const auto &body : unit.bodies)
     if (const auto found = change->kept.find(body.name);
         found != change->kept.end())
@@ -878,6 +923,7 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
   if (units.size() != units_.size())
     return miss("the imported files changed");
   sources_ = &inputs.sources;
+  std::vector<std::pair<std::size_t, const std::string *>> changed;
   for (std::size_t i = 0; i < units.size(); ++i) {
     auto &unit = units_[i];
     if (units[i].path.string() != unit.path || unit.digest == 0)
@@ -885,17 +931,19 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
     unit.ordinary = !inputs.sourceGraph.isCompilerTrusted(units[i].id);
     if (embeddedIn(units[i]) != unit.embedded)
       return miss("an embedded file changed or moved");
-    if (units[i].sourceDigest == unit.digest) {
+    const auto *text = inputs.sources.find(unit.path);
+    if (units[i].sourceDigest == unit.digest &&
+        (!testSuite_ || unit.text.empty() || (text && *text == unit.text))) {
       for (const auto &body : unit.bodies)
         restore(unit, body, body.name);
-    } else if (const auto *text = inputs.sources.find(unit.path);
-               unit.text.empty() || !text) {
+    } else if (unit.text.empty() || !text) {
       return miss("a dependency changed");
+    } else {
+      changed.emplace_back(i, text);
     }
   }
-  for (std::size_t i = 0; i < units.size(); ++i)
-    if (units[i].sourceDigest != units_[i].digest &&
-        !findEdits(units_[i], *inputs.sources.find(units_[i].path)))
+  for (const auto &[i, text] : changed)
+    if (!findEdits(units_[i], *text))
       return false;
   if (!edited_.empty())
     return expandUnrecorded();
@@ -951,7 +999,8 @@ ApplicationRecords::entries() const {
     result->checked.emplace(
         path, std::make_shared<const CheckedPackageFunctions>(std::move(rows)));
   for (const auto &[identity, row] : functions_) {
-    if (row.contract.empty() || !row.mayRaiseDefinedFailure)
+    if (row.contract.empty() || !row.mayRaiseDefinedFailure ||
+        bodies_.at({unsigned(MirBodyKind::Function), identity}).testSelector)
       continue;
     result->symbols.insert(row.contract);
     result->definitions.emplace(row.contract, row.symbol);
@@ -965,6 +1014,11 @@ ApplicationRecords::entries() const {
 
 std::optional<LlvmReplacement>
 ApplicationRecords::replacement(const FrontendResult &built) {
+  if (testSuite_ && built.testCases != testCases_)
+    return miss("the test catalog changed"), std::nullopt;
+  if (testSuite_ && !std::ranges::includes(
+                        macroInputs_, observedMacroInputs(built.sourceGraph)))
+    return miss("a procedural macro file input changed"), std::nullopt;
   const auto &hir = built.hir;
   const auto ids = persistentInstanceIdentities(built.semantics, hir);
   base_.bodies.clear();
@@ -1015,13 +1069,24 @@ ApplicationRecords::replacement(const FrontendResult &built) {
       match(kind, row.id, ids.classes, codeClass[row.id]);
   }
   ApplicationBodyIds edited;
+  std::set<HirFunctionInstanceId> generatedTests;
   for (const auto &row : hir.functionInstances()) {
     if (row.bodyOmitted)
       continue;
     bool changed = (row.owner && codeClass[*row.owner]) ||
                    namesCode(row.typeArguments) ||
                    namesCode(row.parameterTypes);
-    if (wasEdited(row.source)) {
+    if (const auto selector = generatedTestSelector(row.source)) {
+      const auto base = bodies_.find(
+          {unsigned(MirBodyKind::Function), ids.functions[row.id - 1]});
+      if (base == bodies_.end() || base->second.testSelector != selector)
+        return miss("the generated test entry or case changed"), std::nullopt;
+      // Generated calls do not occur in parsed source, so caller expansion
+      // cannot find them. Rebuild them against the current verified bindings.
+      generatedTests.insert(row.id);
+      changed = true;
+      edited.functions.insert(row.id);
+    } else if (wasEdited(row.source)) {
       changed = true;
       edited.functions.insert(row.id);
     }
@@ -1055,7 +1120,11 @@ ApplicationRecords::replacement(const FrontendResult &built) {
 
   // Everything that an edited function was compiled to must be replaced.
   for (const auto &[name, row] : bodies_) {
-    if (row.source.first.empty() || compiled.contains(name))
+    if (compiled.contains(name))
+      continue;
+    if (row.testSelector)
+      return miss("the generated test entry or case changed"), std::nullopt;
+    if (row.source.first.empty())
       continue;
     const auto &path = row.source.first;
     auto position = row.source.second;
@@ -1128,7 +1197,8 @@ ApplicationRecords::replacement(const FrontendResult &built) {
     if (entry && !same)
       return miss("the program's entry changed"), std::nullopt;
     const auto *info = built.semantics.findFunction(*row.source);
-    if (!entry && recorded && row.typeArguments.empty()) {
+    if (!entry && recorded && row.typeArguments.empty() &&
+        !generatedTests.contains(id)) {
       const auto checked = checked_.find(name);
       auto after =
           info ? compiled_module::checkedFunction(*info) : std::nullopt;
@@ -1163,6 +1233,8 @@ ApplicationRecords::replacement(const FrontendResult &built) {
         return miss("what a lambda called through a pointer can do changed"),
                std::nullopt;
     }
+    if (!same && generatedTests.contains(id))
+      return miss("what a generated test case can do changed"), std::nullopt;
     if (!same && !affectUsers(*row.source))
       return std::nullopt;
   }

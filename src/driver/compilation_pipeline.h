@@ -10,8 +10,9 @@ void restoreInstalledDiagnosticSources(FrontendResult &result);
 
 // Separate library producers need the checked public surface before code
 // generation.
-FrontendResult analyzeForArtifact(const CompilationRequest &, CompilationInputs,
-                                  ProgressObserver *);
+FrontendResult analyzeForArtifact(
+    const CompilationRequest &, CompilationInputs, ProgressObserver *,
+    std::shared_ptr<const CheckedPackageEntries> application = {});
 // With `retain`, a successful generation moves the analysis there.
 CompilationResult generateArtifact(const CompilationRequest &, FrontendResult,
                                    Backend &, ProgressObserver *,

@@ -1,10 +1,56 @@
 #include "gti/driver/test_runner.h"
+#include "gti/driver/compilation.h"
 #include "gti/driver/process.h"
+#include "gti/frontend.h"
+#include "gti/source_loader.h"
+#include "gti/test_case.h"
 #include <algorithm>
 #include <set>
 #include <thread>
 
 namespace lang::driver {
+namespace {
+std::string_view skipReason(std::string_view name,
+                            const TestRunOptions &options) {
+  if (options.filter &&
+      (options.exact ? name != *options.filter
+                     : name.find(*options.filter) == std::string_view::npos))
+    return "filtered";
+  for (const auto &skip : options.skips)
+    if (name.find(skip) != std::string_view::npos)
+      return "skipped";
+  return {};
+}
+} // namespace
+
+std::optional<TestSuiteCommand>
+TestSuiteDiscovery::excludedSuite(const CompilationRequest &request,
+                                  const std::string &target,
+                                  const TestRunOptions &options) {
+  if (!cache)
+    cache = std::make_shared<FrontendCache>();
+  const auto context = frontendCacheContext(
+      {.target = request.target(),
+       .configurationFlags = request.configurationFlags(),
+       .declaredConfigurationFlags = request.declaredConfigurationFlags()});
+  SourceLoader loader(nullptr, cache, nullptr, nullptr, context);
+  loader.cacheFilesByContent();
+  const auto inputs = loadCompilationInputs(request, loader, nullptr, {});
+  if (!inputs.sourceValid)
+    return std::nullopt;
+  auto tests =
+      writtenTestCases(inputs.sourceGraph, inputs.sources, request.target());
+  if (!tests)
+    return std::nullopt;
+  const auto selected = [&](const std::string &name) {
+    return skipReason(name, options).empty();
+  };
+  if (tests->empty() ? selected(target)
+                     : std::any_of(tests->begin(), tests->end(), selected))
+    return std::nullopt;
+  return TestSuiteCommand{target, {}, std::move(*tests)};
+}
+
 TestRunResult runTestSuites(std::span<const TestSuiteCommand> suites,
                             const TestRunOptions &options,
                             const TestRunObserver &observer) {
@@ -38,19 +84,9 @@ TestRunResult runTestSuites(std::span<const TestSuiteCommand> suites,
         invalid("empty or duplicate test identity in compiler catalog");
         return result;
       }
-      const bool matches =
-          !options.filter ||
-          (options.exact ? name == *options.filter
-                         : name.find(*options.filter) != std::string::npos);
-      const bool skipped = std::any_of(
-          options.skips.begin(), options.skips.end(), [&](const auto &skip) {
-            return name.find(skip) != std::string::npos;
-          });
-      const bool run = matches && !skipped;
-      inventory.push_back({name, run,
-                           !matches  ? "filtered"
-                           : skipped ? "skipped"
-                                     : ""});
+      const auto reason = skipReason(name, options);
+      const bool run = reason.empty();
+      inventory.push_back({name, run, std::string(reason)});
       ++summary.discovered;
       if (run)
         selected.push_back({&suite, name, suite.tests.empty()});

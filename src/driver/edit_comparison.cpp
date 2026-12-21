@@ -226,16 +226,18 @@ std::string diagnosticText(const std::vector<Diagnostic> &diagnostics) {
 
 } // namespace
 
-void compareAcceptedEdit(const CompilationRequest &request,
-                         const CompilationInputs &whole,
-                         const CompilationInputs &edited,
-                         const LlvmReplacement &replacement,
-                         const std::vector<Diagnostic> &diagnostics,
-                         ProgressObserver *progress) {
-  auto part = detail::analyzeForArtifact(request, edited, progress);
+void compareAcceptedEdit(
+    const CompilationRequest &request, const CompilationInputs &whole,
+    std::shared_ptr<const CheckedPackageEntries> application,
+    const LlvmReplacement &replacement,
+    const std::vector<Diagnostic> &diagnostics, ProgressObserver *progress) {
+  auto part = detail::analyzeForArtifact(request, whole, progress,
+                                         std::move(application));
   auto all = detail::analyzeForArtifact(request, whole, progress);
   if (!all.canGenerateCode() || !part.canGenerateCode())
     editDiffers("whether code can be generated");
+  if (part.testCases != all.testCases)
+    editDiffers("the test catalog");
   if (diagnosticText(diagnostics) != diagnosticText(all.diagnostics))
     editDiffers("the diagnostics");
   {

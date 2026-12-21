@@ -552,11 +552,28 @@ Different hosts can independently hold their own build/suite slots.
 
 The snapshot contains tracked working files and nonignored untracked files,
 including edits and deletions. Ignored build trees and Git configuration/hooks
-are not copied; `.env` and `.env.*` working files are excluded. **Committed
+are not copied. `.git`, `.env` and `.env.*` paths are excluded under any spelling
+that a case-, Unicode-normalization- or HFS-insensitive filesystem treats as
+the same name. **Committed
 history is transferred in a Git bundle and is not redacted**: do not use this
-runner with secrets in history or other nonignored source files. Symlinks,
-submodules, special files and snapshots above 512 MiB are rejected rather than
-silently building different sources. The runner detects edits during snapshot
+runner with secrets in history or other nonignored source files. A symlink is
+sent as a symlink with its original relative target, never as a copy, when
+that target resolves inside the snapshot to a file or a directory of snapshot
+files. Resolution follows chained links before any `..`, over the snapshot's
+own entries. Absolute, escaping, dangling and ignored/excluded targets are
+rejected, as are targets over 1023 bytes, loops and chains longer than the
+32 links macOS follows. Also rejected are entries reached through a symlinked
+directory, names that fold together on such a filesystem (`A`/`a`, composed and
+decomposed accents), and names or targets with code points that the running
+Python's Unicode database does not assign. A newer filesystem's case tables may
+fold those code points together. Each link's target is part of the snapshot hash. The
+worker accepts symlink entries only in the source archive. It applies the same
+checks to every entry before writing, and refuses any `.git` or `.env` spelling. It
+creates links after all files, so nothing is written through one. It then confirms
+that each link resolves, through the kernel, to the expected file inside the
+run directory. Submodules, special files and
+snapshots above 512 MiB are rejected rather than silently building different
+sources. The runner detects edits during snapshot
 creation; retry once edits settle. Evidence records original HEAD, working-tree
 status, a hash of the exact snapshot, commands, elapsed time and exit status.
 Submitting an uncommitted snapshot is useful during iteration but does not
