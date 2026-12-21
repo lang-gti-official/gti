@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <utility>
@@ -537,6 +538,14 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     emission = micros(start);
     if (inspection)
       inspection->object = object.bytes();
+    // Once is enough: leftovers of killed compilers, not of this one.
+    static std::once_flag swept;
+    std::call_once(swept, [] {
+      std::error_code none;
+      const auto temporary = std::filesystem::temp_directory_path(none);
+      if (!none)
+        saved::removeAbandonedLinks(temporary.c_str());
+    });
     start = Clock::now();
     linkProcedural(
         object, nullptr, [&](const auto &path, std::string_view bytes) {

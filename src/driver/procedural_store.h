@@ -4,6 +4,7 @@
 // must never supply either the authority key or the root of executable storage.
 #include "sha256.h"
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -11,6 +12,8 @@
 #include <sys/random.h>
 #endif
 #include <cstdlib>
+#include <ctime>
+#include <dirent.h>
 #include <fcntl.h>
 #include <functional>
 #include <optional>
@@ -193,6 +196,58 @@ public:
   }
 };
 
+// A process that was killed leaves its temporaries. One day is far beyond any
+// live request (30 seconds a link or an exchange step), so an older one has no
+// owner. Only names this program makes, owned by this user, are removed.
+inline bool abandoned(int dir, const char *name, mode_t type) {
+  struct stat st{};
+  return !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) &&
+         (st.st_mode & S_IFMT) == type && st.st_uid == geteuid() &&
+         st.st_mtime < time(nullptr) - 24 * 60 * 60;
+}
+template <class Visit> void eachName(int dir, const Visit &visit) {
+  // The directory's own description: a duplicate would share its offset.
+  const int fd = openat(dir, ".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+  DIR *entries = fd < 0 ? nullptr : fdopendir(fd);
+  if (!entries) {
+    if (fd >= 0)
+      close(fd);
+    return;
+  }
+  while (const dirent *entry = readdir(entries))
+    visit(entry->d_name);
+  closedir(entries);
+}
+inline void removeAbandonedRecords(int dir) {
+  eachName(dir, [&](std::string_view name) {
+    constexpr std::string_view prefix = ".pending-";
+    if (name.size() == prefix.size() + 32 && name.starts_with(prefix) &&
+        abandoned(dir, name.data(), S_IFREG))
+      unlinkat(dir, name.data(), 0);
+  });
+}
+// Link directories, `gti-macro-` and mkdtemp's six characters. The files a
+// link makes go, then the directory if that leaves it empty.
+inline void removeAbandonedLinks(const char *temporary) {
+  const File root(open(temporary, O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+  if (root.fd < 0)
+    return;
+  eachName(root.fd, [&](std::string_view name) {
+    constexpr std::string_view prefix = "gti-macro-";
+    if (name.size() != prefix.size() + 6 || !name.starts_with(prefix) ||
+        !abandoned(root.fd, name.data(), S_IFDIR))
+      return;
+    const File link(openat(root.fd, name.data(),
+                           O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
+    if (link.fd < 0)
+      return;
+    for (const char *file : {"helper.o", "helper.dylib", "helper.so"})
+      if (abandoned(link.fd, file, S_IFREG))
+        unlinkat(link.fd, file, 0);
+    unlinkat(root.fd, name.data(), AT_REMOVEDIR);
+  });
+}
+
 enum class Record { Library, Producer, Expansion };
 class Store final {
   File root;
@@ -200,6 +255,7 @@ class Store final {
   std::string key;
   std::string label;
   std::string accepted;
+  Record kind;
   static constexpr std::string_view authority = "gti-native-macro-v1:";
   bool initialize(std::string_view identity, Record record) {
     if (!validName(identity) || getuid() != geteuid())
@@ -259,7 +315,8 @@ class Store final {
   }
 
 public:
-  explicit Store(std::string_view identity, Record record = Record::Library) {
+  explicit Store(std::string_view identity, Record record = Record::Library)
+      : kind(record) {
     if (!initialize(identity, record))
       root = File();
   }
@@ -291,7 +348,12 @@ public:
     if (!tmp.writeBytes(mac(secret, label, image), image, true))
       return false;
     Lock lock(root.fd);
-    return lock && tmp.publish(key.c_str(), cancelled);
+    if (!lock || !tmp.publish(key.c_str(), cancelled))
+      return false;
+    static std::atomic_flag swept[3];
+    if (!swept[static_cast<size_t>(kind)].test_and_set())
+      removeAbandonedRecords(root.fd);
+    return true;
   }
   void quarantine() const {
     Lock lock(root.fd);

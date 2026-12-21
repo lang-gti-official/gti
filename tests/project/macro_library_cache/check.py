@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 namespace = secrets.token_hex(32)
 root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".gti-macro-libraries-v1" / namespace
@@ -41,6 +42,42 @@ try:
     # An abandoned publication cannot supersede the committed generation.
     (root / ".pending-interrupted").write_bytes(original[:100])
     assert run("interrupted") == "hit"
+    # A later publication removes a day-old leftover, in the store and among
+    # link directories, and nothing that may be live or is not its own.
+    temporary = Path("temporary").resolve()
+    old = time.time() - 2 * 24 * 60 * 60
+    for name, age in (("gti-macro-Old111", old), ("gti-macro-New111", None),
+                      ("gti-macro-Kept11", old), ("gti-macro-longer-name", old)):
+        link = temporary / name
+        link.mkdir(parents=True)
+        files = [link / "helper.o"] + [link / "mine"] * (name == "gti-macro-Kept11")
+        for path in (*files, link):
+            path.is_dir() or path.write_bytes(b"x")
+            age is None or os.utime(path, (age, age))
+    pending = [root / (".pending-" + digit * 32) for digit in "ab"]
+    for path in (*pending, root / ".pending-interrupted"):
+        path.write_bytes(original[:100])
+    for path in (pending[0], root / ".pending-interrupted"):
+        os.utime(path, (old, old))
+    record.unlink()
+    assert run("swept", TMPDIR=str(temporary)) == "miss"
+    assert sorted(p.name for p in root.iterdir()) == sorted(
+        [".pending-" + "b" * 32, ".pending-interrupted", record.name])
+    assert sorted(str(p.relative_to(temporary)) for p in temporary.rglob("*")) == [
+        "gti-macro-Kept11", "gti-macro-Kept11/mine",
+        "gti-macro-New111", "gti-macro-New111/helper.o",
+        "gti-macro-longer-name", "gti-macro-longer-name/helper.o"]
+    pending[1].unlink()
+
+    # Only a private file of this user with one name is a record, in a
+    # private directory.
+    os.chmod(record, 0o644)
+    assert run("readable") == "invalid" and run("private") == "hit"
+    os.link(record, temporary / "second-name")
+    assert run("linked") == "invalid" and run("single") == "hit"
+    os.chmod(root, 0o755)
+    assert run("open-directory") == "unavailable"
+    os.chmod(root, 0o700)
     before = record.stat().st_mtime_ns
     assert run("disabled", GTI_MACRO_DISABLE_CACHE="1") == "disabled"
     assert record.stat().st_mtime_ns == before

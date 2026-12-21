@@ -4665,7 +4665,8 @@ symbols. The driver links it in a private temporary directory with a fixed
 host command and an empty environment, so variables such as `SDKROOT` and
 `LD_RUN_PATH` cannot change an image. Darwin requires the system umbrella even with no imports.
 Emission therefore admits only operations every supported target expands
-inline: integer arithmetic to 64 bits, `memcpy.inline`, and float conversions
+inline: integer arithmetic to 64 bits, fixed-size copies (all of them made
+`memcpy.inline`) and float conversions
 whose range check compares the value itself. `llvm.trunc`, `frem` and wide
 division are library calls on some target, so they are refused on every host.
 The loader checks the expected identity and version, resolves that one entry
@@ -5064,6 +5065,11 @@ and its private home are trusted. Other programs running as that user can
 access the key. Project files and build caches cannot supply an authority.
 Deleting the key invalidates existing records.
 
+Storage is used only with `GTI_MACRO_ENGINE=aot`, where it is on by default.
+The default engine, the interpreter, and the in-process engine neither read
+nor write it. Producer proofs, libraries and expansions live in
+`~/.gti-macro-{producers,libraries,expansions}-v1/default/`.
+
 The record at `~/.gti-macro-libraries-v1/default/<library-key>` contains a
 64-character lowercase hex HMAC-SHA256 followed by the linked image.
 The tag covers the format domain, namespace, library key and all image
@@ -5082,15 +5088,31 @@ generation stays.
 After a validated response the driver writes and syncs a private temporary,
 locks the namespace, checks cancellation and atomically renames the record.
 An interrupted writer can leave an ignored temporary. Readers never select
-temporaries. Concurrent misses can compile independently. No lock is held
-during compilation or execution. The cache currently has no size eviction.
+temporaries. The first publication and the first link of a process remove
+leftovers more than a day old: `.pending-*` files in that namespace and
+`gti-macro-*` link directories in the temporary directory. No live request
+lasts that long. Only names, types and files this program makes, owned by
+this user, are removed. Concurrent misses can compile independently. No lock
+is held during compilation or execution. The cache currently has no size eviction.
 
 Project `--no-cache`, the presence of `GTI_MACRO_DISABLE_CACHE` and internal
 object inspection bypass both reads and writes. Tests may isolate records
-with `GTI_MACRO_CACHE_NAMESPACE` (64 lowercase hex digits). The native
+with `GTI_MACRO_CACHE_NAMESPACE` (64 lowercase hex digits), as `gti-test` and
+`gti_unit_tests` do. The native
 unit trace includes a `macro-library` line with lookup state, compilation,
 link, load, execution and publication counts. A hit has zero compilations
 and links and one load and execution. Expansion replay remains separate.
+
+The macOS linker signs each image ad hoc. The record keeps that signature with
+the image bytes, and the kernel checks it again at load.
+
+An image holds no state: it has no writable globals, initialisers, thread
+locals or imports, so a second request in one process would find it as the
+first did. What does last for a process is outside it. In the compiler:
+the key environment and linker, read once; the request epoch and counter; the
+cache switch and the installed executor; and the once-only cleanup. In the
+worker, which serves one request and exits: the active invocation of its
+service table, and the loaded image.
 
 ### LLVM Target, Layout And Execution ABI
 
