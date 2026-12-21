@@ -1,3 +1,4 @@
-// The caller's environment cannot reach the host link, so an image and its
-// saved key are the same whatever these variables say.
+// The caller's environment, linker variables and traces alike, is no part of
+// a native macro library: images and keys are the same whatever it says, and
+// either process of a pair reuses what the other saved.
 $ python3 check.py "$GTI"
