@@ -1717,8 +1717,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                               : "miss";
   if (!proofKey.empty()) {
     auto query = proofKey;
-    auto saved =
-        Codec::load(query, stagingModel, info->id, context.procedural->types);
+    // As for a resident closure, a callee completed since the proof was made
+    // would execute as a declaration.
+    const auto load = [&](std::string_view key) {
+      auto proof =
+          Codec::load(key, stagingModel, info->id, context.procedural->types);
+      if (proof &&
+          std::ranges::any_of(proof->pendingCallees, [&](FunctionId callee) {
+            return std::ranges::find(completed, callee) != completed.end();
+          }))
+        proof.reset();
+      return proof;
+    };
+    auto saved = load(query);
     if (!saved) {
       // Apply the same request-local equivalence and depth rule as a
       // resident closure. Load the original authenticated proof again.
@@ -1728,8 +1739,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         if (prior.depth < depth || prior.query == proofKey ||
             !StagedConstantResults::same(prior.key, *closureKey))
           continue;
-        auto candidate = Codec::load(prior.query, stagingModel, info->id,
-                                     context.procedural->types);
+        auto candidate = load(prior.query);
         if (candidate &&
             candidate->unit->producerIdentity() == prior.producer) {
           query = prior.query;
@@ -1748,6 +1758,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       restored->nativeObjectLayout = saved->native;
       restored->steps = saved->steps;
       restored->warnings = std::move(saved->warnings);
+      restored->pendingCallees = std::move(saved->pendingCallees);
       restored->depth = depth;
       restored->macro->trace();
       if (onMacroUnit)
@@ -2076,9 +2087,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                        !requestSession.layoutAssertionWork->failure)) {
       if (!proofKey.empty() && lowered->macro &&
           (!snapshot || snapshot->hostInputs().size() == inputCount)) {
-        auto bytes =
-            Codec::seal({lowered->macro, lowered->steps,
-                         lowered->nativeObjectLayout, lowered->warnings});
+        auto bytes = Codec::seal({lowered->macro, lowered->steps,
+                                  lowered->nativeObjectLayout,
+                                  lowered->warnings, lowered->pendingCallees});
         if (!bytes.empty()) {
           throwIfCancelled();
           lowered->proofQuery = proofKey;

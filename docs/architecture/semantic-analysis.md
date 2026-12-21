@@ -221,8 +221,10 @@ observation cannot publish under the earlier key. The current invocation
 validates its own observations even when its expansion is replayed.
 
 The authenticated record contains the whole verified MIR graph, concrete
-helper and service mappings, origins, restrictions, object layouts, failure
-tables, preparation steps, warnings and native layout requirement. Its local
+helper and service mappings, value and statement origins, restrictions,
+object layouts, failure tables, preparation steps, warnings, native layout
+requirement and the pending callees it holds only as declarations. As for a
+resident closure, a proof is unusable once one of those is complete. Its local
 numbers stay within that graph. The codec binds the current snapshot and
 reissues sealed function contracts from the current semantic model. It checks
 the root, syntax types, failure metadata and remaining budget before reuse.

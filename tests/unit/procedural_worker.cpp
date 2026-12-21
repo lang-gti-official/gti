@@ -554,7 +554,7 @@ GTI_UNIT_TEST(procedural_worker) {
   // Installable once per process: this case runs last in its own process.
   installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
                                MirProceduralRequest &, size_t, size_t,
-                               std::uint64_t) {
+                               std::uint64_t, bool *) {
     ++executed;
     MirProceduralEvaluation failed;
     failed.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;

@@ -11,6 +11,9 @@ struct MacroProof {
   std::size_t steps = 0;
   bool native = false;
   std::vector<Diagnostic> warnings;
+  // Callees the program holds only as declarations (see the staged closure's
+  // pendingCallees). The proof is stale once one of them is complete.
+  std::vector<FunctionId> pendingCallees;
 };
 struct MacroInvocation {
   std::string key;

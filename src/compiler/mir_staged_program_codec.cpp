@@ -452,6 +452,8 @@ public:
   MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Dependency, id, path, package,
                      relativePath, compilerTrusted, imports)
   MIR_RECEIPT_FIELDS(VerifiedMacroUnit::Origin, value, token)
+  MIR_RECEIPT_FIELDS(VerifiedMacroUnit::StatementOrigin, kind, owner, statement,
+                     condition, value)
   MIR_RECEIPT_FIELDS(RelatedDiagnostic, span, message)
   MIR_RECEIPT_FIELDS(FixIt, span, replacement, message, preferred,
                      applicability, repairId)
@@ -581,8 +583,9 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
       unit.mir.failureMetadata_;
   a.fields(identity, serialization, sources, sites, origins, callers, outcomes,
            unit.root, unit.types, unit.input, unit.layouts, unit.origins,
-           unit.names, unit.services, unit.restrictions, unit.identity,
-           unit.sources, proof.steps, proof.native, proof.warnings);
+           unit.statements, unit.names, unit.services, unit.restrictions,
+           unit.identity, unit.sources, proof.steps, proof.native,
+           proof.warnings, proof.pendingCallees);
 }
 
 namespace {
