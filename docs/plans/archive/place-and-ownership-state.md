@@ -22,13 +22,13 @@ failure and aggregate work extends those obligations rather than restarting
 their design. Raw-pointer obligation auditing and source-defined typed storage
 are also implemented. Neither establishes a general raw-pointer alias proof
 or per-slot static loan precision. See the current
-[ownership contract](../language/ownership-and-lifetimes.md) and
-[raw-pointer contract](../language/raw-pointers.md) for supported source forms.
+[ownership contract](../../language/ownership-and-lifetimes.md) and
+[raw-pointer contract](../../language/raw-pointers.md) for supported source forms.
 
 The implementation order and release horizon remain authoritative in
 [`implementation-sequence.md`](implementation-sequence.md). Language meaning
 continues to follow
-[ADR 001](../decisions/001-frontend-semantic-authority.md): invalid GTI is
+[ADR 001](../../decisions/001-frontend-semantic-authority.md): invalid GTI is
 diagnosed from frontend facts before backend entry.
 
 ## 1. Problem And Current Evidence

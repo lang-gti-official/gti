@@ -1929,9 +1929,7 @@ class CIEnvironment(unittest.TestCase):
         violations = []
         for path in paths:
             relative = path.relative_to(ROOT).as_posix()
-            # The implementation sequence is a dated campaign record.
-            if relative.startswith(("docs/plans/archive/", "docs/third-party-audit/")) or \
-                    relative == "docs/plans/implementation-sequence.md":
+            if relative.startswith(("docs/plans/archive/", "docs/third-party-audit/")):
                 continue
             text = path.read_text()
             for pattern in retired:

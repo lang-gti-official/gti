@@ -2,8 +2,11 @@
 
 Status: Current implementation. Local and pinned-Git dependencies,
 deterministic workspaces, lockfiles, explicit dependency acquisition, and
-consumer-approved native package build scripts are implemented. Finer-grained
-GTI compilation remains a plan. Source-package registries, SemVer resolution,
+consumer-approved native package build scripts are implemented.
+[Rebuilding edited functions](#rebuilding-edited-functions) describes
+incremental LLVM builds. See also the [whole-program cache](#whole-program-project-cache)
+and [compiled interfaces](#executable-typed-separate-compilation-profile).
+Source-package registries, SemVer resolution,
 explicit add/fetch and deterministic publication are implemented behind a
 backend-independent protocol; Gitea Generic Packages is the official bootstrap
 backend.
@@ -1934,8 +1937,8 @@ directory; user operands, linker policy and artifact/header content remain
 compared. Debug generations include the matching native symbols, collected
 before removing the link object and restored on cache hits. `gti clean` removes
 managed generations. Hosts remain responsible for ending use before cleanup
-or unload. Fallible exports and the full installed/editor embedding campaign
-are not implied by this infallible project workflow.
+or unload. This workflow covers infallible exports. Verify fallible exports
+and installed or editor consumers separately where applicable.
 
 The selected consumer profile supplies [build conditions](../language/programs-and-targets.md#62-target-and-configuration-selection)
 to all participating modules. The same settings reach native C, C++ and
@@ -3277,7 +3280,7 @@ The GTI-owned `.gtipkg` v1 container is deterministic and deliberately bounded,
 not tar/zip or a general archive extractor: ASCII magic `GTIPKG1\n`, little-endian
 32-bit file count, then records with 32-bit path-byte count, 64-bit content-byte
 count, one executable byte (`0`/`1`), UTF-8 path bytes restricted to portable ASCII
-in this slice, and exact content bytes. Records are sorted by path. The reader
+in version 1, and exact content bytes. Records are sorted by path. The reader
 rejects trailing bytes and invalid/truncated records. Limits are 10,000 regular
 files, 4,096 path bytes, 64 MiB per file, 256 MiB per archive, 256 resolved
 packages, 1,024 metadata queries, 32 MiB of metadata and 8,192 solver attempts.
@@ -3632,8 +3635,7 @@ LLVM backend selection. Object generation and cache identity use one options
 mapping. Address, UndefinedMemory and their combination use the generated LLVM
 pipeline and matching native runtime plan; unknown values and C++ combinations
 reject. Thread remains gated on communicating-runtime provenance.
-The default None policy retains current execution. No CLI or manifest selector
-is exposed by this typed API checkpoint, and binary cache payload v5 is unchanged.
+The default None policy retains current execution. Binary cache payload v5 is unchanged.
 
 For a non-None request the driver resolves matching upstream Clang and compiler-rt
 before source loading, cache restoration or publication. It records the selected
@@ -3817,8 +3819,10 @@ development escape hatch for running possibly stale output.
 
 ## Current Limits
 
-The executable cache is whole-program and workspace-local. It does not yet
-persist individual parsed units, HIR/MIR bodies, or remote/shared artifacts.
+The executable cache stores whole-program results within the workspace.
+[Function rebuilds](#rebuilding-edited-functions) use a separate incremental
+path. A whole-program cache hit alone provides no evidence of per-function
+reuse or remote artifact sharing.
 When a declared `-l` library cannot be resolved inside the declared search
 directories, an ordinary LLVM executable can reuse its whole-program GTI
 object on a later project build. The driver always recompiles the native
@@ -3844,8 +3848,8 @@ host target, and `gti run`/`gti test` refuse a non-host target rather than
 modelling a runner or emulator. `gti install` supports macOS and Linux only,
 installs from a local project (not a registry or Git source), and installs one
 target per invocation.
-Project-mode plans and milestone contracts live in
-[`docs/plans/build-system.md`](../plans/build-system.md).
+Earlier project-mode designs are archived in
+[`docs/plans/archive/build-system.md`](../plans/archive/build-system.md).
 Project and direct LLVM selection share the currently admitted executable
 profile; they do not imply full-language backend promotion. Source-level native
 C calls, generated embedding wrappers, automatic test dispatchers and further
@@ -3883,12 +3887,10 @@ deterministic `.gtilib` byte container, an identity envelope, inspection by
 validated decoding, and exact compatibility comparison. The container remains
 independent of project builds and caches. Its object bytes are opaque: successful
 decoding proves neither native-object validity nor GTI semantic consumability.
-The separate scalar driver API below supplies the first executable importer and
-performs additional compiler/backend validation.
-There is no new CLI flag or manifest mode. Ordinary source stays `.gti`;
-`.gtimeta` is reserved but not emitted because no independently usable semantic
-metadata artifact exists yet. The existing engine embedding library mode is a
-different C ABI contract and retains its current behavior.
+The [typed importer](#executable-typed-separate-compilation-profile) validates
+the interface and bindings before native consumption. Project manifests can
+select compiled targets and dependencies. Ordinary source uses `.gti`.
+The engine embedding library retains its separate C ABI.
 
 ### Provisional wire format versions 2 and 3
 
@@ -3942,8 +3944,8 @@ The bounded reader may hold the input and decoded copy simultaneously; lazy
 validated views/indexing are a future measured improvement, not a present claim.
 
 `library_bundle` tests the codec and compatibility contract. The design decision
-and downstream proof obligations are in [ADR 032](../decisions/032-compiled-library-bundles.md)
-and the [separate-compilation stage plan](../plans/build-system.md#compiled-library-and-separate-compilation-stages).
+and downstream proof obligations are discussed in [ADR 032](../decisions/032-compiled-library-bundles.md)
+and the [archived separate-compilation design](../plans/archive/build-system.md#compiled-library-and-separate-compilation-stages).
 
 
 ### Executable typed separate-compilation profile

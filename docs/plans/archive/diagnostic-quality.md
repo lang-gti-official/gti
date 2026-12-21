@@ -6,7 +6,7 @@ The initial inventory was reviewed against canonical main
 `71b1c679e31b8609538f1746c6c85574995cb297` on 2026-10-28.
 The [implementation sequence](implementation-sequence.md#q-quality-diagnostics-conformance-and-release)
 owns scheduling and milestone status. This document owns the design and
-acceptance rationale; [diagnostic architecture](../architecture/diagnostics.md)
+acceptance rationale; [diagnostic architecture](../../architecture/diagnostics.md)
 continues to describe shipped behavior.
 
 ## Outcome And Meaning Of Quality

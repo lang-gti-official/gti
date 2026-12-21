@@ -1,7 +1,6 @@
 # Ownership, References, And Allocation
 
-Status: Current implemented ownership and lifetime contract. Remaining work is
-tracked in [`docs/plans/roadmap-to-1.0.md`](../plans/roadmap-to-1.0.md).
+Status: Current implemented ownership and lifetime contract.
 
 GTI exposes explicit ownership separately from its bounded raw-pointer escape
 hatch. Raw pointers exist for native interoperation and audited low-level
@@ -1449,8 +1448,15 @@ matter whether the object is a local, a `mut Holder&` parameter, `this`, or a
 field of another object: while a view made through `pack.inner` is used,
 `pack.inner.drop_all()` and `reset(pack.inner)` are rejected and
 `pack.tag = 2` is accepted. The object may change again after the view's last
-use, or once the variable holds a view of something else. Reading the object beside a read-only view, and writing a
-field that the view does not borrow, follow the rules above.
+use, or once the variable holds a view of something else. Reading the object
+beside a read-only view, and writing a field that the view does not borrow,
+follow the rules above.
+
+The result of a `mut` method keeps its object exclusively borrowed, as in
+Rust, and so does every view made from that result. While
+`view = View<_>(store.first());` is used, with `int& first() mut`, even a
+shared method such as `store.reset()` is rejected: it could replace the value
+behind the view through a cell.
 
 When the compiler cannot tell which input supplied a source, every input it
 may have come from counts. An input passed by value whose held borrows it
@@ -4333,10 +4339,15 @@ auto items = guards(owner.n);
 owner.n = 2;              // GTI-S2017: `items` is used or dropped later
 ```
 
-The same holds for a temporary result until its full expression ends, for an
-element copied out of it (`Plain p = plains(n)[0];` keeps `n` borrowed while
-`p` is live), and for a result relayed through further calls. A reference into
-a temporary container cannot outlive its full expression (GTI-S2045). A
+The same holds for a temporary result until its full expression ends, also
+when it moves into another temporary, as in `Bag(guards(n)).count()`. A
+function that takes the container by value, returns no borrow and has nowhere
+to store one frees the owners when it returns, so `take(guards(n)) + set(n)`
+is accepted. A conditional expression such as `first ? guards(a) : guards(b)`
+keeps the owners of both arms borrowed. The rule also covers an element copied
+out of a temporary (`Plain p = plains(n)[0];` keeps `n` borrowed while `p` is
+live), and for a result relayed through further calls. A reference into a
+temporary container cannot outlive its full expression (GTI-S2045). A
 consuming method's result, such as `std::vector<Plain<a>> take() &&` in
 `Index<lifetime a>`, holds what the consumed receiver held, never the
 receiver's own storage.

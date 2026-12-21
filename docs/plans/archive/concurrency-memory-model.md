@@ -1,9 +1,9 @@
 # GTI Concurrency And Memory-Model Proposal
 
 > **Plan status:** D-MEM-01 proposal complete and superseded for normative
-> decisions by [ADR 008](../decisions/008-safe-concurrency-memory-model.md),
-> [execution semantics](../language/execution.md#49-concurrency-boundary), and
-> [ownership semantics](../language/ownership-and-lifetimes.md#concurrency-transfer-and-sharing).
+> decisions by [ADR 008](../../decisions/008-safe-concurrency-memory-model.md),
+> [execution semantics](../../language/execution.md#49-concurrency-boundary), and
+> [ownership semantics](../../language/ownership-and-lifetimes.md#concurrency-transfer-and-sharing).
 > D-MEM-02 adopted the boundary; the first owned thread vertical slice landed
 > in 0.309.0 and the public `std::thread` plus
 > `std::thread_result<Result>` surfaces are complete in 0.313.0. The public
@@ -28,7 +28,7 @@ threads. The separate bounded
 unsafe `<std/cthread>` surface is implemented, not a future managed-thread
 replacement. It is design and implementation-matrix evidence,
 not current source authority. Current behavior remains defined by
-[`docs/language/`](../language/), and implementation order remains owned by
+[`docs/language/`](../../language/), and implementation order remains owned by
 [`implementation-sequence.md`](implementation-sequence.md).
 
 The proposal deliberately uses the neutral semantic terms
@@ -413,7 +413,7 @@ Interior mutation is available only through a type whose semantics establish
 it. An atomic exposes value-returning atomic operations rather than `mut T&`.
 A mutex is held through an immutable shared binding; successful lock creates a
 guard-tied exclusive access capability. A single-thread cell
-(`std::ref_cell<T>`, [ADR 034](../decisions/034-single-thread-ref-cell.md)) is
+(`std::ref_cell<T>`, [ADR 034](../../decisions/034-single-thread-ref-cell.md)) is
 not share-capable.
 
 ### Process-Wide Static Storage
@@ -451,7 +451,7 @@ all managed threads finish before program-wide destruction begins.
 The general source `thread_local` slice implements C++'s keyword spelling for
 namespace variables, non-generic static fields and ordinary function-local
 variables, independently of application or library type names. The current
-contract is specified in [Concurrency](../language/concurrency.md#thread-local-storage):
+contract is specified in [Concurrency](../../language/concurrency.md#thread-local-storage):
 
 - each attached thread owns a distinct instance;
 - initialization occurs on first use in that thread, is sequenced before the
@@ -719,7 +719,7 @@ obligations remain with the unsafe binding or wrapper.
 
 Generated callback adapters already have failure firewalls and bounded runtime
 entry. Registered `<std/cthread>` workers and once callbacks have their exact
-implemented entry contract in [Concurrency](../language/concurrency.md).
+implemented entry contract in [Concurrency](../../language/concurrency.md).
 Explicit `[[thread_confined_callback]]` adapters extend that boundary to existing
 attached GTI threads, with first-conversion binding and wrong-thread termination.
 This revises the earlier single-thread-only general adapter restriction; it
@@ -909,7 +909,7 @@ This proposal does not add or promise:
 
 ## D-MEM-02 Adoption Resolution
 
-[ADR 008](../decisions/008-safe-concurrency-memory-model.md) resolves every
+[ADR 008](../../decisions/008-safe-concurrency-memory-model.md) resolves every
 choice this proposal reserved:
 
 1. transfer/share facts and concurrent-global policy precede public execution;

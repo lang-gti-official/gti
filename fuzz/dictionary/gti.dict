@@ -1,5 +1,5 @@
 # libFuzzer token dictionary for GTI. A mutation hint only — never a grammar
-# or semantic authority (docs/plans/compiler-bug-finding-and-triage.md).
+# or semantic authority (docs/plans/archive/compiler-bug-finding-and-triage.md).
 kw_int32="int32_t"
 kw_int64="int64_t"
 kw_uint8="uint8_t"

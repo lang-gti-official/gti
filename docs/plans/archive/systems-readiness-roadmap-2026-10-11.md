@@ -3,7 +3,7 @@
 > Archived during documentation reconciliation. This preserves the original
 > milestone structure, rationale and measurements; its present-tense status,
 > exclusions and scheduling instructions are not current GTI policy. Use the
-> [current roadmap](../roadmap-to-1.0.md), [active implementation sequence](../implementation-sequence.md)
+> [current roadmap](https://github.com/lang-gti-official/gti/blob/a7a05988f55092ad632b40cadb3898778c8a9eff/docs/plans/roadmap-to-1.0.md), [active implementation sequence](implementation-sequence.md)
 > and canonical language/architecture documents for current work. Archiving
 > this checkpoint does not declare every proposed capability complete.
 
@@ -47,18 +47,18 @@ authoritative for their domains:
 - [`docs/language/ownership-and-lifetimes.md`](../../language/ownership-and-lifetimes.md)
   for ownership, references, storage, and
   destruction;
-- [`iterators-and-ranges.md`](../iterators-and-ranges.md) and
+- [`iterators-and-ranges.md`](iterators-and-ranges.md) and
   [`docs/language/ranges.md`](../../language/ranges.md) for iteration and
   owner-tied range lifetimes;
-- [`optimization.md`](../optimization.md)
+- [`optimization.md`](optimization.md)
   for the MIR optimizer and backend migration;
-- [`build-system.md`](../build-system.md) for direct and project
+- [`build-system.md`](build-system.md) for direct and project
   build workflows;
 - [`docs/language/native-c-interop.md`](../../language/native-c-interop.md) for the implemented bounded C
   call ABI and current linking boundary;
 - [`docs/language/raw-pointers.md`](../../language/raw-pointers.md) for one-level raw pointers, lexical
   unsafe, and audited wrapper obligations;
-- [`performance-tooling.md`](../performance-tooling.md) for
+- [`performance-tooling.md`](performance-tooling.md) for
   measurement and optimization diagnostics.
 
 The archived
@@ -69,7 +69,7 @@ operational sequence rather than being inferred from the number of accepted
 syntax features.
 
 The prompt-sized, prerequisite-ordered work queue is
-[`implementation-sequence.md`](../implementation-sequence.md). It is the sole
+[`implementation-sequence.md`](implementation-sequence.md). It is the sole
 operational sequencing authority; this roadmap continues to own durable
 capability and release gates.
 
@@ -132,7 +132,7 @@ Each workload may land as several bounded vertical slices. It is not a reason
 to hard-code a public library name or to bypass the accepted ownership,
 semantic, IR, and backend contracts. The dependency-ordered delivery and exact
 engine handoff gate for item 7 live in the
-[engine embedding campaign](../implementation-sequence.md#engine-embedding-delivery-campaign).
+[engine embedding campaign](implementation-sequence.md#engine-embedding-delivery-campaign).
 That bounded C wrapper does not contradict the explicit non-requirement for a
 stable native ABI for ordinary GTI values.
 
@@ -168,7 +168,7 @@ removing defined failure or importing an unproved speculative transform.
 
 The sole operational order was `O-PERF-00` through `O-PERF-05`, followed by
 `O-GAME-01`, in
-[`implementation-sequence.md`](../implementation-sequence.md). That exclusive
+[`implementation-sequence.md`](implementation-sequence.md). That exclusive
 compiler gate closed on 2026-08-27 after every row reached its implementation
 or measured-defer exit condition. Unrelated compiler, language, MIR, backend,
 runtime-representation, and standard-library work may resume under the normal
@@ -270,7 +270,7 @@ choices that affect every backend and optimization level.
   supported rounding environment are stated in the language contract and
   checked across frontend folding and the native O3 path.
 - The maintained
-  [language restriction ledger](../language-alignment.md) classifies every
+  [language restriction ledger](language-alignment.md) classifies every
   audited/current specification gap as safety/simplicity, proof, lowering,
   library, or choice work and gives it a readiness role, owner, and evidence
   gate. ADR 012 supersedes its former version-horizon split: bounded public
@@ -560,7 +560,7 @@ algorithm surface.
 ### Confined callables
 
 The accepted
-[`callable-ownership-and-escape.md`](../callable-ownership-and-escape.md)
+[`callable-ownership-and-escape.md`](callable-ownership-and-escape.md)
 contract now fixes one GTI-owned concrete identity/signature model and
 read/mut/once invocation capability for lexical closures, callable objects,
 and future exact function items. The implementation remains deliberately
@@ -826,7 +826,7 @@ randomness, formatting, and testing. No example imports `gti_internal`.
 
 This was originally organized as a parallel track and was serialized while the
 runtime-performance gate was active. The exact compiler sequence in
-[`implementation-sequence.md`](../implementation-sequence.md) closed
+[`implementation-sequence.md`](implementation-sequence.md) closed
 `O-GAME-01` on 2026-08-27, so unrelated language, MIR, backend,
 runtime-representation, and standard-library semantics work is no longer
 parked by that campaign.
@@ -854,7 +854,7 @@ Implemented foundation:
 
 Operational sequence: the exclusive row order, prerequisites, stop conditions,
 and implementation exit gates live only in
-[`implementation-sequence.md`](../implementation-sequence.md). This roadmap keeps
+[`implementation-sequence.md`](implementation-sequence.md). This roadmap keeps
 the durable requirements: use verified MIR proofs, preserve exact failure and
 partial effects, measure end-to-end runtime, and add general loop transforms,
 MemorySSA, devirtualization, or a new backend only when a selected workload
@@ -1018,7 +1018,7 @@ standard-library need, and tooling impact.
 ## Operational Sequence
 
 The maintained goals, prerequisites, and current ready queue live in
-[`implementation-sequence.md`](../implementation-sequence.md). At this checkpoint
+[`implementation-sequence.md`](implementation-sequence.md). At this checkpoint
 the source executable-body cutover is complete. Every body identity
 recorded by `tests/mir_census_baseline.json` uses verified optimized MIR and
 the general C++ body emitter. The no-MIR emitter and executable AST statement
@@ -1197,7 +1197,7 @@ randomness, formatting, and testing. No example imports `gti_internal`.
 
 This was originally organized as a parallel track and was serialized while the
 runtime-performance gate was active. The exact compiler sequence in
-[`implementation-sequence.md`](../implementation-sequence.md) closed
+[`implementation-sequence.md`](implementation-sequence.md) closed
 `O-GAME-01` on 2026-08-27, so unrelated language, MIR, backend,
 runtime-representation, and standard-library semantics work is no longer
 parked by that campaign.
@@ -1225,7 +1225,7 @@ Implemented foundation:
 
 Operational sequence: the exclusive row order, prerequisites, stop conditions,
 and implementation exit gates live only in
-[`implementation-sequence.md`](../implementation-sequence.md). This roadmap keeps
+[`implementation-sequence.md`](implementation-sequence.md). This roadmap keeps
 the durable requirements: use verified MIR proofs, preserve exact failure and
 partial effects, measure end-to-end runtime, and add general loop transforms,
 MemorySSA, devirtualization, or a new backend only when a selected workload

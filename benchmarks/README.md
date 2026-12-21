@@ -71,7 +71,7 @@ representative workloads meet an agreed band; a “practical plateau” instead
 means further measured improvement would require disproportionate complexity.
 Neither means GTI has reached a physical lower bound. The bounded investigation
 and remaining costs are recorded in
-[performance tooling](../docs/plans/performance-tooling.md).
+[performance tooling](../docs/plans/archive/performance-tooling.md).
 
 ### Voxel game release build
 

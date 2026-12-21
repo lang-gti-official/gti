@@ -524,7 +524,7 @@ cross-platform, installed-consumer or publication gates.
 ## Revision: Rust allocation-failure model (2026-10-09)
 
 Status: implemented in 0.397.0 by
-[`S-ALLOC-08`](../plans/implementation-sequence.md#s-alloc-08-rust-allocation-failure-model).
+[`S-ALLOC-08`](../plans/archive/implementation-sequence.md#s-alloc-08-rust-allocation-failure-model).
 This revision supersedes the earlier contained-exhaustion rule.
 
 GTI no longer makes allocation failure observable everywhere. It adopts
@@ -594,7 +594,7 @@ Consequences:
 ## Revision: initialized-prefix sequences over a raw buffer (2026-10-09)
 
 Status: implemented in 0.397.0 by
-[`S-ALLOC-09`](../plans/implementation-sequence.md#s-alloc-09-raw-buffer-vector-and-string),
+[`S-ALLOC-09`](../plans/archive/implementation-sequence.md#s-alloc-09-raw-buffer-vector-and-string),
 which retired the private `gti_internal::prefix_storage<T>` capability.
 `std::vector` and `std::string` use the layering Rust uses for `RawVec` and
 `Vec`, in ordinary GTI:

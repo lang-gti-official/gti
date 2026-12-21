@@ -1,5 +1,5 @@
 // libFuzzer harness for the whole GTI analysis-to-LLVM pipeline
-// (Q-FUZZ-01B, docs/plans/compiler-bug-finding-and-triage.md).
+// (Q-FUZZ-01B, docs/plans/archive/compiler-bug-finding-and-triage.md).
 //
 // The pipeline mirrors the driver's LLVM path (detail::generateArtifact):
 // frontend, MIR optimizer, lowered-program builder, then the LLVM backend at

@@ -20,8 +20,8 @@ Owner-aware construction, relocation and reads carry an exact typed owner.
 Raw addresses alone cannot establish a checked owner or make stored contents
 ownerless. LLVM consumes verified lifecycle and owner facts. The storage
 provider remains responsible for the raw validity and resource obligations
-specified in [ownership and lifetimes](../language/ownership-and-lifetimes.md#standard-library-storage)
-and [raw pointers](../language/raw-pointers.md).
+specified in [ownership and lifetimes](../../language/ownership-and-lifetimes.md#standard-library-storage)
+and [raw pointers](../../language/raw-pointers.md).
 
 ## Acceptance ledger
 
@@ -81,7 +81,7 @@ machines or workloads. The retained evidence includes `Testing/borrowed-performa
 
 
 
-The runnable entry point is [example 194](../../examples/194-borrowed-containers.gti).
+The runnable entry point is [example 194](../../../examples/194-borrowed-containers.gti).
 The native harness contains both acceptance and source-diagnostic rejection
 cases; parser errors, internal errors and unrelated admission failures do not
 count as owner-protection evidence. MIR tests also mutate proof metadata and
@@ -100,10 +100,10 @@ require independent rejection.
   destructors are covered separately; these are different publication paths.
 - Consuming iteration requires an independently owned, relocatable result.
   Shared borrowed elements use ordinary iteration and checked indexed reads.
-- This stage does not claim RFC M5 associative-container admission. Returned
-  and nested container shapes are covered by [M6 part A](#returned-containers-rfc-0003-m6-part-a)
-  below; aggregates that contain containers, container fields initialized from
-  constructor parameters and per-path precision belong to M6 part B.
+- This stage does not claim RFC M5 associative-container admission or complete
+  M6 support for every returned/nested container shape. Existing unsupported
+  escape shapes remain diagnosed. Their generalization needs its own complete
+  lifetime, cleanup and caller-substitution proof.
 
 All planned correctness, cleanup, example, allocation and performance gates
 for this bounded shared-element delivery passed on the final candidate.
@@ -286,130 +286,3 @@ format, composable I/O and encoding). They retain unchanged bodies and
 assertions in `tests/slow`, using its existing per-case budget. The existing
 runner gate now walks both source tiers, including the previously unregistered
 slow cases, so no case loses CI execution. Fast CPU limits remain unchanged.
-
-## Returned containers (RFC 0003 M6, part A)
-
-Status: implemented on branch `claude/container-result-borrows-ec045fa0`
-(merged with main at `182f7dba8`); draft, not integrated. This part also closes the known
-use-after-free in which a returned `std::vector` of reference-holding elements
-outlived the owner its elements referred to.
-
-### Delivered behavior
-
-- A value holds *opaque* borrows when no stored-reference path of its type
-  reaches them: container elements, nested containers, payloads and owned
-  fields or type arguments of a generic owner. Semantics (`holdsOpaqueBorrows`)
-  and MIR (`mirHoldsOpaqueBorrows`) derive this structurally from the program's
-  instances. Neither names a library type. A type argument holding a borrow is
-  assumed stored, as Rust assumes for every type parameter, unless the class
-  has no storage at all (an interface, a reflection descriptor, an empty tag).
-- Such a result takes a return contract like a borrowing record's: an
-  explicit region names its suppliers, and an elided region (including `_`)
-  takes the sole eligible input. By-value inputs that hold opaque borrows are
-  eligible beside the existing reference rules. Several eligible inputs
-  require a declared relationship. The contract's access is exclusive when any
-  opaque borrow is `mut`. A result holding both kinds keeps each supplier at
-  its own access. Suppliers are counted over a concrete pack's expanded
-  lanes, as callers and MIR count them.
-- A method's elided result relays what the receiver holds and borrows no
-  supplier, as Rust's `fn clone(&self) -> Vec<T>` does. A result may likewise
-  relay what a reference parameter's referent holds, as `std::exchange` and
-  Rust's `mem::replace` do. Callers take these contents from the callee's
-  return relation, as they did before this change, so `vector::clone`,
-  `swap`, `exchange` and `unique_ptr::upcast` keep their existing behavior.
-- Callee: `verifyMirOpaqueReturn` checks that everything the returned value
-  carries comes from a named supplier, or is what a formal or the receiver
-  holds. A loan of an unnamed formal counts as its contents only when no
-  reference the result's type can hold may designate the formal's storage
-  (`mayReferenceInto`; the formal's own entry loan only needs the result to
-  be unable to reference the formal itself). Otherwise the return is
-  rejected. The body verifier admits a retired local group only when every
-  path of it names a caller-owned referent.
-- Caller: the call's result loan is a Stored group over its suppliers. A
-  result relayed from an input keeps that input's groups as well, unless its
-  own loan covers them. A by-value supplier that holds nothing, such as an
-  empty container handed to `std::exchange`, gives the result no loan of its
-  own; what the result holds then comes from the return relation alone. The
-  group lives until the result's last use or, for observing elements, its
-  drop. This also holds for temporaries, elements
-  copied out of a temporary, consuming receivers and payload enums.
-- Transfer into storage: a value holding opaque borrows that is moved into a
-  container (`push_back`, `insert`, `emplace_back`, assignment to an element,
-  moving or swapping whole containers, any nesting depth) moves its groups
-  into that container, as a carrier element's groups move. Previously the
-  vector kept such an element through raw `construct_value_at`/`relocate_at`,
-  which made `push_back`'s retention summary unknown, and an unknown store
-  was treated as storing nothing. That was the parent's use-after-free for
-  nested containers read through range-for loops or reference parameters
-  (the same shapes otherwise reached the "one exact stored dependency"
-  internal error). Storage now selects tracked owner operations
-  (`initialize_owned_at`, `relocate_owned_at`) for such elements through an
-  internal reflection trait (selector 25, `holdsOpaqueBorrows` without
-  borrowed state), so the summary is complete (`This<-value`) and both the
-  callee escape checks and the caller's loans apply.
-- Reassignment: an assignment to a local that holds opaque borrows ends the
-  groups of the old value and keeps those of the new one. At a join the local
-  keeps the groups of every path (`provenJoin`). Lowering and carrier flow
-  derive the same groups, and a group whose owner has ended is reported as
-  GTI-S2017 at the read.
-- Views made through an object: a stored group is rooted at the owner, which
-  loses the link to the object it was made through. The body verifier restores
-  it from the physical place. An access through a reference that a borrowed
-  object stores conflicts with a live group made through that object
-  (`reachedThroughBorrowed`), and so does lending the object to a call that
-  can write, binding a `mut` reference to it, capturing it by one, or moving
-  it or the field that holds it (`checkLentReferents`,
-  `checkCarrierAuthority`). `madeThrough` follows a view made through several
-  objects in turn back to the first, using the carriers each object held where
-  the view was made. A read of the object that lent a shared reborrow does not
-  conflict (`readsLendingObject`).
-- Program verifier: a call result that names the owner behind a local's stored
-  reference preserves its source (`ownerBehindReference`). A `mut View&` to a
-  local that received a later borrow is accepted only when no borrow is copied
-  or made through it (`handsOnBorrow`), because such a borrow would name one
-  group of several.
-- Fail closed: `verifyUnknownOpaqueStores` rejects a static call whose stores
-  are unknown (incomplete summary, unknown targets) when an argument holds
-  opaque borrows, the arguments are not known to hold nothing, and the call
-  can write (a mutable receiver or `mut` reference). A partial summary that
-  already moves every such argument into every writable input passes, as
-  carrier elements with observing cleanup do today.
-
-### Boundaries
-
-- A method result holding opaque borrows cannot borrow the receiver's own
-  fields (#1184). The parent rejects this too. A virtual method's such result
-  has unknown owners at its caller, as before.
-- A free function's result holding opaque borrows cannot borrow a field of
-  a reference parameter's referent (`Plain(c.n)` with `Counter& c`), the
-  free-function form of #1184. The verifier admits only direct referents.
-  A borrowing record result may, and so does Rust.
-- A body that returns a borrow of an unnamed formal's storage is rejected
-  when the result's type could reference that storage. A `mut` reference
-  parameter does not supply a read-only result, so the body must name it.
-- Containers that keep elements without tracked storage (`std::deque`,
-  `std::list`, `std::forward_list`, `std::unordered_map`) reject elements
-  holding opaque borrows under the fail-closed rule, even while the owners
-  stay unchanged (#1207). The parent accepted them, including when the owner was
-  then cleared, a use-after-free under guard malloc (`std::unordered_map`
-  reached the "one exact stored dependency" internal error instead).
-- `std::map` and `std::ref_cell` of such values are rejected at their
-  internal node or cell construction, as on the parent, whether or not the
-  owner changes (#1206). `std::unique_ptr` of such a value, which the parent also
-  rejected, is now accepted and keeps the owner borrowed.
-- Calls through lambdas, virtual dispatch and stores through references
-  inside inputs (`mirCallerReach`) are outside the fail-closed rule, as
-  before.
-- By-value formals whose elements are cloned into the result hit a
-  pre-existing MIR internal error ("carrier reference result requires one
-  exact stored dependency"), as on the parent. Nested containers no longer
-  reach it: they now carry their groups.
-- A container of views that hold a `mut` reference taken from an object, as in
-  `editors(holder.item)`, cannot have its elements read (GTI-S2017), although
-  Rust accepts it.
-- `std::optional<Guard>` results are still rejected at construction
-  (GTI-S2045), and `std::unique_ptr<Guard>` at allocation (GTI-S2018), as
-  before.
-- Text-view containers keep their existing, conservative treatment.
-- A lambda returning such a container is still rejected (GTI-S2017), as by
-  the parent, even when its only supplier is a parameter.

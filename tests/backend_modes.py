@@ -2,7 +2,7 @@
 """Which execution modes a runtime harness exercises, from the environment.
 
 LLVM is GTI's only tested backend. The frozen C++ backend's tests and CI were
-removed (owner decision, 2026-11-16; docs/plans/test-suite-redesign.md); its
+removed (owner decision, 2026-11-16; docs/plans/archive/test-suite-redesign.md); its
 source stays and builds only with GTI_ENABLE_CPP_BACKEND. GTI_TEST_BACKENDS
 therefore has one value, ``llvm``; any other value is a stale configuration
 and fails loudly. The C++ helpers below (``cpp_modes``, ``keep_cpp``, ...)
@@ -49,7 +49,7 @@ def selected_backends() -> str:
     value = os.environ.get("GTI_TEST_BACKENDS", "llvm")
     if value != "llvm":
         raise ValueError("GTI_TEST_BACKENDS must be llvm: the C++ backend's tests were removed "
-                         "(docs/plans/test-suite-redesign.md)")
+                         "(docs/plans/archive/test-suite-redesign.md)")
     return value
 
 

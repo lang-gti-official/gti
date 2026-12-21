@@ -835,10 +835,8 @@ separate from the standard library and require no compiler-specific handling.
 
 ## Project status and direction
 
-The current engineering direction is maintained in the
-[`systems-readiness roadmap`](docs/plans/roadmap-to-1.0.md). The
-[language restriction ledger](docs/plans/language-alignment.md) records current
-limitations separately from that outcome roadmap.
+See the [language specification](docs/language/index.md) for current capabilities
+and the [engineering mandate](AGENTS.md#engineering-mandate) for how we develop GTI.
 
 Development now prioritizes coherent user-facing systems capabilities over
 expanding restriction machinery in isolation. The `1.0` label is a soft,

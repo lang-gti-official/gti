@@ -316,7 +316,7 @@ The C-03 bridge invokes a Clang executable through the native compiler
 driver's argument-vector/process infrastructure, captures Clang diagnostics,
 and owns temporary preprocessed/dependency artifacts in the driver layer.
 C-04 made libclang itself a mandatory dependency under
-[ADR 021](../decisions/021-libclang-c-import.md): a private wrapper
+[ADR 021](../../decisions/021-libclang-c-import.md): a private wrapper
 translation unit, `find_package(Clang)`/bundled acquisition, license and
 release-packaging checks, and the extended `llvm_link_surface` gate that
 admits exactly `libclang` beside ADR 006's LLVM support libraries.
@@ -433,7 +433,7 @@ not claim arbitrary `-fshort-enums` or every target-specific enum extension.
    (`#include <alias/bindings>`), atomic publication, and a reuse key over
    the preprocessed translation unit, ordered options, target triple, and
    tool identity. See the Bindgen Imports section of
-   [`build-and-driver.md`](../architecture/build-and-driver.md). Remaining
+   [`build-and-driver.md`](../../architecture/build-and-driver.md). Remaining
    from the original milestone: surfacing imports through `gti metadata`.
 8. **CPP-01: C++ interop policy.** Decide the GTI surface for namespaces,
    overloads, methods, constructors, layouts, templates, ownership, and
@@ -575,8 +575,8 @@ compiler-owned hover/call tooling with the new resolved call family.
 ### C-08B: Declare and access actual foreign variables
 
 Implemented in the ordinary non-TLS, non-volatile object slice. See the
-[current contract](../language/native-c-interop.md#foreign-variables) and
-[runnable example](../../examples/native-variable-bindings/README.md).
+[current contract](../../language/native-c-interop.md#foreign-variables) and
+[runnable example](../../../examples/native-variable-bindings/README.md).
 The requirements below remain the acceptance contract.
 
 Introduce a real external-storage declaration identity, never an ordinary GTI

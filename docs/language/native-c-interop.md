@@ -368,7 +368,7 @@ still identify native-error overlap without laundering recovered declarations. T
 generated source has no special status: this language contract remains the
 sole ABI authority when it is compiled. The tool's architecture and growth
 phases are recorded in
-[the native-bindings-import plan](../plans/native-bindings-import.md).
+[the native-bindings-import plan](../plans/archive/native-bindings-import.md).
 
 ### Composable typedef imports
 

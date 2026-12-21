@@ -13,7 +13,7 @@ project("gti" VERSION "${GTI_PROJECT_VERSION}" LANGUAGES C CXX)
 option(GTI_BUILD_LSP "Build the GTI language server" ON)
 # The C++ backend is frozen and separated from default builds, CI and releases
 # (docs/decisions/031-native-llvm-backend-foundation.md); its tests were removed
-# (docs/plans/test-suite-redesign.md) and no workflow builds it.
+# (docs/plans/archive/test-suite-redesign.md) and no workflow builds it.
 option(GTI_ENABLE_CPP_BACKEND "Build the frozen C++ backend library" OFF)
 option(GTI_BUNDLE_LLVM "Download and build pinned LLVM support libraries" OFF)
 option(GTI_PRECOMPILED_STDLIB "Build precompiled standard-library code beside the compiler" ON)
