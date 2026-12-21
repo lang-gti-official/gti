@@ -302,10 +302,12 @@ private:
           return false;
         owner = candidate;
       }
-      if (native_llvm::nativeAtomicElement(program, selected))
-        return true;
       if (!owner)
         return false;
+      if (owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AtomicStorage &&
+          native_llvm::nativeAtomicElement(program, selected))
+        return true;
       if (owner->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer)
         return mir_detail::functionPointerSignature(program, selected) !=
@@ -330,14 +332,17 @@ private:
         visiting.erase(owner->id);
         return valid;
       }
-      if (const auto handle =
-              native_llvm::nativeThreadHandle(program, selected))
+      if (owner->compilerCapability ==
+          CompilerCapabilityTypeKind::ThreadHandle) {
+        const auto handle = native_llvm::nativeThreadHandle(program, selected);
         // The handle stores runtime pointers only; a joined result lives in
         // its runtime box until take. Like an owner's pointee, the result is
         // a native value or hierarchy storage with exact dispatch metadata;
         // the box relocates and destroys it under independent use proofs.
-        return !handle->resultBearing || self(self, handle->result) ||
-               pointee(handle->result);
+        return handle &&
+               (!handle->resultBearing || self(self, handle->result) ||
+                pointee(handle->result));
+      }
       // A task or waker is one frame address. The frame's result and slots
       // are admitted with the async body that owns them.
       if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
@@ -3738,10 +3743,18 @@ public:
             leaf->kind == SemanticType::RawPointer) &&
            leaf->arguments.size() == 1)
       leaf = &leaf->arguments[0];
-    if (native_llvm::nativeAtomicElement(program, *leaf) && nativeValue(type))
-      return Shape::NativeAtomicStorage;
-    if (native_llvm::nativeThreadHandle(program, *leaf) && nativeValue(type))
-      return Shape::NativeThreadHandle;
+    const auto matches = leaf->kind == SemanticType::Class
+                             ? types.classes(*leaf)
+                             : std::span<const MirClassInstance *const>{};
+    if (matches.size() == 1) {
+      const auto capability = matches.front()->compilerCapability;
+      if (capability == CompilerCapabilityTypeKind::AtomicStorage &&
+          native_llvm::nativeAtomicElement(program, *leaf) && nativeValue(type))
+        return Shape::NativeAtomicStorage;
+      if (capability == CompilerCapabilityTypeKind::ThreadHandle &&
+          native_llvm::nativeThreadHandle(program, *leaf) && nativeValue(type))
+        return Shape::NativeThreadHandle;
+    }
     if (leaf->kind == SemanticType::UniqueOwner && nativeValue(type))
       return leaf->arguments.size() == 1 && mutexShape(leaf->arguments[0])
                  ? Shape::NativeOwnedMutexStorage
@@ -3757,7 +3770,6 @@ public:
                  ? Shape::CallableMetadata
                  : Shape::NativeCallableStorage;
     if (leaf->kind == SemanticType::Class && nativeValue(type)) {
-      const auto matches = types.classes(*leaf);
       const auto *owner = matches.empty() ? nullptr : matches.front();
       if (owner && native_llvm::sharedOwnerRepresentation(program, *owner))
         return Shape::NativeSharedOwnership;
