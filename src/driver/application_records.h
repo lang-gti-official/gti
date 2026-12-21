@@ -136,6 +136,7 @@ private:
   std::optional<ApplicationInventory> inventory_;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
+  std::map<std::string, std::string> adapterStorage_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;

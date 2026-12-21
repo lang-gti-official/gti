@@ -44,6 +44,7 @@ struct Node {
   std::vector<std::size_t> callers;
   bool requiresClassInventory = false;
   bool unknown = false;
+  bool conditionalEffects = false;
 };
 
 bool sourceBody(const MirProgram &program, MirBodyAddress address) {
@@ -704,7 +705,34 @@ MirVerificationResult analyzePersistentStorageEffects(
     }
   }
 
+  const auto hasEffects = [&](const Invocation &invocation) {
+    return invocation.unknown ||
+           std::ranges::any_of(invocation.targets, [&](auto target) {
+             return nodes[target].unknown || !nodes[target].summary.empty();
+           });
+  };
   if (exports) {
+    if (!program.threadLocalStorage().empty()) {
+      // The loan checker skips a ready TLS initializer at each invocation,
+      // whereas an exported summary unions all paths. Seed only guards
+      // whose target closure contributes a known or unknown effect.
+      std::vector<std::size_t> pending;
+      for (std::size_t index = 0; index < nodes.size(); ++index) {
+        auto &node = nodes[index];
+        if (std::ranges::any_of(node.invocations, [&](const auto &invocation) {
+              return invocation.initializerGuard != 0 && hasEffects(invocation);
+            })) {
+          node.conditionalEffects = true;
+          pending.push_back(index);
+        }
+      }
+      for (std::size_t next = 0; next < pending.size(); ++next)
+        for (const auto caller : nodes[pending[next]].callers)
+          if (!nodes[caller].conditionalEffects) {
+            nodes[caller].conditionalEffects = true;
+            pending.push_back(caller);
+          }
+    }
     if (checkInventory)
       requireClassInventory(nodes, adapterEdges, indices, program,
                             carrierAnalysis, wanted);
@@ -723,7 +751,10 @@ MirVerificationResult analyzePersistentStorageEffects(
                                                          : nullptr;
       if (rows && node.address.owner && node.address.owner <= rows->size())
         (*rows)[node.address.owner - 1] = {
-            std::move(node.summary), node.unknown, node.requiresClassInventory};
+            .accesses = std::move(node.summary),
+            .unknown = node.unknown,
+            .requiresClassInventory = node.requiresClassInventory,
+            .conditionalEffects = node.conditionalEffects};
     }
     return {};
   }
@@ -772,14 +803,7 @@ MirVerificationResult analyzePersistentStorageEffects(
     std::vector<MirPersistentStorageAccess> hidden;
     std::map<MirInstructionId, const Invocation *> roots;
     for (const auto &invocation : node.invocations) {
-      const bool relevant =
-          invocation.unknown ||
-          std::any_of(invocation.targets.begin(), invocation.targets.end(),
-                      [&](auto target) {
-                        return nodes[target].unknown ||
-                               !nodes[target].summary.empty();
-                      });
-      if (!relevant)
+      if (!hasEffects(invocation))
         continue;
       roots.emplace(invocation.instruction, &invocation);
       hidden.push_back(

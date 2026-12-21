@@ -22,7 +22,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-7";
+constexpr std::string_view schema = "gti-application-records-8";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -112,6 +112,34 @@ std::string ownedLambdaFacts(const std::vector<HirLambdaId> &lambdas,
   std::string result;
   for (const auto &row : rows)
     result += row;
+  return result;
+}
+
+// Track each address-taken lambda separately, including the application's.
+// Moving an effect between task and pointer adapters can preserve the union
+// for their owner while changing what an omitted indirect call reaches.
+// An erased callback in a dependency can still reach application code.
+// Its persistent identity selects the adapter, not the effects of that code.
+// Keep unavailable or ambiguous evidence distinct from a proven empty set.
+std::map<std::string, std::string>
+adapterStorage(const IndirectTargets &targets,
+               const PersistentInstanceIdentities &ids,
+               const ApplicationBodies &bodies) {
+  std::map<std::string, std::string> result;
+  if (targets.pointerLambdas.empty() && targets.addressTakenLambdas.empty())
+    return result;
+  for (std::size_t index = 0; index < ids.lambdas.size(); ++index) {
+    const auto &name = ids.lambdas[index];
+    if (!targets.pointerLambdas.contains(name) &&
+        !targets.addressTakenLambdas.contains(name))
+      continue;
+    const auto [row, unique] = result.try_emplace(name);
+    const auto found = bodies.lambdas.find(index + 1);
+    if (!unique || found == bodies.lambdas.end())
+      row->second.clear();
+    else
+      row->second = found->second;
+  }
   return result;
 }
 
@@ -663,10 +691,16 @@ void ApplicationRecords::save(
   if (indirect) {
     for (const auto *names :
          {&indirect->pointerFunctions, &indirect->adapterFunctions,
-          &indirect->pointerLambdas}) {
+          &indirect->pointerLambdas, &indirect->addressTakenLambdas}) {
       out.number(names->size());
       for (const auto &name : *names)
         out.text(name);
+    }
+    const auto effects = adapterStorage(*indirect, ids, recorded);
+    out.number(effects.size());
+    for (const auto &[name, facts] : effects) {
+      out.text(name);
+      out.text(facts);
     }
     out.number(indirect->lambdaOwners.size());
     for (const auto &[owner, facts] : indirect->lambdaOwners) {
@@ -836,9 +870,13 @@ bool ApplicationRecords::read() {
     indirect_.emplace();
     for (auto *names :
          {&indirect_->pointerFunctions, &indirect_->adapterFunctions,
-          &indirect_->pointerLambdas})
+          &indirect_->pointerLambdas, &indirect_->addressTakenLambdas})
       for (auto count = in.number(); count != 0; --count)
         names->insert(in.text());
+    for (auto count = in.number(); count != 0; --count) {
+      const auto name = in.text();
+      adapterStorage_.emplace(name, in.text());
+    }
     for (auto count = in.number(); count != 0; --count) {
       auto owner = in.text();
       indirect_->lambdaOwners.emplace(std::move(owner), in.text());
@@ -1188,7 +1226,8 @@ ApplicationRecords::entries() const {
 }
 
 std::optional<LlvmReplacement>
-ApplicationRecords::replacement(const FrontendResult &built, bool closeCallers) {
+ApplicationRecords::replacement(const FrontendResult &built,
+                                bool closeCallers) {
   if (testSuite_ && built.testCases != testCases_)
     return miss("the test catalog changed"), std::nullopt;
   if (!std::ranges::includes(macroInputs_,
@@ -1352,6 +1391,13 @@ ApplicationRecords::replacement(const FrontendResult &built, bool closeCallers) 
   if (!indirect_ || !targets || !indirect_->covers(*targets))
     return miss("the indirect call targets could not be proved unchanged"),
            std::nullopt;
+  // Named functions can be assumed via their recorded entries. Lambdas
+  // have no such entry. A partial indirect call must include the targets
+  // that a full verification would union into its effect query.
+  if (targets->invokesPointer &&
+      !std::ranges::includes(targets->addressTakenLambdas,
+                             indirect_->addressTakenLambdas))
+    return miss("an indirect call needs omitted lambda targets"), std::nullopt;
   for (const auto id : edited.functions) {
     const auto &row = hir.functionInstances()[id - 1];
     if (ids.functions[id - 1].empty())
@@ -1413,6 +1459,16 @@ ApplicationRecords::replacement(const FrontendResult &built, bool closeCallers) 
     if (!same && !affectUsers(*row.source))
       return std::nullopt;
   }
+  const auto effects = adapterStorage(*targets, ids, now);
+  const auto matches = [&](const std::string &target) {
+    const auto before = adapterStorage_.find(target);
+    const auto after = effects.find(target);
+    return before != adapterStorage_.end() && after != effects.end() &&
+           !after->second.empty() && before->second == after->second;
+  };
+  if (!std::ranges::all_of(targets->pointerLambdas, matches) ||
+      !std::ranges::all_of(targets->addressTakenLambdas, matches))
+    return miss("a callback adapter's storage effects changed"), std::nullopt;
   const auto held = [&](const auto &editedIds, MirBodyKind kind,
                         const std::vector<std::string> &names,
                         const auto &facts) {

@@ -40,8 +40,8 @@ if sys.argv[1] == "borrow":
 name, before, after = {
     "caller": ("main.gti", "+ 2", "+ 3"),
     "tokens": ("main.gti", "select!({local})", "select!({7})"),
-    "damage": ("main.gti", "+ 3", "+ 5"),
-    "occupied": ("main.gti", "select!({7})", "select!({9})"),
+    "damage": ("main.gti", "select!({7}) + 3", "select!({7, 0}) + 5"),
+    "occupied": ("main.gti", "select!({7, 0})", "select!({9})"),
     "alternate": ("main.gti", "select!({9})", "select!({8})"),
     "damage-alternate": ("main.gti", "select!({8})", "select!({10})"),
     "helper": ("macro.gti", "return std::syntax::slice(input, uint64_t(1), uint64_t(2));",

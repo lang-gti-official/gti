@@ -1303,6 +1303,14 @@ of checking its body. It also holds the program's warnings and the native
 objects themselves. A checksum covers the whole record, and a record from
 another compiler or configuration is not used.
 
+The application comparison includes the path of each persistent storage
+access. Writing a sibling field or a different constant index can invalidate a
+caller that holds a loan. Field and base identities must resolve across
+builds. Dynamic indices remain unknown. When a ready thread-local slot could
+suppress initializer effects, a flat summary cannot establish equivalence.
+The driver rechecks callers instead. An initializer without persistent
+effects does not need this restriction.
+
 **What an edit affects.** `changedSource` parses the recorded and current text
 of each changed file and matches functions by their declarations. Everything
 outside function bodies must have the same tokens. Each surviving macro call
@@ -1377,7 +1385,10 @@ indirect calls and adapters reach without naming it: by persistent identity,
 each function whose address the program takes, each function a native
 callback or thread task adapter runs and each dependency lambda a pointer or
 task runs, and by source name each application function whose body defines
-such a lambda. The program is the reachable one. A body the previous build
+such a lambda. For each address-taken lambda and dependency adapter the record binds its verified
+storage effects to its persistent identity. An erased adapter can call code
+whose effects change while the adapter keeps the same identity. Each present
+adapter must still have matching evidence. The program is the reachable one. A body the previous build
 did not reach is compiled again from source, so its addresses are seen
 directly. An omitted indirect call keeps the storage effects its previous
 build proved against the recorded targets. An indirect call in a body that
@@ -1400,9 +1411,9 @@ verified MIR of every compiled body are equal. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
-writes the two canonical texts of the first differing body there. A previously
-known dependency lambda adapter must be proved free of persistent storage
-effects again. These conditions supplement the ordinary storage and
+writes the two canonical texts of the first differing body there. An edited body with a function pointer invocation has to see all
+previously address-taken lambdas. Unlike named functions, an omitted lambda
+has no checked declaration that can stand in for its effects. These conditions supplement the ordinary storage and
 retention checks for native dependencies. They do not change what a library
 can export to other applications.
 
