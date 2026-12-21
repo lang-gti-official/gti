@@ -1,5 +1,6 @@
 #include "procedural_library.h"
 #include "../compiler/procedural_services.h"
+#include "file_digest.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/process.h"
 #include <algorithm>
@@ -13,6 +14,9 @@
 #if defined(__APPLE__) || defined(__linux__)
 #include <dlfcn.h>
 #include <unistd.h>
+#endif
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
 #endif
 
 namespace lang::driver {
@@ -437,11 +441,12 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     // of the object it names: the same condition the write path emits it
     // under.
     const bool referenceWrite =
-        written && (procedural::heapMember(*findMirBody(plan.mir(), result.body),
-                                           *written, true) ||
-                    (plan.movesFields() &&
-                     procedural::throughReference(
-                         *findMirBody(plan.mir(), result.body), *written)));
+        written &&
+        (procedural::heapMember(*findMirBody(plan.mir(), result.body), *written,
+                                true) ||
+         (plan.movesFields() &&
+          procedural::throughReference(*findMirBody(plan.mir(), result.body),
+                                       *written)));
     // An operand read, borrowed or passed on as a loan through a loan or a
     // dereference, or a reference value whose referent is read whole
     // (Storage::CheckMoved without a designator, ProceduralWork::read): a
@@ -480,10 +485,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         });
     if (origin->kind != MirInstructionKind::Load && !borrowedArray &&
         !fieldWrite && !referenceWrite && !referenceRead && !ownerCleanup &&
-        !designator &&
-        !derived &&
-        !placeRead &&
-        !plan.localAccess(*origin) && !cast && !offset &&
+        !designator && !derived && !placeRead && !plan.localAccess(*origin) &&
+        !cast && !offset &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrow &&
         origin->intrinsic != IntrinsicKind::UniqueOwnerBorrowMut &&
         (!region || allocate))
@@ -521,8 +524,7 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     const bool carried = procedural::locatesByIndexOrLoan(
         *findMirBody(plan.mir(), result.body), *origin);
     if (!restore && !comparison && !offset && !region && !tag && !variant &&
-        !carried &&
-        !plan.localAccess(*origin) &&
+        !carried && !plan.localAccess(*origin) &&
         origin->operation != MirOperation::PointerDifference &&
         origin->operation != MirOperation::AddressOf)
       invalid();
@@ -547,8 +549,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
     result.failure = ConstantEvaluationFailure::InvalidOperands;
   } else if (req[Failure] == static_cast<unsigned>(
                                  ConstantEvaluationFailure::UnsupportedType) &&
-             origin && (plan.unstorable(*origin) ||
-                        plan.refusesAggregate(*origin))) {
+             origin &&
+             (plan.unstorable(*origin) || plan.refusesAggregate(*origin))) {
     // A type constant execution cannot store, refused where it is reached
     // (ProceduralLowering::unstorable).
     if (req[Site] || req[Detail] || !result.steps ||
@@ -571,9 +573,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
              plan.refusesEntry(result.body)) {
     // The evaluator refused the body as it entered it, before any argument
     // (the macro's own body is entered before any step).
-    if (req[Depth] >= req[DepthLimit] ||
-        result.steps > req[StepLimit] || req[Site] || req[Detail] ||
-        req[Instruction] ||
+    if (req[Depth] >= req[DepthLimit] || result.steps > req[StepLimit] ||
+        req[Site] || req[Detail] || req[Instruction] ||
         req[Block] != findMirBody(plan.mir(), result.body)->entry)
       invalid();
     result.failure = ConstantEvaluationFailure::UnsupportedType;
@@ -593,9 +594,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                                  ConstantEvaluationFailure::RuntimeOnlyCall)) {
     if (!origin ||
         plan.refusal(*origin) != ConstantEvaluationFailure::RuntimeOnlyCall ||
-        req[Site] || req[Detail] ||
-        !result.steps || result.steps > req[StepLimit] ||
-        req[Depth] >= req[DepthLimit])
+        req[Site] || req[Detail] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit])
       invalid();
     result.failure = ConstantEvaluationFailure::RuntimeOnlyCall;
     result.runtimeCallee = *origin->functionTarget;
@@ -717,6 +717,83 @@ ProceduralLibrary::ProceduralLibrary(const ProceduralObject &object,
   throw std::runtime_error("unsupported procedural host");
 #endif
 }
+bool ProceduralLinker::current() const {
+  for (size_t i = 0; i < files.size(); ++i)
+    if (InputStamp::of(files[i]) != stamps[i])
+      return false;
+  return true;
+}
+const std::optional<ProceduralLinker> &proceduralLinker() {
+  static const auto found = []() -> std::optional<ProceduralLinker> {
+    ProceduralLinker linker;
+    // An empty environment: SDKROOT, MACOSX_DEPLOYMENT_TARGET, LD_RUN_PATH
+    // and the like change what a linker writes.
+    linker.command = {"/usr/bin/env", "-i"};
+#if defined(__APPLE__)
+    // The selected developer directory, as xcrun finds it. A full Xcode keeps
+    // its toolchain and its SDK apart from each other.
+    namespace fs = std::filesystem;
+    std::error_code error;
+    fs::path developer = fs::read_symlink("/var/db/xcode_select_link", error);
+    if (error) {
+      developer = "/Applications/Xcode.app/Contents/Developer";
+      if (!fs::exists(developer, error))
+        developer = "/Library/Developer/CommandLineTools";
+    }
+    auto tools = developer / "Toolchains/XcodeDefault.xctoolchain/usr";
+    auto sdks = developer / "Platforms/MacOSX.platform/Developer/SDKs";
+    if (!fs::exists(tools, error)) {
+      tools = developer / "usr";
+      sdks = developer / "SDKs";
+    }
+    const auto sdk = sdks / "MacOSX.sdk";
+    // Darwin requires the system umbrella even with no symbol imports.
+    const auto system = sdk / "usr/lib/libSystem.tbd";
+    linker.files = {tools / "bin/ld", tools / "lib/libtapi.dylib",
+                    tools / "lib/libcodedirectory.dylib", system};
+    char version[32]{};
+    size_t length = sizeof(version) - 1;
+    if (::sysctlbyname("kern.osproductversion", version, &length, nullptr, 0))
+      return std::nullopt;
+#if defined(__aarch64__)
+    const char *arch = "arm64";
+#else
+    const char *arch = "x86_64";
+#endif
+    linker.command.insert(linker.command.end(),
+                          {linker.files.front().string(), "-dylib",
+                           "-reproducible", "-arch", arch, "-platform_version",
+                           "macos", version, version, "-syslibroot",
+                           sdk.string(), system.string()});
+#elif defined(__linux__)
+    linker.files = {"/usr/bin/ld"};
+    linker.command.insert(linker.command.end(), {"/usr/bin/ld", "-shared", "-z",
+                                                 "defs", "-z", "noexecstack"});
+#else
+    return std::nullopt;
+#endif
+    std::string bytes;
+    const auto add = [&](std::string_view field) {
+      bytes += std::to_string(field.size()) + ':';
+      bytes += field;
+    };
+    for (const auto &argument : linker.command)
+      add(argument);
+    for (const auto &file : linker.files) {
+      std::string message;
+      linker.stamps.push_back(InputStamp::of(file));
+      const auto digest = digestFile(file, message);
+      if (!digest)
+        return std::nullopt;
+      add(digest->hash);
+    }
+    if (!linker.current())
+      return std::nullopt;
+    linker.identity = std::move(bytes);
+    return linker;
+  }();
+  return found;
+}
 void linkProcedural(const ProceduralObject &object,
                     ProceduralLibrary::Inspection *inspection,
                     const LinkedConsumer &consume) {
@@ -740,17 +817,17 @@ void linkProcedural(const ProceduralObject &object,
     throw std::runtime_error("cannot stage procedural object");
   // The verified object has one external definition and zero imports.
   // No application startup, runtime, user flags or extra link operands.
+  const auto &linker = proceduralLinker();
+  if (!linker)
+    throw ProceduralHostUnavailable("no host linker for native macros");
+  auto command = linker->command;
 #if defined(__APPLE__)
   const auto library = directory / "helper.dylib";
-  std::vector<std::string> command{
-      "/usr/bin/clang", "-dynamiclib", "-nostdlib",
-      // Darwin requires the system umbrella even with no symbol imports.
-      "-lSystem", "-Wl,-install_name,@rpath/" + plan.symbol() + ".dylib",
-      "-Wl,-exported_symbol,_" + plan.symbol()};
+  command.insert(command.end(),
+                 {"-install_name", "@rpath/" + plan.symbol() + ".dylib",
+                  "-exported_symbol", "_" + plan.symbol()});
 #else
   const auto library = directory / "helper.so";
-  std::vector<std::string> command{"/usr/bin/ld", "-shared", "-z",
-                                   "defs",        "-z",      "noexecstack"};
 #endif
   TemporaryArtifact cleanLibrary(library, true);
   command.insert(command.end(), {input.string(), "-o", library.string()});

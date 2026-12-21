@@ -4,6 +4,7 @@
 #include "gti/frontend.h"
 #include "gti/mir_verification_cache.h"
 #include "unit_test.h"
+#include <unistd.h>
 
 GTI_UNIT_TEST(procedural_identity) {
   using namespace lang;
@@ -97,6 +98,7 @@ GTI_UNIT_TEST(procedural_identity) {
   changed([](auto &e) { ++e.backend.codegenUnits; });
   changed([](auto &e) { e.backend.debugInfo = !e.backend.debugInfo; });
   changed([](auto &e) { ++e.wire; });
+  changed([](auto &e) { e.linker += "x"; });
   changed([](auto &e) { ++e.entry; });
   changed([](auto &e) { ++e.image.size; });
   changed([](auto &e) {
@@ -110,5 +112,15 @@ GTI_UNIT_TEST(procedural_identity) {
   copy = *env;
   copy.backend.triple.clear();
   require(!libraryIdentity(plan, copy));
+  // Another file at the compiler's path is not the compiler running here.
+  std::string error;
+  const std::filesystem::path self = env->backend.compilerExecutable;
+  const auto other = std::filesystem::temp_directory_path() /
+                     ("gti-identity-" + std::to_string(::getpid()));
+  std::filesystem::copy_file(self, other);
+  const auto same = lang::driver::digestFile(other, error);
+  const auto refused = lang::driver::digestRunningImage(other, error);
+  std::filesystem::remove(other);
+  require(same == env->image && !refused);
   return 0;
 }

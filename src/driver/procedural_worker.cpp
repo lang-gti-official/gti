@@ -151,7 +151,9 @@ struct Pipe {
 std::string executable(pid_t pid) {
 #ifdef __APPLE__
   char name[PROC_PIDPATHINFO_MAXSIZE];
-  require(proc_pidpath(pid, name, sizeof(name)) > 0);
+  if (proc_pidpath(pid, name, sizeof(name)) <= 0)
+    throw ProceduralHostUnavailable(
+        "the running compiler's executable is no longer at its path");
   return name;
 #else
   return "/proc/" + std::to_string(pid) + "/exe";
@@ -246,6 +248,15 @@ void launch(Child &child, int socket, int image) {
   throw std::runtime_error("host lacks closed descriptor spawn");
 #endif
   auto exe = executable(getpid());
+#ifdef __APPLE__
+  // The worker is started by path, which must still hold this compiler.
+  struct stat file{};
+  const auto running = runningImage(getpid());
+  if (!running || ::stat(exe.c_str(), &file) ||
+      *running != std::pair<uint64_t, uint64_t>(file.st_dev, file.st_ino))
+    throw ProceduralHostUnavailable(
+        "the running compiler's executable was replaced");
+#endif
   char mode[] = "--internal-procedural-worker";
   char *argv[] = {exe.data(), mode, nullptr};
   char *env[] = {nullptr};
@@ -259,8 +270,8 @@ void serve() {
   // No path or compiler inputs via argv, environment or stdin. Require
   // a live compiler parent and the inherited local transport.
   auto parent = getppid();
-  require(parent > 1 && std::filesystem::equivalent(executable(parent),
-                                                    executable(getpid())));
+  const auto image = runningImage(getpid());
+  require(parent > 1 && image && image == runningImage(parent));
   sockaddr_storage addr{};
   socklen_t len = sizeof(addr);
   require(!getpeername(channel, reinterpret_cast<sockaddr *>(&addr), &len) &&
@@ -536,7 +547,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           // Publish only after worker exit, response validation and the final
           // cancellation check. No compiler error is retried via an
           // interpreter.
-          if (store && store->available() && !(r.cancelled && r.cancelled()))
+          if (store && store->available() && proceduralLinker()->current() &&
+              !(r.cancelled && r.cancelled()))
             published = store->publish(bytes, r.cancelled);
         });
   }

@@ -1,0 +1,3 @@
+// The caller's environment cannot reach the host link, so an image and its
+// saved key are the same whatever these variables say.
+$ python3 check.py "$GTI"

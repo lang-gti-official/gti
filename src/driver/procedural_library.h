@@ -1,9 +1,13 @@
 #pragma once
 #include "../compiler/procedural_lowering.h"
+#include "gti/build_inputs.h"
 #include "gti/mir_constant_evaluator.h"
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace lang::driver {
 // A native host could not run a request: a deadline passed, a spawn or link
@@ -35,6 +39,19 @@ private:
   void *handle = nullptr;
   macro_abi::Entry entry = nullptr;
 };
+// The host linker with every input it reads apart from the object: the whole
+// command up to the operands, and the digest of each file in it. It runs with
+// an empty environment, so nothing else of the host can change an image.
+struct ProceduralLinker {
+  std::vector<std::string> command;
+  std::vector<std::filesystem::path> files;
+  std::vector<InputStamp> stamps;
+  std::string identity;
+  // Whether the files are still those the identity was taken from.
+  [[nodiscard]] bool current() const;
+};
+// Found once for the process. Empty when the host has no linker.
+const std::optional<ProceduralLinker> &proceduralLinker();
 using LinkedConsumer =
     std::function<void(const std::filesystem::path &, std::string_view)>;
 void linkProcedural(const ProceduralObject &, ProceduralLibrary::Inspection *,

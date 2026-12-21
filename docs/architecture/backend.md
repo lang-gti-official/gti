@@ -4662,7 +4662,8 @@ No destructor execution is admitted in this phase.
 `ProceduralLibrary` accepts only a compiler-emitted object. The object
 symbol check allows one versioned producer-and-root entry and no undefined
 symbols. The driver links it in a private temporary directory with a fixed
-host command. Darwin requires the system umbrella even with no imports.
+host command and an empty environment, so variables such as `SDKROOT` and
+`LD_RUN_PATH` cannot change an image. Darwin requires the system umbrella even with no imports.
 Emission therefore admits only operations every supported target expands
 inline: integer arithmetic to 64 bits, `memcpy.inline`, and float conversions
 whose range check compares the value itself. `llvm.trunc`, `frem` and wide
@@ -5033,7 +5034,14 @@ The interpreter does not compute this key.
 The driver hashes framed fields for the entry symbol (including the verified
 producer digest and root), grammar, ordered services and literals, worker
 protocol and syntax ABI. The compiler image digest covers the embedded
-worker services and cost implementation. The host backend contributes its
+worker services and cost implementation. It is read only while the
+compiler's path still holds the file this process was started from. A
+compiler replaced while it runs saves nothing. On macOS, where the worker is
+started by path, its native macros then fail as host-unavailable. The link
+command and
+the digests of its files (the linker, its private libraries and the SDK's
+`libSystem.tbd` on macOS, `/usr/bin/ld` on Linux) are part of the key. An image
+is not saved if one of them changed during the compile. The host backend contributes its
 LLVM version, object schema, CPU features, ABI, target layout and code
 generation settings. The application target is already in the producer.
 Compiler installation paths, caller tokens, fresh handles, observed files
