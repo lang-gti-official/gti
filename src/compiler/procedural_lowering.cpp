@@ -1950,6 +1950,17 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
   }
   return result;
 }
+bool ProceduralLowering::endsWithCleanup(const SemanticType &type) const {
+  if (type.kind == SemanticType::Array)
+    return endsWithCleanup(type.arguments.at(0));
+  if (type.kind == SemanticType::UniqueOwner)
+    return true;
+  if (const auto *payload = mir().findPayloadEnum(type))
+    return payload->requiresActiveCleanup;
+  const auto *item =
+      type.kind == SemanticType::Class ? record(mir(), type) : nullptr;
+  return item && item->requiresActiveCleanup;
+}
 const MirDropType *ProceduralLowering::cleanup(MirBodyAddress address,
                                                const MirInstruction &op) const {
   // An opaque element's slot is never filled, so its cleanup never runs.

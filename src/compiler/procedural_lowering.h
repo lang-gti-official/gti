@@ -94,8 +94,11 @@ enum class Storage : uint64_t {
   // byte size). The evaluator retires the receiver's whole designator, so
   // its later cleanup is charged once and visits none of its parts.
   RetireWhole,
-  // Whether the object a cleanup reaches (type word: its byte size) was
-  // retired whole: answers 1 once, and the cleanup skips its parts.
+  // Whether the object a cleanup reaches (type word: its byte size) is
+  // recorded as retired whole: answers 1 once. The cleanup skips its parts
+  // only if the object's own state agrees; otherwise the record was of an
+  // earlier object, and the cleanup asks again with text size 1, which ends
+  // every record that shares the live object's storage.
   CheckWhole,
   // The object an active cleanup replaces through a pointer: resolves as
   // Resolve, but leaves the object's lifetime to the cleanup that reads it
@@ -452,6 +455,10 @@ public:
   bool movedField(const SemanticType &type) const {
     return std::ranges::find(movedFields_, type) != movedFields_.end();
   }
+  // Whether the end of an object of this type runs a cleanup. Only that
+  // cleanup consumes a Storage::RetireWhole record, so an object without one
+  // must not leave it for whatever its storage holds next.
+  bool endsWithCleanup(const SemanticType &) const;
   // Whether any part is moved out of an object in this request.
   bool movesFields() const { return !movedFields_.empty(); }
   struct LayoutFact {

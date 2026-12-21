@@ -655,11 +655,16 @@ struct RequestStorage {
     // lowering that tried would otherwise give its contents a meaning.
     require(!macro_abi::opaqueElement(r.element));
     ++r.epochs[offset(id)];
-    slotAt[r.slots[offset(id)]->address()] = id;
+    auto &slot = *r.slots[offset(id)];
+    slotAt[slot.address()] = id;
+    // Its memory may have held another slot's object.
+    forgetWholes(slot.address(), slotBytes(slot));
   }
   void vacated(Region &r, Word id) {
     ++r.epochs[offset(id)];
-    slotAt.erase(r.slots[offset(id)]->address());
+    auto &slot = *r.slots[offset(id)];
+    slotAt.erase(slot.address());
+    forgetWholes(slot.address(), slotBytes(slot));
   }
   // The occupied slot whose object contains an address.
   std::optional<Word> slotHolding(Word address) {
@@ -1008,9 +1013,23 @@ struct RequestStorage {
   };
   std::map<Word, Captured> captures;
   std::map<std::tuple<Word, Word, Word>, Word> captureNodes;
-  // Objects moved out whole through their rvalue receiver, by address and
-  // byte size, until their cleanup consumes the record (Storage::CheckWhole).
+  // Objects with a cleanup that were moved out through a receiver, a pointer
+  // or an element, by address and byte size (Storage::RetireWhole).
+  // Invariant: a record never decides whether an object is destroyed. The
+  // cleanup it answers also reads the object's own state, which the move
+  // cleared, and a live object is destroyed and ends every record that
+  // shares its storage. A record decides only what the evaluator charges for
+  // a retired object. It ends with that cleanup, with its slot's or owner's
+  // object, and at the latest with the request, where one left over is a
+  // compiler defect.
   std::set<std::pair<Word, Word>> wholes;
+  // Drops every record that shares storage with an object.
+  void forgetWholes(Word address, Word size) {
+    std::erase_if(wholes, [&](const auto &whole) {
+      return whole.first < address + std::max<Word>(size, 1) &&
+             address < whole.first + std::max<Word>(whole.second, 1);
+    });
+  }
   // The object Storage::ResolveCleanup reached after its lifetime ended or
   // through a stale pointer, by address and byte size: the first read its
   // cleanup makes fails as the evaluator's does (its tag, an owner's value,
@@ -1288,6 +1307,7 @@ struct RequestStorage {
           it != rootIds.end() && !roots.at(it->second).live)
         return fail(F::NonConstantReference);
       units -= entry.units;
+      forgetWholes(value, entry.data.size() * sizeof(Word));
       // Retain the bounded backing memory until this request ends so a
       // later allocation can never share an identity with a retired owner.
       entry.units = 0;
@@ -2313,15 +2333,25 @@ struct RequestStorage {
       wholes.insert({value, type});
       return Success;
     case S::CheckWhole:
-      // The retired object itself, once; or a member of one, which the
-      // evaluator skips as long as an enclosing part is retired.
-      p[Answer] = wholes.erase({value, type}) ||
-                  std::ranges::any_of(wholes, [&](const auto &whole) {
-                    return whole.first <= value &&
-                           value + std::max<Word>(type, 1) <=
-                               whole.first + whole.second &&
-                           type < whole.second;
-                  });
+      // A live object (aux): every record of its storage is of an object
+      // that is gone.
+      if (aux) {
+        forgetWholes(value, type);
+        return Success;
+      }
+      // The retired object itself, once, with the records of its members,
+      // whose own cleanups are skipped with it; or a member of one, which
+      // the evaluator skips as long as an enclosing part is retired.
+      p[Answer] = wholes.contains({value, type});
+      if (p[Answer]) {
+        forgetWholes(value, type);
+        return Success;
+      }
+      p[Answer] = std::ranges::any_of(wholes, [&](const auto &whole) {
+        return whole.first <= value &&
+               value + std::max<Word>(type, 1) <= whole.first + whole.second &&
+               type < whole.second;
+      });
       return Success;
     case S::Unpublished:
       return fail(F::UnsupportedExpression, UnpublishedPath);
@@ -2680,6 +2710,12 @@ struct RequestStorage {
       if (!depth) {
         slotRoots.clear();
         retired.clear();
+        // Every object the request made has ended, so each record must have
+        // been used by its object's cleanup or dropped with its storage.
+        if (const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
+            validation && *validation && !wholes.empty())
+          throw std::logic_error("a moved object's record outlived it");
+        wholes.clear();
       }
       for (auto it = rootIds.begin(); it != rootIds.end();)
         if (!roots.contains(it->second))

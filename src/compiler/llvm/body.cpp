@@ -2742,10 +2742,15 @@ private:
                              bool local) -> void {
       if (!item.requiresActiveCleanup)
         return;
+      if (!lifetimes.needsMoveState(item.type))
+        throw BackendUnsupportedError(
+            "a cleanup without a state that shows its object was moved out");
       frame.beginCleanup(current->id, instruction.id, level);
       // Like the evaluator, a field moved out of the local, or an object
       // moved out whole through its rvalue receiver, is charged and then
-      // skipped.
+      // skipped. The object itself decides: one that still holds something
+      // to clean up is live, whatever a flag or a record says of the object
+      // its storage held before, and is always cleaned up.
       llvm::BasicBlock *skip = nullptr;
       const auto skipIf = [&](llvm::Value *moved, const char *name) {
         auto *run =
@@ -2756,9 +2761,37 @@ private:
         ir.CreateCondBr(moved, skip, run);
         ir.SetInsertPoint(run);
       };
+      // The host is asked before the object's state is read, because
+      // `storage` need not be an address: an assignment through a pointer to
+      // a vacant region slot reaches here with the slot's number
+      // (Storage::ResolveCleanup), which only the check in present() that
+      // then fails may see. Reading it would access invalid memory. A
+      // recorded address was an object's when its value was moved out.
+      const auto skipRecorded = [&](const char *name) {
+        const auto check = [&](uint64_t live) {
+          return ir.CreateIsNotNull(frame.storage(
+              macro_abi::Storage::CheckWhole, current->id, instruction.id,
+              storage, session.layouts().get(item.type).size,
+              ir.getInt64(live)));
+        };
+        auto *ask = check(0);
+        auto *state = llvm::BasicBlock::Create(session.context(),
+                                               "cleanup.recorded", &function);
+        auto *run =
+            llvm::BasicBlock::Create(session.context(), name, &function);
+        ir.CreateCondBr(ask, state, run);
+        ir.SetInsertPoint(state);
+        skipIf(ir.CreateNot(lifetimes.holdsCleanup(ir, storage, item.type)),
+               "cleanup.stale");
+        check(1);
+        ir.CreateBr(run);
+        ir.SetInsertPoint(run);
+      };
       if (at)
         if (auto it = movedFields.find(*at); it != movedFields.end()) {
-          auto *moved = ir.CreateLoad(ir.getInt1Ty(), it->second);
+          auto *moved = ir.CreateAnd(
+              ir.CreateLoad(ir.getInt1Ty(), it->second),
+              ir.CreateNot(lifetimes.holdsCleanup(ir, storage, item.type)));
           // A local whose address is taken: a pointer write may have
           // replaced the field since, whose replaced value's cleanup then
           // consumed the record (Storage::CheckWhole). The field is skipped
@@ -2771,23 +2804,15 @@ private:
                                                  "cleanup.restored", &function);
             ir.CreateCondBr(moved, ask, run);
             ir.SetInsertPoint(ask);
-            skipIf(ir.CreateIsNotNull(
-                       frame.storage(macro_abi::Storage::CheckWhole,
-                                     current->id, instruction.id, storage,
-                                     session.layouts().get(item.type).size)),
-                   "cleanup.present");
+            skipRecorded("cleanup.present");
             ir.CreateBr(run);
             ir.SetInsertPoint(run);
           } else
             skipIf(moved, "cleanup.present");
         }
-      if ((item.type.kind == SemanticType::Class && !item.destructor &&
-           plan->movedWhole(item.type)) ||
-          plan->movedElement(item.type) || plan->movedField(item.type))
-        skipIf(ir.CreateIsNotNull(frame.storage(
-                   macro_abi::Storage::CheckWhole, current->id, instruction.id,
-                   storage, session.layouts().get(item.type).size)),
-               "cleanup.whole");
+      if (plan->movedWhole(item.type) || plan->movedElement(item.type) ||
+          plan->movedField(item.type))
+        skipRecorded("cleanup.whole");
       present(visit, item, storage, level, path, at, local);
       if (skip) {
         ir.CreateBr(skip);
@@ -2969,7 +2994,8 @@ private:
           .storage(macro_abi::Storage::Vacate, current->id, stage->id, source,
                    session.layouts().get(place->type).size |
                        macro_abi::vacatedPart);
-    if (!receiver && !element && !field && !member && !local && !raw)
+    if ((!receiver && !element && !field && !member && !local && !raw) ||
+        !plan->endsWithCleanup(place->type))
       return;
     ProceduralFrame(ir, failureDestination, plan->frame(address))
         .storage(macro_abi::Storage::RetireWhole, current->id, stage->id,
@@ -3139,6 +3165,10 @@ private:
         result = kind == PayloadExtractionKind::BorrowValue
                      ? field
                      : load(field, fieldType);
+        if (kind == PayloadExtractionKind::MoveValue &&
+            !addressValue(session.mir(), instruction.info.type) &&
+            lifetimes.needsMoveState(instruction.info.type))
+          throw std::logic_error("LLVM payload move keeps its source's state");
         if (kind == PayloadExtractionKind::MoveValue &&
             addressValue(session.mir(), instruction.info.type)) {
           auto *target = destination(*instruction.result);

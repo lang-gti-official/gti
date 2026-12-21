@@ -77,6 +77,12 @@ public:
                             const MirDropType &, llvm::Value *);
   void active(llvm::IRBuilder<> &ir, llvm::Value *address,
               const SemanticType &type, bool value);
+  [[nodiscard]] bool needsMoveState(const SemanticType &type) const;
+  // Whether an object still holds anything a cleanup would end: an owner, a
+  // selected payload variant, or an armed destructor, in any part. moved()
+  // clears all of them, so a whole object that was moved out holds nothing.
+  llvm::Value *holdsCleanup(llvm::IRBuilder<> &ir, llvm::Value *address,
+                            const SemanticType &type);
   void moved(llvm::IRBuilder<> &ir, llvm::Value *address,
              const SemanticType &type);
   // Native identity cannot be transported by an aggregate byte copy.
@@ -132,7 +138,6 @@ private:
   std::vector<std::pair<SemanticType, llvm::Function *>> relocations;
   std::vector<std::pair<MirDropType, llvm::Function *>> observations;
   [[nodiscard]] llvm::Function *cleanupObservation(const MirDropType &recipe);
-  [[nodiscard]] bool needsMoveState(const SemanticType &type) const;
   [[nodiscard]] llvm::Function *moveHelper(const SemanticType &type);
 };
 
