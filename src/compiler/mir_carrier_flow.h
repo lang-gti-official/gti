@@ -23,6 +23,10 @@ mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
 // A value's stored borrow of storage that no other loan stands for.
 [[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+// A plain stored borrow that only reads what it borrows, whether or not
+// exclusive access produced it.
+[[nodiscard]] bool mirPlainReadOnlyDependency(const MirLoan *loan,
+                                              bool allowLifecycleBound = false);
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
 // RFC 0003 M6: a shared stored borrow of an owner named directly, such as

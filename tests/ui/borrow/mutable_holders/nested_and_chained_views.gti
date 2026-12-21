@@ -1,0 +1,138 @@
+// Objects that hold other objects can change their storage once no view made through them is still in use.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+};
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> items;
+  Keep(std::vector<int>&<a> items) : items(items) {}
+};
+
+struct Shelf<lifetime a> {
+  Keep<a> inner;
+  Shelf(Keep<a> inner) : inner(inner) {}
+};
+
+struct Pack<lifetime a> {
+  mut Holder<a> inner;
+  mut int tag = 0;
+  Pack(mut Holder<a> inner) : inner(std::move(inner)) {}
+};
+
+struct Box<lifetime a> {
+  mut Pack<a> pack;
+  Box(mut Pack<a> pack) : pack(std::move(pack)) {}
+};
+
+struct Pair<lifetime a, lifetime b> {
+  mut Holder<a> left;
+  mut Holder<b> right;
+  Pair(mut Holder<a> left, mut Holder<b> right) : left(std::move(left)), right(std::move(right)) {}
+};
+
+void reset<lifetime a>(mut Holder<a>& holder) { holder.drop_all(); }
+void consume<lifetime a>(mut Holder<a> holder) { holder.drop_all(); }
+
+int chained_beside_another_field() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  Shelf<_> shelf{Keep<_>(holder.items)};
+  Keep<_> keep{shelf.inner.items};
+  int& first = keep.items[0u64];
+  holder.count = 3;
+  return first - 41;
+}
+
+int nested_and_done() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Box<_> box{Pack<_>(Holder<_>(owner))};
+  View<_> view{box.pack.inner.items[0u64]};
+  int seen = view.get();
+  reset(box.pack.inner);
+  consume(std::move(box.pack.inner));
+  return seen - 41;
+}
+
+int nested_beside_another_field() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Pack<_> pack{Holder<_>(owner)};
+  auto& first = pack.inner.items[0u64];
+  pack.tag = 2;
+  int size = pack.inner.size();
+  return first + size - 41;
+}
+
+int nested_beside_another_object() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<int> second{};
+  second.push_back(1);
+  mut Pair<_, _> pair{Holder<_>(owner), Holder<_>(second)};
+  View<_> view = View<_>(pair.left.near());
+  pair.right.drop_all();
+  return view.get() - 41;
+}
+
+int captured_and_done() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  View<_> view{holder.items[0u64]};
+  int seen = view.get();
+  mut auto drop = [mut &holder]() -> void { holder.drop_all(); };
+  drop();
+  return seen - 41;
+}
+
+int read_through_a_reference() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  view = View<_>(holder.near());
+  Holder<_>& alias = holder;
+  int first = alias.items[0u64];
+  return view.get() - first;
+}
+
+int stored_through_a_reference() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  mut View<_>& target = view;
+  target = View<_>(holder.near());
+  return view.get() - 41;
+}
+
+int main() {
+  mut int wrong = chained_beside_another_field() + nested_and_done();
+  wrong += nested_beside_another_field() + nested_beside_another_object();
+  wrong += captured_and_done() + read_through_a_reference();
+  return wrong + stored_through_a_reference();
+}

@@ -290,7 +290,7 @@ slow cases, so no case loses CI execution. Fast CPU limits remain unchanged.
 ## Returned containers (RFC 0003 M6, part A)
 
 Status: implemented on branch `claude/container-result-borrows-ec045fa0`
-(base `d21c69fa4`); draft, not integrated. This part also closes the known
+(merged with main at `182f7dba8`); draft, not integrated. This part also closes the known
 use-after-free in which a returned `std::vector` of reference-holding elements
 outlived the owner its elements referred to.
 
@@ -347,6 +347,27 @@ outlived the owner its elements referred to.
   internal reflection trait (selector 25, `holdsOpaqueBorrows` without
   borrowed state), so the summary is complete (`This<-value`) and both the
   callee escape checks and the caller's loans apply.
+- Reassignment: an assignment to a local that holds opaque borrows ends the
+  groups of the old value and keeps those of the new one. At a join the local
+  keeps the groups of every path (`provenJoin`). Lowering and carrier flow
+  derive the same groups, and a group whose owner has ended is reported as
+  GTI-S2017 at the read.
+- Views made through an object: a stored group is rooted at the owner, which
+  loses the link to the object it was made through. The body verifier restores
+  it from the physical place. An access through a reference that a borrowed
+  object stores conflicts with a live group made through that object
+  (`reachedThroughBorrowed`), and so does lending the object to a call that
+  can write, binding a `mut` reference to it, capturing it by one, or moving
+  it or the field that holds it (`checkLentReferents`,
+  `checkCarrierAuthority`). `madeThrough` follows a view made through several
+  objects in turn back to the first, using the carriers each object held where
+  the view was made. A read of the object that lent a shared reborrow does not
+  conflict (`readsLendingObject`).
+- Program verifier: a call result that names the owner behind a local's stored
+  reference preserves its source (`ownerBehindReference`). A `mut View&` to a
+  local that received a later borrow is accepted only when no borrow is copied
+  or made through it (`handsOnBorrow`), because such a borrow would name one
+  group of several.
 - Fail closed: `verifyUnknownOpaqueStores` rejects a static call whose stores
   are unknown (incomplete summary, unknown targets) when an argument holds
   opaque borrows, the arguments are not known to hold nothing, and the call
@@ -383,6 +404,9 @@ outlived the owner its elements referred to.
   pre-existing MIR internal error ("carrier reference result requires one
   exact stored dependency"), as on the parent. Nested containers no longer
   reach it: they now carry their groups.
+- A container of views that hold a `mut` reference taken from an object, as in
+  `editors(holder.item)`, cannot have its elements read (GTI-S2017), although
+  Rust accepts it.
 - `std::optional<Guard>` results are still rejected at construction
   (GTI-S2045), and `std::unique_ptr<Guard>` at allocation (GTI-S2018), as
   before.

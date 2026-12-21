@@ -95,14 +95,19 @@ bool mirPlainStoredDependency(const MirLoan *loan, bool allowLifecycleBound) {
              [](const auto &dependency) { return dependency.parent == 0; });
 }
 
-bool mirPlainSharedDependency(const MirLoan *loan, bool allowLifecycleBound) {
+bool mirPlainReadOnlyDependency(const MirLoan *loan, bool allowLifecycleBound) {
   return mirPlainStoredDependency(loan, allowLifecycleBound) &&
-         !loan->exclusiveSource && loan->access == AccessMode::ReadOnly &&
+         loan->access == AccessMode::ReadOnly &&
          std::all_of(loan->additionalDependencies.begin(),
                      loan->additionalDependencies.end(),
                      [](const auto &dependency) {
                        return dependency.access == AccessMode::ReadOnly;
                      });
+}
+
+bool mirPlainSharedDependency(const MirLoan *loan, bool allowLifecycleBound) {
+  return mirPlainReadOnlyDependency(loan, allowLifecycleBound) &&
+         !loan->exclusiveSource;
 }
 
 bool mirReborrowedOwnerDependency(const MirBody &body, const MirLoan *loan) {

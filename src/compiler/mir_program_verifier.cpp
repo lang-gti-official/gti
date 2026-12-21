@@ -6878,10 +6878,55 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                loan->access == AccessMode::ReadOnly &&
                mir_detail::entryDesignatedReferent(body, loan->source);
       };
+      // What `holder.items` refers to, reached through the local `holder` or
+      // a reference to it, is the owner that `holder` borrows, and so on
+      // through each local that `holder` was made from. The loan names one of
+      // those owners. It keeps the group it reborrows from as its parent, or
+      // none once rooted.
+      const auto ownerBehindReference = [&] {
+        const MirPlace *selected = body.findPlace(expectedSource.value_or(0));
+        if (selected == nullptr)
+          return false;
+        MirPlace path = *selected;
+        for (std::size_t depth = 0; depth <= body.loans.size(); ++depth) {
+          const auto reference = std::find_if(
+              path.projections.begin(), path.projections.end(),
+              [](const MirPlaceProjection &projection) {
+                return projection.kind == MirProjectionKind::Dereference;
+              });
+          const auto carriers = bindingLoans.find(path.binding);
+          if (path.root != MirPlaceRootKind::Binding ||
+              reference == path.projections.end() ||
+              carriers == bindingLoans.end() || carriers->second.size() != 1)
+            return false;
+          const MirLoan *held = body.findLoan(carriers->second.front());
+          const MirPlace *source =
+              held == nullptr ? nullptr : body.findPlace(held->source);
+          if (source == nullptr || held->entry ||
+              !held->additionalDependencies.empty())
+            return false;
+          if (held->kind == MirLoanKind::Local &&
+              reference == path.projections.begin()) {
+            std::vector<MirPlaceProjection> rest(std::next(reference),
+                                                 path.projections.end());
+            path = *source;
+            path.projections.insert(path.projections.end(), rest.begin(),
+                                    rest.end());
+            continue;
+          }
+          if (held->kind != MirLoanKind::Stored)
+            return false;
+          if (held->source == loan->source)
+            return loan->parent == 0 || loan->parent == held->id;
+          path = *source;
+        }
+        return false;
+      };
       if (!exactSource && !sameCanonicalPlace(expectedPlace, actualPlace) &&
           !selectedTextField() && !storedReferentOfReceiver() &&
           !freshClosureValue() && !capturedOwner && !accessorHeldText() &&
-          !rawPointee() && !entryDesignatedReferent()) {
+          !rawPointee() && !entryDesignatedReferent() &&
+          !ownerBehindReference()) {
         const std::string expected =
             expectedSource ? std::to_string(*expectedSource) : "unresolved";
         return verificationFailure(
@@ -7262,24 +7307,15 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                  expired !=
                      carriedValues->unavailableResultSourceContents.end() &&
                  expired->second && expired->second->empty() &&
-                 std::all_of(
-                     held->second->begin(), held->second->end(),
-                     [&](MirLoanId id) {
-                       const auto *group = body.findLoan(id);
-                       // A group made through exclusive access still
-                       // lends its contents for reading.
-                       return group &&
-                              (group->entry ||
-                               (mirPlainStoredDependency(group) &&
-                                group->access == AccessMode::ReadOnly &&
-                                std::all_of(
-                                    group->additionalDependencies.begin(),
-                                    group->additionalDependencies.end(),
-                                    [](const auto &part) {
-                                      return part.access ==
-                                             AccessMode::ReadOnly;
-                                    })));
-                     });
+                 std::all_of(held->second->begin(), held->second->end(),
+                             [&](MirLoanId id) {
+                               const auto *group = body.findLoan(id);
+                               // A group made through exclusive access still
+                               // lends its contents for reading.
+                               return group &&
+                                      (group->entry ||
+                                       mirPlainReadOnlyDependency(group));
+                             });
         };
         if ((loan->storedDependency == 0 && !independentText &&
              !completeOwnedContents && !knownContents()) ||
@@ -9091,9 +9127,59 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
           continue;
         if (expected != 0 && expected != dependency) {
           // A borrowing object made later can be stored through this one. The
-          // shell's own storage keeps that borrow alive.
-          if (loan.kind == MirLoanKind::Stored && candidate.id > loan.id &&
-              carried && mirPlainSharedDependency(&candidate))
+          // shell's own storage keeps that borrow alive. A borrow copied or
+          // made through `View& ref` names one group, so it needs the shell to
+          // hold exactly that one. A call that returns and stores no borrow,
+          // such as `ref.get()`, does not.
+          const auto handsOnBorrow = [&](const MirInstruction &instruction) {
+            const auto shell = [&](MirPlaceId id) {
+              const MirPlace *place = body.findPlace(id);
+              return place != nullptr &&
+                     place->root == MirPlaceRootKind::Binding &&
+                     (place->binding == dependencySource->binding ||
+                      std::find(loan.carriers.begin(), loan.carriers.end(),
+                                place->binding) != loan.carriers.end());
+            };
+            const auto borrowed = [&](const ExpressionInfo &info) {
+              return info.traits.containsBorrowedState ||
+                     info.type.kind == SemanticType::Reference ||
+                     mirTypeMayHoldBorrow(program, info.type);
+            };
+            if (instruction.loan == loan.id ||
+                (instruction.kind == MirInstructionKind::Initialize &&
+                 instruction.destination && shell(*instruction.destination)) ||
+                std::none_of(
+                    instruction.operands.begin(), instruction.operands.end(),
+                    [&](const MirOperand &operand) {
+                      return operand.loan == loan.id || shell(operand.place);
+                    }))
+              return false;
+            if (instruction.kind != MirInstructionKind::CallInput)
+              return true;
+            return std::any_of(
+                body.blocks.begin(), body.blocks.end(),
+                [&](const MirBlock &block) {
+                  return std::any_of(
+                      block.instructions.begin(), block.instructions.end(),
+                      [&](const MirInstruction &other) {
+                        return other.callSite == instruction.callSite &&
+                               other.id != instruction.id &&
+                               (other.loan || borrowed(other.info));
+                      });
+                });
+          };
+          const auto lendsHeld = [&] {
+            return std::any_of(body.blocks.begin(), body.blocks.end(),
+                               [&](const MirBlock &block) {
+                                 return std::any_of(block.instructions.begin(),
+                                                    block.instructions.end(),
+                                                    handsOnBorrow);
+                               });
+          };
+          if (candidate.id > loan.id && carried &&
+              mirPlainReadOnlyDependency(&candidate) &&
+              (loan.kind == MirLoanKind::Stored ||
+               (loan.kind == MirLoanKind::Local && !lendsHeld())))
             continue;
           return verificationFailure(
               body, owner,

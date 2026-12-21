@@ -1419,6 +1419,39 @@ with the access the reference grants. So while a result obtained through a
 accepted, and `this.poke()`, `helper(this)` and `helper(this.o)` are rejected
 when `v` is a `mut View&`.
 
+A view made through an object keeps the storage that the object refers to
+borrowed, whichever way the view reaches its variable. `Holder` here holds
+`mut std::vector<int>& items`, and `near()` returns a reference into it:
+
+```gti
+mut Holder<_> holder{owner};
+mut View<_> view = View<_>(other);
+if (replace)
+  view = View<_>(holder.near());
+holder.items.clear();     // GTI-S2017: `view` is read below
+return view.get();
+```
+
+Whatever else could write through `holder` is rejected in the same place:
+
+- a call that takes it as `mut`, such as `holder.drop_all()` or
+  `reset(holder)`;
+- a `mut` reference to it or to its storage, as in
+  `mut std::vector<int>& items = holder.items;`, including a range loop over
+  `mut` elements;
+- a lambda that captures it by `mut` reference;
+- moving it.
+
+It makes no difference whether the view is initialized or assigned, on one
+path or in a loop, passed through a function, made from another view or
+through several objects in turn, or an element of a container. Nor does it
+matter whether the object is a local, a `mut Holder&` parameter, `this`, or a
+field of another object: while a view made through `pack.inner` is used,
+`pack.inner.drop_all()` and `reset(pack.inner)` are rejected and
+`pack.tag = 2` is accepted. The object may change again after the view's last
+use, or once the variable holds a view of something else. Reading the object beside a read-only view, and writing a
+field that the view does not borrow, follow the rules above.
+
 When the compiler cannot tell which input supplied a source, every input it
 may have come from counts. An input passed by value whose held borrows it
 cannot find counts as exclusive unless its type is a built-in scalar, which
@@ -4335,6 +4368,11 @@ outer.push_back(std::move(inner));
 owner.clear();            // GTI-S2017: `outer` is read below
 return outer[0][0].get();
 ```
+
+Assigning a new container to a variable replaces what the variable keeps
+borrowed. After `kept = views(owner[0]);` the earlier owners may change, and
+`owner` stays borrowed while `kept` is used. When the assignment is on one
+path only, the owners of both values stay borrowed.
 
 A body may not move such a value holding a borrow of its own locals into a
 caller's container (GTI-S2045), nor return it inside a nested container
