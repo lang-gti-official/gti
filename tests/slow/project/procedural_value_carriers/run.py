@@ -470,13 +470,19 @@ def agree(left, right):
 
 def exhausted(left, right):
     """The limit is below the cost of a constant's own initializer. Both engines
-    report exactly that; the interpreter also reports the macro, whose run then
-    ended at the same limit."""
-    shared = [line for line in errors(left[2]) if "main.gti:" not in line]
-    return bool(left[1] and right[1] and shared and errors(right[2]) == shared
+    report exactly that. The interpreter also reports the macro, which stopped
+    at the same limit or at the missing constant; native code reports its
+    refusal only when the initializer ran out inside a constructor."""
+    shared, macro = [[line for line in errors(left[2]) if ("main.gti:" in line) == own]
+                     for own in (False, True)]
+    more = [line for line in errors(right[2]) if line not in shared]
+    return bool(left[1] and right[1] and shared and left[0]
                 and all("error[GTI-S2057]" in line and "exceeded the compiler's bounded" in line
                         for line in shared)
-                and left[0] and all(" failure=4 " in trace for trace in left[0]))
+                and errors(right[2]) == shared + more
+                and all(line.endswith(REFUSAL) for line in more)
+                and (all(" failure=4 " in trace for trace in left[0])
+                     or all(line.endswith(INTERPRETER_ONLY) for line in macro)))
 
 
 def swept(gti, directory, cost, every):
