@@ -723,6 +723,20 @@ bool ProceduralLinker::current() const {
       return false;
   return true;
 }
+MacLinkerPaths MacLinkerPaths::in(const std::filesystem::path &developer) {
+  auto tools = developer / "Toolchains/XcodeDefault.xctoolchain/usr";
+  auto sdks = developer / "Platforms/MacOSX.platform/Developer/SDKs";
+  std::error_code error;
+  if (!std::filesystem::exists(tools, error)) {
+    tools = developer / "usr";
+    sdks = developer / "SDKs";
+  }
+  const auto sdk = sdks / "MacOSX.sdk";
+  // Darwin requires the system umbrella even with no symbol imports.
+  return {tools / "bin/ld", tools / "lib/libtapi.dylib",
+          tools / "lib/libcodedirectory.dylib", sdk,
+          sdk / "usr/lib/libSystem.tbd"};
+}
 const std::optional<ProceduralLinker> &proceduralLinker() {
   static const auto found = []() -> std::optional<ProceduralLinker> {
     ProceduralLinker linker;
@@ -730,8 +744,7 @@ const std::optional<ProceduralLinker> &proceduralLinker() {
     // and the like change what a linker writes.
     linker.command = {"/usr/bin/env", "-i"};
 #if defined(__APPLE__)
-    // The selected developer directory, as xcrun finds it. A full Xcode keeps
-    // its toolchain and its SDK apart from each other.
+    // The selected developer directory, as xcrun finds it.
     namespace fs = std::filesystem;
     std::error_code error;
     fs::path developer = fs::read_symlink("/var/db/xcode_select_link", error);
@@ -740,17 +753,9 @@ const std::optional<ProceduralLinker> &proceduralLinker() {
       if (!fs::exists(developer, error))
         developer = "/Library/Developer/CommandLineTools";
     }
-    auto tools = developer / "Toolchains/XcodeDefault.xctoolchain/usr";
-    auto sdks = developer / "Platforms/MacOSX.platform/Developer/SDKs";
-    if (!fs::exists(tools, error)) {
-      tools = developer / "usr";
-      sdks = developer / "SDKs";
-    }
-    const auto sdk = sdks / "MacOSX.sdk";
-    // Darwin requires the system umbrella even with no symbol imports.
-    const auto system = sdk / "usr/lib/libSystem.tbd";
-    linker.files = {tools / "bin/ld", tools / "lib/libtapi.dylib",
-                    tools / "lib/libcodedirectory.dylib", system};
+    const auto paths = MacLinkerPaths::in(developer);
+    linker.files = {paths.linker, paths.tapi, paths.codeDirectory,
+                    paths.system};
     char version[32]{};
     size_t length = sizeof(version) - 1;
     if (::sysctlbyname("kern.osproductversion", version, &length, nullptr, 0))
@@ -764,7 +769,7 @@ const std::optional<ProceduralLinker> &proceduralLinker() {
                           {linker.files.front().string(), "-dylib",
                            "-reproducible", "-arch", arch, "-platform_version",
                            "macos", version, version, "-syslibroot",
-                           sdk.string(), system.string()});
+                           paths.sdk.string(), paths.system.string()});
 #elif defined(__linux__)
     linker.files = {"/usr/bin/ld"};
     linker.command.insert(linker.command.end(), {"/usr/bin/ld", "-shared", "-z",

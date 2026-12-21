@@ -50,6 +50,13 @@ struct ProceduralLinker {
   // Whether the files are still those the identity was taken from.
   [[nodiscard]] bool current() const;
 };
+// The files a macOS link reads from a developer directory. A full Xcode keeps
+// its toolchain and its SDK apart from each other; the Command Line Tools do
+// not.
+struct MacLinkerPaths {
+  std::filesystem::path linker, tapi, codeDirectory, sdk, system;
+  static MacLinkerPaths in(const std::filesystem::path &developer);
+};
 // Found once for the process. Empty when the host has no linker.
 const std::optional<ProceduralLinker> &proceduralLinker();
 using LinkedConsumer =

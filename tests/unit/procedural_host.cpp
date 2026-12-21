@@ -1074,6 +1074,29 @@ GTI_UNIT_TEST(procedural_import_refused) {
     require(refusal.find(import) != std::string::npos,
             std::string("import not refused: ") + import);
   }
+  // What emission allows and does not otherwise emit here needs no import.
+  llvm::LLVMContext context;
+  llvm::Module module("inline", context);
+  module.setDataLayout(machine->createDataLayout());
+  module.setTargetTriple(machine->getTargetTriple());
+  auto *type =
+      llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                              {llvm::PointerType::get(context, 0)}, false);
+  auto *entry = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage,
+                                       "entry", module);
+  llvm::IRBuilder<> ir(llvm::BasicBlock::Create(context, "entry", entry));
+  ir.CreateMemSetInline(entry->getArg(0), llvm::Align(1), ir.getInt8(0),
+                        ir.getInt64(4096));
+  ir.CreateIntrinsic(llvm::Intrinsic::trap, llvm::ArrayRef<llvm::Type *>{}, {});
+  ir.CreateUnreachable();
+  llvm::SmallString<0> bytes;
+  llvm::raw_svector_ostream stream(bytes);
+  llvm::legacy::PassManager passes;
+  require(!machine->addPassesToEmitFile(passes, stream, nullptr,
+                                        llvm::CodeGenFileType::ObjectFile),
+          "no object emission");
+  passes.run(module);
+  verifyCompiledScalarObject(bytes.str(), target, {"entry"}, {});
   return 0;
 }
 } // namespace

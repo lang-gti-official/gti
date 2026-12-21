@@ -2393,6 +2393,18 @@ void inlineCopies(llvm::Module &module) {
 // every host, not only on the one whose target would call the C library
 // (trunc, floor, fmod, memcpy, ...) or the compiler's (__divti3, ...). The
 // emitted object's symbol table is still checked after this.
+//
+// The backend's lowering also creates these, and no macro reaches them:
+// - memmove copies failure channels. A procedural body has one channel, its
+//   caller's request, and copying it to itself emits nothing. A block with an
+//   active failure only returns (Bodies::emit), so no cleanup terminator is
+//   lowered. Drops run in destroyProcedural, not in the generated cleanup
+//   functions, whose copies follow a runtime service call in any case.
+// - trunc belongs to the checked float conversions, which avoid it in a
+//   procedural session (scalar.cpp).
+// - memcpy of a run-time length belongs to a range relocation, which is a
+//   storage service here (ProceduralLowering::storageCall).
+// Every other declaration is a runtime service or a C function, an import.
 void requireInline(const llvm::Module &module) {
   for (const auto &function : module) {
     if (function.isDeclaration() && !function.use_empty())
@@ -2409,8 +2421,11 @@ void requireInline(const llvm::Module &module) {
       default:
         throw BackendUnsupportedError("procedural host may import " +
                                       function.getName().str());
-      // Copies LLVM must expand, unlike llvm.memcpy.
+      // Memory operations LLVM must expand, unlike llvm.memcpy and llvm.memset.
       case llvm::Intrinsic::memcpy_inline:
+      case llvm::Intrinsic::memset_inline:
+      // One instruction on every target, or none.
+      case llvm::Intrinsic::trap:
       case llvm::Intrinsic::assume:
         break;
       }

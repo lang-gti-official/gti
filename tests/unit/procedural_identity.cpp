@@ -124,3 +124,34 @@ GTI_UNIT_TEST(procedural_identity) {
   require(same == env->image && !refused);
   return 0;
 }
+
+// Either kind of developer directory a macOS link may be pointed at. Only the
+// layout is made up here: nothing is linked.
+GTI_UNIT_TEST(procedural_linker_paths) {
+  namespace fs = std::filesystem;
+  using lang::driver::MacLinkerPaths;
+  const auto root =
+      fs::temp_directory_path() / ("gti-tools-" + std::to_string(::getpid()));
+  const auto check = [](const fs::path &developer, const fs::path &tools,
+                        const fs::path &sdk) {
+    const auto paths = MacLinkerPaths::in(developer);
+    if (paths.linker != tools / "bin/ld" ||
+        paths.tapi != tools / "lib/libtapi.dylib" ||
+        paths.codeDirectory != tools / "lib/libcodedirectory.dylib" ||
+        paths.sdk != sdk || paths.system != sdk / "usr/lib/libSystem.tbd")
+      std::abort();
+  };
+  const auto commandLine = root / "CommandLineTools";
+  fs::create_directories(commandLine / "usr/bin");
+  fs::create_directories(commandLine / "SDKs/MacOSX.sdk");
+  check(commandLine, commandLine / "usr", commandLine / "SDKs/MacOSX.sdk");
+  // A full Xcode has a usr directory of its own, without the linker.
+  const auto xcode = root / "Xcode.app/Contents/Developer";
+  const auto toolchain = xcode / "Toolchains/XcodeDefault.xctoolchain/usr";
+  fs::create_directories(xcode / "usr/bin");
+  fs::create_directories(toolchain / "bin");
+  check(xcode, toolchain,
+        xcode / "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+  fs::remove_all(root);
+  return 0;
+}

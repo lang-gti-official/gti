@@ -96,10 +96,14 @@ runningImage([[maybe_unused]] std::int64_t process) {
                    &region, sizeof(region)) != sizeof(region))
     return std::nullopt;
   const auto &file = region.prp_vip.vip_vi.vi_stat;
+  // No file has inode zero. Two unknown images must never compare equal.
+  if (!file.vst_ino)
+    return std::nullopt;
   return std::pair<std::uint64_t, std::uint64_t>(file.vst_dev, file.vst_ino);
 #elif defined(__linux__)
   struct stat file{};
-  if (::stat(("/proc/" + std::to_string(process) + "/exe").c_str(), &file))
+  if (::stat(("/proc/" + std::to_string(process) + "/exe").c_str(), &file) ||
+      !file.st_ino)
     return std::nullopt;
   return std::pair<std::uint64_t, std::uint64_t>(file.st_dev, file.st_ino);
 #else
