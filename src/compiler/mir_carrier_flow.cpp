@@ -639,8 +639,12 @@ struct State {
   SharedIdSet<MirLoanId> ended;
   // For a loan through a local reference `r`, what it needs beyond `r`'s own
   // loans, taken when it was made (see referencePath). A path where the loan
-  // was not made adds nothing, so the paths join as a union.
-  FlatMap<MirLoanId, Fact> loanPaths;
+  // was not made adds nothing, so the paths join as a union: one table per
+  // flow, outside the per-block state. `loanPathsVersion` changes whenever a
+  // path grows, so the blocks after the making run again with it.
+  FlatMap<MirLoanId, Fact> *loanPaths = nullptr;
+  std::uint64_t *loanPathsClock = nullptr;
+  std::uint64_t loanPathsVersion = 0;
   // The fields that store references, when a place may be followed through
   // them. A symbolic summary cannot name what they refer to.
   const std::unordered_set<SymbolId> *referenceFields = nullptr;
@@ -736,7 +740,9 @@ bool join(State &into, const State &from) {
   const bool expiredValues = mergePaths(into.expiredValues, from.expiredValues);
   const bool unavailable = into.unavailable.unionWith(from.unavailable);
   const bool ended = into.ended.unionWith(from.ended);
-  const bool loanPaths = mergeMap(into.loanPaths, from.loanPaths);
+  const bool loanPaths = from.loanPathsVersion > into.loanPathsVersion;
+  if (loanPaths)
+    into.loanPathsVersion = from.loanPathsVersion;
   return mergePaths(into.aliases, from.aliases) || values || roots ||
          expiredRoots || expiredValues || unavailable || ended || loanPaths;
 }
@@ -1275,9 +1281,10 @@ Fact reachFrom(const MirBody &body, const State &state,
         // or behind a reference it stores.
         if (through->root == MirPlaceRootKind::Binding &&
             !through->foreignStorage && !through->capture) {
-          if (throughReferencesOnly && localReference(*through))
-            if (const auto path = state.loanPaths.find(id);
-                path != state.loanPaths.end()) {
+          if (throughReferencesOnly && localReference(*through) &&
+              state.loanPaths)
+            if (const auto path = state.loanPaths->find(id);
+                path != state.loanPaths->end()) {
               if (!path->second)
                 return std::nullopt;
               if (!recorded)
@@ -1389,13 +1396,14 @@ private:
                                               : dereferences(*place)));
       if (localReference(*place)) {
         // Bound through another local reference: what that loan recorded.
-        if (const auto recorded = state.loanPaths.find(id);
-            !further && recorded != state.loanPaths.end()) {
-          if (!recorded->second)
-            return false;
-          join(path, recorded->second);
-          continue;
-        }
+        if (!further && state.loanPaths)
+          if (const auto recorded = state.loanPaths->find(id);
+              recorded != state.loanPaths->end()) {
+            if (!recorded->second)
+              return false;
+            join(path, recorded->second);
+            continue;
+          }
         if (!reference(place->binding, onward))
           return false;
         continue;
@@ -3062,6 +3070,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   }
   State initial;
   initial.closureContents = closureContents;
+  FlatMap<MirLoanId, Fact> loanPaths;
+  std::uint64_t loanPathsClock = 0;
+  initial.loanPaths = &loanPaths;
+  initial.loanPathsClock = &loanPathsClock;
   // A loan ID is not a capability before its producer executes. Keep this
   // path-sensitive for direct operands; carried copies retain their own
   // validity so absence on another predecessor does not taint a valid value.
@@ -5613,12 +5625,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // A loan through a local reference records what it needs beyond
         // that reference while the reference is in scope. A loan made again,
         // as in a loop, keeps what each making recorded.
-        if (const auto *made = body.findLoan(*instruction.loan))
+        if (const auto *made = body.findLoan(*instruction.loan);
+            made && state.loanPaths)
           if (auto path = ReferencePath(body, state).of(*made)) {
             auto [recorded, fresh] =
-                state.loanPaths.emplace(*instruction.loan, *path);
-            if (!fresh)
-              join(recorded->second, *path);
+                state.loanPaths->emplace(*instruction.loan, *path);
+            if (fresh || join(recorded->second, *path))
+              state.loanPathsVersion = ++*state.loanPathsClock;
           }
         state.unavailable.erase(*instruction.loan);
         state.ended.erase(*instruction.loan);

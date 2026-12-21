@@ -3945,7 +3945,10 @@ declared it, because a root missing on one path is unknown at the join. The
 recorded path is unknown, never empty, when a fact on the way was unknown
 when the loan was made. Paths join as a union, since a path on which the loan
 was not made adds nothing, and a loan made again in a loop keeps each
-making's path. A loan made without a recorded path walks `r`'s current root.
+making's path. The flow therefore keeps one table for the body, not a copy in
+each block's state. The state carries the table's version, which rises when a
+path grows, so the blocks after the making run again. A loan made without a
+recorded path walks `r`'s current root.
 For a local carrier with one unconditional shared-reference field, a reference
 returned from such an argument can use its exact current referent. The program
 verifier reconstructs this source from the staged input's flow and concrete
