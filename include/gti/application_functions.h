@@ -72,6 +72,9 @@ struct IndirectTargets {
   // takes, and those that a native callback or thread task adapter runs.
   std::set<std::string> pointerFunctions;
   std::set<std::string> adapterFunctions;
+  // A rechecked pointer invocation sees the addresses actually formed.
+  // Include application and dependency lambdas, excluding task-only targets.
+  std::set<std::string> addressTakenLambdas;
   // Dependency lambdas by persistent identity.
   std::set<std::string> pointerLambdas;
   // The application functions, by source name, whose bodies define the
@@ -88,6 +91,8 @@ struct IndirectTargets {
     return std::ranges::includes(pointerFunctions, edited.pointerFunctions) &&
            std::ranges::includes(adapterFunctions, edited.adapterFunctions) &&
            std::ranges::includes(pointerLambdas, edited.pointerLambdas) &&
+           std::ranges::includes(addressTakenLambdas,
+                                 edited.addressTakenLambdas) &&
            std::ranges::all_of(edited.lambdaOwners, [&](const auto &row) {
              return lambdaOwners.contains(row.first);
            });

@@ -1,0 +1,8 @@
+// The procedural macro reads its input through a local imported helper.
+export module selection;
+import "helper.gti";
+import std.syntax;
+
+export #macro(proc) std::syntax::expr select(std::syntax::tokens input) {
+  return std::syntax::parse(selected(input));
+}

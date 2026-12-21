@@ -1489,6 +1489,23 @@ private:
   std::vector<std::vector<const SourceDependency *>> dependenciesBySource;
 };
 
+// The postfix macro forms take '(' or '{' after the bang. A free or
+// qualified callee ends in an identifier, or in a generic parameter list
+// before the bang. This also covers source groups captured by the lexer.
+bool hasMacroInvocation(std::span<const Token> tokens) {
+  for (std::size_t i = 1; i + 1 < tokens.size(); ++i) {
+    if (tokens[i].kind != TokenKind::BANG ||
+        (tokens[i + 1].kind != TokenKind::LEFT_PAREN &&
+         tokens[i + 1].kind != TokenKind::LEFT_BRACE))
+      continue;
+    const auto before = tokens[i - 1].kind;
+    if (before == TokenKind::IDENTIFIER || before == TokenKind::GREATER ||
+        before == TokenKind::SHIFT_RIGHT)
+      return true;
+  }
+  return false;
+}
+
 FrontendUnitCacheKey unitCacheKey(const FrontendOptions &options,
                                   const SourceUnit &unit,
                                   std::string_view context,
@@ -1961,6 +1978,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
         progress.update(unit->path.string(), completed);
       }
       unit->declarationStart = declarations.size();
+      unit->stagedMacroCallsKnownAbsent = unit->tokens &&
+                                          !unit->compiledScalarInterface &&
+                                          !hasMacroInvocation(*unit->tokens);
       StmtList unitDeclarations;
       const auto dependencyDigest = dependencyDigests.find(unitId);
       const FrontendUnitCacheKey key =
@@ -2021,6 +2041,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               projectTemplateTokens(*recipe, parserTokens, unit->path.string());
           source = &*recipe->projectSyntax;
         }
+        if (recipe)
+          unit->stagedMacroCallsKnownAbsent = !unit->compiledScalarInterface &&
+                                              !hasMacroInvocation(parserTokens);
         Parser parser(std::move(parserTokens),
                       source ? std::string_view(*source) : std::string_view{});
         const std::size_t parseErrorLimit =
@@ -2044,6 +2067,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             result.sources.set(unit->path.string(), *recipe->projectSyntax);
           } else if (auto spelling = restoreTemplateBodies(
                          unitDeclarations, *recipe, unit->path.string())) {
+            // Restored bodies supply spelling only when they contain a
+            // macro capture. Their original tokens were not parsed above.
+            unit->stagedMacroCallsKnownAbsent = false;
             result.sources.set(unit->path.string(), std::move(*spelling));
           }
         }
@@ -2411,8 +2437,36 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   std::unique_ptr<SemanticVisitor> semanticOwner;
   HirLoweringResult hir;
   bool includeLibraryBodies = options.lowerLibraryOnlyInstanceBodies;
-  TrustedBodyAnalysis trustedBodies = options.trustedBodies;
-  bool bindPackages = true;
+  const auto recordsApplication = [](const SourceUnit &unit) {
+    return unit.recordedBodies ||
+           std::ranges::any_of(unit.packageEntries, [](const auto &entry) {
+             return entry->application;
+           });
+  };
+  const auto &units = result.sourceGraph.sourceUnits();
+  result.preferredPackageSources =
+      options.preferPackageSources && !observer && result.sourceValid &&
+      result.syntaxValid && result.diagnostics.empty() &&
+      !result.hadSuppressedDiagnostics && !options.completionOffset &&
+      options.stopAfter == FrontendPhase::Mir &&
+      options.rawPointerAudit == RawPointerAuditMode::Off &&
+      options.program.kind == ProgramKind::Executable &&
+      !options.program.testSuite && options.lowerReachableOnly &&
+      options.lowerLibraryReachableOnly && !options.retainApplicationBodies &&
+      !options.lowerEntryUnitOnly && includeLibraryBodies &&
+      options.trustedBodies == TrustedBodyAnalysis::Reachable &&
+      std::ranges::none_of(units, recordsApplication) &&
+      std::ranges::any_of(units, [&](const SourceUnit &unit) {
+        return !unit.compiledScalarInterface &&
+               result.sources.find(unit.path.string()) &&
+               std::ranges::any_of(unit.packageEntries, [](const auto &entry) {
+                 return !entry->storage.empty();
+               });
+      });
+  TrustedBodyAnalysis trustedBodies = result.preferredPackageSources
+                                          ? TrustedBodyAnalysis::Complete
+                                          : options.trustedBodies;
+  bool bindPackages = !result.preferredPackageSources;
   const auto applyAuditPolicy = [&] {
     if (!options.reportLibraryAuditFindings)
       dropTrustedAuditFindings(result.diagnostics, result.sourceGraph);
@@ -2787,6 +2841,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             return !row.second.record->application &&
                    !row.second.storage.empty();
           })) {
+        result.retriedPackageSources =
+            std::ranges::none_of(units, recordsApplication);
         bindPackages = false;
         trustedBodies = TrustedBodyAnalysis::Complete;
         result.mirBorrowRejected = false;
@@ -2901,6 +2957,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         !options.lowerEntryUnitOnly && bindPackages)
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
+    scope.recordWrittenUses = options.recordWrittenUses;
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
@@ -2913,12 +2970,15 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     for (const auto &entries : unit.packageEntries)
       if (entries && entries->application &&
           (!entries->implementations.empty() ||
-           !entries->pointerFunctions.empty()))
+           !entries->pointerFunctions.empty() ||
+           !entries->addressTakenLambdas.empty()))
         previous = entries.get();
   // So may an indirect call reach each function whose address it takes.
-  if (previous != nullptr && !previous->pointerFunctions.empty()) {
-    const auto names =
-        persistentInstanceIdentities(semantic.model(), hir.program).functions;
+  if (previous != nullptr && (!previous->pointerFunctions.empty() ||
+                              !previous->addressTakenLambdas.empty())) {
+    const auto ids =
+        persistentInstanceIdentities(semantic.model(), hir.program);
+    const auto &names = ids.functions;
     HirProgram::AssumedPointerTargets assumed;
     std::set<std::string> found;
     for (std::size_t index = 0; index < names.size(); ++index)
@@ -2927,6 +2987,17 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         assumed.functions.insert(index + 1);
     assumed.incomplete = found.size() != previous->pointerFunctions.size();
     assumed.recorded = previous->pointerFunctions;
+    found.clear();
+    for (std::size_t index = 0; index < ids.lambdas.size(); ++index) {
+      const auto &name = ids.lambdas[index];
+      if (previous->addressTakenLambdas.contains(name)) {
+        if (!found.insert(name).second)
+          assumed.missingLambda = true;
+        assumed.lambdas.insert(index + 1);
+      }
+    }
+    assumed.missingLambda |=
+        found.size() != previous->addressTakenLambdas.size();
     if (hir.borrowChecked) {
       auto prefix = assumed;
       std::erase_if(prefix.functions, [&](const auto id) {
@@ -2934,6 +3005,10 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       });
       prefix.incomplete = prefix.incomplete ||
                           prefix.functions.size() != assumed.functions.size();
+      std::erase_if(prefix.lambdas, [&](const auto id) {
+        return id > hir.borrowChecked->lambdaInstances().size();
+      });
+      prefix.missingLambda |= prefix.lambdas.size() != assumed.lambdas.size();
       hir.borrowChecked->setAssumedPointerTargets(std::move(prefix));
     }
     hir.program.setAssumedPointerTargets(std::move(assumed));

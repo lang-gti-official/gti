@@ -35,6 +35,7 @@ public:
       : file_(std::move(file)), producer_(std::move(producer)),
         testSuite_(testSuite), currentMacroInputs_(macroInputs) {}
 
+  [[nodiscard]] bool canSave() const { return !file_.empty(); }
   void save(const FrontendResult &, const LlvmBaseDefinitions &,
             const std::vector<Diagnostic> &warnings,
             const std::vector<std::string> &objects,
@@ -47,7 +48,7 @@ public:
   [[nodiscard]] std::shared_ptr<const CheckedPackageEntries> entries() const;
   // What to compile. Nothing if the edits change what other functions rely on.
   [[nodiscard]] std::optional<LlvmReplacement>
-  replacement(const FrontendResult &);
+  replacement(const FrontendResult &, bool closeCallers);
   // Whether those functions have since been added to `entries`.
   [[nodiscard]] bool widened() { return std::exchange(widened_, false); }
   // The objects to link, with the new one last.
@@ -74,17 +75,26 @@ private:
     CheckedPackageFunction checked;
     Recheck recheck = Recheck::Compare;
   };
+  struct FunctionUse {
+    std::size_t position = 0;
+    SourceName target;
+  };
   struct Unit {
     std::string path;
     std::uint64_t digest = 0;
     std::string embedded;
     std::string logicalName;
-    std::size_t lastSourceLine = 0;
+    // Last line used by an observer that cannot be recompiled on its own.
+    std::size_t lastUnboundSourceLine = 0;
+    // Written location token and the declaration whose native code embeds it.
+    std::vector<std::pair<std::size_t, std::size_t>> sourceObservers;
     // Only for the application's own files.
     std::string text;
     std::vector<Body> bodies;
-    // Direct call name offset -> resolved definition in the complete build.
-    std::map<std::size_t, SourceName> calls;
+    // Reverse query candidates. A resolved target narrows a candidate only
+    // while declaration lookup and the consumer source remain unchanged.
+    std::map<std::string, std::vector<FunctionUse>, std::less<>> functionUses;
+    bool indexedUses = false;
     // Not the compiler's own.
     bool ordinary = false;
   };
@@ -106,7 +116,7 @@ private:
   [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
   [[nodiscard]] bool edit(const std::string &path, const SourceFunction &);
   void restore(const Unit &, const Body &, std::size_t position);
-  [[nodiscard]] bool expandUnrecorded();
+  [[nodiscard]] bool expandPending(bool closeCallers = false);
   [[nodiscard]] bool affect(const SourceFunction &,
                             const std::string &path = {});
   [[nodiscard]] bool redeclare(const SourceFunction &);
@@ -126,6 +136,7 @@ private:
   std::optional<ApplicationInventory> inventory_;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
+  std::map<std::string, std::string> adapterStorage_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;
@@ -133,6 +144,9 @@ private:
   std::vector<std::string> objects_;
   const SourceManager *sources_ = nullptr;
   std::map<std::string, std::optional<SourceText>> read_;
+  std::set<std::string> changedUnits_;
+  // Callees with checked uses the source index cannot locate.
+  std::set<std::string> opaqueCallees_;
   // The functions to compile, and the names whose users are among them.
   std::set<SourceName> edited_;
   std::map<SourceName, Recheck> unrecorded_;

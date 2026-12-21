@@ -30,6 +30,9 @@ struct MirStorageSummary {
   std::vector<MirPersistentStorageAccess> accesses;
   bool unknown = true;
   bool requiresClassInventory = false;
+  // An effectful invocation can be skipped when a thread-local slot is
+  // already initialized. The flat access list does not describe that guard.
+  bool conditionalEffects = false;
 };
 
 // Summaries by instance position within each kind of body. With `wanted`,

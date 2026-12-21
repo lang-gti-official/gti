@@ -8,12 +8,20 @@
 
 namespace lang::native_llvm {
 
+Reachability::Reachability(std::vector<MirBodyAddress> bodies,
+                           std::vector<LoweredGeneratedItemIdentity> generated,
+                           bool conservative, BodyIndex bodyIndex,
+                           GeneratedIndex generatedIndex)
+    : bodies(std::move(bodies)), generated(std::move(generated)),
+      conservative(conservative), bodyIndex(std::move(bodyIndex)),
+      generatedIndex(std::move(generatedIndex)) {}
+
 bool Reachability::contains(MirBodyAddress address) const {
-  return std::find(bodies.begin(), bodies.end(), address) != bodies.end();
+  return bodyIndex.contains({address.kind, address.owner});
 }
 bool Reachability::contains(LoweredGeneratedItemIdentity identity) const {
-  return std::find(generated.begin(), generated.end(), identity) !=
-         generated.end();
+  return generatedIndex.contains(
+      {identity.kind, identity.owner, identity.ordinal});
 }
 
 std::vector<MirBodyAddress>
@@ -128,7 +136,11 @@ std::vector<MirBodyAddress> packageRoots(const LoweredProgram &program,
 Reachability reachableProgram(const LoweredProgram &program,
                               const LlvmPackageCode *packageCode,
                               const LlvmReplacement *replacement) {
-  Reachability result;
+  std::vector<MirBodyAddress> pendingBodies;
+  std::vector<LoweredGeneratedItemIdentity> pendingGenerated;
+  Reachability::BodyIndex bodyIndex;
+  Reachability::GeneratedIndex generatedIndex;
+  bool conservative = false;
   const auto &mir = program.mir();
   auto body = [&](MirBodyAddress address) {
     if (!program.packageSymbol(address).empty())
@@ -139,12 +151,14 @@ Reachability reachableProgram(const LoweredProgram &program,
       if ((binding && binding->imported) || (module && module->imported))
         return;
     }
-    if (program.findBody(address) && !result.contains(address))
-      result.bodies.push_back(address);
+    if (program.findBody(address) &&
+        bodyIndex.insert({address.kind, address.owner}).second)
+      pendingBodies.push_back(address);
   };
   auto generated = [&](LoweredGeneratedItemIdentity identity) {
-    if (!result.contains(identity))
-      result.generated.push_back(identity);
+    if (generatedIndex.insert({identity.kind, identity.owner, identity.ordinal})
+            .second)
+      pendingGenerated.push_back(identity);
   };
   // The classes whose dispatch tables are required.
   std::vector<HirClassInstanceId> tables;
@@ -267,8 +281,8 @@ Reachability reachableProgram(const LoweredProgram &program,
   }
 
   std::size_t nextBody = 0, nextGenerated = 0, nextTable = 0;
-  while (nextBody < result.bodies.size() ||
-         nextGenerated < result.generated.size() || nextTable < tables.size()) {
+  while (nextBody < pendingBodies.size() ||
+         nextGenerated < pendingGenerated.size() || nextTable < tables.size()) {
     while (nextTable < tables.size()) {
       const auto owner = tables[nextTable++];
       if (!replacement || !replacement->owned.contains(owner))
@@ -277,8 +291,8 @@ Reachability reachableProgram(const LoweredProgram &program,
               mirUniqueCleanupType(mir, mir.findClassInstance(owner)->type))
         cleanup(*complete);
     }
-    while (nextBody < result.bodies.size()) {
-      const auto address = result.bodies[nextBody++];
+    while (nextBody < pendingBodies.size()) {
+      const auto address = pendingBodies[nextBody++];
       const auto *row = program.findBody(address);
       const auto *input = findMirBody(mir, address);
       if (!row || !input)
@@ -442,18 +456,18 @@ Reachability reachableProgram(const LoweredProgram &program,
               (instruction.callableInvocation && !instruction.lambdaTarget &&
                !instruction.functionTarget && !nativeCall) ||
               (instruction.nativeCallbackAdapter && !callback) || !exactTasks)
-            result.conservative = true;
+            conservative = true;
         }
     }
-    while (nextGenerated < result.generated.size()) {
+    while (nextGenerated < pendingGenerated.size()) {
       const auto *item =
-          program.findGeneratedItem(result.generated[nextGenerated++]);
+          program.findGeneratedItem(pendingGenerated[nextGenerated++]);
       if (!item)
         throw std::logic_error("LLVM dependency has no sealed generated item");
       if (item->sourceKind == LoweredGeneratedItemSourceKind::Body)
         body(item->sourceBody);
       else
-        result.conservative = true;
+        conservative = true;
       for (auto dependency : item->dependencies)
         generated(dependency);
     }
@@ -465,8 +479,8 @@ Reachability reachableProgram(const LoweredProgram &program,
   if (!mir.hostedStartupPlan() && !program.embeddingPlan() &&
       !program.compiledNativeProducer() &&
       !(packageCode && packageCode->producer))
-    result.conservative = true;
-  if (result.conservative) {
+    conservative = true;
+  if (conservative) {
     for (const auto &row : program.bodies())
       if (row.role == LoweredBodyRole::SourceExecutable)
         body(row.identity.address);
@@ -475,11 +489,13 @@ Reachability reachableProgram(const LoweredProgram &program,
   }
   // Diagnostic/emission order follows sealed inventory, not graph traversal.
   std::vector<MirBodyAddress> ordered;
+  ordered.reserve(pendingBodies.size());
   for (const auto &row : program.bodies())
-    if (result.contains(row.identity.address))
+    if (bodyIndex.contains(
+            {row.identity.address.kind, row.identity.address.owner}))
       ordered.push_back(row.identity.address);
-  result.bodies = std::move(ordered);
-  return result;
+  return {std::move(ordered), std::move(pendingGenerated), conservative,
+          std::move(bodyIndex), std::move(generatedIndex)};
 }
 
 } // namespace lang::native_llvm

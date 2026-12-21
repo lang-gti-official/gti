@@ -145,6 +145,7 @@ struct BuildCacheResult {
   std::size_t reusedProceduralBodies = 0;
   std::size_t restoredStagedMacroPrograms = 0;
   std::size_t rerunDependencyPrograms = 0;
+  bool preferredPackageSources = false;
   std::size_t restoredExpansions = 0;
   std::size_t restoredEvaluations = 0;
   std::size_t restoredStagedConstantPrograms = 0;

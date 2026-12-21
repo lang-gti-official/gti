@@ -1,0 +1,12 @@
+import std.source_location;
+
+int pad() { return 0; }
+int observed() {
+  std::source_location location = std::source_location::current();
+  return int32_t(location.line());
+}
+
+int main() {
+  if (pad() != 0) return 99;
+  return observed();
+}

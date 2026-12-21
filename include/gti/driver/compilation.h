@@ -264,6 +264,7 @@ struct CompilationInputs {
   std::shared_ptr<LlvmPackageCode> packageCode;
   // Invocation-local state owned by the incremental project build.
   detail::VerifiedUnitQueries *unitQueries = nullptr;
+  bool recordWrittenUses = false;
 
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };

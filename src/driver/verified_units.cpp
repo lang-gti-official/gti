@@ -66,6 +66,8 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
   // authenticated inputs survive. Even an early return must discard the
   // previous attempt's eligibility and unpublished results.
   current.clear();
+  sourceOutline.clear();
+  preferredSources = retriedSources = false;
   reused = 0;
   if (evaluations)
     *evaluations = {};
@@ -108,6 +110,7 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
     record.bytes = 0;
   }
   const auto outline = buildSourceMaterialsSha256(projection);
+  sourceOutline = outline;
   current = outline + hashes;
 
   // Every importer of a changed unit is affected, transitively, even if its
@@ -149,6 +152,32 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
     closeImports(whole);
     evaluations->prepare(outline, std::move(fixed), previousEvaluations,
                          std::move(whole));
+    if (previousObservedExpansions) {
+      std::vector<bool> independent(importers.size());
+      for (const auto &unit : graph.sourceUnits())
+        independent[unit.id] = unit.stagedMacroCallsKnownAbsent;
+      closeImports(independent);
+      // Prelude declarations can be visible without an explicit import.
+      if (std::ranges::any_of(graph.preludeRoots(), [&](SourceUnitId prelude) {
+            return !independent[prelude];
+          }))
+        independent.clear();
+      evaluations->prepareObservedExpansions(*previousObservedExpansions,
+                                             std::move(independent));
+    }
+    std::vector<StagedDependencyCache::ProjectUnit> projectUnits(
+        importers.size());
+    for (const auto &record : inputs.materials.units)
+      projectUnits[record.id].sourceDigest = record.sha256;
+    for (const auto &edge : graph.dependencyEdges())
+      projectUnits[edge.source].dependencies.push_back(edge.target);
+    for (const auto &pair : graph.moduleImplementations()) {
+      projectUnits[pair.interfaceUnit].dependencies.push_back(
+          pair.implementationUnit);
+      projectUnits[pair.implementationUnit].dependencies.push_back(
+          pair.interfaceUnit);
+    }
+    evaluations->setProjectUnits(std::move(projectUnits));
   }
   if (previous.size() != current.size() || !previous.starts_with(outline))
     return;

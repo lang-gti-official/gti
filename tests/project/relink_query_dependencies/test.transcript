@@ -1,0 +1,27 @@
+// A native relink can reuse checked callers and must retain their macro file dependencies.
+$ sh -c "printf light > theme.css"
+$ gti run --verbose --progress=never
+? 3
+stdout: light
+$ sh -c "sed 's/return 3/return 7/' main.gti > next && mv next main.gti"
+$ gti run --verbose --progress=never
+? 7
+stdout: light
+stderr: compiled only 1 edited function
+$ gti run --verbose --progress=never
+? 7
+stdout: light
+stderr: reused compiled GTI object; relinking
+$ sh -c "printf night > theme.css"
+$ gti run --verbose --progress=never
+? 7
+stdout: night
+!stderr: reused compiled GTI object
+$ rm theme.css
+$ gti run --verbose --progress=never
+? 7
+stdout: absent
+!stderr: reused compiled GTI object
+$ gti run --no-cache
+? 7
+stdout: absent

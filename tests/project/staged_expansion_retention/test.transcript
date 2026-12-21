@@ -1,0 +1,11 @@
+// All 257 tiny expansions fit as serialized rows, even when the local arena cache fills.
+$ python3 generate.py
+$ gti run --verbose
+? 96
+!stderr: dependency macro expansion
+$ sh -c "sed 's/100 + 0/100 + 1/' main.gti > edit && mv edit main.gti"
+$ gti run --verbose
+? 97
+stderr: reused 257 dependency macro expansions
+$ gti run --no-cache
+? 97
