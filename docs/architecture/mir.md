@@ -3907,11 +3907,82 @@ Scalar reads through checked reference fields use the carrier's current
 dependency set, rather than its declaration's historical attachments. This
 keeps exact record replacement precise without treating a scalar result as
 borrowed. Staged scalar-reference arguments retain that same current set.
+
+A place in a local carrier that passes through a reference stored in it, at any
+depth (`p.inner.v.size()` through `Pack{Keep{std::vector<int>& v}}`, or
+`oo.rk.k.v` through carriers storing references to carriers), resolves to the
+referent's storage. Reading, borrowing, copying or moving it also reads every
+loan by which the carrier reaches that storage (`storedReferenceReach`). So
+does copying, moving or borrowing the carrier itself, or a part of it that can
+hold borrowed state (`wholeCarrierUse`: passing `b` by reference or by value,
+calling its method, capturing or storing it), and reading through a reference
+binding (`int& e = b.v[0]`), whose root holds the loan that reaches the
+carriers. The walk
+starts at the carrier's root and follows each held loan to its source. Another
+local binding is walked in turn. A loan root contributes its loan, and the
+source's storage roots continue the walk. Entry loans and the caller's contents
+end it. Without this, the read named only the referent's loans, so occurrence-level
+liveness ended a nested carrier's own loan at its initialization and the
+source could be cleared or replaced while the stored reference was still
+used. A root the walk cannot resolve, an unknown fact, a missing loan or
+source, or a walk longer than the body's loans and places makes the read
+unknown, which keeps conservative liveness. An unavailable read joins only
+loans that have ended, as the other reads do.
+
+A use of the whole carrier walks only through references. A loan whose source
+is a local's own storage (a guard's loan on its cell, a carrier's loan on a
+local vector) is in the facts of the root that holds it, which the walk has
+already joined, and keeps protecting that storage while it is held. Walking
+into the local would instead add what was later stored in it, such as what a
+swap through two guards exchanged. A loan whose source goes through a local
+reference `r` (`*r`, `r->names`) uses what the flow recorded for it when it
+was made (`State::loanPaths`, built by `ReferencePath`): the loans of the
+carriers on the way to `r`'s referent that hold a reference stored in them,
+not `r`'s own loans or the call result `r` was bound to. Those end with `r`,
+and the loan itself protects the storage it names. `r` may be out of scope by
+the time the carrier is used, or unknown after the loop or branch that
+declared it, because a root missing on one path is unknown at the join. The
+recorded path is unknown, never empty, when a fact on the way was unknown
+when the loan was made. Paths join as a union, since a path on which the loan
+was not made adds nothing, and a loan made again in a loop keeps each
+making's path. The flow therefore keeps one table for the body, not a copy in
+each block's state. The state carries the table's version, which rises when a
+path grows, so the blocks after the making run again. A loan made without a
+recorded path walks `r`'s current root.
 For a local carrier with one unconditional shared-reference field, a reference
 returned from such an argument can use its exact current referent. The program
 verifier reconstructs this source from the staged input's flow and concrete
 field inventory, independently of the returned loan; a previous owner's live,
-type-correct place is still rejected as the wrong source. Raw dereferences and reads of dependency-bearing referents still
+type-correct place is still rejected as the wrong source. The flow records
+this reconstruction (`referencePaths`) for each staged input and for a
+receiver the call borrows in place without one. Such a receiver names the
+reconstructed place itself, so only the result's own ancestry keeps the
+carriers' loans live while it is, and the verifier accepts the reconstruction
+for it only when the result's parent chain has the loans it needs. Reborrowing
+what the last carrier holds exclusively (`c1.r.items[0]`, with `c1` storing
+`mut Holder& r`) needs every carrier loan the replay went through: through
+`c2.r.r.items[0]`, with `c2` storing `C1& r`, `c2`'s loan on `c1` keeps `c1`
+unchanged. A shared read needs the last carrier's loan when that loan
+protects more than the result names, as `c1`'s loan on all of `holder` does
+for `c1.r.items[0]` with `c1` storing `Holder& r`, the way a reference
+binding's loan does. A result without that ancestry keeps the verifier's other
+source checks. An entry loan on the way ends
+the walk at the parameter's storage rather than leaving the input
+unreconstructed, so a chain of carriers that reaches storage behind a
+reference parameter (`Pack p{Keep(s.data)}` with `s` a `Store&`) still names
+`s.data`. A carrier constructed from a reference stored in another carrier
+(`Keep b{p.inner.v}`, `V2 b{V1(p.inner.v)}`) keeps the selected field place
+as its source: it borrows through `p`, and the uses of `b` above keep `p`'s
+loans live. A selection through a reference binding (`Pack& pr = p;
+Keep b{pr.inner.v}`), which the verifier names by the binding's loan source,
+and any other call take the referent. A result borrowed from an argument
+carrier (`stored(b)`) names the storage the argument borrows, which its
+parent loan protects, rather than a referent further along the chain. A
+carrier lends what it holds exclusively: a mutable reference, or one taken
+through exclusive access (`MirLoan::exclusiveSource`, such as a mutable
+`operator[]`). A result through it, such as `b.v[0]` with `b` built from
+`p.inner.v` and `p` from `s.rows[0]`, reborrows the carrier's loan rather than
+the referent, and the verifier replays the same lender. Raw dereferences and reads of dependency-bearing referents still
 require their own provenance. A fresh shared result can replace an input's
 loan only when it independently represents the same owners and the verified
 field relay preserves their provenance. An unnamed whole-carrier dependency
@@ -4562,7 +4633,18 @@ it lends the shell as an owned local, with no parent, and adds each owner that
 loan protects, prefixed by the capture's environment field and parented by
 that loan, as a reference to the shell keeps it as its stored dependency. The
 loan itself is evidence even when structural traits omit references stored in
-dynamic contents, such as a vector of views. The program verifier derives the
+dynamic contents, such as a vector of views. Taking such a capture uses each
+owner's parent loan as a borrow of the shell does (`mut C1& rc = c1`): while a
+child reborrow suspends that loan (`auto& e = c1.r.items[0]` through the
+stored `mut Holder& r`), the capture is a parent use (`GTI-S2017`), whether or
+not the closure is ever called. Only a read-only lend under a shared
+suspension proceeds: the capture's own access, which a read-only capture of a
+stored `mut T&` also has (shared access to the shell cannot write through
+it), and every live descendant shared as `mirLoanAdmitsSharedAccess` defines.
+Such a closure can only read what the children read, so the children's
+referents stay unchanged while they are live. Before, the check accepted a
+suspended parent, so `[mut &c1]` writing `c1.get().n` compiled while `auto& e
+= c1.r.n` was live. The program verifier derives the
 owner list from the binding's own loan. A copied
 reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment

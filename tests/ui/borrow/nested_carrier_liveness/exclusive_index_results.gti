@@ -1,0 +1,72 @@
+// `s.rows[0u64]` on a mutable `Store` selects the mutable `operator[]`, so the
+// carrier built from that row, and one built from the reference it stores,
+// hold a read-only borrow produced through exclusive access. An element read
+// through the second carrier reborrows its borrow. While that carrier or the
+// element reference is live, every other access to the rows conflicts: a
+// second index through `s.rows`, a write to the rows, a call that may write
+// them, or a lambda holding the element. A second element taken through the
+// first carrier would be a use of the same borrow, which Rust accepts; GTI
+// stops that form with GTI-B0001, as main does, so it is not tested here.
+import std.vector;
+
+struct Store {
+  mut std::vector<std::vector<int>> rows;
+  Store() : rows(std::vector<std::vector<int>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+int replace_rows<lifetime a>(mut Store& s, Keep<a>& k) {
+  s.rows = std::vector<std::vector<int>>();
+  return int(k.v.size());
+}
+
+int index_through_rows(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  int& e = b.v[0u64];
+  int& f = s.rows[0u64][0u64];  //~ ERROR GTI-S2017
+  return e + f;
+}
+
+// Replacing the rows frees the row the element reference still names.
+int element_after_replacement(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  int& e = b.v[0u64];
+  s.rows = std::vector<std::vector<int>>();  //~ ERROR GTI-S2017
+  return e;
+}
+
+int element_after_replacement_shared(mut Store& s) {
+  Store& c = s;
+  Pack p{Keep(c.rows[0u64])};
+  Keep b{p.inner.v};
+  int& e = b.v[0u64];
+  s.rows = std::vector<std::vector<int>>();  //~ ERROR GTI-S2017
+  return e;
+}
+
+int helper_writes_rows(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  int& e = b.v[0u64];
+  int n = replace_rows(s, b);  //~ ERROR GTI-S2017
+  return e + n;
+}
+
+int lambda_holds_element(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  int& e = b.v[0u64];
+  auto h = [&e]() -> int { return e; };
+  s.rows = std::vector<std::vector<int>>();  //~ ERROR GTI-S2017
+  return h();
+}
+
+int main() { return 0; }

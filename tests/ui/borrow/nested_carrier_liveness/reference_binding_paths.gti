@@ -1,0 +1,99 @@
+// A view or closure that holds storage reached through a local reference
+// keeps what that storage depends on for as long as it is used, even after
+// the reference itself has gone out of scope. Where the reference was bound
+// through a carrier built from a reference stored in another carrier, that
+// is the first carrier's borrow of the rows: replacing the rows while the
+// views or the closure are still used is rejected, whether the reference was
+// declared in the same block, an inner block or a branch. A loop or branch
+// that may not run at all still leaves its views depending on their source.
+import std.string;
+import std.vector;
+
+struct Store {
+  mut std::vector<std::vector<std::string>> rows;
+  Store() : rows(std::vector<std::vector<std::string>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<std::string>&<a> v;
+  Keep(std::vector<std::string>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Shelf {
+  mut std::vector<std::string> names;
+  Shelf() : names(std::vector<std::string>()) {
+    this.names.push_back(std::string("one long heap allocated name"));
+  }
+};
+
+int view_in_block(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  mut std::vector<std::string_view> views{};
+  std::string& name = b.v[0u64];
+  views.push_back(name.view());
+  s.rows = std::vector<std::vector<std::string>>();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+
+int view_in_inner_block(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  mut std::vector<std::string_view> views{};
+  {
+    std::string& name = b.v[0u64];
+    views.push_back(name.view());
+  }
+  s.rows = std::vector<std::vector<std::string>>();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+
+int view_in_branch(mut Store& s, bool c) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  mut std::vector<std::string_view> views{};
+  if (c) {
+    std::string& name = b.v[0u64];
+    views.push_back(name.view());
+  }
+  s.rows = std::vector<std::vector<std::string>>();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+
+int closure_over_reference(mut Store& s) {
+  Pack p{Keep(s.rows[0u64])};
+  Keep b{p.inner.v};
+  std::string& name = b.v[0u64];
+  auto h = [&name]() -> int { return int(name.size()); };
+  s.rows = std::vector<std::vector<std::string>>();  //~ ERROR GTI-S2017
+  return h();
+}
+
+int loop_then_cleared(mut std::vector<Shelf>& shelves) {
+  mut std::vector<std::string_view> views{};
+  for (Shelf& shelf : shelves) { views.push_back(shelf.names[0u64].view()); }
+  shelves.clear();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+
+int empty_loop_then_grown() {
+  mut std::vector<Shelf> shelves{};
+  mut std::vector<std::string_view> views{};
+  for (Shelf& shelf : shelves) { views.push_back(shelf.names[0u64].view()); }
+  shelves.push_back(Shelf());  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+
+int branch_then_cleared(mut std::vector<Shelf>& shelves, bool c) {
+  mut std::vector<std::string_view> views{};
+  if (c) {
+    Shelf& shelf = shelves[0u64];
+    views.push_back(shelf.names[0u64].view());
+  }
+  shelves.clear();  //~ ERROR GTI-S2017
+  return int(views.size());
+}
+
+int main() { return 0; }

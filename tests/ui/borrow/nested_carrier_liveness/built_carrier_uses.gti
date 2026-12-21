@@ -1,0 +1,129 @@
+// A carrier built from a reference stored in another carrier keeps the
+// source borrowed through every use of the new carrier itself, not only
+// through reads of its reference: passing it by reference or by value,
+// calling its method, copying it, a getter, a lambda capture, storing it in a
+// vector, building another carrier or a carrier reference from it.
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  mut std::vector<std::vector<int>> rows;
+  Store() : data(std::vector<int>()), rows(std::vector<std::vector<int>>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+  int size() { return int(this.v.size()); }
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct KeepRef<lifetime a> {
+  Keep<a>&<a> k;
+  KeepRef(Keep<a>&<a> k) : k(k) {}
+};
+struct RefPack<lifetime a> {
+  KeepRef<a> inner;
+  RefPack(KeepRef<a> r) : inner(r) {}
+};
+int total<lifetime a>(Keep<a>& k) { return int(k.v.size()); }
+int byval<lifetime a>(Keep<a> k) { return int(k.v.size()); }
+std::vector<int>&<a> stored<lifetime a>(Keep<a>& k) { return k.v; }
+Keep<a> make<lifetime a>(std::vector<int>&<a> v) { return Keep(v); }
+mut std::vector<int> g_v{};
+
+// Depth 1, local source: each whole use of `b`.
+int local_ref() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  local.clear();  //~ ERROR GTI-S2017
+  return total(b);
+}
+
+int local_byval() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  local.clear();  //~ ERROR GTI-S2017
+  return byval(b);
+}
+
+int local_method() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  local.clear();  //~ ERROR GTI-S2017
+  return b.size();
+}
+
+int local_copy() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  local.clear();  //~ ERROR GTI-S2017
+  Keep c = b;
+  return total(c);
+}
+
+int local_getter() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  std::vector<int>& r = stored(b);
+  local.clear();  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int local_lambda() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  auto h = [&b]() -> int { return b.size(); };
+  local.clear();  //~ ERROR GTI-S2017
+  return h();
+}
+
+int local_lambda_copy() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  auto h = [b]() -> int { return int(b.v.size()); };
+  local.clear();  //~ ERROR GTI-S2017
+  return h();
+}
+
+int local_vector() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  mut std::vector<Keep> keeps{};
+  keeps.push_back(b);
+  local.clear();  //~ ERROR GTI-S2017
+  return total(keeps[0u64]);
+}
+
+int local_chain() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  Keep c{b.v};
+  local.clear();  //~ ERROR GTI-S2017
+  return total(c);
+}
+
+int local_keep_ref() {
+  mut std::vector<int> local{};
+  Keep k{local};
+  Keep b{k.v};
+  KeepRef o{b};
+  local.clear();  //~ ERROR GTI-S2017
+  return int(o.k.v.size());
+}
+
+int main() { return 0; }

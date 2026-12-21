@@ -1,0 +1,55 @@
+// A read-only capture of a carrier cannot write through the `mut&` the
+// carrier stores, whether by assignment, through its `mut` getter or by a
+// `mut` method; and an owning `std::function` does not accept a lambda that
+// captures the carrier by `mut&`.
+import std.functional;
+import std.vector;
+
+struct Holder {
+  mut int n = 1;
+  mut std::vector<int> items{};
+  Holder() = default;
+};
+struct C1 {
+  mut Holder& r;
+  C1(mut Holder& r) : r(r) {}
+  mut Holder& get() mut { return this.r; }
+  void set(int v) mut { this.r.n = v; }
+};
+
+int assign_through_stored_reference() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  auto f = [&c1]() -> void { c1.r.n = 5; };  //~ ERROR GTI-S2000
+  f();
+  return e;
+}
+
+int write_through_getter() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  auto f = [&c1]() -> void { c1.get().n = 5; };  //~ ERROR GTI-S2000
+  f();
+  return e;
+}
+
+int write_through_method() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  auto& e = c1.r.n;
+  auto f = [&c1]() -> void { c1.set(5); };  //~ ERROR GTI-S2000
+  f();
+  return e;
+}
+
+int owning_function() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut std::function<void() mut> h{[mut &c1]() -> void { c1.get().n = 5; }};  //~ ERROR GTI-S2029
+  h();
+  return holder.n;
+}
+
+int main() { return 0; }

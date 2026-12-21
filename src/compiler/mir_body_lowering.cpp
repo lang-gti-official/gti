@@ -10800,7 +10800,27 @@ private:
   struct HeldReferent {
     MirPlaceId place = 0;
     MirLoanId lender = 0;
+    // The selection named a reference binding's referent (`pr.inner.v` with
+    // `Pack& pr = p`); program verification names such a selection by the
+    // binding's loan source.
+    bool alias = false;
   };
+  // A carrier constructed from a reference stored in another carrier
+  // (`Keep b{p.inner.v}`, `V2 b{V1(p.inner.v)}`) keeps the argument's own
+  // source and borrows through the carrier `p`, as program verification
+  // replays it: the carrier flow keeps `p`'s loans, and so the referent,
+  // borrowed while `b` or anything it builds is used. A selection through a
+  // reference binding, and any other call, takes the referent.
+  [[nodiscard]] static bool keepsArgumentSource(const HirValue &value,
+                                                const HeldReferent &lent) {
+    const bool construct = value.constructorTarget ||
+                           value.constructorKind != ConstructorKind::Ordinary ||
+                           value.kind == HirValueKind::DirectInitializer;
+    return !lent.alias && construct &&
+           !(value.kind == HirValueKind::Call &&
+             value.intrinsic != IntrinsicKind::None) &&
+           value.info.traits.containsBorrowedState;
+  }
   [[nodiscard]] static bool borrowsHeldReferent(const HirValue &call) {
     return call.borrowAccess == AccessMode::ReadOnly &&
            call.borrowFields.empty();
@@ -10824,6 +10844,10 @@ private:
     // reads an element of the returned vector, not the view `o.v` names.
     if (!namesReferent)
       return result;
+    result.alias =
+        receiver && receiver->root == MirPlaceRootKind::Binding &&
+        !receiver->projections.empty() &&
+        receiver->projections.front().kind == MirProjectionKind::Dereference;
     // A reference to what a reference field names keeps that field's address.
     if (const auto *alias = output.findPlace(current);
         alias && alias->root == MirPlaceRootKind::Binding &&
@@ -10914,8 +10938,13 @@ private:
       const auto *referent = source ? output.findPlace(source->first) : nullptr;
       if (!referent || referent->type != path->second)
         break;
+      // A carrier lends what it holds exclusively: a mutable reference, or
+      // one obtained through exclusive access (a mutable `operator[]`). A
+      // result through it reborrows the carrier's loan (#1170).
       const MirLoanId lender =
-          source->second == AccessMode::Mutable ? held->id : MirLoanId{0};
+          source->second == AccessMode::Mutable || held->exclusiveSource
+              ? held->id
+              : MirLoanId{0};
       const MirPlaceId owner = canonicalBorrowSource(source->first);
       const MirPlaceId next =
           suffix.empty() ? owner : projectBorrowFields(owner, suffix);
@@ -10924,7 +10953,8 @@ private:
                      named->binding == binding->id))
         break;
       current = next;
-      result = {.place = next, .lender = lender};
+      result.place = next;
+      result.lender = lender;
     }
     return result;
   }
@@ -11324,8 +11354,9 @@ private:
             placeForValue(arguments[value.borrowArgument]);
         if (const MirPlace *selected = output.findPlace(selectedArgument);
             selected != nullptr && storedReferenceAccessFor(*selected)) {
-          if (const auto referent = heldReferent(value, selectedArgument).place)
-            return referent;
+          if (const auto lent = heldReferent(value, selectedArgument);
+              lent.place && !keepsArgumentSource(value, lent))
+            return lent.place;
           return selectedArgument;
         }
         if (borrowsOwningArgument(value))
@@ -11345,16 +11376,15 @@ private:
                         SemanticType::Reference
                 ? borrowedTextSourcePlace(arguments[value.borrowArgument])
                 : borrowedSourcePlace(arguments[value.borrowArgument]);
-        if (source != 0) {
-          // As for a receiver, a call result is not its call's owner.
-          const MirLoan *argumentLoan =
-              output.findLoan(loanForValue(arguments[value.borrowArgument]));
-          if (argumentLoan == nullptr ||
-              argumentLoan->kind != MirLoanKind::CallResult)
-            if (const auto referent = heldReferent(value, source).place)
-              return referent;
+        // The result keeps the storage the argument borrows, which its
+        // parent, the argument's loan, protects. With `b` built from
+        // `p.inner.v`, `stored(b)` names `p.inner.v`, not the `s.data` that
+        // `p` holds: that referent lies outside the parent's storage, and the
+        // carrier flow keeps `p`'s loans live while the result is used. A
+        // call result passed as the argument is not its call's owner either,
+        // so it too keeps the storage the argument borrows.
+        if (source != 0)
           return canonicalBorrowSource(source);
-        }
       }
       const MirOperand &argument = call.operands[value.borrowArgument];
       if (argument.kind == MirOperandKind::Loan) {

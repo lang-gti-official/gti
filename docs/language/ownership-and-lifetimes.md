@@ -1706,6 +1706,38 @@ wrapper aliases its owner, while moving an exclusive wrapper transfers its
 dependency. Extracting an exclusive nested field also requires a move. A
 by-value carrier may return its exact externally borrowed reference field,
 but cannot return a reference to its own shell or an ordinary owned field.
+A nested carrier keeps its source borrowed until the last use of a reference
+stored at any depth inside it. After `Pack p{Keep(s.data)};`, where `Keep`
+stores `std::vector<int>& v`, clearing, replacing or writing `s.data` before
+the last use of `p.inner.v` is rejected (`GTI-S2017`). The same applies when
+`p.inner.v` is used through a method of `p.inner`, a helper given `p`, an
+alias, a move of `p`, a lambda, a later loop iteration or an interface call.
+A carrier built from that reference (`Keep b{p.inner.v};`) keeps `s.data`
+borrowed in the same way until the last use of `b` itself (passing it by
+reference or by value, calling its method, copying it, capturing it in a
+lambda, storing it in a vector or building another carrier from it) or of a
+reference obtained through it. Changing a field that `p` does not reach, or
+changing `s.data` after that last use, is valid. When `p` holds a row taken
+through a mutable `operator[]` (`Pack p{Keep(s.rows[0])}`), an element
+obtained through `b` (`int& e = b.v[0];`) reborrows `b`'s borrow: reading it
+while `b` is live is valid, while replacing or indexing `s.rows`, or passing
+`b` to a helper that writes `s`, is rejected until the last use of `e`.
+A view or lambda that holds something reached through such a reference
+(`views.push_back(name.view())` or `[&name]` with `std::string& name =
+b.v[0];`) keeps the rows borrowed until its own last use, even when `name`
+was declared in an inner block or a branch that has ended. Views collected
+through an ordinary reference, such as the element of a `for` loop, stay
+usable after the loop as long as their source is not changed.
+A lambda that captures a carrier by `mut&` borrows it mutably, as `mut C1& rc
+= c1` does, together with what its stored references refer to. With `C1`
+storing `mut Holder& r`, the capture `[mut &c1]` is therefore rejected
+(`GTI-S2017`) while a reference read through `c1.r`, such as `auto& e =
+c1.r.items[0]` or `auto& e = c1.r.n`, is still used, whatever the lambda does
+and whether or not it is called. A read-only capture `[&c1]` can only read
+through `c1.r`, so it is valid while such a shared reference is live, but not
+while a mutable one such as `mut int& m = c1.r.n` is. While a reference read
+through a second carrier is live (`c2.r.r.items[0]`, with `c2` storing
+`C1& r`), the read-only capture is still rejected.
 A read-only method may expose a shared reference through a mutable reference
 field without granting the caller mutable access.
 

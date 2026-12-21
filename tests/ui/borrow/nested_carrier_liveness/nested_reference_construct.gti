@@ -1,0 +1,97 @@
+// A carrier built from a reference stored one or more levels down in another
+// carrier keeps the source borrowed while it is live. Changing the source
+// before its last use is rejected at every depth, whether the reference is
+// passed straight to the constructor or, at one level, returned by a getter
+// first.
+import std.vector;
+
+struct Store {
+  mut std::vector<int> data;
+  Store() : data(std::vector<int>()) {}
+};
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+struct Pack<lifetime a> {
+  Keep<a> inner;
+  Pack(Keep<a> k) : inner(k) {}
+};
+struct Box3<lifetime a> {
+  Pack<a> pack;
+  Box3(Pack<a> p) : pack(p) {}
+};
+struct Box4<lifetime a> {
+  Box3<a> box;
+  Box4(Box3<a> b) : box(b) {}
+};
+std::vector<int>&<a> stored<lifetime a>(Keep<a>& k) { return k.v; }
+
+// Depth 1 into depth 1.
+int depth_one(mut Store& s) {
+  Keep k{s.data};
+  Keep b{k.v};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(b.v.size());
+}
+
+// Depth 2 into depth 1.
+int depth_two(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Keep b{p.inner.v};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(b.v.size());
+}
+
+// Depth 3 into depth 2.
+int depth_three(mut Store& s) {
+  Box3 q{Pack(Keep(s.data))};
+  Pack c{Keep(q.pack.inner.v)};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(c.inner.v.size());
+}
+
+// Depth 4 into depth 3.
+int depth_four(mut Store& s) {
+  Box4 r{Box3(Pack(Keep(s.data)))};
+  Box3 d{Pack(Keep(r.box.pack.inner.v))};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(d.pack.inner.v.size());
+}
+
+// A carrier of the same depth rebuilt from the innermost reference.
+int same_depth_two(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Pack b{Keep(p.inner.v)};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(b.inner.v.size());
+}
+
+int same_depth(mut Store& s) {
+  Box3 q{Pack(Keep(s.data))};
+  Box3 b{Pack(Keep(q.pack.inner.v))};
+  s.data.push_back(9);  //~ ERROR GTI-S2017
+  return int(b.pack.inner.v.size());
+}
+
+// The source replaced rather than changed in place.
+int replaced(mut Store& s) {
+  Pack p{Keep(s.data)};
+  Keep b{p.inner.v};
+  s.data = std::vector<int>();  //~ ERROR GTI-S2017
+  return int(b.v.size());
+}
+
+// The stored reference returned by a getter, then stored again.
+int through_getter(mut Store& s) {
+  Keep k{s.data};
+  Pack b{Keep(stored(k))};
+  s.data.clear();  //~ ERROR GTI-S2017
+  return int(b.inner.v.size());
+}
+
+int main() {
+  mut Store s{};
+  return depth_one(s) + depth_two(s) + depth_three(s) + depth_four(s) +
+         same_depth_two(s) + same_depth(s) + replaced(s) + through_getter(s);
+}
