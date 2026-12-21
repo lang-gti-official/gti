@@ -3247,41 +3247,49 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     }
     assumed.missingLambda |=
         found.size() != previous->addressTakenLambdas.size();
-    if (hir.borrowChecked) {
+    const auto projectAssumed = [&](const HirProgram &scope) {
       auto prefix = assumed;
-      std::erase_if(prefix.functions, [&](const auto id) {
-        return id > hir.borrowChecked->functionInstances().size();
-      });
-      prefix.incomplete = prefix.incomplete ||
-                          prefix.functions.size() != assumed.functions.size();
-      std::erase_if(prefix.lambdas, [&](const auto id) {
-        return id > hir.borrowChecked->lambdaInstances().size();
-      });
-      prefix.missingLambda |= prefix.lambdas.size() != assumed.lambdas.size();
-      hir.borrowChecked->setAssumedPointerTargets(std::move(prefix));
-    }
+      prefix.incomplete |= std::erase_if(prefix.functions, [&](const auto id) {
+                             return id > scope.functionInstances().size();
+                           }) != 0;
+      prefix.missingLambda |= std::erase_if(prefix.lambdas, [&](const auto id) {
+                                return id > scope.lambdaInstances().size();
+                              }) != 0;
+      return prefix;
+    };
+    if (hir.borrowChecked)
+      hir.borrowChecked->setAssumedPointerTargets(
+          projectAssumed(*hir.borrowChecked));
+    if (hir.reachable)
+      hir.reachable->setAssumedPointerTargets(projectAssumed(*hir.reachable));
     hir.program.setAssumedPointerTargets(std::move(assumed));
   }
   if (previous != nullptr && !previous->implementations.empty()) {
     const auto shapes = applicationClassShapes(semantic.model(), hir.program);
-    const std::set<std::string> present(shapes.begin(), shapes.end());
-    HirProgram::HiddenImplementations hidden;
-    for (std::size_t index = 0; index < shapes.size(); ++index) {
-      const auto recorded = previous->implementations.find(shapes[index]);
-      if (shapes[index].empty() || recorded == previous->implementations.end())
-        continue;
-      for (const auto &[shape, borrowFree] : recorded->second)
-        if (!present.contains(shape))
-          hidden[index + 1].emplace(shape, borrowFree);
-    }
-    if (hir.borrowChecked) {
-      auto prefix = hidden;
-      std::erase_if(prefix, [&](const auto &row) {
-        return row.first > hir.borrowChecked->classInstances().size();
-      });
-      hir.borrowChecked->setHiddenImplementations(std::move(prefix));
-    }
-    hir.program.setHiddenImplementations(std::move(hidden));
+    const auto hiddenFor = [&](std::size_t count) {
+      // A concrete implementation created only by the diagnostic suffix is
+      // still hidden from this prefix, even though the full HIR can name it.
+      const std::set<std::string> present(shapes.begin(),
+                                          shapes.begin() + count);
+      HirProgram::HiddenImplementations hidden;
+      for (std::size_t index = 0; index < count; ++index) {
+        const auto recorded = previous->implementations.find(shapes[index]);
+        if (shapes[index].empty() ||
+            recorded == previous->implementations.end())
+          continue;
+        for (const auto &[shape, borrowFree] : recorded->second)
+          if (!present.contains(shape))
+            hidden[index + 1].emplace(shape, borrowFree);
+      }
+      return hidden;
+    };
+    if (hir.borrowChecked)
+      hir.borrowChecked->setHiddenImplementations(
+          hiddenFor(hir.borrowChecked->classInstances().size()));
+    if (hir.reachable)
+      hir.reachable->setHiddenImplementations(
+          hiddenFor(hir.reachable->classInstances().size()));
+    hir.program.setHiddenImplementations(hiddenFor(shapes.size()));
   }
   if (options.workMetrics != nullptr) {
     // Late demand runs inside HIR discovery but is semantic work.

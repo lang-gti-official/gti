@@ -1,0 +1,10 @@
+// A cached edit must retain the storage effects of a named callback formed by an omitted caller.
+$ gti build
+? 0
+$ cp edited.gti src/main.gti
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path

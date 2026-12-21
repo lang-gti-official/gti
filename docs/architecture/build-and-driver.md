@@ -1434,6 +1434,12 @@ application source owner where one exists, and requires a complete,
 unambiguous zero-storage closure. An application-owned lambda also needs
 the executable owner's checked facts. Missing identities, unknown or
 conditional effects, and unproved source ownership prevent the receipt.
+The frontend projects recorded pointer targets and hidden implementations
+onto each diagnostic and executable HIR prefix using that prefix's instance
+tables. MIR lowering rebinds those assumptions after trimming to reachable
+bodies. A target or implementation created only by a diagnostic suffix cannot
+silently become an executable assumption, while an omitted reachable target
+keeps the effects that the prior complete build proved.
 
 During an edit, the storage checker still follows visible calls and requires
 the named targets. The driver checks observed formations against the recorded

@@ -1,0 +1,6 @@
+manifest-version = 1
+[package]
+name = "prefix_client"
+version = "1.0.0"
+[dependencies]
+dep = { path = "lib" }
