@@ -8,10 +8,12 @@ Without --all or --only the value types are those in CORE.
 
 One cell is one program: one macro runs the CARRIER's body for the value TYPE.
 Both engines must agree on the result, the exact steps, the failure and where it
-stopped, and every diagnostic. A cell the frontend rejects, before any macro runs,
-is listed as NOTCODE. A cell the interpreter cannot run is BOTHFAIL when native
-code fails the same way. Both sets are pinned below, so a cell cannot silently
-stop testing anything. --sweep N repeats each cell at every Nth step limit below
+stopped, and every diagnostic. A cell whose own source has an error is NOTCODE:
+both engines report that error and nothing about native code. A cell the
+interpreter cannot run is BOTHFAIL when native code fails the same way. Every
+other cell must run, unless NOTCODE or BOTHFAIL below names it. KNOWN cells hold
+an address in a constant, which native code still refuses: they are counted apart
+and fail the test once they stop being refused. --sweep N repeats each cell at every Nth step limit below
 its cost, where both engines must stop at the same instruction.
 """
 import argparse
@@ -39,8 +41,8 @@ TYPES = {
                'if (v.view() == "abc") { return 3; } if (v.view() == "abcde") { return 5; } return 90;'),
     "char": ("char", "'c'", "'e'", "return v == 'c' ? 3 : v == 'e' ? 5 : 90;"),
     "bool": ("bool", "true", "false", "return v ? 3 : 5;"),
-    "float": ("float", "3.0f", "5.0f", "return int(v);"),
-    "double": ("double", "3.0", "5.0", "return int(v);"),
+    "float": ("float", "3.0f32", "5.0f32", "return int(v);"),
+    "double": ("double", "3.0f64", "5.0f64", "return int(v);"),
     "int": ("int", "3", "5", "return v;"),
     **INTS,
     "pointer": ("const int*", "&three", "&five", "unsafe { return *v; }"),
@@ -166,6 +168,62 @@ CARRIERS = {
     "lambda_capture": ("", "T t = A; auto f = [t]() { return use(t); }; return f();", a),
     "lambda_return": ("", "auto f = [](T t) { return t; }; return use(f(A));", a),
 }
+# Parts selected directly from a constant's storage.
+KEEP = "class Keep { public: T v = A; T[2] row = {A, B}; int n = 1; constexpr Keep() {} constexpr int measure() { return use(this.v); } };\n"
+KEPT = KEEP + "constexpr Keep one = Keep();\n"
+CONSTANTS = {
+    "constant_element": ("constexpr T[2] all = {A, B};\n", "return use(all[0]) + 2 * use(all[k]);", lambda x, y: x + 2 * y),
+    "constant_element_past": ("constexpr T[2] all = {A, B};\n", "return use(all[k + 1]);", a),
+    "constant_element_negative": ("constexpr T[2] all = {A, B};\n", "return use(all[k - 2]);", a),
+    "constant_grid": ("constexpr T[2][2] all = {{A, B}, {B, A}};\n", "mut int s = 0; for (mut int i = 0; i < 2; i++) { for (mut int j = 0; j < 2; j++) { s += (i + 1) * use(all[i][j]); } } return s;", lambda x, y: 3 * x + 3 * y),
+    "constant_grid_past": ("constexpr T[2][2] all = {{A, B}, {B, A}};\n", "return use(all[k][k + 1]);", a),
+    "constant_grid_past_row": ("constexpr T[2][2] all = {{A, B}, {B, A}};\n", "return use(all[k + 1][k]);", a),
+    "constant_grid_row": ("constexpr T[2][2] all = {{A, B}, {B, A}};\n", "T[2]& row = all[k]; return use(row[k]);", a),
+    "constant_field": (KEPT, "return use(one.v) + one.n;", lambda x, y: x + 1),
+    "constant_field_element": (KEPT, "return use(one.row[k]);", b),
+    "constant_field_element_past": (KEPT, "return use(one.row[k + 1]);", b),
+    "constant_field_copy": (KEPT, "T t = one.v; return use(t);", a),
+    "constant_field_reference": (KEPT, "T& t = one.row[k]; return use(t);", b),
+    "constant_field_pointer": (KEPT, "unsafe { const T* p = &one.v; return use(*p); }", a),
+    "constant_field_element_pointer": (KEPT, "unsafe { const T* p = &one.row[0]; return use(p[k]); }", b),
+    "constant_field_element_pointer_past": (KEPT, "unsafe { const T* p = &one.row[0]; return use(p[k + 1]); }", b),
+    "constant_nested": (KEEP + "class Deep { public: Keep k = Keep(); Keep[2] ks = {Keep(), Keep()}; constexpr Deep() {} };\nconstexpr Deep deep = Deep();\n", "return use(deep.k.v) + use(deep.ks[k].row[k]);", both),
+    "constant_nested_method": (KEEP + "class Deep { public: Keep k = Keep(); Keep[2] ks = {Keep(), Keep()}; constexpr Deep() {} };\nconstexpr Deep deep = Deep();\n", "return deep.k.measure() + deep.ks[k].measure();", lambda x, y: 2 * x),
+    "constant_objects": (KEEP + "constexpr Keep[2] all = {Keep(), Keep()};\n", "mut int s = 0; for (mut int i = 0; i < 2; i++) { s += use(all[i].v) + use(all[i].row[i]); } return s;", lambda x, y: 3 * x + y),
+    "constant_objects_past": (KEEP + "constexpr Keep[2] all = {Keep(), Keep()};\n", "return use(all[k + 1].v);", a),
+    "constant_static": (KEEP + "class Home { public: static constexpr Keep keep = Keep(); static constexpr T[2] all = {A, B}; };\n", "return use(Home::keep.v) + use(Home::all[k]);", both),
+    "constant_untaken": (KEPT, "if (k == 2) { return use(one.v); } return 8;", lambda x, y: 8),
+    "constant_enum": (E + "constexpr E one = E::v(A);\n", sw("one", "t", "use(t)"), a),
+    "constant_enum_ref": (E + "constexpr E one = E::v(A);\n", sw("one", "auto& t", "use(t)"), a),
+    "constant_enum_element": (E + "constexpr E[2] all = {E::n(1), E::v(B)};\n", sw("all[k]", "t", "use(t)"), b),
+    "constant_enum_field": (E + "class Row { public: E e = E::v(A); constexpr Row() {} };\nconstexpr Row row = Row();\n", sw("row.e", "auto& t", "use(t)"), a),
+    # a constant cannot be written, or borrowed or addressed for writing
+    "constant_write_field": (KEPT, "one.v = B; return use(one.v);", b),
+    "constant_write_element": (KEPT, "one.row[0] = B; return use(one.row[0]);", b),
+    "constant_write_borrow": (KEPT, "mut T& t = one.row[0]; t = B; return use(one.row[0]);", b),
+    "constant_write_pointer": (KEPT, "unsafe { mut T* p = &one.v; *p = B; } return use(one.v);", b),
+    "constant_write_element_pointer": (KEPT, "unsafe { mut T* p = &one.row[0]; p[k] = B; } return use(one.row[1]);", b),
+}
+# Constants that hold addresses. Native code refuses to read them.
+ONE = "constexpr T one = A;\nconstexpr const T* where = &one;\n"
+HAS = "constexpr T one = A;\nclass Has { public: const T* p = &one; T t = B; constexpr Has() {} };\nconstexpr Has has = Has();\n"
+KNOWN = {
+    "address_pointer": (ONE, "unsafe { return use(*where); }", a),
+    "address_null_test": (ONE, "return where == nullptr ? 0 : 3;", lambda x, y: 3),
+    "address_untaken": (ONE, "if (k == 2) { unsafe { return use(*where); } } return 8;", lambda x, y: 8),
+    "address_element": ("constexpr T[2] all = {A, B};\nconstexpr const T* where = &all[0];\n", "unsafe { return use(where[k]); }", b),
+    "address_element_past": ("constexpr T[2] all = {A, B};\nconstexpr const T* where = &all[0];\n", "unsafe { return use(where[k + 1]); }", b),
+    "address_field": (HAS, "unsafe { return use(*has.p); }", a),
+    "address_neighbour": (HAS, "return use(has.t);", b),
+    "address_field_reference": (HAS, "Has& r = has; unsafe { return use(*r.p); }", a),
+    "address_reference_field": ("constexpr T one = A;\nclass Has { public: T& r; constexpr Has(T& t) : r(t) {} };\nconstexpr Has has = Has(one);\n", "return use(has.r);", a),
+}
+REFUSAL = ("error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. "
+           "Forced AOT macro execution failed: procedural host: requires verified constant storage")
+# After an error in the macro's own source the interpreter may add this one.
+# Native code reports the shared error alone. No other difference is accepted.
+INTERPRETER_ONLY = ("error[GTI-S2124]: This constexpr call requires the verified MIR execution profile. "
+                    "This operation is outside the procedural constant-execution profile.")
 # Storage that stopped holding the value: the failure must be the interpreter's.
 DEAD = {
     "dead_variant": (E, "mut E e = E::v(A); mut E* q = &e; switch (e) { case E::v(auto& t): { unsafe { *q = E::n(1); } return use(t); } case E::n(auto& n): return n; }", a),
@@ -205,12 +263,154 @@ TEXT_ONLY = {
 }
 
 
+def expected(text):
+    """Lines of `carrier: types`, where * is every type."""
+    return {(carrier, kind) for line in text.split("\n") if line
+            for carrier, kinds in [line.split(": ")] for kind in kinds.split()}
+
+
+# The language has no such program: a constant that needs cleanup, a copy of a
+# value that only moves, text or a pointer that would outlive its owner.
+NOTCODE = expected("""
+enum_value: pointer
+enum_ref: pointer
+enum_mut_ref: pointer
+enum_unused: pointer
+enum_ignored: string pointer cleanup optional optional_text vector unique
+enum_moved: pointer
+enum_many: pointer
+enum_nested: pointer
+enum_parameter: pointer
+enum_pointer: pointer
+enum_pointer_ref: pointer
+enum_returned: text
+enum_result: pointer array texts
+enum_copied: string pointer cleanup optional optional_text vector unique
+enum_reassigned: pointer
+enum_loop: pointer
+enum_generic: pointer
+optional_copy: string cleanup optional optional_text vector unique
+optional_value_or: text_static text string pointer cleanup array texts optional optional_text vector unique
+optional_rvalue: text_static text
+conditional: string cleanup optional optional_text vector unique
+conditional_text_call: text_static text pointer array texts
+return_twice: text_static text pointer array texts
+generic: text_static text pointer array texts
+pointer: pointer array texts
+pointer_write: array texts
+constant: string pointer cleanup vector unique
+switch_result: pointer array texts
+field_getter: text_static texts optional_text
+field_default: pointer
+element: pointer
+element_field: pointer
+std_array: pointer
+vector: pointer array texts
+vector_field: pointer array texts
+vector_loop: pointer array texts
+vector_pop: pointer array texts
+vector_enum: pointer
+vector_enum_ref: pointer
+optional_enum: pointer
+enum_vector: pointer array texts
+enum_array: label pointer plain empty optional optional_text
+unique: text_static text array texts
+unique_enum: pointer optional optional_text
+lambda_capture: *
+lambda_return: *
+constant_element: string pointer cleanup vector unique
+constant_element_past: string pointer cleanup vector unique
+constant_element_negative: string pointer cleanup vector unique
+constant_grid: string pointer cleanup vector unique
+constant_grid_past: string pointer cleanup vector unique
+constant_grid_past_row: string pointer cleanup vector unique
+constant_grid_row: string pointer cleanup vector unique
+constant_field: string pointer cleanup vector unique
+constant_field_element: string pointer cleanup vector unique
+constant_field_element_past: string pointer cleanup vector unique
+constant_field_copy: string pointer cleanup optional optional_text vector unique
+constant_field_reference: text_static text string pointer cleanup vector unique
+constant_field_pointer: string pointer cleanup array texts vector unique
+constant_field_element_pointer: string pointer cleanup array texts vector unique
+constant_field_element_pointer_past: string pointer cleanup array texts vector unique
+constant_nested: string pointer cleanup vector unique
+constant_nested_method: string pointer cleanup vector unique
+constant_objects: string pointer cleanup vector unique
+constant_objects_past: string pointer cleanup vector unique
+constant_static: string pointer cleanup vector unique
+constant_untaken: string pointer cleanup vector unique
+constant_enum: string pointer cleanup vector unique
+constant_enum_ref: string pointer cleanup vector unique
+constant_enum_element: string pointer cleanup vector unique
+constant_enum_field: string pointer cleanup vector unique
+constant_write_field: *
+constant_write_element: *
+constant_write_borrow: *
+constant_write_pointer: *
+constant_write_element_pointer: *
+dead_variant: pointer
+dead_variant_pointer: pointer array texts
+same_variant: pointer array texts
+dead_scope: pointer
+dead_scope_ref: pointer
+dead_unique: pointer optional optional_text
+dead_vector: pointer
+dead_vector_grown: pointer
+moved_enum: pointer
+moved_payload: pointer
+wrong_optional: pointer array texts
+""")
+# The interpreter fails where the program reads an ended, moved or missing value.
+BOTHFAIL = expected("""
+optional_empty: *
+constant_element_past: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty array texts enum payload optional optional_text
+constant_element_negative: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty array texts enum payload optional optional_text
+constant_grid_past: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty array texts enum payload optional optional_text
+constant_grid_past_row: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty array texts enum payload optional optional_text
+constant_field_element_past: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty array texts enum payload optional optional_text
+constant_field_element_pointer_past: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty enum payload optional optional_text
+constant_objects_past: text_static text label char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty array texts enum payload optional optional_text
+dead_variant: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup array texts enum payload optional optional_text vector unique
+dead_variant_pointer: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup enum payload optional optional_text vector unique
+dead_scope: string cleanup vector unique
+dead_scope_ref: string cleanup vector unique
+dead_unique: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup array texts enum payload vector unique
+dead_vector: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup array texts enum payload optional optional_text vector unique
+dead_vector_grown: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup array texts enum payload optional optional_text vector unique
+moved_enum: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup array texts enum payload optional optional_text vector unique
+moved_payload: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup array texts enum payload optional optional_text vector unique
+wrong_optional: text_static text label string char bool float double int int8 uint8 int16 uint16 int64 uint64 plain empty cleanup enum payload optional optional_text vector unique
+text_from_released: *
+text_from_dead_scope: *
+text_from_moved: *
+text_index_past: *
+""")
+
+
+def expectation(carrier, kind):
+    if carrier in KNOWN:
+        return "KNOWN"
+    return next((name for name, cells in (("NOTCODE", NOTCODE), ("BOTHFAIL", BOTHFAIL))
+                 if (carrier, kind) in cells or (carrier, "*") in cells), "SAME")
+
+
 def cells():
-    for carrier, item in (CARRIERS | DEAD).items():
+    for carrier, item in (CARRIERS | CONSTANTS | DEAD).items():
         for kind in TYPES:
             yield carrier, kind, item
     for carrier, item in TEXT_ONLY.items():
         yield carrier, "text_static", item
+    for carrier, item in KNOWN.items():
+        yield carrier, "int", item
+
+
+def errors(lines):
+    return [line for line in lines if ": error[" in line]
+
+
+def ill_formed(lines):
+    return any("library.gti:" in line and "error[GTI-S2124]" not in line
+               for line in errors(lines))
 
 
 def fill(text, kind):
@@ -220,6 +420,8 @@ def fill(text, kind):
     if moving:  # a field that cannot be copied out is bound by reference
         text = re.sub(r"(switch \((?!std::move)[^{]*\{ case (?:E|G<T>)::v\()(t|_|p, t, u)\)",
                       lambda m: m[1] + ", ".join(n if n == "_" else "auto& " + n for n in m[2].split(", ")) + ")", text)
+    if kind == "pointer":  # a pointer field needs an initializer
+        text = re.sub(r"(mut T \w+);(?= )", r"\1 = nullptr;", text)
     text = re.sub(r"\bT_\(A\)", lambda _: f"pass<{spelling}>({first})", text)
     for name, value in (("T", spelling), ("A", first), ("B", second)):
         text = re.sub(rf"(?<![<\w]){name}(?!\w)" if name != "T" else r"\bT\b",
@@ -257,13 +459,33 @@ def engine(gti, directory, name, steps):
     return re.findall(TRACE, run.stderr), run.returncode, lines
 
 
+def agree(left, right):
+    """The same outcome, or the same error in the macro's own source."""
+    if not ill_formed(left[2]):
+        return left == right
+    expected = errors(left[2])
+    alone = [line for line in expected if not line.endswith(INTERPRETER_ONLY)]
+    return bool(left[1] and right[1] and errors(right[2]) in (expected, alone))
+
+
+def exhausted(left, right):
+    """The limit is below the cost of a constant's own initializer. Both engines
+    report exactly that; the interpreter also reports the macro, whose run then
+    ended at the same limit."""
+    shared = [line for line in errors(left[2]) if "main.gti:" not in line]
+    return bool(left[1] and right[1] and shared and errors(right[2]) == shared
+                and all("error[GTI-S2057]" in line and "exceeded the compiler's bounded" in line
+                        for line in shared)
+                and left[0] and all(" failure=4 " in trace for trace in left[0]))
+
+
 def swept(gti, directory, cost, every):
     """The limits at which the engines differ. A limit also covers what the
     request spends before its macro runs, so the last few may let it finish."""
     return [(limit, left, right) for limit in range(1, cost + 1, every)
             for left, right in [[engine(gti, directory, name, limit)
                                  for name in ("interpreter", "aot")]]
-            if left != right]
+            if not agree(left, right) and not exhausted(left, right)]
 
 
 def cell(gti, root, item, every=0):
@@ -276,7 +498,12 @@ def cell(gti, root, item, every=0):
     left = engine(gti, directory, "interpreter", 1000000)
     right = engine(gti, directory, "aot", 1000000)
     text = "\n".join(left[2] + right[2])
-    if "wrong value" in text:
+    refused = [line for line in errors(right[2]) if line.endswith(REFUSAL)]
+    if carrier in KNOWN:
+        verdict = "KNOWN" if refused and refused == errors(right[2]) else "UNREFUSED"
+    elif ill_formed(left[2]):
+        verdict = "NOTCODE" if agree(left, right) else "DIFFERENT"
+    elif "wrong value" in text:
         verdict = "VALUE"
     elif "procedural host:" in "\n".join(right[2]):
         verdict = "REFUSED"
@@ -318,7 +545,7 @@ def main():
         if options.list:
             print(verdict, name, left[0][0] if left[0] else (left[2] or ["?"])[0][-150:],
                   flush=True)
-        if verdict in ("VALUE", "REFUSED", "DIFFERENT"):
+        if verdict != expectation(*name.split(".")):
             bad = True
             print(f"{verdict} {name}\n    interpreter {str(left)[:400]}\n    native      {str(right)[:400]}", flush=True)
     print("cells", sum(totals.values()), " ".join(f"{k}={v}" for k, v in sorted(totals.items())))

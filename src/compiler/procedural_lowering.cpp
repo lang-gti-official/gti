@@ -211,6 +211,44 @@ Site service(HirFunctionInstanceId owner, MirBlockId block, MirInstructionId id,
   return {id, op.intrinsic, sig.arity(), owner, block, op.id};
 }
 
+// Whether a place names a part of a constant's storage: fields and elements,
+// to any depth, each a selection the storage's own type has. Such storage is
+// only ever read, so a part reached with write access is refused. The bounds
+// of a runtime index are checked where the part is addressed.
+bool constantSelection(const MirProgram &mir, const SemanticType &storage,
+                       const MirPlace &place) {
+  if (place.projections.empty())
+    return true;
+  if (place.access != AccessMode::ReadOnly)
+    return false;
+  const auto *selected = &storage;
+  for (const auto &part : place.projections) {
+    if (part.kind == MirProjectionKind::Index) {
+      if (selected->kind != SemanticType::Array ||
+          selected->arguments.size() != 1 ||
+          (!part.index && !part.constantIndex))
+        return false;
+      selected = &selected->arguments.front();
+      continue;
+    }
+    const auto *owner = part.kind == MirProjectionKind::Field
+                            ? record(mir, *selected)
+                            : nullptr;
+    if (!owner)
+      return false;
+    const auto field =
+        std::ranges::find_if(owner->declaredFields, [&](const auto &item) {
+          return item.symbol == part.field;
+        });
+    // A stored reference names an object outside this storage.
+    if (field == owner->declaredFields.end() ||
+        field->type.kind == SemanticType::Reference)
+      return false;
+    selected = &field->type;
+  }
+  return *selected == place.type;
+}
+
 bool localScalar(const SemanticType &type) {
   return constantIntegerDomain(type).has_value() ||
          type == SemanticType::Bool || type == SemanticType::Char;
@@ -825,11 +863,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
             (storage->type.kind == SemanticType::Array &&
              storage->type.arguments.size() == 1 &&
              constantIntegerDomain(storage->type.arguments.front()))) ||
-          (!place.projections.empty() &&
-           (place.projections.size() != 1 ||
-            place.projections.front().kind != MirProjectionKind::Index ||
-            storage->type.kind != SemanticType::Array ||
-            place.type != storage->type.arguments.front())) ||
+          !constantSelection(plan.mir(), storage->type, place) ||
           !constantAddressDependencies(*step->dataConstant).empty())
         reject("requires verified constant storage");
       continue;
