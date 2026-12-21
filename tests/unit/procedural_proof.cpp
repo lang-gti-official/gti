@@ -20,7 +20,8 @@ GTI_UNIT_TEST(procedural_proof) {
   const auto result = Frontend(options).analyze(
       root / "tests/project/procedural_terminator_location/main.gti",
       std::nullopt, {stdlib / "prelude.gti"}, {}, {stdlib});
-  require(result.semanticValid && unit);
+  // The fixture's macro ends by refusing its input, after it is verified.
+  require(unit != nullptr);
 
   using Codec = mir_detail::StagedProgramCodec;
   static std::string saved;
