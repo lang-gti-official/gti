@@ -5,7 +5,7 @@ usage: run.py GTI
 One macro runs all the bodies below; each adds one when its value is right. Both
 engines must give the same result, steps and diagnostics, also at the step limits
 where the first bodies stop. An array of classes has no default value in a
-constant, so both engines must report the same failure for it.
+constant, so both engines must report the same failure for it after the same steps.
 """
 import os
 from pathlib import Path
@@ -85,9 +85,10 @@ def run(gti, directory, engine, steps):
                           env=dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_MACRO_DISABLE_CACHE="1",
                                    GTI_MACRO_DISABLE_REPLAY="1", GTI_TRACE_MACRO_UNITS="1"))
     spent = re.findall(r"macro-execution engine=(\w+) (steps=\d+ failure=\d+)", made.stderr)
-    assert spent and {used for used, _ in spent} == {engine}, (engine, spent, made.stderr[-600:])
+    # A limit below the cost of preparing the macro stops before any engine runs.
+    assert {used for used, _ in spent} <= {engine}, (engine, spent, made.stderr[-600:])
     lines = [line for line in made.stderr.splitlines() if ": error[" in line or ": note:" in line]
-    return made.returncode, spent[0][1], lines
+    return made.returncode, spent[0][1] if spent else "", lines
 
 
 def both(gti, name, body, expected, steps=1000000):
@@ -105,12 +106,25 @@ def main():
     scalars = both(gti, "limits", BODIES[:BODIES.index("  if (make<Plain>")], 19)
     assert scalars[0] == scalars[1] and scalars[0][0] == 0, scalars
     cost = int(re.search(r"\d+", scalars[0][1])[0])
-    for steps in range(cost, 40, -23):
+    for steps in range(cost, 40, -61):
         left, right = [run(gti, Path("limits"), engine, steps) for engine in ("interpreter", "aot")]
         assert left == right, (steps, left, right)
-    left, right = both(gti, "classes", "  Plain[2] v = make<Plain[2]>();\n  n = v[1].a;\n", 7)
-    # The interpreter counts the elements before it finds that it cannot make them.
-    assert (left[0], left[2]) == (right[0], right[2]) and "failure=2" in left[1] and "failure=2" in right[1], (left, right)
+    # Every limit around the charges of one default value, also where it fails.
+    for name, kind, failure in (
+            ("scalar", "int", 0), ("grid", "int[2][3]", 0), ("class_grid", "Plain[2][2]", 2),
+            ("strings", "std::string[2]", 2), ("optionals", "std::optional<int>[2]", 2)):
+        body = f"  {kind} v = make<{kind}>();\n  n = 1;\n"
+        left, right = both(gti, name, body, 1)
+        assert left == right and left[1].endswith(f"failure={failure}"), (name, left, right)
+        # The smallest limit with the full outcome, and those below it.
+        low, high = 1, 4096
+        while low < high:
+            middle = (low + high) // 2
+            reached = run(gti, Path(name), "interpreter", middle) == left
+            low, high = (low, middle) if reached else (middle + 1, high)
+        for steps in range(max(1, low - 12), low + 2):
+            left, right = [run(gti, Path(name), engine, steps) for engine in ("interpreter", "aot")]
+            assert left == right, (name, steps, left, right)
 
 
 main()

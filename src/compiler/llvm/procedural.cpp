@@ -1852,8 +1852,19 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                      row.operands.front().place))
       values[*row.result] = designate(row.operands.front());
   }
-  if (plan.refusal(row))
+  if (plan.refusal(row)) {
+    // The evaluator makes the array's elements up to the first class.
+    if (row.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction) {
+      const auto *type = &row.info.type;
+      budget.debit(block, op, 1, ValueBudget);
+      for (; type->kind == SemanticType::Array;
+           type = &type->arguments.front()) {
+        budget.debit(block, op, type->arrayLength, FieldBudget);
+        budget.debit(block, op, 1, ValueBudget);
+      }
+    }
     return;
+  }
   if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
       !row.objectAllocation && row.operands.empty())
     budget.debit(block, op, 1, ValueBudget);

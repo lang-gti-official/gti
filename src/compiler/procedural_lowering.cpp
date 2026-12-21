@@ -1930,7 +1930,8 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.bulk = fieldCount(loan->storedField);
     }
   }
-  if (op->operation == MirOperation::Aggregate) {
+  if (op->operation == MirOperation::Aggregate ||
+      op->intrinsic == IntrinsicKind::DefaultTypeParameterConstruction) {
     for (auto *t = &op->info.type; t->kind == SemanticType::Array;
          t = &t->arguments.front())
       result.bulk = std::max<size_t>(result.bulk, t->arrayLength);
