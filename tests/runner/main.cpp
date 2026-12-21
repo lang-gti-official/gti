@@ -3,8 +3,9 @@
 // that share one analysed standard library per worker. See
 // tests/ui/README.md and docs/plans/test-suite-redesign.md.
 
-#include "../../src/driver/procedural_worker.h"
 #include "../../src/driver/native_macro.h"
+#include "../../src/driver/procedural_worker.h"
+#include "../macro_store_namespace.h"
 #include "execute.h"
 #include "project.h"
 #include "snapshot.h"
@@ -653,6 +654,7 @@ int main(int argc, char **argv) {
     return gti_test::writeAdmissionEvidence(argv[0], argv[2], argv[3], argv[4],
                                             {argv + 5, argv + argc});
   }
+  const gti_test::MacroStoreNamespace macroStores;
   Options options;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];
