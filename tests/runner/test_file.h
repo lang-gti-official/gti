@@ -2,7 +2,8 @@
 
 // One `gti-test` case: a `.gti` file under the test root, its `//@`
 // directives, its `//~` diagnostic annotations and its `// --- name` split
-// sections. See tests/ui/README.md and docs/plans/archive/test-suite-redesign.md.
+// sections. See tests/ui/README.md and
+// docs/plans/archive/test-suite-redesign.md.
 
 #include <filesystem>
 #include <optional>
