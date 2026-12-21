@@ -4289,8 +4289,10 @@ carrier relation; a local or unavailable loan must not be replaced with a
 fabricated entry origin. Concrete flow keeps existing result loans authoritative. In the private
 symbolic summary, a proved by-value return relation can identify its formal
 contents even when the call also creates a fresh result loan with a direct
-binding origin. This does not replace the concrete loan, authorize reference
-access, or grant permission for a raw-storage operation.
+binding origin. Symbolic flow still computes the carrier state on each edge,
+the completeness of effects, the retaining stores and the returned contents.
+Individual reads, unavailable reads, reference paths at call inputs and exit
+loan observations belong to concrete flow verification.
 
 During lowering, a complete static source-call effect can attach the original
 shared groups to an owned destination binding. Source groups are captured before
