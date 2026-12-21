@@ -23,7 +23,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-10";
+constexpr std::string_view schema = "gti-application-records-11";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -750,6 +750,22 @@ void ApplicationRecords::save(
       }
     }
   }
+  const auto &diagnosticInventory = built.diagnosticInventory;
+  out.number(diagnosticInventory.has_value());
+  if (diagnosticInventory) {
+    out.number(diagnosticInventory->pointerTargets.size());
+    for (const auto &target : diagnosticInventory->pointerTargets)
+      out.text(target);
+    out.number(diagnosticInventory->implementations.size());
+    for (const auto &[view, entries] : diagnosticInventory->implementations) {
+      out.text(view);
+      out.number(entries.size());
+      for (const auto &[type, empty] : entries) {
+        out.text(type);
+        out.number(empty);
+      }
+    }
+  }
   out.number(indirect.has_value());
   if (indirect) {
     for (const auto *names :
@@ -961,6 +977,18 @@ bool ApplicationRecords::read() {
       inventory_->pointerTargets.insert(in.text());
     for (auto count = in.number(); count != 0; --count) {
       auto &entries = inventory_->implementations[in.text()];
+      for (auto size = in.number(); size != 0; --size) {
+        const auto type = in.text();
+        entries.emplace(type, in.number() != 0);
+      }
+    }
+  }
+  if (in.number()) {
+    diagnosticInventory_.emplace();
+    for (auto count = in.number(); count != 0; --count)
+      diagnosticInventory_->pointerTargets.insert(in.text());
+    for (auto count = in.number(); count != 0; --count) {
+      auto &entries = diagnosticInventory_->implementations[in.text()];
       for (auto size = in.number(); size != 0; --size) {
         const auto type = in.text();
         entries.emplace(type, in.number() != 0);

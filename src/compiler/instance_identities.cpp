@@ -73,7 +73,8 @@ enum class Kind {
   Lambda,
   Fields,
   Statics,
-  Module
+  Module,
+  Enum
 };
 struct Item {
   Kind kind;
@@ -389,6 +390,9 @@ class Identities {
       values(r, c.valueArguments);
       break;
     }
+    case Kind::Enum:
+      type(r, hir.enumDeclarations().at(index).type);
+      break;
     case Kind::Function: {
       const auto &f = hir.functionInstances().at(index);
       auto *info = model.findFunction(f.declaration);
@@ -662,7 +666,8 @@ public:
             collect(Kind::Function, hir.functionInstances().size()),
             collect(Kind::Constructor, hir.constructorInstances().size()),
             collect(Kind::Destructor, hir.destructorInstances().size()),
-            collect(Kind::Lambda, hir.lambdaInstances().size())};
+            collect(Kind::Lambda, hir.lambdaInstances().size()),
+            collect(Kind::Enum, hir.enumDeclarations().size())};
   }
 };
 } // namespace

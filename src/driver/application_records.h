@@ -138,6 +138,8 @@ private:
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
   std::optional<ApplicationInventory> inventory_;
+  // Complete diagnostic-scope inventory; distinct from executable reachability.
+  std::optional<ApplicationInventory> diagnosticInventory_;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
   std::optional<DiagnosticPointerReceipt> diagnosticPointers_;

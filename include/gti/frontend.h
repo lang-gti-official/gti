@@ -278,6 +278,12 @@ struct FrontendResult {
   // A reachable prefix cannot certify call targets lost from diagnostic MIR.
   bool omittedPointerFormations = false;
   std::optional<DiagnosticPointerReceipt> diagnosticPointers;
+  // Complete, borrow-checked application view inventory before executable
+  // prefix trimming. An edited program's partial inventory is not a seal.
+  std::optional<ApplicationInventory> diagnosticInventory;
+  // Snapshot-local class demand trace, available only when a complete
+  // source-backed HIR traversal established its discovery closure.
+  std::optional<HirDemandTrace> hirDemands;
 
   [[nodiscard]] bool
   needsLibraryBodyConfirmation(std::size_t omittedBodies) const {

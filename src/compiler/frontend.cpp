@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <iterator>
 #include <limits>
@@ -3203,6 +3204,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
     scope.recordWrittenUses = options.recordWrittenUses;
+    scope.recordDemands = options.recordWrittenUses;
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
@@ -3314,6 +3316,18 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                               const SemanticModel &model,
                               LoweringReuse *reuse) const {
   result.hirValid = hir.valid();
+  if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+      trace && std::string_view(trace) == "1") {
+    if (hir.demands)
+      std::fprintf(stderr,
+                   "gti hir demands: roots=%zu edges=%zu unresolved=%zu "
+                   "closed=%d\n",
+                   hir.demands->roots.size(), hir.demands->edges.size(),
+                   hir.demands->unresolvedOwners.size(), hir.demands->complete);
+    else
+      std::fprintf(stderr, "gti hir demands: unavailable\n");
+  }
+  result.hirDemands = std::move(hir.demands);
   result.hir = std::move(hir.program);
   append(result.diagnostics, hir.diagnostics);
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
@@ -3517,6 +3531,11 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       } else {
         if (rejectedAwaitHolds(complete.program, checked))
           return;
+        if (options.recordWrittenUses) {
+          const auto ids = persistentInstanceIdentities(model, checked);
+          result.diagnosticInventory = applicationInventory(
+              model, result.sourceGraph, checked, complete.program, ids);
+        }
         if (capturePointers) {
           diagnosticPointers = pointers(complete.program);
           if (partialApplication || hasPointerLambda(diagnosticPointers))

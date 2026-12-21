@@ -11,6 +11,7 @@
 #include <map>
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -1267,6 +1268,47 @@ verifyHirSourceDebug(const SemanticModel &semantics, const HirProgram &program);
 verifyHirProgramPlans(const SemanticModel &semantics,
                       const HirProgram &program);
 
+// Snapshot-local inputs to a demand certificate. Resolve instance and root
+// identities against the same HIR and semantic snapshot before persisting.
+struct HirDemandTrace {
+  enum class Kind {
+    Root,
+    Class,
+    Function,
+    Constructor,
+    Destructor,
+    Lambda,
+    Enum
+  };
+  enum class Phase { Executable, Diagnostic };
+  struct Node {
+    Kind kind;
+    std::size_t id;
+    friend auto operator<=>(const Node &, const Node &) = default;
+  };
+  struct Root {
+    enum class Kind { Program, ModuleStorage, Declaration, EditedDeclaration };
+    Kind kind;
+    // Required for declaration roots. Byte ranges are snapshot-local.
+    std::optional<SourceSpan> source;
+    Phase phase;
+  };
+  struct Edge {
+    Node from;
+    Node to;
+    Phase phase;
+  };
+  std::vector<Root> roots;
+  std::vector<Edge> edges;
+  // These nodes have no directly attributable written body in this trace.
+  // Other nodes still need independent source and binding authentication.
+  std::vector<Node> unresolvedOwners;
+  // True only when this trace reconciles with the HIR in the selected
+  // lowering scope. This is structural completeness, not source coverage
+  // or owner authentication. A diagnostic phase includes executable edges.
+  bool complete = false;
+};
+
 struct HirLoweringResult {
   HirProgram program;
   // The prefix of `program` reachable from its program roots when that prefix
@@ -1277,6 +1319,7 @@ struct HirLoweringResult {
   // is smaller than `program` and verifies: what the MIR borrow checker must
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
+  std::optional<HirDemandTrace> demands;
   std::vector<Diagnostic> diagnostics;
 
   // Discovery stopped at these unchecked primary bodies. This is not usable
@@ -1351,6 +1394,7 @@ struct HirLoweringScope {
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.
   bool executableRootsOnly = false;
+  bool recordDemands = false;
 };
 
 class HirLowerer {
