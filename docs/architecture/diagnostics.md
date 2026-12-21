@@ -186,7 +186,7 @@ and constrained-out constructor diagnostics retain their own selection rules.
 There is no automatic opt-in fix: an empty/default state may violate the type's
 intended invariants. CLI and LSP publish the same diagnostic.
 
-The proposed [diagnostic-quality campaign](../plans/diagnostic-quality.md)
+The archived [diagnostic-quality proposal](../plans/archive/diagnostic-quality.md)
 builds on this infrastructure. Its causal-evidence, recovery and repair-group
 extensions are planned work, not additional implemented contracts.
 

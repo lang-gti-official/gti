@@ -1,8 +1,8 @@
 # GTI Iterator, Range, And Range-Based For Plan
 
 > **Plan status:** Current completion plan, not language authority.
-> Implemented contracts belong in [Ranges](../language/ranges.md) and
-> [Ownership and lifetimes](../language/ownership-and-lifetimes.md).
+> Implemented contracts belong in [Ranges](../../language/ranges.md) and
+> [Ownership and lifetimes](../../language/ownership-and-lifetimes.md).
 > Operational order belongs in [the implementation sequence](implementation-sequence.md).
 
 ## Reconciled Status (2026-10-28)
@@ -80,7 +80,7 @@ remaining atomic JSON sanitizer compile-time budget failure is retained, not
 relabeled as a pass; the owner explicitly accepts that validation limitation
 and requests integration in PR #24 / version 0.406.0. Final closure changes only
 documentation and verifies exact equivalence to the fully tested implementation.
-See the [delivery acceptance record](../architecture/verification.md#container-iterator-completion-delivery-acceptance-2026-10-12)
+See the [delivery acceptance record](../../architecture/verification.md#container-iterator-completion-delivery-acceptance-2026-10-12)
 for source identities, measurements and the scope of that exception. Remaining
 adaptor, subrange-rewrite and dependency-reseating goals below are not required
 to give current container families their appropriate traversal operations.
@@ -161,7 +161,7 @@ yields, state-mutating read traversal, or a complete lazy-adaptor protocol.
 
 Cursor-region yields (2026-11-16) extend the value case to copyable borrow
 carriers whose signature regions are only the iterator class's own lifetime
-parameters or `static` ([Ranges](../language/ranges.md#cursor-region-yields)):
+parameters or `static` ([Ranges](../../language/ranges.md#cursor-region-yields)):
 a chunk `std::span<int, owner>` or an application `window<owner>` survives
 `++`, binds by value or `auto&` in range-for, and satisfies
 `std::input_iterator`/`std::forward_iterator` through the reflected
@@ -214,8 +214,8 @@ not host-language inference.
 | Utility and hashing | `std::swap`, `std::exchange`, non-callable customization primary plus executable exact hashes; user-owned exact specializations are supported. | Equivalence implies equal hash and stable key policy are author obligations, not signature proofs. Unspecialized types do not get invented backend hashes. |
 
 The detailed signatures, modules and actual overload inventory are documented
-in [the range contract](../language/ranges.md) and
-[the standard-library contract](../language/standard-library.md). Copying those
+in [the range contract](../../language/ranges.md) and
+[the standard-library contract](../../language/standard-library.md). Copying those
 inventories into a future-work plan would create another source of drift.
 
 ## Remaining Outcomes and Prerequisites

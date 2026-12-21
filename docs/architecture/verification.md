@@ -4,7 +4,7 @@ This document records what the existing gates cover and the evidence behind
 them. How to write and run a new test is [Writing Tests](../../AGENTS.md#writing-tests)
 in `AGENTS.md`; where a section below describes an old harness, it applies to
 that harness's existing cases. The
-[test-suite redesign](../plans/test-suite-redesign.md) converted most of the
+[test-suite redesign](../plans/archive/test-suite-redesign.md) converted most of the
 old suite; the families it left are frozen and listed in its status header.
 
 ## Example corpus walk
@@ -279,7 +279,7 @@ differs on the platform) before the change can reach nightly; the daily slow
 tier (`slow.yml`) proves the `slow` set and the `-O3` re-run on the nightly
 commit before a beta cut or stable promotion. The frozen C++ backend is not
 part of validation; its tests and `cpp-backend.yml` were removed on
-2026-11-16 ([test-suite redesign](../plans/test-suite-redesign.md)).
+2026-11-16 ([test-suite redesign](../plans/archive/test-suite-redesign.md)).
 
 Hosted Linux runners have 16 GiB and four vCPUs, and one that runs out of
 memory dies with its files: GitHub reports only a lost runner or a shutdown
@@ -763,7 +763,7 @@ accepted forms in every mode.
 mode, including a move-only record moved into a payload and a field read
 through a construction that consumed a prepared record, beside a division
 that still fails at its source location. With the probe in
-`docs/plans/optimization.md`'s RT-12 row, the 0.448.4 result builders are
+`docs/plans/archive/optimization.md`'s RT-12 row, the 0.448.4 result builders are
 failure-free again: `expected<int32_t, E>` over an integral enum,
 `expected<void, int32_t>`, `expected<Record, int32_t>` and `unexpected(E)`.
 `std::string` results stay may-raise.
@@ -4566,8 +4566,7 @@ describe how to verify current work. Delivery sections retain dated, exact-head
 acceptance and candidate evidence: an earlier "remaining" failure is not a live
 blocker after its later acceptance, and an earlier green suite does not certify
 today's compiler. Preserve those observations rather than rewriting their
-counts, timings or platform limits to match a new revision. Current scheduling
-belongs in the [implementation sequence](../plans/implementation-sequence.md).
+counts, timings or platform limits to match a new revision.
 
 ## Documentation reconciliation capability probes (2026-10-11)
 
@@ -5381,7 +5380,7 @@ applicable general emissions, while the reachable native corpus preserves
 lowered-program rejection, exact cleanup/panic, managed-worker handoff,
 ASan/UBSan and thread/atomic/mutex TSan gates pass. All thirteen staged-library
 consumers and the installed-only process-provider eight-mode matrix and
-Off/Warn parity pass. The [performance record](../plans/performance-tooling.md#production-comparison)
+Off/Warn parity pass. The [performance record](../plans/archive/performance-tooling.md#production-comparison)
 retains exact identities, timing/size/memory tradeoffs and raw evidence hashes.
 Only evidence documentation changes after this tested implementation. Native
 execution evidence is macOS arm64, not a claim of Linux/Windows native runs.
@@ -7261,7 +7260,7 @@ operand. Existing Expected and payload-enum tests retain the applicable
 ownership-pattern checks after cheap necessary type exclusions move ahead of
 body-wide searches. Paired measurements produce byte-identical generated C++;
 the measurements and cache-invalidation controls are recorded in
-`docs/plans/performance-tooling.md` under C-TIME-02.
+`docs/plans/archive/performance-tooling.md` under C-TIME-02.
 
 The lifecycle suite verifies the selected source-free generated constructor,
 base discovery without a separate direct base construction, and rejection of
@@ -10019,7 +10018,7 @@ the sanitizer verdict, a failure on the nightly commit opens its own
 never gates `main`, `tip` or nightly. The tradeoff, accepted by the owner, is
 that an `-O3`-only miscompile or a corpus-invariant violation is found within
 a day rather than on the merging head
-([test-suite redesign](../plans/test-suite-redesign.md)).
+([test-suite redesign](../plans/archive/test-suite-redesign.md)).
 
 **Where the `gti-test` entries run.** The runner's CTest entries are wired
 into the tiers of the redesign's §7:
@@ -11045,7 +11044,7 @@ objects and hash receipts. `--sanitized` instruments the C++ carrier; supply a
 sanitized runtime archive for runtime coverage. It does not instrument generated
 LLVM code and cannot satisfy production generated-code sanitizer gates.
 The narrow supported profile and remaining proof obligations are recorded in
-[C04](../plans/implementation-sequence.md#c04-failure-transport-evaluation).
+[C04](../plans/archive/implementation-sequence.md#c04-failure-transport-evaluation).
 The default `scalar-cleanup` profile still rejects native imports. Explicit
 `--profile native-boundary` selects a separate private matrix for declaration-
 backed scalar C calls with exact optional `int*` observer parameters. It binds
@@ -11675,7 +11674,7 @@ never as passed.
 ## Suite yardsticks: source coverage and seeded bugs
 
 Two measures tell whether rewriting the suite (the
-[test-suite redesign](../plans/test-suite-redesign.md), §11.4) loses
+[test-suite redesign](../plans/archive/test-suite-redesign.md), §11.4) loses
 assurance. Both run only from `.github/workflows/suite-measures.yml`, by
 dispatch or weekly on Sunday; neither gates `main`, `tip`, `nightly`, the
 slow tier or the release train. The owner's acceptable loss is: no compiler
@@ -12662,8 +12661,8 @@ claimed. VERSION is unchanged under the reviewed internal-impact declaration.
 Raw local logs and the exact-source ledger are retained in the task checkout's
 ignored `build-release/task-evidence/`. No Linux/Windows execution or installed
 compiled-library consumer is claimed: the codec has no filesystem/platform
-adapter and the compiler cannot consume `.gtilib`. F1–F5 acceptance remains in
-[the build plan](../plans/build-system.md#compiled-library-and-separate-compilation-stages).
+adapter and the compiler cannot consume `.gtilib`. Historical F1–F5 criteria are in
+[the archived build plan](../plans/archive/build-system.md#compiled-library-and-separate-compilation-stages).
 
 
 ## Persistent function identity increment (2026-10-30)

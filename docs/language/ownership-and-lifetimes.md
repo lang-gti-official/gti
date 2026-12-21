@@ -1,7 +1,6 @@
 # Ownership, References, And Allocation
 
-Status: Current implemented ownership and lifetime contract. Remaining work is
-tracked in [`docs/plans/roadmap-to-1.0.md`](../plans/roadmap-to-1.0.md).
+Status: Current implemented ownership and lifetime contract.
 
 GTI exposes explicit ownership separately from its bounded raw-pointer escape
 hatch. Raw pointers exist for native interoperation and audited low-level

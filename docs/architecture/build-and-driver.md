@@ -3779,8 +3779,8 @@ host target, and `gti run`/`gti test` refuse a non-host target rather than
 modelling a runner or emulator. `gti install` supports macOS and Linux only,
 installs from a local project (not a registry or Git source), and installs one
 target per invocation.
-Project-mode plans and milestone contracts live in
-[`docs/plans/build-system.md`](../plans/build-system.md).
+Earlier project-mode designs are archived in
+[`docs/plans/archive/build-system.md`](../plans/archive/build-system.md).
 Project and direct LLVM selection share the currently admitted executable
 profile; they do not imply full-language backend promotion. Source-level native
 C calls, generated embedding wrappers, automatic test dispatchers and further
@@ -3877,8 +3877,8 @@ The bounded reader may hold the input and decoded copy simultaneously; lazy
 validated views/indexing are a future measured improvement, not a present claim.
 
 `library_bundle` tests the codec and compatibility contract. The design decision
-and downstream proof obligations are in [ADR 032](../decisions/032-compiled-library-bundles.md)
-and the [separate-compilation stage plan](../plans/build-system.md#compiled-library-and-separate-compilation-stages).
+and downstream proof obligations are discussed in [ADR 032](../decisions/032-compiled-library-bundles.md)
+and the [archived separate-compilation design](../plans/archive/build-system.md#compiled-library-and-separate-compilation-stages).
 
 
 ### Executable typed separate-compilation profile

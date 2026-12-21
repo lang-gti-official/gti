@@ -171,8 +171,7 @@ Initial evidence snapshot: 2026-10-08, reviewed against `14caa023`; reconciled
 against integrated 0.399.1 on 2026-10-11. Prefix and terminated-string rows
 describe delivered S-ALLOC-09 source policy, not an unmerged branch. This ledger
 classifies current ownership and remaining boundaries; it does not approve or
-schedule migrations. The [implementation sequence](../plans/implementation-sequence.md)
-remains the sole work queue. Source and owning tests take precedence when an
+schedule migrations. Source and owning tests take precedence when an
 entry becomes stale.
 
 ### How To Read The Landscape
@@ -281,7 +280,7 @@ not permission to weaken existing safety or reject previously supported users.
 S22–S24 use the representation accepted in
 [ADR 022](../decisions/022-safe-typed-allocation.md#revision-initialized-prefix-sequences-over-a-raw-buffer-2026-10-09)
 and completed by
-[`S-ALLOC-09`](../plans/implementation-sequence.md#s-alloc-09-raw-buffer-vector-and-string):
+[`S-ALLOC-09`](../plans/archive/implementation-sequence.md#s-alloc-09-raw-buffer-vector-and-string):
 - a source-defined raw buffer;
 - an initialized-prefix length with no per-slot metadata;
 - one check per safe operation;
@@ -491,7 +490,7 @@ it passes at O0 and O3. A `format("{}:{}", i, j)` result previously cost about
 five allocations: a digits string per integer, an exact-size output regrowth
 per append, and a regrowth for the literal. That drove a 2-5x gap to C++ in
 formatting-heavy code; see
-[performance-tooling.md](../plans/performance-tooling.md#allocation-lean-formatting-2026-10-09).
+[performance-tooling.md](../plans/archive/performance-tooling.md#allocation-lean-formatting-2026-10-09).
 
 `std.io` composes source-defined partial reader/writer contracts, memory
 transports, exact transfer/line/copy helpers and owned buffering. Mutable spans

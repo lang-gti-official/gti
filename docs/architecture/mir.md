@@ -7705,5 +7705,4 @@ publishing the backend contract.
 The remaining MIR architecture work is to strengthen bounded verifier
 contracts and operation materialization. It must not reintroduce semantic
 inference or executable source-tree walking in a backend. See
-[`backend.md`](backend.md) and
-[`docs/plans/implementation-sequence.md`](../plans/implementation-sequence.md).
+[backend.md](backend.md).

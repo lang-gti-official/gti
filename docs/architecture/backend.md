@@ -4623,10 +4623,9 @@ not another branch in the C++ emitter.
 
 See [ADR 031](../decisions/031-native-llvm-backend-foundation.md) for the
 dependency, initialization, packaging, status, and first-lowering decision.
-The campaign's [shared cross-milestone contracts](../plans/implementation-sequence.md#shared-cross-milestone-contracts)
-and [parallel assignment matrix](../plans/implementation-sequence.md#agent-assignment-and-evidence)
-govern remaining work. Those accepted implementation constraints do not expand
-the currently admitted execution profiles described below.
+The [archived contracts](../plans/archive/implementation-sequence.md#shared-cross-milestone-contracts)
+record how the implementation evolved. Current execution profiles follow the
+verified lowering and admission rules below.
 
 ### LLVM Target, Layout And Execution ABI
 
@@ -5870,7 +5869,7 @@ calling contracts. O0 retains the original convention.
 
 This table describes the **implemented** convention, not a final long-term
 failure-transport decision. The reviewed
-[C04 evaluation](../plans/implementation-sequence.md#c04-failure-transport-evaluation)
+[C04 evaluation](../plans/archive/implementation-sequence.md#c04-failure-transport-evaluation)
 compares current status propagation with native unwinding before dependent
 callable/worker ABIs are extended. No transport change is implemented by that
 approval; definitions and calls continue to agree on the convention above.
@@ -7431,8 +7430,7 @@ The remaining architecture obligations have explicit owners:
 
 These are implementation prerequisites, not claims that runtime migration or
 GTI executable emission is complete. O-LLVM-03 supplies the bounded session,
-layout/signature and object machinery described above. The operational exit gates
-remain in the [LLVM sequence](../plans/implementation-sequence.md#llvm-production-backend-campaign).
+layout/signature and object machinery described above. The [archived LLVM campaign](../plans/archive/implementation-sequence.md#llvm-production-backend-campaign) records historical gates.
 
 ### LLVM Readiness Audit (2026-10-24)
 
@@ -7478,9 +7476,8 @@ must be covered from their first use. In particular, GTI `Invoke` expresses a
 verified success/failure split; it does not require LLVM exception-handling
 `invoke` or a host personality function.
 
-The accepted production direction and complete prerequisite/acceptance sequence
-are in [ADR 031](../decisions/031-native-llvm-backend-foundation.md) and
-[O-LLVM](../plans/implementation-sequence.md#llvm-production-backend-campaign).
+[ADR 031](../decisions/031-native-llvm-backend-foundation.md) records the
+production backend decision.
 
 ### LLVM Execution Audit (2026-10-25)
 

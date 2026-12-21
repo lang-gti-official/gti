@@ -290,7 +290,7 @@ The clean `2c8d4561` implementation's paired local-interface benchmark drops
 from 223.175 to 120.008 ms without a material control regression. Exact
 identities, candidate selection, compiler-time/size/memory controls, and the
 arm64 macOS/workload limitations are recorded in the
-[performance campaign](../plans/performance-tooling.md#o-measure-02-exact-head-runtime-facility-campaign-2026-10-01).
+[performance campaign](../plans/archive/performance-tooling.md#o-measure-02-exact-head-runtime-facility-campaign-2026-10-01).
 
 ### Closed-World Call-Site Facts
 
@@ -348,7 +348,7 @@ called with a local `Linear`), arm64 macOS O3 medians drop from 374.97 to
 of the direct-call proxy (237.70 ms). Control probes emit byte-identical C++
 modulo checkout-path instance digests. GTI-only compile time is unchanged
 within noise. See
-[performance-tooling.md](../plans/performance-tooling.md#closed-world-exact-parameter-receivers-2026-10-09).
+[performance-tooling.md](../plans/archive/performance-tooling.md#closed-world-exact-parameter-receivers-2026-10-09).
 
 Still conservative: receivers reached through pointers, owning pointees (the
 allocated `std::function` models), `this`, base subobjects, local reference
@@ -2306,9 +2306,7 @@ presentation.
 - Native C++/LLVM optimization remains responsible for target instruction
   selection and machine-level work.
 
-The bounded follow-on milestones are numbered in
-[`implementation-sequence.md`](../plans/implementation-sequence.md). New
-transforms must consume one of these analyses through typed evidence and
+New transforms must consume one of these analyses through typed evidence and
 independent replay; analysis availability alone never authorizes a rewrite.
 MemorySSA or another memory-version representation may be introduced when
 general memory transformations need facts existing place/effect analysis
@@ -2316,6 +2314,6 @@ cannot express soundly and maintainably. Explain its consumers and invalidation
 rules; no prior measured speedup is required. Validate the resulting production
 path and performance separately from transformation correctness.
 
-See [`docs/plans/optimization.md`](../plans/optimization.md) and
-[`docs/plans/performance-tooling.md`](../plans/performance-tooling.md) for the
-supporting transform and observability designs.
+See [`docs/plans/archive/optimization.md`](../plans/archive/optimization.md) and
+[`docs/plans/archive/performance-tooling.md`](../plans/archive/performance-tooling.md) for the
+historical transform and observability designs.

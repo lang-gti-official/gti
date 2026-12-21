@@ -3791,7 +3791,7 @@ generic static identity.
 
 M-OWN-01 adopted one value-owned `PlaceKey` and an exhaustive equal,
 directional-prefix, disjoint, or may-alias relation in
-[`place-and-ownership-state.md`](../plans/place-and-ownership-state.md).
+[`place-and-ownership-state.md`](../plans/archive/place-and-ownership-state.md).
 Semantics owns source place formation, call-origin substitution, ownership
 events, source control-flow state, and diagnostics. This preserves ADR 001 and
 keeps ownership diagnostics available before concrete-instance lowering. HIR

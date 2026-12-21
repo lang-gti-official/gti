@@ -12,10 +12,13 @@ skill, and invoke its helper with `--repo <task-worktree>`. Preserve live runs
 and follow the explicit [record-rehosting contract](#hosts-and-records); never
 overwrite their identity.
 
-An implementation normally ends with its PR ready and in the merge queue, with
-focused validation recorded. The queue validates the exact candidate and
-merges it; `sync` then synchronizes the primary local checkout and `cleanup`
-removes the task's branches and worktree. This makes the user's local installer
+Define completion by the requested engineering outcome. Reviewable changes
+may land independently. Continue through prerequisites and their production
+consumers when the request spans several changes. The helper tracks the PR
+handoff separately. A verified PR can enter a rollup, register for GitHub
+merge-when-ready or join the merge queue. After integration, `sync` advances
+the primary checkout and `cleanup` removes the integrated task's branches
+and worktree. This makes the user's local installer
 consume integrated work. Review-only, PR-only, local-only and installation
 instructions override the appropriate default.
 `AGENTS.md` provides standing authorization; the `agent-workflow` skill supplies
@@ -40,7 +43,7 @@ Select the workflow by intent, not the word "plan" alone:
 | --- | --- |
 | Plan a new macros feature | Draft RFC and draft proposal PR in `rfcs` |
 | Revise an existing feature proposal | Update that RFC through its proposal PR or a new update PR |
-| Plan implementation of an accepted RFC | An execution plan in the implementation repository, linked to the RFC |
+| Plan implementation of an accepted RFC | Task-specific approach and acceptance evidence linked to the RFC |
 | Plan a bug fix or review an existing design | Normal task planning or a read-only review; no automatic new RFC |
 | Brainstorm here, keep it local, or do not publish | Follow that restriction; no proposal publication |
 
@@ -61,12 +64,11 @@ it. Even a merged draft is only stored documentation. Acceptance requires an
 explicit owner/delegated-maintainer decision recorded under the RFC repository's
 rules, and implementation/release claims require their own evidence.
 
-Existing `docs/plans/` records remain valid historical context and execution
-ledgers. Update them for accepted implementation work and link the RFC instead
-of copying its design. Do not migrate or delete historical proposals merely to
-adopt this workflow. Implemented behavior stays in `docs/language/` and
-`docs/architecture/`; durable rationale stays in `docs/decisions/`, linked to the
-RFC where relevant. An explicit implementation request still follows the normal
+The [plan archive](../plans/archive/README.md) preserves historical evidence.
+Derive the approach from the goal and the current code. Keep task scope and
+validation evidence with the task or PR. Document shipped behavior in
+`docs/language/` and `docs/architecture/`, and durable rationale in
+`docs/decisions/`, linking the RFC where relevant. An explicit implementation request still follows the normal
 implementation lifecycle; this routing does not impose a new RFC gate on every
 bug fix or already authorized change.
 
@@ -997,7 +999,7 @@ capacity. Publication concurrency remains serialized to protect channel state.
 The frozen C++ backend is separated from default builds, tests and CI
 ([ADR 031](../decisions/031-native-llvm-backend-foundation.md#c-backend-separation-2026-11-10));
 its tests and `cpp-backend.yml` were removed on 2026-11-16
-([test-suite redesign](../plans/test-suite-redesign.md)), and no test builds
+([test-suite redesign](../plans/archive/test-suite-redesign.md)), and no test builds
 or runs it. Harness mode tables come from `tests/backend_modes.py`: LLVM at
 the levels `GTI_TEST_LLVM_LEVELS` selects, `O0` by default. The shard runner
 sets it per test set (`TEST_SET_LEVELS`): `O0` for `full` and

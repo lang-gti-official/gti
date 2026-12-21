@@ -85,10 +85,9 @@ roadmap's non-requirement without changing the current production default.
 The transition must preserve the complete current language and its safety,
 failure, lifetime and execution-cost contracts on macOS and Linux.
 
-The [LLVM production campaign](../plans/implementation-sequence.md#llvm-production-backend-campaign)
-is the sole dependency-ordered implementation queue. It establishes exhaustive
-coverage/admission and native layout/ABI/runtime decisions before executable
-lowering, then assigns the language's operation families to bounded milestones.
+The [archived LLVM campaign](../plans/archive/implementation-sequence.md#llvm-production-backend-campaign)
+recorded how coverage, admission and native layout, ABI and runtime decisions
+informed executable lowering. Its assignments and milestones are historical.
 The [readiness audit](../architecture/backend.md#llvm-readiness-audit-2026-10-24)
 records the foundation's strengths and the remaining architectural obligations.
 
@@ -139,7 +138,7 @@ sanitizer, ABI/platform or performance obligation.
 
 ## Shared Implementation Contracts (2026-10-25)
 
-The campaign's [LLVM-C01 through LLVM-C09](../plans/implementation-sequence.md#shared-cross-milestone-contracts)
+The campaign's [LLVM-C01 through LLVM-C09](../plans/archive/implementation-sequence.md#shared-cross-milestone-contracts)
 were individually reviewed and approved, with refinements reconciled against
 `481b3d7155d116dc7f6de7770302807cd7291fee`. They establish cross-family authority,
 representation, publication, adapter, boundary, admission and cost obligations.
@@ -164,7 +163,7 @@ possible where identity and lifecycle permit them. All definitions and call
 forms share the private ABI planner; native C classification stays separate.
 
 The implemented backend uses status propagation. The
-[C04 evaluation](../plans/implementation-sequence.md#c04-failure-transport-evaluation)
+[C04 evaluation](../plans/archive/implementation-sequence.md#c04-failure-transport-evaluation)
 must compare it with native unwinding, the leading alternative for hosted GTI,
 before dynamic-call and worker conventions entrench that transport. Compare
 successful-path runtime and code size, exact cleanup/nested failure/worker
@@ -199,8 +198,6 @@ artifacts; debug locations and LLVM attributes require truthful plans/proofs.
 Sound optimization is encouraged, and equivalent-contract runtime evidence,
 not correctness alone, determines performance acceptance.
 
-One owner coordinates shared plans while family-local lowering and tests can
-proceed in parallel under the campaign's [assignment matrix](../plans/implementation-sequence.md#agent-assignment-and-evidence).
 Failure transport, exact byte layouts and target C aggregate classifications
 remain decisions requiring the named ownership, execution and cost evidence.
 Changes to these contracts require a recorded rationale and affected-consumer validation;
@@ -212,7 +209,7 @@ The owner promoted LLVM to the default executable backend for the macOS arm64
 target. Other targets keep C++ as their default and follow later, each on its
 own evidence. This narrows O-LLVM-16 rather than closing it: its Linux and
 remaining-target gates stay open. The evidence is recorded in the
-[O-LLVM-16 candidate status](../plans/implementation-sequence.md#o-llvm-16-complete-coverage-and-production-promotion).
+[O-LLVM-16 candidate status](../plans/archive/implementation-sequence.md#o-llvm-16-complete-coverage-and-production-promotion).
 
 - `defaultBackend(TargetInfo)` owns the choice: LLVM when the resolved target is
   macOS arm64, C++ otherwise.
@@ -235,7 +232,7 @@ The owner extended the LLVM default to Linux x86_64. `defaultBackend(TargetInfo)
 now selects LLVM for macOS arm64 and Linux x86_64 and C++ for every other
 target, including Linux arm64, which has no promotion evidence yet. The
 selection rules above are otherwise unchanged. The evidence, recorded in the
-[O-LLVM-16 candidate status](../plans/implementation-sequence.md#o-llvm-16-complete-coverage-and-production-promotion):
+[O-LLVM-16 candidate status](../plans/archive/implementation-sequence.md#o-llvm-16-complete-coverage-and-production-promotion):
 
 - The full suite on an Ubuntu x86_64 runner (system LLVM 21, GCC 14 build)
   with LLVM as the default matches the C++-default run apart from a stub
@@ -278,7 +275,7 @@ the per-target defaults of the two promotions above.
   and LLVM execution. The C++-only entries (`cpp_mir_*`, `cpp_debug_artifacts`)
   and the hand-dispatched `cpp-backend.yml` were deleted on 2026-11-16 (owner
   decision: the backend "is deprecated and has no active development"; see the
-  [test-suite redesign](../plans/test-suite-redesign.md)). The backend-neutral
+  [test-suite redesign](../plans/archive/test-suite-redesign.md)). The backend-neutral
   `lowered_program_corpus_census` moved to the daily slow tier.
 - Shared compiler changes carry no obligation to keep the C++ backend
   compiling or passing. Accept that it will drift from MIR: reintroducing it is

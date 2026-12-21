@@ -215,8 +215,8 @@ fixtures. Macro/reflection provenance, virtual dispatch and callable adapters
 must enter that schema explicitly; they cannot be silently treated as ordinary
 function signatures. The first runnable slice may reject unsupported structural
 families with diagnostics, but cannot advertise general source equivalence until
-the staged acceptance gates cover them. These are named prerequisites in the
-[build plan](../plans/build-system.md#compiled-library-and-separate-compilation-stages),
+the staged acceptance gates cover them. These prerequisites were identified in the
+[build plan](../plans/archive/build-system.md#compiled-library-and-separate-compilation-stages),
 not completed groundwork hidden behind an opaque metadata blob.
 
 ## Primitive and independent-library expansion (2026-10-31)

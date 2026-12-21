@@ -1616,8 +1616,7 @@ This is crash containment, not process isolation. In-process recovery cannot
 undo heap corruption that occurred before a fault, so a sufficiently damaging
 crash may still leave the server unhealthy even though the worker survives.
 Process isolation remains the stronger option if that guarantee is ever
-required; it is tracked in
-[`docs/plans/lsp-evolution.md`](../plans/lsp-evolution.md).
+required.
 
 ## Protocol Boundary
 
@@ -1944,7 +1943,6 @@ function-local names: identities visible outside the entry document's
   outside the guard, but the shared cache's lock/update recovery gap and heap
   damage prevent a general post-fault worker/state usability guarantee.
 
-Those items are tracked in [`docs/plans/lsp-evolution.md`](../plans/lsp-evolution.md).
 [ADR 005](../decisions/005-lsp-compiler-semantics.md) records why language
 features share compiler semantics.
 

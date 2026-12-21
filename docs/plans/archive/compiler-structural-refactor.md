@@ -14,9 +14,9 @@
 The activation and resumption instructions below belong to the completed
 2026-08 campaign; they do not impose an active feature-development freeze.
 Its machine, concurrency, hashes and timing comparisons remain historical
-evidence, including the unchanged [baseline data](../compiler-structural-baseline.json).
+evidence, including the unchanged [baseline data](compiler-structural-baseline.json).
 Current compiler ownership and delivery rules live in the architecture docs
-and [implementation sequence](../implementation-sequence.md).
+and [implementation sequence](implementation-sequence.md).
 
 ## Outcome
 
@@ -77,7 +77,7 @@ The reconciled baseline is `4d4c8ae242fe08511db8de41fcafe117dde06dba`
 (`VERSION` 0.321.0). Its controlled machine, toolchain, build-edge, binary,
 fan-out, trace, diagnostic, census, six-configuration corpus, and raw-artifact
 record is
-[`compiler-structural-baseline.json`](../compiler-structural-baseline.json).
+[`compiler-structural-baseline.json`](compiler-structural-baseline.json).
 That record supersedes the approximate audit sizes below for before/after
 comparison; the table remains as the rationale captured when the plan was
 accepted.
@@ -185,7 +185,7 @@ work.
    equivalence oracles.
 
 **Exit evidence:** complete. The committed
-[`compiler-structural-baseline.json`](../compiler-structural-baseline.json) names
+[`compiler-structural-baseline.json`](compiler-structural-baseline.json) names
 the machine/toolchain, configuration, concurrency, commit, commands, and raw
 artifact locations. No refactor result is compared across unlike concurrency
 or competing worktrees.
@@ -591,7 +591,7 @@ self-tests and exact baseline comparator also pass.
 
 Feature development resumes only after the final report records these results,
 all **R-STRUCT** rows are marked complete in
-[`implementation-sequence.md`](../implementation-sequence.md), and the canonical
+[`implementation-sequence.md`](implementation-sequence.md), and the canonical
 architecture documents describe the new source ownership. A partially split
 file or improved line count is not sufficient.
 

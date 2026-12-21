@@ -1,6 +1,6 @@
 // gti-corpus: one walk of the example corpus that checks, per entry, the
 // whole-program analysis invariants that used to be separate corpus walks.
-// It runs in the daily slow tier (see docs/plans/test-suite-redesign.md §7.3).
+// It runs in the daily slow tier (see docs/plans/archive/test-suite-redesign.md §7.3).
 //
 // Invariants (each a named sub-check sharing the entry's analyses):
 //   order    Analysing trusted bodies lexically (Complete) or all deferred to
