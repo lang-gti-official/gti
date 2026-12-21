@@ -2,3 +2,5 @@
 // kinds of value, in both macro engines (run.py explains the table; --all runs every kind).
 slow
 $ python3 run.py "$GTI" --shard 1/8
+// Limits that run out in the macro's last steps, which lie above its own cost.
+$ python3 run.py "$GTI" --only field.text_static --sweep 100000

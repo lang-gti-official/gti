@@ -13,11 +13,13 @@ both engines report that error and nothing about native code. A cell the
 interpreter cannot run is BOTHFAIL when native code fails the same way. Every
 other cell must run, unless NOTCODE or BOTHFAIL below names it. KNOWN cells hold
 an address in a constant, which native code still refuses: they are counted apart
-and fail the test once they stop being refused. --sweep N repeats each cell at every Nth step limit below
-its cost, where both engines must stop at the same instruction.
+and fail the test once they stop being refused. --sweep N repeats each cell at
+every Nth step limit below its cost and at every limit from there to the first
+that lets it finish; both engines must stop at the same instruction.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import itertools
 import os
 from pathlib import Path
 import re
@@ -485,13 +487,26 @@ def exhausted(left, right):
                      or all(line.endswith(INTERPRETER_ONLY) for line in macro)))
 
 
-def swept(gti, directory, cost, every):
-    """The limits at which the engines differ. A limit also covers what the
-    request spends before its macro runs, so the last few may let it finish."""
-    return [(limit, left, right) for limit in range(1, cost + 1, every)
-            for left, right in [[engine(gti, directory, name, limit)
-                                 for name in ("interpreter", "aot")]]
-            if not agree(left, right) and not exhausted(left, right)]
+def swept(gti, directory, whole, every):
+    """The limits at which the engines differ from each other. A limit also
+    pays for what the request spends before its macro runs, so the macro's own
+    last steps run out only at limits above its cost: from there on every limit
+    is compared, until one lets the request end as it does with a full budget."""
+    cost = int(re.search(r"steps=(\d+)", whole[0][0])[1])
+    different, last = [], None
+    for limit in itertools.chain(range(1, cost, every), itertools.count(cost)):
+        left, right = (engine(gti, directory, name, limit)
+                       for name in ("interpreter", "aot"))
+        if not agree(left, right) and not exhausted(left, right):
+            different.append((limit, left, right))
+        if limit >= cost and left == whole:
+            break
+        assert limit < cost + 1000, (directory, limit, left)
+        last = left
+    # One step less stopped the macro at its last step, not before it.
+    reached = last and last[0] and int(re.search(r"steps=(\d+)", last[0][0])[1])
+    assert last != whole and reached and cost - reached <= 1, (directory, cost, last)
+    return different
 
 
 def cell(gti, root, item, every=0):
@@ -520,8 +535,7 @@ def cell(gti, root, item, every=0):
     else:
         verdict = "SAME" if left[1] == 0 else "BOTHFAIL"
     if every and verdict in ("SAME", "BOTHFAIL"):
-        cost = int(re.search(r"steps=(\d+)", left[0][0])[1])
-        if different := swept(gti, directory, cost, every):
+        if different := swept(gti, directory, left, every):
             verdict, (_, left, right) = "DIFFERENT", different[0]
     return f"{carrier}.{kind}", verdict, left, right
 
