@@ -4633,22 +4633,23 @@ conditions, are still evaluated, so a genuine cycle still fails as above.
 
 Concrete reanalysis resets body scopes, so early HIR discovery uses a lazy,
 isolated semantic provider rather than reentering the unfinished caller. Its
-request-local snapshot copies the sealed catalog and the canonical semantic
-model, preserving declaration IDs and sharing the sealed callable registry. Ordinary
-instance analysis still produces each typed delta; there is no second generic
-resolver. The requesting analysis validates each returned delta against any
+request-local worker copies the sealed catalog and flow state, preserves
+declaration IDs, and shares the sealed callable registry. During synchronous
+instance analysis the worker reads the suspended caller's canonical semantic
+model and writes to its own delta. A derived base or one carrying an active
+demand probe or reuse journal uses a private snapshot. Ordinary instance analysis
+produces each typed delta. The requesting analysis validates each returned delta against any
 retained invalid effect query before staged HIR can execute it. The adapter uses
 non-owning argument views and materializes a lookup key only when such failures
 exist; this does not copy the caller's mutable effect graph into the worker.
-Non-generic closures do not allocate this snapshot. Instance deltas
-expire after the synchronous lowering operation. The snapshot is reused while
-the declaration order, whether a concrete reanalysis is open, and the
-available constexpr definitions and constructors are unchanged, and completing
-the primary analysis drops it. Its key never includes the model's address,
-which moves between the analyzer and each reanalysis scope. The copy drops the
-side channels an enclosing analysis lent the canonical model, a late-demand
-probe's demand sink and a batch's call journal, which do not outlive that
-analysis. Tests retain enclosing locals and live loans across this boundary.
+Non-generic closures do not allocate this worker. Instance deltas expire after
+the synchronous lowering operation. The worker retains its catalog and flow
+state while the declaration order, whether a concrete reanalysis is open, and
+the available constexpr definitions and constructors are unchanged. Its
+borrow of the current model ends when the instance analysis returns. HIR
+consumes its deltas before the caller resumes. A batch call journal stays on
+the caller's model. Tests retain enclosing locals and
+live loans across this boundary.
 Concrete semantic diagnostics are authoritative and cannot fall back to legacy
 execution.
 
@@ -4798,9 +4799,9 @@ Every constant request owns one `ConstexprWorkBudget`: the step count, the
 staging depth, the chain of staged evaluations being lowered and, after a
 failure, the exhausted limit with the function that was executing. The chain is
 bounded by the fixed `stagedNestingLimit` (64), separately from the configured
-call depth, because every staging level copies the semantic model into its
-worker; a target already on the chain is reported as a recursive or cyclic
-staged definition. Concrete reanalysis workers, nested staged evaluations and the
+call depth, because staging retains a separate analyzer, catalog and HIR
+preparation state at each level. A target already on the chain is reported as
+a recursive or cyclic staged definition. Concrete reanalysis workers, nested staged evaluations and the
 compatibility interpreter charge the same budget against the compilation's
 `CompileLimits` (`FrontendOptions::limits`), which every worker analyzer
 receives at construction. The MIR evaluator receives the remaining budget as

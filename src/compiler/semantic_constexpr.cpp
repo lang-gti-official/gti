@@ -190,10 +190,13 @@ public:
   }
   using ValidateResult = std::function<void(const StagedInstanceKeyView &,
                                             SemanticInstanceAnalysis &)>;
-  StagedInstanceProvider(const SemanticInstanceProvider &facts,
-                         std::function<SemanticInstanceProvider &()> acquire,
+  using InstanceRequest =
+      std::function<SemanticInstanceAnalysis(SemanticInstanceProvider &)>;
+  using Analyze =
+      std::function<SemanticInstanceAnalysis(const InstanceRequest &)>;
+  StagedInstanceProvider(const SemanticInstanceProvider &facts, Analyze analyze,
                          ValidateResult validate)
-      : facts(facts), acquire(std::move(acquire)),
+      : facts(facts), analyze(std::move(analyze)),
         validate(std::move(validate)) {}
   std::size_t genericInstanceLimit() const override {
     return facts.genericInstanceLimit();
@@ -213,8 +216,10 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeFunctionInstance(id, ownerTypes, ownerValues,
-                                                    types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeFunctionInstance(id, ownerTypes, ownerValues, types,
+                                            values);
+    });
     validate({.kind = InstanceAnalysisKind::Function,
               .declaration = id,
               .ownerTypes = ownerTypes,
@@ -229,8 +234,10 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeConstructorInstance(
-        id, ownerTypes, ownerValues, types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeConstructorInstance(id, ownerTypes, ownerValues,
+                                               types, values);
+    });
     validate({.kind = InstanceAnalysisKind::Constructor,
               .declaration = id,
               .ownerTypes = ownerTypes,
@@ -243,7 +250,9 @@ public:
   SemanticInstanceAnalysis analyzeDestructorInstance(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeDestructorInstance(id, types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeDestructorInstance(id, types, values);
+    });
     validate({.kind = InstanceAnalysisKind::Destructor,
               .declaration = id,
               .ownerTypes = types,
@@ -254,7 +263,9 @@ public:
   SemanticInstanceAnalysis analyzeClassFieldInitializers(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeClassFieldInitializers(id, types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeClassFieldInitializers(id, types, values);
+    });
     validate({.kind = InstanceAnalysisKind::ClassFieldInitializers,
               .declaration = id,
               .ownerTypes = types,
@@ -265,7 +276,7 @@ public:
 
 private:
   const SemanticInstanceProvider &facts;
-  std::function<SemanticInstanceProvider &()> acquire;
+  Analyze analyze;
   ValidateResult validate;
 };
 } // namespace
@@ -1085,7 +1096,6 @@ auto SemanticVisitor::Impl::appendStagedWarnings(
 }
 
 auto SemanticVisitor::Impl::stagedWorkerFor(
-    const SemanticModel &stagingModel,
     const std::shared_ptr<ConstexprWorkBudget> &work) -> Impl & {
   std::size_t definitions = 0;
   for (const FunctionDecl *definition : constexprDefinitionsAnalyzed)
@@ -1110,15 +1120,9 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
                                          false, TrustedBodyAnalysis::Complete,
                                          sourceDebugProfile, compileLimits);
     worker.impl->catalog = catalog.snapshotForInstanceAnalysis();
-    worker.impl->semanticModel = stagingModel;
     worker.impl->macroLookup = macroLookup;
     worker.impl->macroLookupBase = macroLookupBase;
     worker.impl->nextExpansion = nextExpansion;
-    // The copy is a snapshot that outlives this evaluation. It must not keep
-    // the side channels (a late-demand probe's sink, a batch's call journal)
-    // an enclosing analysis lent the canonical model for its own duration.
-    worker.impl->semanticModel.setFunctionDemandSink(nullptr);
-    worker.impl->semanticModel.setCallJournal(nullptr);
     worker.impl->valueFlow = valueFlow;
     worker.impl->valueFlow.rebindCallables(worker.impl->catalog);
     for (const FunctionDecl *definition : constexprDefinitionsAnalyzed) {
@@ -1665,14 +1669,30 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   } else {
     const auto preparationStart = std::chrono::steady_clock::now();
     // Reanalysis may reset all body-local scopes and flow. Never run it on
-    // this in-progress visitor. A request-local snapshot reuses the ordinary
-    // semantic provider and exact declaration identities without lending it
-    // mutable caller state. It lives until HIR has consumed every concrete
-    // instance delta; the lowered HIR retains the synthetic syntax it uses.
+    // this in-progress visitor. The worker reads the canonical model and
+    // writes to its own instance delta. HIR consumes those deltas before
+    // returning and retains the synthesized syntax it uses.
+    std::unique_ptr<SemanticModel> stageBaseSnapshot;
     StagedInstanceProvider provider(
         *this,
-        [&]() -> SemanticInstanceProvider & {
-          return stagedWorkerFor(canonicalModel, context.work);
+        [&](const StagedInstanceProvider::InstanceRequest &analyze) {
+          auto &worker = stagedWorkerFor(context.work);
+          const SemanticModel *base = &canonicalModel;
+          // HIR can keep reading a delta after this callback returns. Give
+          // it a private base if those reads could affect an enclosing probe
+          // or instance-reuse journal.
+          if (canonicalModel.base || canonicalModel.reuseJournal ||
+              canonicalModel.functionDemandSink) {
+            if (!stageBaseSnapshot) {
+              stageBaseSnapshot =
+                  std::make_unique<SemanticModel>(canonicalModel);
+              stageBaseSnapshot->setFunctionDemandSink(nullptr);
+              stageBaseSnapshot->setCallJournal(nullptr);
+            }
+            base = stageBaseSnapshot.get();
+          }
+          const StagedBaseScope scope(worker, *base);
+          return analyze(worker);
         },
         [&](const StagedInstanceKeyView &request,
             SemanticInstanceAnalysis &analysis) {
