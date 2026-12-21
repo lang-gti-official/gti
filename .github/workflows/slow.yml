@@ -21,7 +21,7 @@ name: Slow tier
 # nightly commit opens (or updates) a `main-broken` issue. A dispatch may
 # name another commit on main or a beta/* line; a scheduled run skips a
 # nightly commit that has already passed. See
-# docs/plans/test-suite-redesign.md and docs/architecture/verification.md.
+# docs/plans/archive/test-suite-redesign.md and docs/architecture/verification.md.
 on:
   schedule:
     - cron: "15 3 * * *"

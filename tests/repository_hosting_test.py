@@ -10,8 +10,7 @@ import sys
 
 CANONICAL_ROOT = "https://github.com/lang-gti-official/gti"
 PACKAGE_SERVER = "https://git.internal.howetotech.dev"
-HISTORICAL_EXCEPTIONS = {"docs/plans/compiler-structural-baseline.json", "CHANGELOG.md",
-                         "docs/plans/implementation-sequence.md"}
+HISTORICAL_EXCEPTIONS = {"CHANGELOG.md"}
 HISTORICAL_PREFIXES = ("docs/plans/archive/",)
 # The frozen Gitea source repository must never again be a clone, push, Lazy or
 # API default. Its release downloads and historical issue links stay valid.

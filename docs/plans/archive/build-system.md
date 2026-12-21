@@ -2,7 +2,7 @@
 
 > **Plan status:** Non-canonical staged work. Implemented direct/project
 > behavior is summarized in
-> [`docs/architecture/build-and-driver.md`](../architecture/build-and-driver.md).
+> [`docs/architecture/build-and-driver.md`](../../architecture/build-and-driver.md).
 
 Status (reconciled 2026-10-28): implementation in progress; Milestones 0
 through 7 are complete for their bounded local/path/native and pinned-Git dependency scopes. The source
@@ -103,7 +103,7 @@ the active phase and elapsed time; redirected output retains stage transitions.
 artifact, cache or program-output policy. Parallel target children remain quiet
 and the parent reports target waits. The current contract and deliberately
 whole-program boundaries are documented in
-[Live Build Progress](../architecture/build-and-driver.md#live-build-progress).
+[Live Build Progress](../../architecture/build-and-driver.md#live-build-progress).
 Human-readable backend progress, retention and failure summaries are
 representation-neutral; explicit legacy input spellings and machine-readable
 schemas remain compatible. Raw backend evidence is retained in private logs,
@@ -134,7 +134,7 @@ records the same sidecar with the resolved package, target, profile, selected
 target triple, and project model identity, and `gti verify --build-report
 <path>` rebuilds a recorded project build for the target the record names and
 reports every recorded identity the tree no longer reproduces. See
-[`docs/architecture/build-and-driver.md`](../architecture/build-and-driver.md)
+[`docs/architecture/build-and-driver.md`](../../architecture/build-and-driver.md)
 for exactly what that verification proves and does not prove.
 
 Manifest schema version 1 also accepts `[workspace].members`, optional
@@ -448,7 +448,7 @@ files, library/framework operands, and compiler/linker arguments feed the same
 native request as direct mode. `run --` remains reserved for the executed
 program, and project `build` and `check` do not acquire an ambiguous trailing
 argument channel. See
-[`docs/language/native-c-interop.md`](../language/native-c-interop.md) for the
+[`docs/language/native-c-interop.md`](../../language/native-c-interop.md) for the
 language-side boundary.
 
 ## User Model
@@ -488,7 +488,7 @@ their broad intent.
 The Boolean `debug-info` setting is implemented, defaulting to false, with
 `-g`/`--debug-info` and `--no-debug-info` executable-build overrides. Its first
 slice enables native file/line breakpoints through the existing C++ backend;
-see [source-level debug builds](../architecture/build-and-driver.md#source-level-debug-builds).
+see [source-level debug builds](../../architecture/build-and-driver.md#source-level-debug-builds).
 Rich debugger variables/types and symbol-aware caching are not implied.
 
 ### Workspace
@@ -761,7 +761,7 @@ The compiled static `gti_compiler` target remains focused on language
 compilation. Its declarations and reusable data models live under
 `include/gti/`, while non-template implementation migrates incrementally to
 `src/compiler/` according to
-[the compiler library migration record](archive/compiler-library-migration.md).
+[the compiler library migration record](compiler-library-migration.md).
 The LSP continues to use `Frontend` directly and must not depend on project
 execution, native linking, or cache mutation merely to analyze a document.
 
@@ -793,7 +793,7 @@ implementations under `src/driver/`: `compilation`, `native_toolchain`,
 remain implementation details. The original proposed `BuildPlanner`,
 `ArtifactStore` and `DriverInvocation` class/file split is not an outstanding
 requirement; an additional split must solve a current authority or dependency
-problem. See the canonical [build architecture](../architecture/build-and-driver.md)
+problem. See the canonical [build architecture](../../architecture/build-and-driver.md)
 for the current interfaces.
 
 Keeping the driver separately compiled prevents the reusable language frontend
@@ -1607,7 +1607,7 @@ Acceptance criteria:
 ### Post-Milestone 7 addition: program installation
 
 Status: phase 1 implemented for macOS and Linux. The current contract is in
-[Installing Programs](../architecture/build-and-driver.md#installing-programs).
+[Installing Programs](../../architecture/build-and-driver.md#installing-programs).
 
 `gti install` builds one executable target of a local project with the
 `release` profile and copies it into `<root>/bin` (default `~/.local`).
@@ -1752,7 +1752,7 @@ and the reconciled implementation queue, not repeat their extraction.
 The development runner's Google Spot pilot is separate from `gti build`
 semantics: one opt-in private worker reuses the SSH snapshot/executor with a
 durable conservative allowance and provider expiry. See
-[the current contract](../architecture/agent-workflow.md#opt-in-google-spot-pilot).
+[the current contract](../../architecture/agent-workflow.md#opt-in-google-spot-pilot).
 Offline lifecycle tests are implemented; live owner commissioning is not
 claimed. Three-worker/cloud-first expansion requires durable off-worker results,
 an independently scheduled orphan reaper, price/cost reconciliation and one
@@ -1774,7 +1774,7 @@ language is superseded by ADR 012; prerequisites and acceptance still apply.
 
 ## Compiled library and separate-compilation stages
 
-The accepted direction is [ADR 032](../decisions/032-compiled-library-bundles.md).
+The accepted direction is [ADR 032](../../decisions/032-compiled-library-bundles.md).
 A library target, not each source module, is the reusable compilation boundary.
 These stages refine the existing shorter-build-cycle goal. Normal project
 commands consume the bounded typed `.gtilib` profile described below; the full
@@ -1805,7 +1805,7 @@ methods. Ordinary project containers now support consumer-defined type and value
 arguments, with compile-time calls and checked reference returns. F2 still
 needs ownership/cleanup and general control-flow bodies for cross-module
 optimization. See the
-[installed module contract](../architecture/build-and-driver.md#precompiled-standard-library).
+[installed module contract](../../architecture/build-and-driver.md#precompiled-standard-library).
 
 The installed catalog covers 68 module roots in dev and release. The installed
 test imports all public standard modules together after removing the 68 packaged
@@ -2011,4 +2011,4 @@ controls. This is not a waiver of the general F5 readiness gates.
 
 Executable targets on macOS support opt-in application packaging through
 `gti build <target> --bundle macos`. See the manifest example under
-[macOS application bundles](../architecture/build-and-driver.md#macos-application-bundles).
+[macOS application bundles](../../architecture/build-and-driver.md#macos-application-bundles).

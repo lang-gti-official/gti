@@ -20,8 +20,8 @@ Owner-aware construction, relocation and reads carry an exact typed owner.
 Raw addresses alone cannot establish a checked owner or make stored contents
 ownerless. LLVM consumes verified lifecycle and owner facts. The storage
 provider remains responsible for the raw validity and resource obligations
-specified in [ownership and lifetimes](../language/ownership-and-lifetimes.md#standard-library-storage)
-and [raw pointers](../language/raw-pointers.md).
+specified in [ownership and lifetimes](../../language/ownership-and-lifetimes.md#standard-library-storage)
+and [raw pointers](../../language/raw-pointers.md).
 
 ## Acceptance ledger
 
@@ -81,7 +81,7 @@ machines or workloads. The retained evidence includes `Testing/borrowed-performa
 
 
 
-The runnable entry point is [example 194](../../examples/194-borrowed-containers.gti).
+The runnable entry point is [example 194](../../../examples/194-borrowed-containers.gti).
 The native harness contains both acceptance and source-diagnostic rejection
 cases; parser errors, internal errors and unrelated admission failures do not
 count as owner-protection evidence. MIR tests also mutate proof metadata and

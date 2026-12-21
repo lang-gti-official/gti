@@ -83,7 +83,7 @@ This document defines the callable identity, invocation, ownership, capture,
 movement, destruction, and escape model that later algorithm, thread-task, and
 native-callback work must share. This decision does not authorize escaping
 closures by itself; implemented syntax and behavior remain defined by
-[`docs/language/`](../language/), and implementation order remains owned by
+[`docs/language/`](../../language/), and implementation order remains owned by
 [`implementation-sequence.md`](implementation-sequence.md).
 
 The contract deliberately uses semantic terms rather than choosing every
@@ -748,7 +748,7 @@ not add or promise:
 - implicit/default capture and arbitrary reference init-captures; explicit
   shared/exclusive named-binding reference capture is implemented;
 - general inference for calls through open callable parameters. The later
-  [lambda result revision](../language/static-semantics.md#lambda-result-inference)
+  [lambda result revision](../../language/static-semantics.md#lambda-result-inference)
   permits an omitted value or void annotation on a lambda definition.
   Reference results still require an explicit contract;
 - lambda reference/borrowed-state results without an explicit origin summary;

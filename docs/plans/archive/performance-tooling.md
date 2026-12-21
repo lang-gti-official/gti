@@ -3,8 +3,8 @@
 ## RFC 0017 stage 5 — shared lowering
 
 [Proposal](https://github.com/lang-gti-official/rfcs/pull/18) ·
-[HIR admission](../architecture/hir.md#reusing-a-scalar-return-across-revisions) ·
-[verification](../architecture/mir.md#lowering-and-verification)
+[HIR admission](../../architecture/hir.md#reusing-a-scalar-return-across-revisions) ·
+[verification](../../architecture/mir.md#lowering-and-verification)
 
 The first implementation covers scalar returns with no outgoing calls.
 In `tests/unit/lowering_reuse.cpp` a caller edit in a package importing its
@@ -24,7 +24,7 @@ input reuse remains stage 6.
 ## Shared frontend analysis (2026-12-12)
 
 [RFC 0017 stage 3](https://github.com/lang-gti-official/rfcs/pull/18) has
-a [differential probe](../architecture/frontend.md#checking-incremental-function-predictions)
+a [differential probe](../../architecture/frontend.md#checking-incremental-function-predictions)
 for ordinary integer functions. Run `gti_unit_tests --test frontend_shadow`
 in a Release build. Four leaf expressions and four caller shapes yield 16
 revisions and 256 ordered comparisons per profile. Require zero mismatches,
@@ -161,7 +161,7 @@ are at or below Rust's.
 
 The toolchain ships the standard-library functions that programs commonly use
 as a compiled package
-([contract](../architecture/build-and-driver.md#toolchain-package-of-standard-library-code)).
+([contract](../../architecture/build-and-driver.md#toolchain-package-of-standard-library-code)).
 Two changes to packages in general came first. Unsafe and caller-tracking
 functions, calls through function pointers and reads of named constants no
 longer prevent a package from exporting a function. Archives also record
@@ -211,7 +211,7 @@ What still compiles in each program, largest first:
 
 [RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) measures
 fresh semantic body checks with and without the
-[closed return cache](../architecture/semantic-analysis.md#application-return-reuse).
+[closed return cache](../../architecture/semantic-analysis.md#application-return-reuse).
 In the Release `application_body_reuse` fixture the build and editor profiles
 both check 3 instead of 4 bodies on a sibling error, 2 instead of 5 on undo
 and 3 instead of 5 on a distinct repair. The fixture also checks the driver
@@ -223,7 +223,7 @@ Measure those separately when replaying lowering demands in stage 5.
 
 A rebuild after an edit is judged by per-body work counts, reported by
 `gti build --verbose` (see
-[the work census](../architecture/build-and-driver.md#work-census)). Elapsed
+[the work census](../../architecture/build-and-driver.md#work-census)). Elapsed
 time on a shared host did not separate the savings of recent reuse changes
 from noise.
 
@@ -310,7 +310,7 @@ the goal for subsequent work.
 ### Application records (2026-12-07)
 
 Implemented for `-O0` LLVM builds without debug information; see
-[the contract](../architecture/build-and-driver.md#rebuilding-edited-functions).
+[the contract](../../architecture/build-and-driver.md#rebuilding-edited-functions).
 The owner chose per-function records over saving the compiler's memory image,
 which could not serve most kinds of edit, needed about 1.9 GB per saved build
 and worked only on macOS arm64. A record takes 1-2 MB.
@@ -382,7 +382,7 @@ generic instance analyses covered 2,829 distinct instances. About 2,060
 instances were analysed both by the program-effect sweep and again for HIR.
 Only 134 distinct instances involved the application's own types. A build
 now reuses the sweep's analyses for HIR within the same analysis (see
-[the semantic analysis architecture](../architecture/semantic-analysis.md#instance-reuse-within-one-analysis)).
+[the semantic analysis architecture](../../architecture/semantic-analysis.md#instance-reuse-within-one-analysis)).
 
 | Notes edit | Before | After |
 | --- | ---: | ---: |
@@ -737,7 +737,7 @@ into a fresh full-suite/platform or current-head performance claim. Temporary
 paths may no longer exist; hashes, checked-in reproduction inputs and recorded
 limitations remain historical evidence.
 
-[ADR 012](../decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09)
+[ADR 012](../../decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09)
 supersedes historical benchmark/proxy-first admission and stopping rules.
 General infrastructure can begin from an operation-family cost model and
 correctness obligations. Optimized runtime, allocation, code-size and relevant
@@ -751,7 +751,7 @@ correctness/report gate, not a timing oracle. The sole live queue is
 The safety analysis records a strict order between two values of one integer
 domain on each edge a comparison takes. A public logical-size check whose
 operands denote the ordered values is discharged in the same body; see
-[optimization.md](../architecture/optimization.md).
+[optimization.md](../../architecture/optimization.md).
 
 **Reach.** None outside its own tests. A baseline compiler built from main
 `81d6d88d` and a candidate from the same tree with this change built every
@@ -858,7 +858,7 @@ Every emitted `Invoke` failure alternate is now an `[[unlikely]]` branch. A
 detector's failure record and incoming-cleanup check are now one cold
 out-of-line call, `mir_publish_failure_v1`, instead of an inline 568-byte record
 assignment followed by the check. The checks, records, cleanup order and
-propagation are unchanged; see [backend.md](../architecture/backend.md).
+propagation are unchanged; see [backend.md](../../architecture/backend.md).
 
 **Where the headroom was.** On main `2f4f50ae`, raising the native inline
 threshold to 2000 changes almost nothing except two probes:
@@ -1023,7 +1023,7 @@ Findings and recommendations are in the
 
 The screen measures ordinary GTI programs, not tuned workloads. The probes and
 the reproducible `compare`/`attribute` tool are in
-[`benchmarks/probes/runtime-audit`](../../benchmarks/probes/runtime-audit/README.md).
+[`benchmarks/probes/runtime-audit`](../../../benchmarks/probes/runtime-audit/README.md).
 Each probe pairs `main.gti` with an idiomatic C++ twin that prints the same
 checksum. Outputs are compared before any timing is taken.
 
@@ -1141,7 +1141,7 @@ against 159 ms for the checked C++ twin, which uses `__builtin_*_overflow`.
 The cause was the backend's portable overflow predicates. Each was a chain of
 limit comparisons, and checked multiplication divided by a runtime operand.
 That made `step` too large for the native inliner. See
-[backend.md](../architecture/backend.md#defined-failure) for the
+[backend.md](../../architecture/backend.md#defined-failure) for the
 representation.
 
 Same machine and settings as the entry below. The baseline is merged main
@@ -1178,9 +1178,9 @@ away (RT-5/RT-6) or vectorizing checked arithmetic is separate work.
 Status: integrated bounded exact-reference-receiver refinement. These numbers
 remain the proposal checkpoint's targeted evidence, not a new full-suite or
 current-head claim. The change adds
-[closed-world call-site facts](../architecture/optimization.md#closed-world-call-site-facts)
+[closed-world call-site facts](../../architecture/optimization.md#closed-world-call-site-facts)
 and their first client,
-[exact parameter receivers](../architecture/optimization.md#exact-parameter-receivers).
+[exact parameter receivers](../../architecture/optimization.md#exact-parameter-receivers).
 
 Both compilers are Release builds from the same LLVM 22.1.8 configuration. The
 baseline is merged main `e659c93f`; the candidate is that tree plus this
@@ -1390,7 +1390,7 @@ ordered insertion and set union instead of append/sort/unique on every join.
 Complete facts and provenance, solver budgets, failure edges and independent
 verification are unchanged. External evidence acquires no sorted-input
 assumption. See the implemented
-[bookkeeping contract](../architecture/optimization.md#canonical-proof-evidence-bookkeeping).
+[bookkeeping contract](../../architecture/optimization.md#canonical-proof-evidence-bookkeeping).
 
 ### Paired measurements
 
@@ -1849,7 +1849,7 @@ representation admission, plan construction, text-capability checks and
 library emission. `--time-trace` now covers the optimizer passes, the
 lowered-program builder, the backend plan and the coherence replays as well
 (see "Compile-time telemetry" in
-[build-and-driver.md](../architecture/build-and-driver.md)). Profiling overhead
+[build-and-driver.md](../../architecture/build-and-driver.md)). Profiling overhead
 is excluded from the timing table. No verification bypass, persistent semantic
 cache, demand-driven instantiation redesign, or backend authority shortcut was
 introduced. Further reuse must be scoped to immutable validated inputs and
@@ -2052,7 +2052,7 @@ first-failure identity, argument partial effects, and caller cleanup.
 The functional closure is all 354 registered Release tests, with the sandbox
 HTTP permission and stale LSP executable resolved, followed by 16 final focused
 passes and formatting of 390 first-party C++ files. Details and platform
-limitations are in [verification](../architecture/verification.md).
+limitations are in [verification](../../architecture/verification.md).
 
 `O-MEASURE-02` is complete for this measured bounded facility. The evidence
 supports local arm64 macOS behavior and performance only; it neither proves
@@ -2061,7 +2061,7 @@ future whole-engine workload. The original publication hold is historical;
 see the subsequent authorization at this section's start.
 
 > **Plan status:** Non-canonical future tooling plan. Existing verification is
-> documented in [`docs/architecture/verification.md`](../architecture/verification.md).
+> documented in [`docs/architecture/verification.md`](../../architecture/verification.md).
 
 Status: the general benchmark harness foundation is delivered; workload and
 measurement breadth remain in progress. Deterministic GTI optimization reports,
@@ -3559,8 +3559,8 @@ generated C++.
 The first native-debug slice is now implemented: opt-in `-g`/profile debug
 info carries sealed statement locations through `LoweredProgram`, uses
 `#line` plus native compiler DWARF, and keeps generated glue under a synthetic
-source name. See the [backend contract](../architecture/backend.md#opt-in-source-debug-locations)
-and [debug workflow](../architecture/build-and-driver.md#source-level-debug-builds).
+source name. See the [backend contract](../../architecture/backend.md#opt-in-source-debug-locations)
+and [debug workflow](../../architecture/build-and-driver.md#source-level-debug-builds).
 This supplies file/line breakpoints, not source-level variable/type inspection
 or a profiler-friendly GTI symbol-name map. The sidecar proposal above remains
 unimplemented; precise expression locations, names/types, relocation, and

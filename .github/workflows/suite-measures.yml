@@ -1,6 +1,6 @@
 name: Suite measures
 
-# The test-suite redesign's yardsticks (docs/plans/test-suite-redesign.md
+# The test-suite redesign's yardsticks (docs/plans/archive/test-suite-redesign.md
 # §11.4): Clang source coverage of the complete Linux suite, and the
 # seeded-bug kill rate of the per-commit gate tier. They measure whether
 # converting tests loses assurance. They run only by dispatch or weekly, write

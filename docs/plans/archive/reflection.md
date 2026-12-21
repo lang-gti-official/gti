@@ -11,10 +11,10 @@ has been promoted to `<std/json>` since 0.409.0. The experimental gate below
 records completed acceptance, not a future library campaign.
 The phase-2 implementation was
 integrated on 2026-10-11 through GitHub PR #2. Current language
-behavior is documented in [`docs/language/`](../language/index.md); the
+behavior is documented in [`docs/language/`](../../language/index.md); the
 authoritative compiler structures named below are described in
-[`docs/architecture/semantic-analysis.md`](../architecture/semantic-analysis.md)
-and [`docs/architecture/overview.md`](../architecture/overview.md). Before any
+[`docs/architecture/semantic-analysis.md`](../../architecture/semantic-analysis.md)
+and [`docs/architecture/overview.md`](../../architecture/overview.md). Before any
 phase starts, record it as a campaign in
 [`implementation-sequence.md`](implementation-sequence.md); it touches
 semantic analysis, constant evaluation and HIR ownership, so the
@@ -194,9 +194,9 @@ for; the body-order gate and the whole suite stay clean.
 ## Phase 2: Attributes, Mutation, Enums, Generics And The Library Clients
 
 **Status (2026-10-11): implemented**, except as noted under item 6. The
-specification is [static semantics §3.12.3–3.12.4](../language/static-semantics.md#3123-declared-attributes),
+specification is [static semantics §3.12.3–3.12.4](../../language/static-semantics.md#3123-declared-attributes),
 the implementation notes are in
-[semantic analysis](../architecture/semantic-analysis.md#compile-time-iteration-and-reflection),
+[semantic analysis](../../architecture/semantic-analysis.md#compile-time-iteration-and-reflection),
 and the evidence is `tests/ui/reflection/semantics/`,
 `tests/fixtures/reflection_attributes.gti` (the three clients) and
 `examples/137-declared-attributes.gti`. Item 6 was revised by the owner: the

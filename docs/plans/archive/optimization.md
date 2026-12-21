@@ -17,14 +17,14 @@ reduction pass before vectorization. Independent equality-traversal bounds
 allow constant-positive conditional counters and reductions to avoid repeated
 overflow checks on the admitted path, retaining the checked fallback. This is
 general compiler infrastructure, not a `count_if` exception. See
-[the implemented profile](../architecture/optimization.md#guarded-checked-reductions).
+[the implemented profile](../../architecture/optimization.md#guarded-checked-reductions).
 Focused IR/native differential tests and 29 selected platform groups plus smoke
 checks pass on macOS arm64 and Linux x86_64; one Linux provider-policy timeout
 passed an isolated rerun with the original limit. The unchanged 34-program Mac
 mini campaign measures 58.1% less time for captured predicates and 19.0% less
 for weighted state-machine updates. The other 32 programs retain identical
 generated GTI instructions; longer interface/result rechecks fit the 5% band.
-See [the evidence and remaining gaps](../../benchmarks/comparative/README.md#guarded-reductions-m4-pro-evidence-2026-10-31).
+See [the evidence and remaining gaps](../../../benchmarks/comparative/README.md#guarded-reductions-m4-pro-evidence-2026-10-31).
 General relational bounds for sorting scans, alias-aware pivot invariance,
 decreasing/dynamic reductions and broader loop versioning remain separate work.
 This local slice does not complete O-MIR-08 or establish general bounds-check
@@ -32,7 +32,7 @@ elimination; no installation or publication occurred.
 
 Local scan follow-on (2026-10-31): the bounded forward/reverse scan profiles and
 subsequent alias-proven load reuse are implemented locally. See
-[guarded checked scans](../architecture/optimization.md#guarded-checked-scans).
+[guarded checked scans](../../architecture/optimization.md#guarded-checked-scans).
 This addresses some of the relational-check and invariant-load work identified
 above; arbitrary relational bounds, variable strides, loop-carried stores and
 broader memory optimization are still open. The full 34-program Mac mini paired
@@ -43,13 +43,13 @@ sorting. macOS platform gates pass. Linux passes 28/30 selected groups; compiler
 pipeline and string sanitizer compilation timeouts remain under isolated
 recheck, without increased limits. Final combined validation belongs to the
 designated local integrator. See
-[the measured profile](../../benchmarks/comparative/README.md#guarded-scans-and-load-reuse-m4-pro-evidence-2026-10-31).
+[the measured profile](../../../benchmarks/comparative/README.md#guarded-scans-and-load-reuse-m4-pro-evidence-2026-10-31).
 No benchmark has been added to CI, and this is not a claim that the sorting gap
 is closed or that O-MIR-08 is complete.
 
 ## Runtime Performance Policy Revision (2026-10-09)
 
-[ADR 012](../decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09)
+[ADR 012](../../decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09)
 supersedes this plan's earlier benchmark-first entry restrictions. Runtime
 performance is required; architectural rationale and a defined cost model can
 justify general analyses, transforms and representation work without a measured
@@ -62,7 +62,7 @@ their semantic proofs, independent verification and performance acceptance.
 
 `optimization/closed_world` now provides the closed-world contract that
 interprocedural rows need (see
-[the architecture](../architecture/optimization.md#closed-world-call-site-facts)).
+[the architecture](../../architecture/optimization.md#closed-world-call-site-facts)).
 Its first fact, exact referent classes of reference parameters, devirtualizes
 interface calls through forwarded parameters. Later clients should extend
 this fact family rather than add a second notion of a closed function:
@@ -121,8 +121,8 @@ below retain their technical prerequisites under the revised admission policy:
 | RT-8 slot/drop self-checks | Earlier measurement found no demonstrated value; that is not an architecture admission gate. Before omitting an assertion, identify the exact verifier invariant and every representation caller that establishes it. Do not assume all backend checks are redundant or introduce an unchecked release mode. |
 | RT-9 library algorithms/layout | General source-library architecture, not nominal compiler shortcuts. Sort changes require comparator failure/order and worst-case tests; flat maps require explicit iterator/reference/address and allocation contracts. Design representations to match their invariants and validate workload time/cache/allocation costs before acceptance. The sort slice is delivered in 0.410.1 as bounded iterative introsort; see [RT-9](#rt-9-library-algorithm-and-data-structure-choices). |
 | RT-10 bounded MIR inlining | General optimization architecture may justify this work without a prior workload speedup or proxy. Needs source provenance, argument order, loan/drop/cleanup composition, recursive/native/virtual boundaries, cost limits and independent replay. Validate representative call chains and code-size/compile-time tradeoffs. |
-| RT-11 payload-enum construction and layout | General destination construction, place-based tag observation, a GTI-owned tagged carrier, exact closed-tag-domain proof, passive field publication and guarded native shell retirement are implemented; see the [backend contract](../architecture/backend.md). They preserve MIR Move/Replace/Drop and failure ordering rather than recognizing a public optional spelling. Singleton cleanup forwarding removes unnecessary wrapper sequencing: GCC/Linux paired evidence at `560cafa9` no longer shows the preceding 4.4% string residual. Fresh macOS evidence at `9d11fb6d` also shows no material regression; the string confidence intervals span parity on both platforms. This does not automatically promote `std::experimental::optional` or establish universal performance parity. Native tag folding (2026-10-23): the carrier's tag now follows its storage, source alternatives keep their MIR ordinals with the private empty shell last, and failure-form calls to always-inline small-source callees no longer carry an `[[unlikely]]` weight that native jump threading moved onto payload-tag branches. On Apple Clang a `?` chain over `expected<int32_t, E>` and a user-defined propagation chain reach native `std::expected`/`std::variant` parity (0.46x and 0.76x of their previous time); GCC 15/x86-64 instead loses 6–10% on scalar `has_value()`/`value()` and `?` loops from the unshifted ordinals. Owner decision (2026-10-23): accept that GCC tradeoff for the Clang result; a compiler-selected ordinal encoding that keeps GCC's code shape is the follow-up ([issue #311](https://git.internal.howetotech.dev/gti-lang/gti/issues/311)). See the native tag folding evidence below. |
-| RT-12 proofs through the source result class | Making `expected` a source class in 0.449.0 moved its tag tests, accessors and construction into ordinary prelude calls. Owner decision (2026-10-20): accept the resulting optimizer and code-shape losses for the language change and recover them afterwards. Measured loss (2026-10-23, Apple clang `-O2`, 15 interleaved pairs per workload against the 0.448.4 compiler): 0.449.0 made `vector-checked-loop` 7.8x slower (bootstrap 95% interval 7.50–8.05) and `game-update-stage` 2.9x (2.70–3.05), because vector and `std::detail::prefix_owner` allocation results lost their closed-call facts; result-heavy string, vector, file-style and scalar workloads written for RT-12 were at parity or faster (0.82–1.01). **Slice 1 (families 1 and 2) is implemented:** passive payload enums join the structural copy/move/drop profile, and the closed-call layer carries a general payload-enum alternative summary (see the [architecture](../architecture/optimization.md#payload-enum-alternatives)). It restores tag-correlated success postconditions across result-returning calls (`optimizer_result_postconditions`, `optimizer_passive_result_cleanup`, `optimizer_sibling_field_publication`) and closed-call return intervals through `std::vector` and `std::detail::prefix_owner` (`optimizer_object_context`, `optimizer_safety`, `optimizer_safety_native_evidence`); every such control is required again with its negatives, and an unrelated user-defined payload result class (`tests/slow/optimizer/returned_field_address/payload_result_postconditions.gti`) proves the same rules. Paired candidate evidence (same protocol, busy host at load 45–70): against `03532573` `vector-checked-loop` runs at 0.057 of the time (0.055–0.069) and `game-update-stage` at 0.161 (0.141–0.179); against 0.448.4 they are at parity (1.002, 0.975–1.087; 0.998, 0.969–1.061). The other workloads stay within noise of `03532573`; `result_scalar` against 0.448.4 measured 1.086 (0.970–1.150) on that host; the quiet rerun below shows parity. Only `vector-checked-loop` grows (127264 to 143776 bytes, vectorized loops); 158 of 167 examples emit identical `-O2` C++, the rest gain inline hints and one discharged multiply. **Slice 2 (family 4, the failure closure) is implemented:** the owned closure admits integral enums, payload enums over passive payloads and passive records as values, enum constants and payload construction, passive drop obligations, prepared passive inputs and a consuming call of a proved member of a passive record (see [MIR](../architecture/mir.md)). The prelude's `expected(T)`, `expected()`, `expected(unexpected_value<E>)` and `unexpected_value<E>(E)` over passive `T`/`E`, and a user `Slot(int32_t)` over a payload enum, are failure-free again, so the 0.448.4 result builders (`expected<int32_t, E>` over an integral enum, `expected<void, int32_t>`, `expected<Record, int32_t>`, `unexpected(E)`) are failure-free and construct plainly; `std::string` results stay may-raise. `optimizer_foundation` (`testPassiveValueConstructorFailureEffects`) proves it over unrelated user types with five forgeries, and `failure_free_passive_constructors_runtime` runs it in every mode. Two emitter gaps it exposed (a move-only passive constructor parameter, a field read through a failure-free construction that consumed a prepared argument) are fixed. Paired evidence on a quiet host (load 8–9, Apple clang `-O2`, 15 pairs): against 0.448.4 `result_scalar` is at parity (0.998, 0.995–1.005; the 1.086 slice-1 reading was host noise), `result_vector` 0.723 (0.708–0.733), `result_string` 0.954, `result_file` 0.959, `vector-checked-loop` 1.002, `game-update-stage` 0.997, `checked-scalar-chain` 0.996; against slice 1 `result_vector` gains 0.894 (0.891–0.901) and the rest stay within 1%. Remaining (family 3): normal-exit sharing for bodies whose exits construct the result (`shared_exit_cleanup.gti`'s `run` and `probe`, still recovery-pending). `sharedValueCarrier` (`mir_body_lowering.cpp`) carries only block-parameter scalars with no obligation, so a constructed result class never shares. The bounded design carries the constructed passive result in one carrier place per return type with a ReturnResult-style obligation that the ladder's failure edges drop, keeping construction before cleanup; it needs MIR lowering, verifier acceptance of the carrier's joined obligation and a class-typed carrier in the C++ emitter. Carrying constructor inputs and constructing after cleanup instead needs an effect-freedom proof as well, since failure-freedom alone allows writes. Acceptance restores the exit-sharing controls with negatives and paired evidence. The built-in representation's per-alternative integer facts removed on 2026-10-21 were the reference design for slice 1, not restored code. |
+| RT-11 payload-enum construction and layout | General destination construction, place-based tag observation, a GTI-owned tagged carrier, exact closed-tag-domain proof, passive field publication and guarded native shell retirement are implemented; see the [backend contract](../../architecture/backend.md). They preserve MIR Move/Replace/Drop and failure ordering rather than recognizing a public optional spelling. Singleton cleanup forwarding removes unnecessary wrapper sequencing: GCC/Linux paired evidence at `560cafa9` no longer shows the preceding 4.4% string residual. Fresh macOS evidence at `9d11fb6d` also shows no material regression; the string confidence intervals span parity on both platforms. This does not automatically promote `std::experimental::optional` or establish universal performance parity. Native tag folding (2026-10-23): the carrier's tag now follows its storage, source alternatives keep their MIR ordinals with the private empty shell last, and failure-form calls to always-inline small-source callees no longer carry an `[[unlikely]]` weight that native jump threading moved onto payload-tag branches. On Apple Clang a `?` chain over `expected<int32_t, E>` and a user-defined propagation chain reach native `std::expected`/`std::variant` parity (0.46x and 0.76x of their previous time); GCC 15/x86-64 instead loses 6–10% on scalar `has_value()`/`value()` and `?` loops from the unshifted ordinals. Owner decision (2026-10-23): accept that GCC tradeoff for the Clang result; a compiler-selected ordinal encoding that keeps GCC's code shape is the follow-up ([issue #311](https://git.internal.howetotech.dev/gti-lang/gti/issues/311)). See the native tag folding evidence below. |
+| RT-12 proofs through the source result class | Making `expected` a source class in 0.449.0 moved its tag tests, accessors and construction into ordinary prelude calls. Owner decision (2026-10-20): accept the resulting optimizer and code-shape losses for the language change and recover them afterwards. Measured loss (2026-10-23, Apple clang `-O2`, 15 interleaved pairs per workload against the 0.448.4 compiler): 0.449.0 made `vector-checked-loop` 7.8x slower (bootstrap 95% interval 7.50–8.05) and `game-update-stage` 2.9x (2.70–3.05), because vector and `std::detail::prefix_owner` allocation results lost their closed-call facts; result-heavy string, vector, file-style and scalar workloads written for RT-12 were at parity or faster (0.82–1.01). **Slice 1 (families 1 and 2) is implemented:** passive payload enums join the structural copy/move/drop profile, and the closed-call layer carries a general payload-enum alternative summary (see the [architecture](../../architecture/optimization.md#payload-enum-alternatives)). It restores tag-correlated success postconditions across result-returning calls (`optimizer_result_postconditions`, `optimizer_passive_result_cleanup`, `optimizer_sibling_field_publication`) and closed-call return intervals through `std::vector` and `std::detail::prefix_owner` (`optimizer_object_context`, `optimizer_safety`, `optimizer_safety_native_evidence`); every such control is required again with its negatives, and an unrelated user-defined payload result class (`tests/slow/optimizer/returned_field_address/payload_result_postconditions.gti`) proves the same rules. Paired candidate evidence (same protocol, busy host at load 45–70): against `03532573` `vector-checked-loop` runs at 0.057 of the time (0.055–0.069) and `game-update-stage` at 0.161 (0.141–0.179); against 0.448.4 they are at parity (1.002, 0.975–1.087; 0.998, 0.969–1.061). The other workloads stay within noise of `03532573`; `result_scalar` against 0.448.4 measured 1.086 (0.970–1.150) on that host; the quiet rerun below shows parity. Only `vector-checked-loop` grows (127264 to 143776 bytes, vectorized loops); 158 of 167 examples emit identical `-O2` C++, the rest gain inline hints and one discharged multiply. **Slice 2 (family 4, the failure closure) is implemented:** the owned closure admits integral enums, payload enums over passive payloads and passive records as values, enum constants and payload construction, passive drop obligations, prepared passive inputs and a consuming call of a proved member of a passive record (see [MIR](../../architecture/mir.md)). The prelude's `expected(T)`, `expected()`, `expected(unexpected_value<E>)` and `unexpected_value<E>(E)` over passive `T`/`E`, and a user `Slot(int32_t)` over a payload enum, are failure-free again, so the 0.448.4 result builders (`expected<int32_t, E>` over an integral enum, `expected<void, int32_t>`, `expected<Record, int32_t>`, `unexpected(E)`) are failure-free and construct plainly; `std::string` results stay may-raise. `optimizer_foundation` (`testPassiveValueConstructorFailureEffects`) proves it over unrelated user types with five forgeries, and `failure_free_passive_constructors_runtime` runs it in every mode. Two emitter gaps it exposed (a move-only passive constructor parameter, a field read through a failure-free construction that consumed a prepared argument) are fixed. Paired evidence on a quiet host (load 8–9, Apple clang `-O2`, 15 pairs): against 0.448.4 `result_scalar` is at parity (0.998, 0.995–1.005; the 1.086 slice-1 reading was host noise), `result_vector` 0.723 (0.708–0.733), `result_string` 0.954, `result_file` 0.959, `vector-checked-loop` 1.002, `game-update-stage` 0.997, `checked-scalar-chain` 0.996; against slice 1 `result_vector` gains 0.894 (0.891–0.901) and the rest stay within 1%. Remaining (family 3): normal-exit sharing for bodies whose exits construct the result (`shared_exit_cleanup.gti`'s `run` and `probe`, still recovery-pending). `sharedValueCarrier` (`mir_body_lowering.cpp`) carries only block-parameter scalars with no obligation, so a constructed result class never shares. The bounded design carries the constructed passive result in one carrier place per return type with a ReturnResult-style obligation that the ladder's failure edges drop, keeping construction before cleanup; it needs MIR lowering, verifier acceptance of the carrier's joined obligation and a class-typed carrier in the C++ emitter. Carrying constructor inputs and constructing after cleanup instead needs an effect-freedom proof as well, since failure-freedom alone allows writes. Acceptance restores the exit-sharing controls with negatives and paired evidence. The built-in representation's per-alternative integer facts removed on 2026-10-21 were the reference design for slice 1, not restored code. |
 
 RT-11 evidence (2026-10-15): `scripts/benchmark_compare.py` compared the source
 and built-in optional workloads with Apple Clang 21, C++23, `-O2`, two warmups
@@ -270,7 +270,7 @@ canonical proof or an exactly equivalent, independently verified fallback.
 
 > **Plan status:** Non-canonical staged design. The implemented optimizer
 > boundary is documented in
-> [`docs/architecture/optimization.md`](../architecture/optimization.md).
+> [`docs/architecture/optimization.md`](../../architecture/optimization.md).
 
 Status: accepted; Milestones 1 through 5 are implemented for their bounded
 local families. Milestone 6 has verified effects, bounded contextual safety
@@ -397,10 +397,10 @@ This proposal defines how GTI grows from typed-HIR compatibility folding into
 a maintainable optimizer without making AST shape, the C++ emitter, or a
 future backend part of optimization semantics. Implemented behavior is
 canonical only where recorded in
-[`docs/architecture/optimization.md`](../architecture/optimization.md).
+[`docs/architecture/optimization.md`](../../architecture/optimization.md).
 
 The implemented pipeline and current IR structures are documented in
-[`docs/architecture/optimization.md`](../architecture/optimization.md). Benchmarking,
+[`docs/architecture/optimization.md`](../../architecture/optimization.md). Benchmarking,
 timings, optimization remarks, IR dumps, and safety-operation reports are
 specified separately in
 [`docs/plans/performance-tooling.md`](performance-tooling.md).
@@ -425,7 +425,7 @@ everyday probes against idiomatic C++ twins. It then attributed each gap with
 native inlining remarks, sampled profiles, disassembly, GTI optimization
 remarks, and measurement-only ceiling variants of the emitted C++. Probes and
 the reproducible screen live in
-[`benchmarks/probes/runtime-audit`](../../benchmarks/probes/runtime-audit/README.md);
+[`benchmarks/probes/runtime-audit`](../../../benchmarks/probes/runtime-audit/README.md);
 method, machine, and raw medians are recorded in [performance
 tooling](performance-tooling.md#rt-audit-01-runtime-optimization-screen-2026-10-08).
 
@@ -627,7 +627,7 @@ callee. It must be replayed independently, like other transformation records.
 replay. It also feeds RT-1 and helps O-MIR-08's scalar-promotion prerequisite.
 
 **Status (2026-10-11).** The canonical derivation now proves structural
-failure-freedom ([MIR](../architecture/mir.md)): a body with no live failure
+failure-freedom ([MIR](../../architecture/mir.md)): a body with no live failure
 source other than exact static calls to proved targets is failure-free
 whatever its types, so lowering already gives its callers plain calls. The C++
 backend's plain-call vocabulary was completed for every result family those
@@ -721,7 +721,7 @@ ordered values: the same value, loads of one place that no possibly aliasing
 write or barrier has retired, or one still-current owned field. Writes never
 retire an order; redefining a value in a later loop iteration does, and joins
 keep only orders established on every path. See the
-[admitted operations](../architecture/optimization.md).
+[admitted operations](../../architecture/optimization.md).
 
 On its own the slice changes no program. A differential over the 1,367
 corpus programs that build, and over the runtime-audit probes, discharges no
@@ -1123,7 +1123,7 @@ include/gti/optimization/
 
 Declarations remain under `include/gti/`; optimization implementations are
 already compiled under `src/compiler/optimization/` and
-`src/compiler/optimizer.cpp`. The [library migration record](archive/compiler-library-migration.md)
+`src/compiler/optimizer.cpp`. The [library migration record](compiler-library-migration.md)
 is historical, not a prerequisite to start a new optimizer task.
 The focused layout is an ownership boundary and must not become another
 monolithic implementation header.
@@ -1220,7 +1220,7 @@ The following rules are mandatory:
 
 The compiler-owned exhaustive classification and runtime vocabulary gate are
 now implemented in `optimization/coverage.cpp`; see the canonical
-[conformance contract](../architecture/optimization.md#language-growth-conformance-gate).
+[conformance contract](../../architecture/optimization.md#language-growth-conformance-gate).
 The gate names current consumers/barriers without duplicating `mir_effects`.
 Compile-failure growth probes supplement the existing effect-table census.
 Registering an enum member is necessary but does not replace the semantic,
@@ -1563,7 +1563,7 @@ storage migration; their historical evidence is not a current pass inventory.
 Conversion/division/shift proof families, relational runtime lengths, cyclic
 promotion and broader memory/loop transforms remain work. Alias facts preserve
 proven disjoint state; they do not themselves authorize check removal. The
-[current architecture](../architecture/optimization.md) owns the exact admitted
+[current architecture](../../architecture/optimization.md) owns the exact admitted
 operations and current report schema.
 
 - Represent checked integer operations and their failure categories explicitly

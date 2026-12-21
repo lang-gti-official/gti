@@ -13,9 +13,8 @@ examples 107/108 for ownership and partial-progress behavior.
 reductions. See [the SIMD contract](../docs/language/standard-library.md#fixed-lane-simd)
 for examples, native/fallback behavior, and the initial slice's bounds.
 
-The dependency-ordered path from the current library foundation to the stable
-v1 surface is tracked in
-[`docs/plans/roadmap-to-1.0.md`](../docs/plans/roadmap-to-1.0.md).
+See the [standard library contract](../docs/language/standard-library.md)
+for implemented APIs and their guarantees.
 
 Standard-library functions live here as ordinary GTI declarations. Host calls
 use the same bounded `extern "C"` declaration syntax available to application

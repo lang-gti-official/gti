@@ -3,7 +3,7 @@
 Status (reconciled 2026-10-28): delivered snapshot/query/project foundations
 plus the remaining tooling goals below; this is a non-canonical completion
 plan. Current behavior is documented in
-[`docs/architecture/lsp.md`](../architecture/lsp.md).
+[`docs/architecture/lsp.md`](../../architecture/lsp.md).
 
 Operational prerequisites and the current tooling queue are maintained in
 [`implementation-sequence.md`](implementation-sequence.md), including the
@@ -21,7 +21,7 @@ shared model instead of building feature-specific semantic systems.
 now reuses the opening analysis slot for a progressive client’s first
 single-line edit and checks
 exact local spelling repairs at declaration registration. No additional
-graph is retained. The [LSP architecture](../architecture/lsp.md) describes
+graph is retained. The [LSP architecture](../../architecture/lsp.md) describes
 when a completed diagnostic may be withdrawn.
 
 On macOS arm64, compare Release parent `7b3ba024e` with this change on Glazier
@@ -159,7 +159,7 @@ Compiler-generated API documentation now consumes the same symbol-attached
 value through `DocumentationIndex`; its JSON/Markdown projection is delivered.
 Broader documentation coverage remains library/content work, not a second
 comment parser or documentation store. See
-[the documentation architecture](../architecture/reference-documentation.md).
+[the documentation architecture](../../architecture/reference-documentation.md).
 
 Statement-level declaration extents are implemented: the parser stamps every
 statement funnel result with its first-through-last-token span, and document
@@ -414,7 +414,7 @@ layer.
    declared after its caller. The fact is now demanded through
    `ensureBodyAnalyzed`, which advances the resumable lexical pass to the
    callee (see "Body Order And Demand" in
-   [semantic-analysis.md](../architecture/semantic-analysis.md)). The
+   [semantic-analysis.md](../../architecture/semantic-analysis.md)). The
    mechanical gate exists as the `body_analysis_order` test: the complete pass
    and the `Deferred` test mode (trusted bodies after application bodies, in
    reverse order) must produce identical diagnostics over the examples and
@@ -437,7 +437,7 @@ layer.
    fallback for the cases late demand refuses (an error in the late body, a
    body an initializer's effect closure consulted, raw-pointer audits). Every
    edit of both measured workloads now runs one analysis; see "Body Order And
-   Demand" in [semantic-analysis.md](../architecture/semantic-analysis.md).
+   Demand" in [semantic-analysis.md](../../architecture/semantic-analysis.md).
 3. **Unit-local semantic reuse** (the true preamble analogue) only if 1 and 2
    leave the eight-include file above about 100 ms per edit. Trusted units'
    registration and body facts would be cached per unit, keyed by the unit's
@@ -452,7 +452,7 @@ layer.
    every snapshot by construction. Library bodies are analysed completely in
    the preamble but held back and reported only when reached, which keeps
    the bounded-analysis contract (see "Trusted Prefix Preamble" in
-   [semantic-analysis.md](../architecture/semantic-analysis.md)). Per-unit
+   [semantic-analysis.md](../../architecture/semantic-analysis.md)). Per-unit
    caching would only matter for include graphs whose trusted units follow
    an application unit, which the prefix does not cover.
 
@@ -465,7 +465,7 @@ layer.
    are unchanged, after validating each delta's journaled body-local
    identities, consulted functions and identity range (see "Instance Reuse
    Across Snapshots" in
-   [semantic-analysis.md](../architecture/semantic-analysis.md)). The same
+   [semantic-analysis.md](../../architecture/semantic-analysis.md)). The same
    measurement found the editor parse cache too small for the eight-include
    graph: every edit reloaded, re-lexed and re-parsed the library and so
    presented fresh syntax identities. The editor now uses a 512 MiB estimate

@@ -1,7 +1,7 @@
 # Runtime optimization audit probes
 
 These probes preserve the evidence behind the 2026-10-08
-[runtime optimization audit](../../../docs/plans/optimization.md#runtime-optimization-audit-2026-10-08).
+[runtime optimization audit](../../../docs/plans/archive/optimization.md#runtime-optimization-audit-2026-10-08).
 They are screening programs, not benchmark workloads or timing gates. Each
 directory pairs an ordinary GTI program (`main.gti`) with an idiomatic C++
 twin (`idiomatic.cpp`) that prints the same checksum line. `sort-heap` reuses
