@@ -2830,8 +2830,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         // leave its retry to the complete semantic pass.
         if (trustedBodies == TrustedBodyAnalysis::Reachable &&
             includeLibraryBodies && hir.omittedInstanceBodies == 0 &&
-            cleanSemantics &&
-            !result.hadSuppressedDiagnostics &&
+            cleanSemantics && !result.hadSuppressedDiagnostics &&
             options.rawPointerAudit == RawPointerAuditMode::Off &&
             std::ranges::none_of(
                 result.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
