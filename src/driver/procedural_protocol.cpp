@@ -2179,10 +2179,12 @@ struct RequestStorage {
     case S::Capture: {
       require(value && aux / stride < paths.size() &&
               paths.size() < stride / 2 && paths.size() <= p[StepLimit]);
-      const auto size = type & ~captureReference;
+      // Only a local is captured, and a local always has a token. Without
+      // one the root would be found by address, which a later object of the
+      // frame may share.
+      require(token);
       const Word root =
-          rootId(depth, token, value, token ? (token >> 32) & 0x3fffffff : size,
-                 p[StepLimit]);
+          rootId(depth, token, value, (token >> 32) & 0x3fffffff, p[StepLimit]);
       if ((type & captureReference) && !roots.at(root).live)
         return fail(F::NonConstantReference);
       const auto observed = roots.at(root).generation;
