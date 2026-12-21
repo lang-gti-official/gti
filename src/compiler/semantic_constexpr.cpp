@@ -1691,6 +1691,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         analyzedProgram);
     if (inputs.empty())
       return {};
+    // A proof repeats its instance bodies' warnings, and the audit adds some.
+    // Strict differs from warn only in how findings are reported later.
+    if (rawAuditEnabled())
+      inputs += "raw-pointer-audit";
     return stagedQueryIdentity({info->sourceUnit,
                                 (*function)->name().position,
                                 k.function,
