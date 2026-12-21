@@ -1,0 +1,23 @@
+// Editing, creating or deleting one asset invalidates its own expansion and preserves an independent one.
+$ gti run --verbose
+? 13
+!stderr: dependency macro expansion
+$ sh -c "printf 2 > first.txt"
+$ gti run --verbose
+? 23
+stderr: reused 1 dependency macro expansion
+$ sh -c "printf 4 > second.txt"
+$ gti run --verbose
+? 24
+stderr: reused 1 dependency macro expansion
+$ rm first.txt
+$ gti run --verbose
+? 14
+stderr: reused 1 dependency macro expansion
+$ gti run --no-cache
+? 14
+$ python3 -c "from pathlib import Path; (row,) = Path('build/gti/cache/verified-expansions-v1').glob('*.expansions'); data = bytearray(row.read_bytes()); data[-1] ^= 1; row.write_bytes(data)"
+$ sh -c "printf 5 > second.txt"
+$ gti run --verbose
+? 15
+!stderr: dependency macro expansion

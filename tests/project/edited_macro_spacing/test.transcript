@@ -1,0 +1,17 @@
+// Macro token adjacency in a default argument affects even an unchanged caller.
+$ gti run
+? 6
+$ sh -c "sed 's/{42}/{ 42}/;s/return 1/return 2/' main.gti > next && mv next main.gti"
+$ gti run
+? 9
+$ gti run --no-cache
+? 9
+$ rm -rf build/gti/cache/records-v1
+$ cp before.gti main.gti
+$ gti run
+? 7
+$ cp after.gti main.gti
+$ gti run
+? 5
+$ gti run --no-cache
+? 5

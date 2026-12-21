@@ -52,6 +52,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
       .requireEntryPoint = request.requiresEntryPoint(),
       .requireFunctionDefinitions = request.requiresFunctionDefinitions(),
       .progress = progress};
+  options.recordWrittenUses = inputs.recordWrittenUses;
   options.rawPointerAudit = request.rawPointerAudit();
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
   options.limits = request.compileLimits();
@@ -155,21 +156,56 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   if (application && !request.applicationBodies() &&
       request.rawPointerAudit() == RawPointerAuditMode::Off)
     inputs.sourceGraph.attachApplicationEntries(std::move(application));
-  auto parseOptions = options;
-  if (inputs.unitQueries)
-    parseOptions.stopAfter = FrontendPhase::Parsing;
-  FrontendResult result =
-      Frontend(parseOptions)
-          .analyzeLoaded(request.entry(), std::move(inputs.sourceGraph),
-                         std::move(inputs.sources),
-                         std::move(inputs.diagnostics), inputs.sourceValid);
-  if (inputs.unitQueries) {
-    inputs.unitQueries->schedule(result);
+  // If a previous complete verification required package sources, try
+  // them first. Preserve the loaded graph for a normal diagnostic pass
+  // if that scheduling hint no longer applies. An edited program relies
+  // on the base build's checked entries and must use normal binding.
+  auto *const unitQueries = inputs.unitQueries;
+  const bool trySources = artifact && !sourceBodies &&
+                          !request.applicationBodies() && unitQueries &&
+                          !unitQueries->previousSourceRetry.empty() &&
+                          std::ranges::none_of(inputs.sourceGraph.sourceUnits(),
+                                               [](const auto &unit) {
+                                                 return unit.recordedBodies;
+                                               });
+  const auto parse = [&](CompilationInputs loaded) {
+    auto parseOptions = options;
+    if (loaded.unitQueries)
+      parseOptions.stopAfter = FrontendPhase::Parsing;
+    return Frontend(parseOptions)
+        .analyzeLoaded(request.entry(), std::move(loaded.sourceGraph),
+                       std::move(loaded.sources), std::move(loaded.diagnostics),
+                       loaded.sourceValid);
+  };
+  FrontendResult result = trySources ? parse(inputs) : parse(std::move(inputs));
+  if (unitQueries) {
+    auto &queries = *unitQueries;
+    queries.schedule(result);
+    options.preferPackageSources =
+        trySources && queries.previousSourceRetry == queries.sourceOutline;
+    auto snapshot = result.sourceGraph.sharedMacroInputs();
+    std::optional<MacroInputSnapshot::Checkpoint> checkpoint;
+    if (options.preferPackageSources && snapshot)
+      checkpoint = snapshot->checkpoint();
     result =
         Frontend(options).analyzeParsed(request.entry(), std::move(result));
-    if (!result.canGenerateCode() || !result.diagnostics.empty() ||
-        result.hadSuppressedDiagnostics)
-      inputs.unitQueries->current.clear();
+    const auto clean = [&] {
+      return result.canGenerateCode() && result.diagnostics.empty() &&
+             !result.hadSuppressedDiagnostics;
+    };
+    if (result.preferredPackageSources && !result.cancelled && !clean()) {
+      if (checkpoint)
+        snapshot->restore(std::move(*checkpoint));
+      options.preferPackageSources = false;
+      result = parse(std::move(inputs));
+      queries.schedule(result);
+      result =
+          Frontend(options).analyzeParsed(request.entry(), std::move(result));
+    }
+    queries.preferredSources = result.preferredPackageSources;
+    queries.retriedSources = result.retriedPackageSources;
+    if (!clean() || result.cancelled)
+      queries.current.clear();
   }
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
@@ -714,6 +750,7 @@ compileToSelectedBackend(const CompilationRequest &request,
               detail::compileEdited(compile, inputs, progress, *records))
         return std::move(*result);
     }
+    inputs.recordWrittenUses = records->canSave();
     std::optional<std::string> writtenEntry;
     if (compile.program().testSuite) {
       const auto &graph = inputs.sourceGraph;
@@ -755,8 +792,11 @@ detail::compileEdited(const CompilationRequest &request,
   std::optional<LlvmReplacement> replacement;
   std::shared_ptr<const CheckedPackageEntries> application;
   // Each change to what the callers of a function rely on adds them.
+  // Bound expensive frontend retries. If the precise rounds still
+  // propagate new facts, check the rest of the caller closure together.
+  constexpr int preciseRounds = 4;
   for (int round = 0; !replacement; ++round) {
-    if (round == 4)
+    if (round > preciseRounds)
       return records.miss("too many functions depend on the edited ones"),
              std::nullopt;
     application = records.entries();
@@ -766,7 +806,7 @@ detail::compileEdited(const CompilationRequest &request,
       return records.miss("an edited function has errors or other warnings"),
              std::nullopt;
     const PhaseTimeScope timeScope("gti-match-records");
-    replacement = records.replacement(frontend);
+    replacement = records.replacement(frontend, round + 1 == preciseRounds);
     if (!replacement && !records.widened())
       return std::nullopt;
   }

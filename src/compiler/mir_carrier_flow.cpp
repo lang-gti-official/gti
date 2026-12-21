@@ -7538,16 +7538,19 @@ indirectTargets(const SourceGraph &graph, const HirProgram &hir,
       for (const auto &inst : block.instructions) {
         if (inst.tombstone)
           continue;
-        if (incomplete &&
-            inst.intrinsic == IntrinsicKind::FunctionPointerInvoke)
-          return std::nullopt;
+        if (inst.intrinsic == IntrinsicKind::FunctionPointerInvoke) {
+          if (incomplete)
+            return std::nullopt;
+        }
         if (inst.functionPointerFunctionTarget &&
             !function(*inst.functionPointerFunctionTarget,
                       result.pointerFunctions))
           return std::nullopt;
-        if (inst.functionPointerLambdaTarget &&
-            !lambda(*inst.functionPointerLambdaTarget))
-          return std::nullopt;
+        if (const auto target = inst.functionPointerLambdaTarget) {
+          if (!lambda(*target))
+            return std::nullopt;
+          result.addressTakenLambdas.insert(ids.lambdas[*target - 1]);
+        }
         if (inst.nativeCallbackAdapter) {
           const auto *callback =
               program.findNativeCallbackAdapter(*inst.nativeCallbackAdapter);

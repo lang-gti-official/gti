@@ -1,0 +1,32 @@
+// A function_ref thunk keeps its identity across changes to the code it invokes.
+env GTI_EDIT_COMPARE=1
+$ cp src/main.gti original
+$ cp stable.gti src/main.gti
+$ gti run
+? 4
+$ sh -c "sed 's/kind()) + 1/kind()) + 2/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+? 5
+stderr: compiled only 1 edited function
+$ cp original src/main.gti
+$ gti run
+? 8
+$ sh -c "sed 's/slots.right/slots.left/' src/main.gti > edit && mv edit src/main.gti"
+$ gti build --verbose
+? 65
+stderr: a callback adapter's storage effects changed
+stderr: error[GTI-S2045]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]
+// Rechecking one indirect call must account for the second erased callback too.
+$ cp pair.gti src/main.gti
+$ gti run
+? 9
+$ sh -c "sed 's@// int@int@;s/return left/return live/' src/main.gti > edit && mv edit src/main.gti"
+$ gti build
+? 65
+stderr: error[GTI-S2045]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]

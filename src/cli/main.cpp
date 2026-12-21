@@ -2793,6 +2793,8 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
       std::cerr << "; reran " << result.cache.rerunDependencyPrograms
                 << " dependency macro program"
                 << (result.cache.rerunDependencyPrograms == 1 ? "" : "s");
+    if (result.cache.preferredPackageSources)
+      std::cerr << "; preferred previously required package sources";
     if (result.cache.restoredExpansions)
       std::cerr << "; reused " << result.cache.restoredExpansions
                 << " dependency macro expansion"

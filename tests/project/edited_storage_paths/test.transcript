@@ -1,0 +1,15 @@
+// Callers depend on the precise field written while a sibling loan remains live.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 5
+$ sh -c "sed 's/= 12;/= 14;/' src/main.gti > next && mv next src/main.gti"
+$ gti run --verbose
+? 5
+stderr: compiled only 1 edited function
+$ sh -c "sed 's/slots.right/slots.left/' src/main.gti > next && mv next src/main.gti"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]

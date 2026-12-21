@@ -1,0 +1,4 @@
+int32_t initialize() { return 3; }
+thread_local int32_t slot = initialize();
+int32_t read_slot() { return slot + 1; }
+int main() { return read_slot(); }

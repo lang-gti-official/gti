@@ -158,6 +158,7 @@ struct CheckedPackageEntries {
   // identity. An edited program that omits where it is taken still assumes
   // an indirect call may reach each.
   std::set<std::string> pointerFunctions;
+  std::set<std::string> addressTakenLambdas;
   std::set<std::pair<std::string, std::size_t>> edited;
   std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };
@@ -195,6 +196,9 @@ struct SourceUnit {
   std::optional<SourceSpan> moduleDeclarationSpan;
   std::optional<Token> implementationDeclaration;
   std::optional<SourceSpan> implementationDeclarationSpan;
+  // True only when the current parser inputs and any restored bodies
+  // establish no explicit macro invocation sites in this unit.
+  bool stagedMacroCallsKnownAbsent = false;
   // Parser-derived declaration ranges carrying an explicit/inherited export.
   // Namespace names are retained separately so exporting one child does not
   // expose its private siblings. Invalid exports are rejected by semantics.

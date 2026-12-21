@@ -4272,15 +4272,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   // immutable data. Check each retained loan independently so a static
   // input cannot hide a local dependency of the same store.
   const auto immutableDataLoan = [&](MirLoanId id) {
-    const auto *group = body.findLoan(id);
-    const auto *source = group ? body.findPlace(group->source) : nullptr;
-    return source && source->root == MirPlaceRootKind::Symbol &&
-           !source->capture && !source->foreignStorage &&
-           source->projections.empty() &&
-           source->access == AccessMode::ReadOnly &&
-           mirPlainSharedDependency(group) &&
-           group->additionalDependencies.empty() && program &&
-           program->immutableStaticData(source->symbol);
+    return mir_detail::immutableStaticLoan(body, id, program);
   };
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> conditionalViewDependencies;
@@ -7376,12 +7368,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               // stores into it only through a callee.
               const bool textOnly =
                   target.kind == MirPlaceRootKind::Symbol &&
-                  ((program && std::find(program->textStaticSymbols().begin(),
-                                         program->textStaticSymbols().end(),
-                                         target.identity) !=
-                                   program->textStaticSymbols().end()) ||
-                   (program &&
-                    mirStaticTextStorage(*program, target.identity)) ||
+                  (mir_detail::isStaticTextSymbol(program, target.identity) ||
                    std::any_of(body.places.begin(), body.places.end(),
                                [&](const MirPlace &place) {
                                  return place.root ==
@@ -10001,7 +9988,7 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
   if (reuse && !structuralKey.empty() && hidden.empty() && !direct && !query &&
       persistent.empty() && !observations) {
     loanKey = mir_detail::functionLoanVerificationKey(
-        structuralKey, carried, reuse->identitiesFor(body));
+        structuralKey, body, program, carried, reuse->identitiesFor(body));
     if (!loanKey.empty() && reuse->reuseVerifiedFunction(loanKey))
       return {};
   }

@@ -755,10 +755,10 @@ struct StagedProgramIdentity {
     // owners simply keep source nodes alive. The identity includes every
     // referenced node. The auxiliary lookup indices are not an input to
     // MIR construction. The analysis seal supplies target and source trust.
-    w.fields(FOREIGN, native, valid, debug, execution, kind, seal.target,
-             seal.sourceGraph, enums, symbols, classes, functions, adapters,
-             tasks, ctors, dtors, lambdas, initialization, entry, embedding,
-             module, tls, metadata);
+    w.fields(std::string_view("staged-hir-range-owners-v2"), FOREIGN, native,
+             valid, debug, execution, kind, seal.target, seal.sourceGraph,
+             enums, symbols, classes, functions, adapters, tasks, ctors, dtors,
+             lambdas, initialization, entry, embedding, module, tls, metadata);
     w.localOrder();
     return w.finish('H');
   }
@@ -852,13 +852,52 @@ functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
   return writer.finish(structureReceiptTag);
 }
 
+bool immutableStaticLoan(const MirBody &body, MirLoanId id,
+                         const MirProgram *program) {
+  const auto *loan = body.findLoan(id);
+  const auto *source = loan ? body.findPlace(loan->source) : nullptr;
+  return source && source->root == MirPlaceRootKind::Symbol &&
+         !source->capture && !source->foreignStorage &&
+         source->projections.empty() &&
+         source->access == AccessMode::ReadOnly &&
+         mirPlainSharedDependency(loan) &&
+         loan->additionalDependencies.empty() && program &&
+         program->immutableStaticData(source->symbol);
+}
+
+bool isStaticTextSymbol(const MirProgram *program, SymbolId symbol) {
+  return program && (std::ranges::find(program->textStaticSymbols(), symbol) !=
+                         program->textStaticSymbols().end() ||
+                     mirStaticTextStorage(*program, symbol));
+}
+
 std::string
-functionLoanVerificationKey(std::string_view structuralKey,
+functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
+                            const MirProgram *program,
                             const MirCarrierFlow &carried,
                             const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer;
   writer.identities = identities;
-  writer.fields(loanReceiptTag, structuralKey, carried);
+  writer.fields(std::string_view("mir-loan-query-inputs-v1"), structuralKey,
+                carried);
+  if (!writer.complete)
+    return {};
+  // Carrier analysis and the loan state machine consult different facts.
+  // Revalidate only the immutable sources, cleanup recipes and storage
+  // targets that this body can ask about, including negative answers.
+  for (const auto &loan : body.loans)
+    writer.write(immutableStaticLoan(body, loan.id, program));
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions)
+      if (instruction.kind == MirInstructionKind::Drop ||
+          instruction.kind == MirInstructionKind::CleanupBeforeAssign)
+        writer.write(mirCleanupObservesContents(program, body, instruction));
+  for (const auto &[instruction, stores] : carried.storeInputsByTarget)
+    for (const auto &[target, held] : stores)
+      if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
+        writer.write(isStaticTextSymbol(program, target.identity));
+  // Whether a returned value may carry borrows its type does not name.
+  writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);
 }
 } // namespace lang::mir_detail
