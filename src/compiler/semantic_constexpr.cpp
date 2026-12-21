@@ -1792,7 +1792,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // A build that keeps no staged programs or receipts saved no such effects.
     if (verificationCache)
       if (const auto *entry = sourceGraph->findUnit(sourceGraph->entryUnit()))
-        inputs += verificationCache->effectsProfile(entry->path.string());
+        inputs += verificationCache->effectsProfile(entry->path.string()) +
+                  verificationCache->packageRecords;
     return stagedQueryIdentity({info->sourceUnit,
                                 (*function)->name().position,
                                 k.function,
@@ -2255,7 +2256,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
-      if (!proofKey.empty() && lowered->macro && bodyNeedSerial() == needs &&
+      // The key does not name a package's native entries. Staging binds none.
+      if (!proofKey.empty() && lowered->macro && proofHost->saves() &&
+          hir.program.packageEntries().empty() && bodyNeedSerial() == needs &&
           effects->complete &&
           (!snapshot || snapshot->hostInputs().size() == inputCount)) {
         auto bytes = Codec::seal({lowered->macro, lowered->steps,

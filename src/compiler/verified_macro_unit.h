@@ -128,6 +128,9 @@ struct MacroProofAccess {
   bool (*enabled)();
   std::string (*read)(std::string_view);
   void (*write)(std::string_view, std::string_view);
+  // Whether a proof prepared now may be saved: no record of an earlier build
+  // can have decided it.
+  bool (*saves)();
 };
 const MacroProofAccess *macroProofAccess();
 void installProceduralExecutor(ProceduralExecutor,

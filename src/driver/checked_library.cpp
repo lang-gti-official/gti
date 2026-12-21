@@ -5,6 +5,7 @@
 #include "gti/build_inputs.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/compiled_scalar_library.h"
+#include "gti/driver/project_records.h"
 
 #include <algorithm>
 #include <exception>
@@ -95,6 +96,7 @@ std::optional<ProjectLibrarySnapshot> CheckedLibrary::find() const {
       return std::nullopt;
     result.bytes =
         std::make_shared<const std::string>(readCompiledLibraryFile(artifact_));
+    ProjectRecords::read(text);
     return result;
   } catch (const std::exception &) {
     return std::nullopt;
@@ -119,8 +121,10 @@ void CheckedLibrary::save(const ProjectLibrarySnapshot &library) const {
   std::error_code error;
   std::filesystem::create_directories(file_.parent_path(), error);
   const auto staged = stagedArtifactPath(file_);
-  if (writeArtifact(staged, text) == ArtifactWriteStatus::Success)
+  if (writeArtifact(staged, text) == ArtifactWriteStatus::Success) {
+    ProjectRecords::wrote(text);
     static_cast<void>(publishArtifact(staged, file_));
+  }
 }
 
 } // namespace lang::driver::detail

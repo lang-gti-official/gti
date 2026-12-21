@@ -10,6 +10,7 @@
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
 #include "gti/build_identity_config.h"
+#include "gti/driver/project_records.h"
 #include "gti/frontend_cache.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
@@ -2647,6 +2648,8 @@ bool publishTextAtomically(const std::filesystem::path &destination,
   if (!writeBinaryFile(staged, contents, errorMessage)) {
     return false;
   }
+  // First, because another thread can read it as soon as it is published.
+  ProjectRecords::wrote(contents);
   const ArtifactPublishResult published = publishArtifact(staged, destination);
   if (!published.succeeded()) {
     errorMessage = "cannot publish '" + destination.string() +
@@ -2872,8 +2875,10 @@ readCompilationObjects(const std::filesystem::path &path, std::string_view key,
           objects.emplace_back(payload.substr(0, *size));
           payload.remove_prefix(*size);
         }
-        if (objects.size() == *count && payload.empty())
+        if (objects.size() == *count && payload.empty()) {
+          ProjectRecords::read(*record);
           return objects;
+        }
       }
     }
   }
@@ -2994,8 +2999,10 @@ public:
         continue;
       std::string error;
       auto bytes = readTextFile(slot->path, error, maximumBytes);
-      if (bytes && *stamp == id + digestText(*bytes))
+      if (bytes && *stamp == id + digestText(*bytes)) {
+        ProjectRecords::read(*bytes);
         return bytes;
+      }
     }
     return {};
   }
@@ -4936,6 +4943,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           : nullptr;
   std::optional<std::string> nativeIdentity;
   std::future<std::optional<std::string>> cacheBypass;
+  if (request.cache())
+    ProjectRecords::open(request.cache()->root);
   if (request.cache() && !compiledLibrary && !request.buildReport())
     cacheBypass = std::async(std::launch::async, [&] {
       auto bypass = nativeCacheBypassDetail(request, linkIdentityPlan);

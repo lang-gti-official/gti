@@ -1,4 +1,5 @@
 #include "procedural_worker.h"
+#include "gti/driver/project_records.h"
 #include "procedural_identity.h"
 #include "procedural_protocol.h"
 #include <atomic>
@@ -60,7 +61,8 @@ const MacroProofAccess proofAccess{
       saved::Store store(proofKey(key), saved::Record::Producer);
       if (store.available())
         store.publish(bytes, {});
-    }};
+    },
+    []() { return ProjectRecords::ownOnly(); }};
 constexpr int channel = 3, imageFile = 4;
 #endif
 // The worker's exit status when its own exchange deadline passed.

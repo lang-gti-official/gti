@@ -45,9 +45,9 @@ GTI_UNIT_TEST(procedural_proof) {
   saved = Codec::seal({unit, 41, true, {}, {3, 7}, effects, {4, 9}});
   require(!saved.empty());
   // Installable once per process: each case has its own process.
-  static const MacroProofAccess host{[] { return true; },
-                                     [](std::string_view) { return saved; },
-                                     [](std::string_view, std::string_view) {}};
+  static const MacroProofAccess host{
+      [] { return true; }, [](std::string_view) { return saved; },
+      [](std::string_view, std::string_view) {}, [] { return true; }};
   installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
                                MirProceduralRequest &, size_t, size_t,
                                std::uint64_t,
@@ -135,9 +135,15 @@ GTI_UNIT_TEST(procedural_proof_proves_again) {
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
   const auto stdlib = root / "stdlib";
   static std::size_t proofs = 0;
+  static std::string saved;
+  static bool saves = true;
   static const MacroProofAccess host{
       [] { return true; }, [](std::string_view) { return std::string{}; },
-      [](std::string_view, std::string_view) { ++proofs; }};
+      [](std::string_view key, std::string_view) {
+        ++proofs;
+        saved = key;
+      },
+      [] { return saves; }};
   installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
                                MirProceduralRequest &, size_t, size_t,
                                std::uint64_t,
@@ -162,13 +168,15 @@ GTI_UNIT_TEST(procedural_proof_proves_again) {
     std::string receipts;
   };
   const auto build = [&](const std::shared_ptr<Store> &store,
-                         const std::string &receipts) {
+                         const std::string &receipts,
+                         const std::string &packages = {}) {
     FrontendOptions options;
     options.stopAfter = FrontendPhase::Semantics;
     options.mirVerificationCache = std::make_shared<MirVerificationCache>();
     auto &cache = *options.mirVerificationCache;
     cache.setStagedMacroStore(store);
     cache.restoreVerifiedFunctionSnapshot(receipts, true);
+    cache.packageRecords = packages;
     proofs = 0;
     const auto result = Frontend(options).analyze(
         root / "tests/project/procedural_terminator_location/main.gti",
@@ -183,6 +191,21 @@ GTI_UNIT_TEST(procedural_proof_proves_again) {
   require(cold.proofs == 1 && cold.checks != 0 && cold.hits == 0 &&
               !cold.receipts.empty() && empty->programs.size() == 1,
           "the first build proves its macro and saves the proof");
+
+  // Package data can decide a proof, so the proof is found by its contents.
+  const auto alone = saved;
+  require(build(std::make_shared<Store>(), {}, "one").proofs == 1 &&
+              saved != alone,
+          "package data is not in the proof's key");
+  const auto one = saved;
+  build(std::make_shared<Store>(), {}, "two");
+  require(saved != one, "other package data gives the same key");
+
+  // The host refuses while a record of an earlier build may have decided it.
+  saves = false;
+  require(build(std::make_shared<Store>(), {}).proofs == 0,
+          "a proof was saved although the host refuses");
+  saves = true;
 
   // Receipts alone: every body they answer is verified in full again.
   const auto receipts = build(std::make_shared<Store>(), cold.receipts);

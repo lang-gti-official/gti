@@ -1,0 +1,52 @@
+#include "gti/driver/project_records.h"
+#include "sha256.h"
+
+#include <atomic>
+#include <mutex>
+#include <set>
+#include <string>
+#include <system_error>
+#include <utility>
+
+namespace lang::driver {
+namespace {
+std::string digest(std::string_view record) {
+  Sha256 hash;
+  hash.update(record);
+  return hash.finishHex();
+}
+std::atomic<bool> foreign = false;
+std::mutex mutex;
+std::set<std::filesystem::path> opened;
+std::set<std::string, std::less<>> written;
+} // namespace
+
+void ProjectRecords::open(const std::filesystem::path &cache) {
+  const auto path = cache.lexically_normal();
+  const std::scoped_lock lock(mutex);
+  if (!opened.insert(path).second)
+    return;
+  std::error_code error;
+  const auto status = std::filesystem::symlink_status(path, error);
+  // An error other than a missing directory leaves the question open.
+  if (status.type() != std::filesystem::file_type::not_found)
+    foreign = true;
+}
+
+void ProjectRecords::wrote(std::string_view record) {
+  auto name = digest(record);
+  const std::scoped_lock lock(mutex);
+  written.insert(std::move(name));
+}
+
+void ProjectRecords::read(std::string_view record) {
+  if (foreign)
+    return;
+  const auto name = digest(record);
+  const std::scoped_lock lock(mutex);
+  if (!written.contains(name))
+    foreign = true;
+}
+
+bool ProjectRecords::ownOnly() { return !foreign; }
+} // namespace lang::driver

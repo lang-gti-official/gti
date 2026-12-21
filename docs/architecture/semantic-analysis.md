@@ -220,6 +220,19 @@ are inputs because they can affect declarations. Preparation that adds a new
 observation cannot publish under the earlier key. The current invocation
 validates its own observations even when its expansion is replayed.
 
+A proof outlives the build and the project, so everything that decided it is
+either derived by the build that saves it or named in the key by content.
+What packages supply (receipts, HIR rows, staged programs and expansions)
+is in the key as one digest. The project's own records are not, so a build
+saves proofs only while it can have used none from another build
+(`ProjectRecords`): the project's cache directory did not exist when the
+build began, and every record read since is one this process wrote. Reading
+a saved proof has no such condition. A build after an edit therefore prepares
+a changed producer without saving it, and the next build that starts without
+a cache directory saves it. Saved libraries and expansions need no such rule.
+Their keys name the verified unit and the complete request by content, and
+replay compares every file and package observation again.
+
 The authenticated record contains the whole verified MIR graph, concrete
 helper and service mappings, value and statement origins, restrictions,
 object layouts, failure tables, preparation steps, warnings, native layout

@@ -263,6 +263,8 @@ struct CompilationInputs {
   std::map<std::string, std::string> packageStagedPrograms;
   std::map<SourceUnitId, std::shared_ptr<StagedDependencyCache>>
       packageExpansions;
+  // Names the contents of the four rows above.
+  std::string packageRecords;
   std::shared_ptr<LlvmPackageCode> packageCode;
   // Invocation-local state owned by the incremental project build.
   detail::VerifiedUnitQueries *unitQueries = nullptr;

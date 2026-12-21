@@ -49,6 +49,9 @@ public:
   std::map<std::size_t, std::shared_ptr<StagedDependencyCache>>
       packageExpansions;
   std::size_t packageExpansionHits = 0;
+  // Names by content all that packages added here for this analysis. A macro
+  // proof that rests on package data is saved under it.
+  std::string packageRecords;
   // Repeats what preparing a macro producer added here, for a build that
   // restores its saved proof instead. Returns whether the store already held
   // the producer's program, as preparing it would have.

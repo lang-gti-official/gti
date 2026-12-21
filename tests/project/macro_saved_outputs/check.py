@@ -83,20 +83,71 @@ def build(namespace, settings, case):
     return result.returncode, report, states
 
 
+def proofs(namespace):
+    return [path for path in (STORES[0] / namespace).rglob("*") if path.is_file()]
+
+
+# What an earlier build can leave below build/gti/cache that this one reads
+# while it analyses the program.
+RECORDS = {"parsed bodies": "parsed-bodies-v1/*",
+           "evaluations": "verified-units-v1/*.evaluations",
+           "checked units": "verified-units-v1/*.units",
+           "constant programs": "staged-macros-v1/*.constexpr",
+           "macro programs": "staged-macros-v1/*",
+           "receipts and HIR": "frontend-v3/*",
+           "application records": "records-v1/*",
+           "checked libraries": "checked-v1/*"}
+
+
+def records():
+    """A clean build saves its proofs, also when it reads back what it wrote.
+    With one kind of record from an earlier build present, none is saved."""
+    namespaces = [secrets.token_hex(32)]
+    try:
+        fresh(())
+        status, report, states = build(namespaces[0], {}, "records")
+        assert status == 0 and len(proofs(namespaces[0])) >= 2, "\n".join(report)
+        cache = work / "app/build/gti/cache"
+        kept = source / "kept"
+        shutil.rmtree(kept, ignore_errors=True)
+        shutil.copytree(cache, kept)
+        for kind, pattern in RECORDS.items():
+            found = [path for path in kept.glob(pattern) if path.is_file()]
+            assert found, (kind, [str(path.relative_to(kept)) for path in kept.rglob("*")])
+            fresh(())
+            edit(*EDIT)
+            for path in found:
+                target = cache / path.relative_to(kept)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+            namespaces.append(secrets.token_hex(32))
+            status, report, states = build(namespaces[-1], {}, "records")
+            assert status == 0 and "miss" in states, "\n".join(report)
+            assert not proofs(namespaces[-1]), kind
+    finally:
+        for namespace in namespaces:
+            for store in STORES:
+                shutil.rmtree(store / namespace, ignore_errors=True)
+
+
 for case in sys.argv[2:]:
+    if case == "records":
+        records()
+        continue
     edits = CASES[case]
     namespace = secrets.token_hex(32)
     try:
         expected = None
         for mode, settings in MODES.items():
             if case == "seeded" and mode == "cold":
-                # Save the proofs in a project that already holds its own
-                # records: they must serve one that starts with none.
+                # A project that already holds records saves no proof: the
+                # next build, which starts with none, prepares its own.
                 fresh(edits)
                 assert build(namespace, MODES["off"], case)[0] == 0
                 edit(*EDIT)
                 status, report, states = build(namespace, settings, case)
                 assert status == 0 and "miss" in states, "\n".join(report)
+                assert not proofs(namespace)
             fresh(edits)
             seen = []
             for step in ("fresh", "edited")[:2 if case == "clean" else 1]:
@@ -104,7 +155,8 @@ for case in sys.argv[2:]:
                     edit(*EDIT)
                 status, report, states = build(namespace, settings, case)
                 assert status == (65 if case == "rejected" else 0), "\n".join(report)
-                assert mode not in ("warm", "libraries") or "miss" not in states, states
+                # Only a build that starts without records saves proofs.
+                assert mode not in ("warm", "libraries") or step == "edited" or "miss" not in states, states
                 seen.append((report, files()))
             if expected is None:
                 expected = seen

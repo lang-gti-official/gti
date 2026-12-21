@@ -1,4 +1,5 @@
 #include "gti/driver/compiled_scalar_library.h"
+#include "build_source_identity.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
 #include "compiled_scalar_support.h"
@@ -2125,6 +2126,16 @@ CompiledLibraryInputs prepareScalarConsumer(
               current.closure.merge(extra.closure);
           }
         }
+        detail::IdentityBuilder records;
+        records.add("earlier", inputs.compilation.packageRecords);
+        records.add("closure", record.digest);
+        records.add("receipts", record.verifiedBodies);
+        records.add("hir", record.hirExpressions);
+        for (const auto &[name, row] : record.stagedPrograms) {
+          records.add("program", name);
+          records.add("bytes", row);
+        }
+        inputs.compilation.packageRecords = records.finish();
         if (!record.verifiedBodies.empty())
           inputs.compilation.packageFunctionReceipts.push_back(
               std::move(record.verifiedBodies));

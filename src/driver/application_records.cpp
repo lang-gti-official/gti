@@ -1,6 +1,7 @@
 #include "application_records.h"
 
 #include "compiled_module_archive.h"
+#include "gti/driver/project_records.h"
 #include "sha256.h"
 
 #include "gti/application_comparison.h"
@@ -552,9 +553,11 @@ void ApplicationRecords::save(const FrontendResult &built,
   std::error_code error;
   std::filesystem::create_directories(file_.parent_path(), error);
   const auto staged = stagedArtifactPath(file_);
-  if (writeArtifact(staged, out.bytes + digest(out.bytes)) ==
-      ArtifactWriteStatus::Success)
+  const auto record = out.bytes + digest(out.bytes);
+  if (writeArtifact(staged, record) == ArtifactWriteStatus::Success) {
+    ProjectRecords::wrote(record);
     std::filesystem::rename(staged, file_, error);
+  }
 }
 
 bool ApplicationRecords::read() {
@@ -567,6 +570,7 @@ bool ApplicationRecords::read() {
   const auto body = std::string_view(contents).substr(0, size);
   if (contents.substr(size) != digest(body))
     throw std::invalid_argument("damaged application record");
+  ProjectRecords::read(contents);
   Reader in(body);
   if (in.text() != schema || in.text() != producer_)
     return miss("a dependency or the configuration changed");

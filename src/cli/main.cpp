@@ -1,5 +1,5 @@
-#include "../driver/procedural_worker.h"
 #include "../driver/native_macro.h"
+#include "../driver/procedural_worker.h"
 #include "build_progress.h"
 #include "compiler_heap.h"
 #include "gti/background_release.h"
@@ -20,6 +20,7 @@
 #include "gti/driver/native_toolchain.h"
 #include "gti/driver/process.h"
 #include "gti/driver/project.h"
+#include "gti/driver/project_records.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
@@ -3265,6 +3266,9 @@ int buildProjectPlan(
     std::filesystem::path *unsupportedLibrary = nullptr) {
   lang::driver::CompiledLibrarySnapshots localLibraries;
   auto &libraries = selectedLibraries ? *selectedLibraries : localLibraries;
+  if (options.useCache)
+    lang::driver::ProjectRecords::open(plan.workspaceRoot() /
+                                       "build/gti/cache");
   if (options.useCache && !capturedLibrary) {
     lang::driver::BuildMemo::open(plan.workspaceRoot() /
                                   "build/gti/cache/memo");

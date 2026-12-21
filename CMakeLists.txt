@@ -998,6 +998,7 @@ add_library(
   "src/driver/build_script.cpp"
   "src/driver/build.cpp"
   "src/driver/application_records.cpp"
+  "src/driver/project_records.cpp"
   "src/driver/edit_comparison.cpp"
   "src/driver/checked_library.cpp"
   "src/driver/source_changes.cpp"
