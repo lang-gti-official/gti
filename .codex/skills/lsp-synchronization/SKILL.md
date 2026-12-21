@@ -5,8 +5,8 @@ description: Synchronize or implement GTI LSP and editor behavior after compiler
 
 # Synchronize The GTI LSP
 
-Read [LSP architecture](../../../docs/architecture/lsp.md) and
-[ADR 005](../../../docs/decisions/005-lsp-compiler-semantics.md). Reuse compiler
+Use the relevant sections of [LSP architecture](../../../docs/architecture/lsp.md)
+and [ADR 005](../../../docs/decisions/005-lsp-compiler-semantics.md). Reuse compiler
 semantic identities and queries. Add missing capabilities in the owning layer
 and carry them through the actual protocol or editor entry point.
 
@@ -22,6 +22,12 @@ and carry them through the actual protocol or editor entry point.
 - Anchor definition, references and rename in exact symbol identity. Fail
   closed when coverage is incomplete. Derive code actions from structured
   compiler fix-its that apply to the current source.
+- Before choosing scope, trace the affected editor workflow on a representative
+  project through ordinary edits and requests. Check response latency and
+  whether expected results arrive, including after an edit invalidates cached
+  work. Trace common fallbacks to the layer that owns the missing information
+  or repeated work and fix in-scope gaps there. Preserve safe handling of
+  incomplete coverage.
 - Check broken and incomplete source, unsaved dependencies, stale generations,
   Unicode positions and close/reopen where affected. Add coverage under
   [Writing Tests](../../../AGENTS.md#writing-tests). Update formatter and

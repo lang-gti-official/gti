@@ -1893,45 +1893,20 @@ function-local names: identities visible outside the entry document's
   request freshness rules remain in the protocol class. The exact reusable
   frontend-input identity/cache seam is extracted; broader state extraction
   should follow a concrete testability or feature need.
-- Semantic analysis of loaded declarations and root/entry-scoped HIR discovery
-  repeat on every accepted edit. Only library-only concrete instance analyses
-  are reused across snapshots; registration and primary body analysis are not
-  a reusable semantic checkpoint, and durable symbol identity is not
-  implemented. Trace evidence, not the old complete-HIR baseline, should select
-  the next repeated-edit optimization.
+- An edit can repeat registration, body checking and HIR discovery.
+  [Reusable frontend work](#reusable-frontend-work) describes each cache's
+  admission rules. Trace the work that still runs on ordinary edits before
+  choosing a reuse strategy.
 - Editor MIR checks callers of library-only instances against signature-only
   declarations, but MIR does not yet accept every call to a declaration as it
   accepts the call to the lowered body (see "Signature-only declarations" in
   [mir.md](mir.md)). A snapshot MIR rejects is analysed a second time with
   library-only bodies (`mirSignatureOnlyFallback` in the trace), so such a
-  snapshot costs both analyses on the first confirmation. Measured with a message-flow probe
-  (`didOpen`, then `didChange` edits with `GTI_LSP_UPDATE_DEBOUNCE_MS=0`, time
-  to the matching `publishDiagnostics`, phases from `GTI_LSP_FRONTEND_TRACE`)
-  on `examples/089-library-workflow.gti`, a steady edit fell from about
-  750-820 ms to about 370-410 ms (HIR 107 -> 59 ms over 564 -> 138 function
-  instances with 144 omitted bodies, MIR stage 360 -> 52 ms). Of the 197
-  single-file examples, 35 valid ones take the second analysis, such as
-  `examples/058-formatted-output.gti` (a steady edit 234 -> 320 ms): their
-  calls use a temporary argument, owned-pointee projection, stored-carrier
-  return or persistent-storage borrow that MIR verifies only against a
-  lowered callee.
-  Across the test fixtures the share is higher (542 of 1637). Removing that
-  fallback needs the MIR rules listed there to take their facts from the
-  signature contract.
-- In the earlier restricted-container implementation, omitting a library-only
-  body also left undiscovered the instances only
-  that body requests, and their instance diagnostics with them, even when a
-  library-only argument causes the error: `std::vector<std::string_view>`'s
-  `push_back` requests the storage helper whose analysis reports
-  `GTI-S2045`, so `gti check` rejects
-  `tests/coverage/rejections/own-x12-view-in-vector.gti` and the editor
-  publishes nothing. It was the only such difference across the examples and
-  test fixtures. Reporting them needs the closure of an omitted instance to
-  be discovered, or remembered as diagnostic-free from an earlier complete
-  lowering.
-  The cited fixture now checks an escaping owner lifetime rather than rejecting
-  borrowed container elements. The historical measurements above do not verify
-  editor parity for the new borrowed-storage implementation.
+  snapshot costs both analyses on the first confirmation. Compare current
+  editor diagnostics with a fresh check, including errors reachable only
+  through omitted instances. Measure how often this fallback occurs and its
+  impact on time to a usable result. [Earlier measurements](archive/engineering-history.md#editor-reanalysis)
+  describe a different container implementation.
 - Project analysis follows the package containing the opened document and the
   driver's default or explicitly selected profile on the host platform. Unique entry roots and
   single-target packages infer their target defines; shared/ambiguous sources
@@ -1946,15 +1921,20 @@ function-local names: identities visible outside the entry document's
 [ADR 005](../decisions/005-lsp-compiler-semantics.md) records why language
 features share compiler semantics.
 
-## Do Not Copy From clangd Yet
+## Interactive analysis
 
-GTI does not need C++ preambles/PCH, compile-command borrowing, macro
-spelling/expansion locations, background index shards, remote indexes,
-clangd-style full semantic translation-unit AST caches, or one worker per
-translation unit. The analysis pool is a fixed, small set of interchangeable
-workers. Parsed units, checked integer returns and library instance deltas
-each have their own admission rules. None of these caches retains a
-translation unit's semantic model.
+The pool uses interchangeable workers. Parsed units, checked returns and
+library instance deltas have distinct reuse rules. Evaluate alternative
+indexing and caching designs against the current dependency graph, freshness,
+memory use and interactive latency.
+
+For responsiveness work, replay a normal editing sequence over the protocol,
+including partial member names and a dependency edit. Check the expected
+suggestion for each current version. Compare time to the first useful result,
+typical and slow responses, and missing or stale results. Count empty replies
+separately so faster failures cannot improve the apparent latency. Use traces
+to attribute repeated work and distinguish background diagnostic publication
+from foreground completion.
 
 ### Foreign storage queries
 

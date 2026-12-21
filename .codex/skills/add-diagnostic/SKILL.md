@@ -5,8 +5,8 @@ description: Add, revise, or review a GTI compiler, source-loader, parser, seman
 
 # Add A GTI Diagnostic
 
-Read [diagnostic architecture](../../../docs/architecture/diagnostics.md) and the
-contract for the rule. Locate the earliest phase with enough information to
+Use the relevant [diagnostic architecture](../../../docs/architecture/diagnostics.md)
+sections and the contract for the rule. Locate the earliest phase with enough information to
 diagnose it. Use the existing structured diagnostic pipeline and the owning
 phase's registry. Reserve `GTI-B0001` for internal MIR/backend integrity.
 

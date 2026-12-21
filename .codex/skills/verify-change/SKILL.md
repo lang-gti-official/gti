@@ -6,9 +6,10 @@ description: Plan, run, and report proportionate validation for a GTI working-tr
 # Verify A GTI Change
 
 Inspect status and the full scoped diff. Use the requested base when supplied.
-Read [verification architecture](../../../docs/architecture/verification.md),
+Use the headings in [verification architecture](../../../docs/architecture/verification.md),
 [Writing Tests](../../../AGENTS.md#writing-tests), and the
-[risk and integration contract](../../../docs/architecture/agent-workflow.md#risk-based-batch-validation).
+[risk and integration contract](../../../docs/architecture/agent-workflow.md#risk-based-batch-validation)
+to find the sections that govern this change.
 
 Run the check planner from the repository root and inspect its candidates.
 It accepts `--base <ref>`, `--staged`, `--paths <path>...` or `--format json`.
@@ -17,6 +18,17 @@ It accepts `--base <ref>`, `--staged`, `--paths <path>...` or `--format json`.
 python3 .codex/skills/verify-change/scripts/plan_checks.py
 ```
 
+- Start with a representative user workload and follow the normal entry point
+  through its downstream consumers. Check an ordinary neighboring case and
+  relevant existing inputs for gaps in the result. Ask whether the change
+  lets users complete the intended task with the expected results and effort.
+- Check performance where the change can affect it. Compare interactive LSP
+  response time and result completeness after typical edits, build and cache
+  work avoided on repeat or incremental builds, and compiler time or memory
+  on representative inputs as applicable. Exercise common fallback paths.
+  Fix in-scope gaps during authorized implementation and report them during
+  read-only audits or reviews. Use the observed impact to choose which
+  focused checks belong in the change.
 - Choose gates from the changed invariant and affected consumer graph.
   For a fix, establish the reproducer fails on the parent for the intended
   reason where practical. Prove the new behavior with the exact regression,

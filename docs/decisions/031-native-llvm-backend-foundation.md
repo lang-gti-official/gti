@@ -92,7 +92,7 @@ failure, lifetime and execution-cost contracts on macOS and Linux.
 The [archived LLVM campaign](../plans/archive/implementation-sequence.md#llvm-production-backend-campaign)
 recorded how coverage, admission and native layout, ABI and runtime decisions
 informed executable lowering. Its assignments and milestones are historical.
-The [readiness audit](../architecture/backend.md#llvm-readiness-audit-2026-10-24)
+The [readiness audit](../architecture/archive/engineering-history.md#llvm-readiness-audit-2026-10-24)
 records the foundation's strengths and the remaining architectural obligations.
 
 GTI's internal native ABI and object layout belong to LLVM representation, while

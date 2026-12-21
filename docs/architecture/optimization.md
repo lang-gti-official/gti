@@ -286,11 +286,8 @@ O0/O1 do not run this pass. Deterministic missed remarks explain the rejected
 receiver, loan, target-effects, inheritance, cleanup, or failure-channel shape.
 Existing closed-call safety analysis stays conservative for virtual method
 declarations; static dispatch does not independently grant a safety discharge.
-The clean `2c8d4561` implementation's paired local-interface benchmark drops
-from 223.175 to 120.008 ms without a material control regression. Exact
-identities, candidate selection, compiler-time/size/memory controls, and the
-arm64 macOS/workload limitations are recorded in the
-[performance campaign](../plans/archive/performance-tooling.md#o-measure-02-exact-head-runtime-facility-campaign-2026-10-01).
+The [earlier receiver measurements](archive/engineering-history.md#local-receiver-measurements)
+record the original workload and controls.
 
 ### Closed-World Call-Site Facts
 
@@ -342,13 +339,7 @@ record is `devirtualize-call` / `exact-parameter-receiver`, with the
 `closedWorld` required analysis. Coherence replay re-derives the closed-world
 facts from the folded canonical candidate, then replays the record.
 
-On the `interface.gti` runtime probe (an interface helper taking `Update&`,
-called with a local `Linear`), arm64 macOS O3 medians drop from 374.97 to
-257.02 ms. That equals the local-receiver variant (257.41 ms) and is within 9%
-of the direct-call proxy (237.70 ms). Control probes emit byte-identical C++
-modulo checkout-path instance digests. GTI-only compile time is unchanged
-within noise. See
-[performance-tooling.md](../plans/archive/performance-tooling.md#closed-world-exact-parameter-receivers-2026-10-09).
+See the [historical parameter measurements](archive/engineering-history.md#parameter-receiver-measurements).
 
 Still conservative: receivers reached through pointers, owning pointees (the
 allocated `std::function` models), `this`, base subobjects, local reference
@@ -1101,8 +1092,8 @@ successful-path postconditions. Unrelated public-wrapper, nested-object,
 byte/array and destroy/reconstruct controls exercise independent proof replay.
 This lifetime-preservation profile alone supplies neither a raw-backed
 element envelope nor logical bounds. The independently described prefix and
-source-predicate profiles establish those facts for their admitted shapes;
-broader source-storage performance acceptance remains a separate campaign.
+source-predicate profiles establish those facts for their admitted shapes.
+Measure the combined cost on source workloads that use the relevant storage.
 
 Ordinary class construction and owned class returns transport independently
 proved scalar field envelopes, including parameterized member initializers.

@@ -50,6 +50,17 @@ records GTI's systems-language direction and performance requirements.
 
 ## Historical Records
 
+Use the relevant sections of current architecture documents for engineering
+decisions. Historical commands, measurements and earlier limitations describe
+the revision under review. Check current code and tests before relying on them.
+
+- [Verification records](architecture/archive/verification.md) preserve prior
+  validation runs and feature evidence.
+- [Engineering history](architecture/archive/engineering-history.md) collects
+  earlier designs, backend audits and benchmark results.
+- [Frozen C++ backend](architecture/archive/cpp-backend.md) records the retired
+  emitter's implementation.
+
 - [Plan archive](plans/archive/README.md) contains historical plans, sequences,
   roadmaps, and delivery records.
 - [Historical third-party audits](https://github.com/lang-gti-official/gti/blob/a7a05988f55092ad632b40cadb3898778c8a9eff/docs/third-party-audit/README.md) preserve evidence

@@ -40,26 +40,32 @@ are not permanent semantic constraints.
 ### Engineering ownership (2026-12-21)
 
 This revision supersedes the smallest-slice delivery preference and the
-readiness categories used in the archived plans. Establish what the user
-needs to accomplish and choose the architecture and scope from that goal.
-A request for a general capability includes the infrastructure necessary
-to deliver it through its production consumers. If MIR cannot represent
-the operation, extend the representation, verifier and lowering together.
+readiness categories used in the archived plans. Start with realistic programs,
+edits, and workflows that expose what the user needs to accomplish. Use those
+examples to find the affected families of operations before choosing scope.
+Trace current behavior and cost through the owning layers. Choose and own the
+engineering decisions needed to deliver within the authorized product scope,
+including major internal redesign when the evidence supports it. An existing
+limit in parsing, semantics, HIR, MIR, lowering, runtime, caching, or tooling
+can identify a prerequisite. If MIR cannot represent an operation, extend the
+representation, verifier, and production lowering together.
 
-Keep commits reviewable. Before calling the outcome complete, check realistic
-applications, the applicable families of inputs and their interactions.
-For example, a reuse experiment on single integer returns can establish a
-mechanism. General reuse needs evidence across representative edits, including
-changes to dependencies, and equivalent results from fresh compilation.
-Explain any remaining limitations and distinguish a checkpoint from delivery.
+Keep checkpoints reviewable. Assess ordinary hard cases, including interactions
+with other facilities, failure and recovery, and paths that fall back when an
+optimization or cache entry is unavailable. Test realistic users of the whole
+operation. For example, a reuse experiment on single integer returns can
+establish a mechanism. General reuse needs evidence across representative
+edits, including changes to dependencies, and equivalent results from fresh
+compilation. Check that users actually get the intended benefit. Passing
+correctness tests can coexist with pervasive cache fallback or an editor that
+misses the result a user needs. Explain what each checkpoint establishes and
+which prerequisites remain.
 
-Safety and architecture remain constraints on that work, not competing goals.
 Exact semantic authority, explicit ownership, deterministic cleanup, defined
-failure, phase boundaries, and rejection before backend entry remain accepted
-rules. Infrastructure-only work is also justified by the optimization
-architecture needed for efficient systems programs, without a pre-existing
-benchmark regression. Proof machinery must serve a specified correctness or
-execution-efficiency contract rather than be an outcome by itself.
+failure, and rejection before backend entry remain required. Infrastructure
+work can serve the optimization architecture needed for efficient systems
+programs. Connect each proof mechanism to a specified correctness or
+execution-efficiency contract.
 
 `1.0` is a soft, revisable readiness goal rather than a feature cutoff, scope
 freeze, or scheduling horizon. Work may move into or out of the path as real
@@ -136,6 +142,50 @@ representation appropriate to the API's invariant: an initialized-prefix
 sequence need not inherit arbitrary-slot occupancy bookkeeping merely to reuse
 an allocation abstraction. Any such migration must preserve failure cleanup,
 resource lifetimes and the actual supported element contracts.
+
+## Compiler, Build, and Tooling Performance
+
+Apply the same engineering responsibility to the cost of using GTI. For
+affected paths, consider compiler latency and peak memory, semantic analysis
+and repeated queries, clean and incremental builds, precompiled reuse, and
+tooling behavior. Identify where work occurs, what scales with source size or
+dependency fan-out, and what users experience. An architectural explanation
+of redundant analysis or invalidation can justify work before a timing
+regression is measured.
+
+Use evidence proportional to the claim and the affected workflow. For an
+incremental-build change, use representative edits and report rebuild work,
+cache reuse, and the fallback when inputs change. Check results against a
+fresh build. For a language-server change, check request latency and result
+completeness on representative projects, including incomplete edits and
+cross-file results when relevant. A fast response with missing symbols,
+diagnostics, or navigation targets can still fail the workflow. When timing
+claims matter, use comparable baselines and record conditions such as cache
+state and project size. Use the existing risk-based validation and integration
+gates.
+
+## Engineering Checks
+
+State general rules independently of any public library client, and prove
+them with unrelated user-defined types. Explain the split between source policy
+and compiler mechanism per operation.
+
+Keep ownership origins, access, escape boundaries, loan endpoints, transfer,
+and drop explicit through the affected phases. Justify any new or widened
+trusted exception next to its implementation and test its limits. For
+borrow-proof changes, exercise owners that can be freed, moved, or changed
+while the borrow is live. Cover applicable calls, interfaces, lambdas, globals,
+moves, and packages.
+
+For constant evaluation, preserve early availability for semantic decisions
+through staging or queries. Reuse typed identities and operations, preserve
+deterministic limits and source diagnostics, and compare compile-time and
+runtime results where both exist. Explain any interim AST-evaluator work and
+identify the required MIR support.
+
+For applicable changes, confirm that checked bodies, per-function facts, and
+machine code remain precompiled across package boundaries. Use
+`build-release/gti-test --package` and check for source fallback.
 
 ## Consequences
 

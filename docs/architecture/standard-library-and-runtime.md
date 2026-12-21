@@ -22,10 +22,10 @@ public std API in ordinary GTI
         -> host implementation / operating system
 ```
 
-## Module-only Phase 1 Status
+## Standard library modules
 
-This unreleased branch converts the standard library to explicit source module
-interfaces. `import std.name;` resolves through `stdlib/module-map.json`;
+Standard library interfaces use explicit source modules.
+`import std.name;` resolves through `stdlib/module-map.json`;
 `import std;` selects the map’s portable aggregate. The former `stdlib/modules`
 wrappers and legacy republication are removed. Keeping canonical source paths
 preserves trusted declaration identities rather than granting capabilities
@@ -36,8 +36,8 @@ The public map excludes internal iterator and panic interfaces. Library modules
 use same-owner quoted imports for those dependencies. Experimental optional has
 the explicit public name `std.experimental.optional`. Internal helper tests use
 disposable, explicitly registered test maps; production never exposes helpers
-solely to make a test compile. Public/detail declaration exports and full
-production acceptance remain tracked in the active phase 2 campaign.
+solely to make a test compile. Check exports against the module map and
+consumer imports when changing public visibility.
 
 ## Source Policy And Compiler Mechanisms
 
@@ -167,12 +167,8 @@ provide a deterministic test seam for exhaustion, rollback and matching release.
 
 ## Operation Ownership Ledger
 
-Initial evidence snapshot: 2026-10-08, reviewed against `14caa023`; reconciled
-against integrated 0.399.1 on 2026-10-11. Prefix and terminated-string rows
-describe delivered S-ALLOC-09 source policy, not an unmerged branch. This ledger
-classifies current ownership and remaining boundaries; it does not approve or
-schedule migrations. Source and owning tests take precedence when an
-entry becomes stale.
+The ledger describes which layer owns each operation. Verify entries against
+the current source and owning tests. See the [original evidence](archive/engineering-history.md#library-ownership-snapshot).
 
 ### How To Read The Landscape
 
@@ -484,13 +480,8 @@ Formatting allocates once per result in the common case:
   prefix, zero padding and digits straight into the output.
 - Text and `char` values are padded in place, with no temporary string.
 
-Results, spec validation and errors are unchanged. `tests/slow/stdlib/format/`
-compares a broad spec matrix with the output recorded before this layout, and
-it passes at O0 and O3. A `format("{}:{}", i, j)` result previously cost about
-five allocations: a digits string per integer, an exact-size output regrowth
-per append, and a regrowth for the literal. That drove a 2-5x gap to C++ in
-formatting-heavy code; see
-[performance-tooling.md](../plans/archive/performance-tooling.md#allocation-lean-formatting-2026-10-09).
+The matrix under `tests/slow/stdlib/format/` compares output across formatting
+specifications. See the [historical allocation measurements](archive/engineering-history.md#formatting-allocations).
 
 `std.io` composes source-defined partial reader/writer contracts, memory
 transports, exact transfer/line/copy helpers and owned buffering. Mutable spans
@@ -1760,9 +1751,8 @@ falls back to a descriptor-free allocation report. This primitive must be
 called at the detector, before cleanup. Verified MIR distinguishes allocation
 abort from contained failures; scalar/class/shared allocation and source
 infallible growth use that terminal path without an exhaustion cleanup edge.
-Mixed outcomes retain their other cleanup edges. Combined source-family,
-corpus and performance acceptance passed for S-ALLOC-08/09 in 0.397.0; see
-[verification](verification.md#source-prefix-ownership-and-allocation-abort-acceptance-03970).
+Mixed outcomes retain their other cleanup edges. See the
+[historical allocation checks](archive/verification.md#source-prefix-ownership-and-allocation-abort-acceptance-03970).
 
 A failure that ends a running async task also reports the awaits pending on it
 (RFC 0015 question 16). `std::async::run` calls

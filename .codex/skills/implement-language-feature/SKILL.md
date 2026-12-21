@@ -5,8 +5,9 @@ description: Implement or modify GTI source syntax or language semantics coheren
 
 # Implement A GTI Language Feature
 
-Establish the requested behavior from [AGENTS.md](../../../AGENTS.md), the
-[documentation index](../../../docs/index.md), accepted decisions, source and tests.
+Use the [documentation index](../../../docs/index.md) and document headings to
+locate applicable guidance, language rules and accepted decisions. Establish
+the requested behavior with that guidance, source and tests.
 Use [plan-feature](../plan-feature/SKILL.md) for design-only requests and
 [agent-workflow](../agent-workflow/SKILL.md) for implementation.
 

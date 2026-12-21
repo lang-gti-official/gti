@@ -2602,8 +2602,8 @@ diagnostics under complete analysis.
 
 ### Application return reuse
 
-[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) admits
-a subset of the scalar queries in the stage 3 experiment. The shared
+The [application return cache](https://github.com/lang-gti-official/rfcs/pull/18)
+replays specific checked expressions. The shared
 `analyzeFunctionBody` path asks `analyzeApplicationReturn` after registration,
 signature checks and parameter binding. A hit replaces statement checking
 for a single return. Enclosing flow checks, function contracts, HIR, MIR
@@ -2623,7 +2623,10 @@ answer. Larger requests fall back to normal checking. A missing result,
 eviction or `FrontendOptions::reuseApplicationBodies = false` leaves all
 semantic work on the ordinary path. The semantic body census counts fresh
 statement checks. The two application hit counters count restored returns
-separately from whole instance reuse.
+separately from whole instance reuse. To judge usefulness, compare ordinary
+multi-file edits with fresh checks. Include calls, generic functions and
+borrowed values where relevant. Count misses and invalidations alongside
+hits and measure the remaining analysis time.
 
 ### Instance Reuse Across Snapshots
 
@@ -4049,7 +4052,7 @@ re-establishes its exact dependency in the caller rather than inventing a new
 root. Uses, endpoints and suspension are MIR's.
 
 A value whose class type has no borrowed state can still carry one owner
-dependency at a direct text field (`L-OWN-02`, phase 1). Constructor and
+dependency at a direct text field. Constructor and
 designated-construction selection mark the call `dependentTextPublication`
 and record a `BorrowedFieldOrigin` from the dynamic argument to the field.
 They do not record a complete dependency set: like a dynamic view, the value
@@ -4073,7 +4076,7 @@ text fields of its formals and receiver for relays. Such a scope is a
 non-generic, non-virtual GTI function or method body, including a method of
 a generic class, outside lambdas, constructors and destructors. The ownerless
 obligations it used to infer for callers (`FunctionInfo::ownerlessTextFields`
-and `ownerlessTextParameters`) are retired (L-OWN-02 phase 4):
+and `ownerlessTextParameters`) are retired:
 `requireOwnerlessTextParameter` and `requireOwnerlessTextField` record
 nothing, and a store of a formal's text is checked as a borrow by MIR, whose
 store summary tells callers what the function keeps. The bookkeeping below
@@ -4109,7 +4112,7 @@ Inside the scope:
   result is a reference to text, and it lets `recordTextFieldCall` relay a
   dependent receiver before the concrete callee exists.
 - `finalizeTextFieldContracts` visits each unconsumed use; it records no
-  requirement since phase 4.
+  requirement.
 
 A return of one such field publishes a field-sourced result in the shared
 summary instead of a requirement: `returnBorrowOrigin` is Argument or
@@ -4169,7 +4172,7 @@ set is recorded for it.
   records it as its retained loan, as a local initialized from a published
   field read does, and an `auto&` binding is `GTI-S2045`.
 
-Phase 2b publishes through payload-enum fields at a path `[field, payload]`:
+Publication flows through payload-enum fields at a path `[field, payload]`:
 - `ownerlessTextConstructorInputs` also recognizes, from declarations, an
   initializer `field(E::v(formal))` or `field(E<T>::v(std::move(formal)))`
   whose enum, resolved in the class's namespace, is the field's type. Each
@@ -4222,7 +4225,7 @@ Phase 2b publishes through payload-enum fields at a path `[field, payload]`:
   publishable argument type there, and a call relays and forwards nothing
   into it, so a container cannot store a dependent value.
 
-Phase 2c publishes through conversions, constructor field relays and
+Publication flows through conversions, constructor field relays and
 returns:
 - A contextual construction's one expression node is both the argument and
   the converted value. `recordContextualConstruction` notes a dependent
@@ -4249,10 +4252,9 @@ returns:
   or receiver's payload-enum field at any read other than the switch subject
   being analyzed (`observedSwitchSubject`). An instance analysis reads its
   receiver at the instance type, so a type-parameter field that is a payload
-  enum there is covered. Before 0.468.0, copying, borrowing or storing such
-  a field let a dependent value's payload escape.
+  enum there is covered. Check copies, borrows and stores for escaping payloads.
 
-Phase 3 nests dependent values in fields and payloads:
+Publication nests dependent values in fields and payloads:
 - `ConstructorTextInput::wholeValue` records an initializer storing a
   by-value formal of a nested text class (`nestedTextClass`: a publishable
   class with a text path under it) whole in a field or payload of its type,
@@ -4308,7 +4310,7 @@ region for a carrier reference (GTI-S2127 unless it outlives the result),
 and, for a by-value parameter, storage that MIR reports escaping.
 
 A function may return a fresh value that holds one of its by-value text
-formals in a direct text field (phase 2a). Its `publishedTextFields` lists
+formals in a direct text field. Its `publishedTextFields` lists
 each such (formal, field) relay; it is a callee fact, not a return-borrow
 summary, so an ownerless call keeps no result borrow.
 - `relayReturnedTextFormal` runs at a construction of the function's own
@@ -4345,7 +4347,7 @@ A dependent argument or receiver records a `TextDependentRelay` with its
 designated fields, while its scope is live. The request's own finalization
 consumes it once every body that feeds the relays is analyzed. A callee that
 keeps the text is checked by MIR through its store summary; the semantic
-`GTI-S2045` for a relay into such a callee is retired (L-OWN-02 phase 4). A callee that returns a
+`GTI-S2045` for a relay into such a callee is retired. A callee that returns a
 reference to text records a relay only as a receiver relay: its
 `returnedTextReference` names the receiver's direct text field that each of
 its returns designates. `textReferenceReturnSummary` computes it before
@@ -4383,7 +4385,7 @@ ownerless. The tracking is flow-insensitive, as MIR, which sees every write of
 a local, is: a local view that is ever given such text holds it for its whole
 scope. `finalizeCapturedText` decides the escapes when the body completes. A
 function return reports `GTI-S2045` with a captured-text hint; a store is
-checked as a borrow by MIR (L-OWN-02 phase 4); an argument's call use is
+checked as a borrow by MIR; an argument's call use is
 marked as not ownerless; and a lambda return sets the lambda's
 `capturedTextResult`, which makes each call of
 it captured text again. Forming a GTI invocation pointer from such a lambda is
@@ -5029,35 +5031,28 @@ publishing a declaration. Borrowed type references alone are not borrow summarie
 This adds no AST/HIR/MIR parallel type system and no normal compilation path.
 
 
-### Imported scalar declarations (bounded separate compilation)
+### Imported typed declarations
 
-The executable artifact profile projects primitive parameter and primitive or
-`void` result metadata into ordinary exported declarations on a virtual source
-unit. The driver marks
-the loaded unit with `compiledScalarInterface`; source syntax cannot create this
-provenance and the marker grants no compiler-private capabilities. The semantic
-source seal and cache context retain it.
+The compiler projects compiled interfaces into exported declarations on a
+virtual source unit. The driver marks the unit with `compiledScalarInterface`.
+The name survives from the [earlier scalar profile](archive/engineering-history.md#scalar-imports).
+Source syntax cannot mint that provenance or gain compiler-private access.
 
-Definition closure permits a declaration on that unit only for the bounded
-nongeneric, safe scalar signature with no defaults or ownership/callable
-summaries. Ordinary unresolved source calls continue to emit the existing
-missing-definition diagnostic. Imported calls remain opaque and conservatively
-fallible. After lowering, the compiler validates an explicit binding for each
-remaining GTI declaration before LLVM can emit it. The producer separately
-checks explicit export and the exact signature and preserves checked failure
-propagation through the verified linkage plan; object code does not
-supply semantic authority. For project targets, compiler-owned export selection
-resolves each manifest-selected name against the root unit's lowered declaration
-records before constructing keys. The manifest supplies logical package/target
-identity; the source graph supplies the root module identity. A selected name
-exports its explicitly exported overloads. Missing, entirely private and
-imported-unit selections cannot become exports by manifest fiat.
+For a bodyless function on that unit, definition closure checks the exported,
+safe, non-member signature. It excludes generic parameters, packs, defaults,
+constexpr functions and private capabilities. Despite their historical names,
+`isCompiledScalarValueType` and `isCompiledScalarResultType` also admit concrete
+class and enum identities and a single reference layer with read-only or
+mutable access. Only results can be `void`. Type eligibility alone cannot
+establish a valid import. The [typed driver profile](build-and-driver.md#executable-typed-separate-compilation-profile)
+describes metadata, borrowing, eligibility, compatibility and dependency checks.
 
-This is not a general semantic metadata importer. Nominal types, borrowed
-contracts, generics and semantic-shaping constants still require the F1/F3
-schemas and staged query work in [ADR 032](../decisions/032-compiled-library-bundles.md).
-See the [scalar driver profile](build-and-driver.md#executable-scalar-separate-compilation-profile)
-for linkage, compatibility and the runnable source-absent example.
+Ordinary unresolved calls still require a definition. Imported calls retain
+conservative failure handling. The compiler verifies bindings before LLVM
+emission. A manifest selects exported overloads from the root module and
+supplies package and target identity. It cannot publish private declarations
+or turn an imported unit's declarations into local exports.
+See [ADR 032](../decisions/032-compiled-library-bundles.md) for design rationale.
 
 ### Implicit call argument construction
 

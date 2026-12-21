@@ -5,7 +5,7 @@ description: Implement or modify GTI direct compilation, gti_driver, gti.toml ma
 
 # Implement A GTI Build Feature
 
-Read [build and driver architecture](../../../docs/architecture/build-and-driver.md)
+Locate the relevant sections of [build and driver architecture](../../../docs/architecture/build-and-driver.md)
 and trace current CLI, driver, frontend and relevant tooling behavior. Apply
 [agent-workflow](../agent-workflow/SKILL.md), or use
 [plan-feature](../plan-feature/SKILL.md) for a design-only request.
@@ -19,6 +19,12 @@ and trace current CLI, driver, frontend and relevant tooling behavior. Apply
   path containment, symlink safety and atomic publication. Consider failure,
   retries and partial artifacts at the operation's real entry points. Implement
   missing dependencies of the outcome in the owning layer.
+- Before choosing scope, exercise the affected command on a representative
+  project. For incremental or cache behavior, compare the initial build, an
+  unchanged rebuild, and a typical edit. Check outputs and measure work
+  avoided, such as compilation or linking, along with elapsed time where
+  it matters. Trace cache misses and other common fallbacks, and fix in-scope
+  cases that repeat unnecessary work or leave the project workflow incomplete.
 - Use project transcripts for observable CLI and manifest behavior and unit
   tests for pure model logic. Cover precedence, invalid inputs, native failure
   and installed resource discovery as applicable. Follow

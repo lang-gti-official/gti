@@ -677,6 +677,22 @@ record includes executed commands, head, base and time. Any changed commit or
 dirty source requires verifying again; an advancing main does not, because the
 merge queue validates the combination. Failed checks never mark the task ready.
 
+For fixes, record the parent failure for the intended reason. Bound
+resource-exhaustion reproduction and record the concrete reason when the
+parent failure cannot be reproduced. Check execution, cleanup, and rejection
+where applicable to code-generation changes. For an assigned integration
+failure, reproduce only the failing tests. The designated integrator's
+remote batch procedure below covers degraded-mode validation.
+
+Follow the [UI test guide](../../tests/ui/README.md) for fixture placement,
+directives, budgets, and runner usage. Use one behavior per fixture and start
+source fixtures with a `// ` line describing the proof. Use the narrowest
+import and exhaustive rejection annotations. Run changed fixtures with
+`build-release/gti-test <path-or-substring>` and review any `--bless` diff.
+New-style tests need no CMake, ownership, or inventory registration. A
+justified removal or downgrade of an expectation in a compiler PR needs a
+reason on a `- expectations:` line in its `Validation:` block.
+
 `finish` hands the PR to a rollup (below) or registers native GitHub
 `enablePullRequestAutoMerge` with `expectedHeadOid` equal to the validated head.
 A branch that moved before registration is refused. GitHub owns the durable
@@ -1143,9 +1159,9 @@ queue excludes on the named platforms until their linked issue is fixed. Every
 entry names exactly one registered test, its platforms, a
 `lang-gti-official/gti` issue, the reason and the date. The smoke cannot be
 quarantined, and every shard of a platform must apply the same exclusions. The
-gate prints the exclusions it applied. Adding an entry is a reviewed change
-that runs the complete suite, and it is only for a failure reproduced on a clean
-`main` build, never for a regression a pull request introduces. The fix for a
+gate prints the exclusions it applied. Adding an entry requires review and
+complete-suite evidence in addition to the ordinary fast queue checks. Add
+an entry only for an existing failure reproduced on a clean `main` build. The fix for a
 quarantined test removes its entry in the same change.
 
 A ready, full-mode pull request declares its evidence in a `Validation:` block
@@ -1154,16 +1170,18 @@ items list CTest names only; other items are prose for reviewers. A new
 `gti-test` case is declared as `gti_test_ui` (a `tests/unit/` case as
 `gti_unit_tests`), never by a per-test name; verify with `-R '^gti_test_ui'`,
 which also selects the `tests/ui` shards the CI gate runs beside it.
-`validation_checks.py declared` parses the block: the plan job rejects a missing
-or malformed declaration, and the `fast` job re-runs the declared tests by exact
-name on both platforms. Each one must be registered and enabled. The body is
-untrusted input, so a name must match the CTest name grammar and reaches CTest
-only as an escaped, anchored pattern. `finish` enforces the same declaration
-locally and refuses a declared test that the recorded `verify` checks did not
-select. A test counts as selected when a `ctest -R` or `--tests-regex` pattern
-matches it or a focused validation plan names it. The re-run guards against a
-claimed but unrun or host-specific result; the merge queue still runs the
-complete suite.
+The plan job uses `validation_checks.py declared` to parse the block and
+rejects missing or malformed declarations. The `fast` job selects declared
+tests by exact name when the gate's fast checks have yet to cover them.
+On macOS it selects only tests in the `darwin` set. Each selected test must
+be registered and enabled. The PR body is untrusted input. A name must match
+the CTest name grammar and reaches CTest only as an escaped, anchored pattern.
+`finish` enforces the same declaration locally and requires every declared
+test to appear in the recorded `verify` selection. A test counts as selected
+when a `ctest -R` or `--tests-regex` pattern matches it or a focused
+validation plan names it. The merge queue runs the required fast checks on
+the integration candidate. The full-validation workflow runs the complete
+per-commit inventory across the required platform shards after merge.
 
 A queue failure belongs to the change that introduced it. The queue removes
 that PR and rebuilds the entries behind it, so other work keeps merging; the
@@ -1356,8 +1374,9 @@ plumbing and pushed as `codex/revert-<pr>-<sha10>`, whose message carries
 (no full validation of main containing the merge has passed, so no channel
 carries it). It never changes `VERSION`; a fragment the merge added is removed
 with it. The PR is labelled `auto-revert` and `rollup=never`, its body carries
-a `Validation:` block declaring the failing CTest names as T1 (PR CI re-runs
-them), and the bot registers merge-when-ready for its exact head, so it joins
+a `Validation:` block declaring the failing CTest names as T1 for PR CI's
+declared-test selection, and the bot registers merge-when-ready for its
+exact head, so it joins
 the queue alone once its own `CI gate` passes. It does not jump the queue:
 jumping rebuilds every entry already in it, and the App's right to do so is
 unverified. The original PR gets a comment with the failing jobs and tests,

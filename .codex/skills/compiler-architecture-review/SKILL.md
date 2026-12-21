@@ -5,9 +5,10 @@ description: Review or design structural changes to the GTI compiler and tooling
 
 # Review GTI Compiler Architecture
 
-Read the [documentation index](../../../docs/index.md), owning architecture documents
-and applicable decisions. Trace concrete examples through source, tests and
-production consumers before concluding where a responsibility belongs.
+Use the [documentation index](../../../docs/index.md) and document headings
+to locate the owning architecture sections and decisions. Trace an ordinary
+user task through production entry points, source, tests and consumers before
+choosing scope or deciding where a responsibility belongs.
 
 - Identify each fact's producer, authoritative representation, lifetime and
   consumers. Syntax belongs to lexer/parser/AST, resolved meaning to semantics,
@@ -19,8 +20,14 @@ production consumers before concluding where a responsibility belongs.
 - Examine compiler queries, caching, package serialization, invalidation,
   source provenance, diagnostics and tooling at affected boundaries. Check
   round trips and real consumer behavior where representation changes.
-- Compare plausible designs against correctness, expressiveness, compile-time
-  and runtime costs, upgrade implications and the resulting maintenance load.
+- Challenge whether each design covers ordinary inputs and neighboring
+  cases needed to complete the user task. Trace common fallbacks and account
+  for lost results, repeated work and prerequisite fixes when selecting scope.
+- Compare plausible designs on representative workloads. Check LSP response
+  time and missed results during routine edits, work avoided by incremental
+  builds and caching, compiler time and memory, and runtime costs wherever
+  affected. Consider correctness, expressiveness, upgrade implications and
+  maintenance load.
   Make a recommendation with evidence. Identify prerequisites and incorporate
   them into the proposed outcome when required. Evaluate past restrictions
   against current capabilities and revisit accepted decisions explicitly.

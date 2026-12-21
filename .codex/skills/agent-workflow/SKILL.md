@@ -7,8 +7,8 @@ description: Carry GTI implementation tasks through isolated branches, published
 
 Use [AGENTS.md](../../../AGENTS.md) and the [implementation contract](../../../docs/architecture/agent-workflow.md)
 as the authority for publication, validation, integration and cleanup. Before
-substantial work, read the [documentation index](../../../docs/index.md) and the
-applicable ownership documents. Route new feature proposals through
+substantial work, use the [documentation index](../../../docs/index.md) and
+document headings to locate the applicable ownership sections. Route new feature proposals through
 [plan-feature](../plan-feature/SKILL.md).
 
 - Inspect status, preserve other work and follow the [chat title contract](../../../docs/architecture/agent-workflow.md#sidebar-task-titles).
