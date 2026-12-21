@@ -45,10 +45,10 @@ void BuildMemo::open(std::filesystem::path file) {
     return;
   std::ifstream input(state.file, std::ios::binary);
   const std::string text{std::istreambuf_iterator<char>(input), {}};
+  ProjectRecords::read(text);
   std::string_view rest = text;
   if (!rest.starts_with(format))
     return;
-  ProjectRecords::read(text);
   rest.remove_prefix(format.size());
   while (!rest.empty()) {
     const auto tab = rest.find('\t');

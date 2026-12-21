@@ -77,7 +77,10 @@ CheckedLibrary::CheckedLibrary(const ExecutableBuildRequest &request)
 std::optional<ProjectLibrarySnapshot> CheckedLibrary::find() const {
   try {
     std::ifstream file(file_, std::ios::binary);
+    if (!file)
+      return std::nullopt;
     const std::string text{std::istreambuf_iterator<char>(file), {}};
+    ProjectRecords::read(text);
     std::string_view rest = text;
     if (takeLine(rest) != format || takeLine(rest) != key_)
       return std::nullopt;
@@ -96,7 +99,6 @@ std::optional<ProjectLibrarySnapshot> CheckedLibrary::find() const {
       return std::nullopt;
     result.bytes =
         std::make_shared<const std::string>(readCompiledLibraryFile(artifact_));
-    ProjectRecords::read(text);
     return result;
   } catch (const std::exception &) {
     return std::nullopt;

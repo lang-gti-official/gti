@@ -24,7 +24,9 @@ std::set<std::string, std::less<>> written;
 void ProjectRecords::open(const std::filesystem::path &cache) {
   const auto path = cache.lexically_normal();
   const std::scoped_lock lock(mutex);
-  // Compiled packages lie beside the cache and are reused without it.
+  // Compiled packages lie beside the cache and are reused without it. This
+  // look is secondary, as the cache can be elsewhere: the guard for packages
+  // is the report in findLocalCompiledPackage.
   for (const auto &place : {path, path.parent_path() / "packages"}) {
     if (!opened.insert(place).second)
       continue;

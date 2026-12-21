@@ -565,12 +565,12 @@ bool ApplicationRecords::read() {
   if (!input)
     return false;
   const std::string contents{std::istreambuf_iterator<char>(input), {}};
+  ProjectRecords::read(contents);
   const auto size =
       contents.size() - std::min(contents.size(), digest({}).size());
   const auto body = std::string_view(contents).substr(0, size);
   if (contents.substr(size) != digest(body))
     throw std::invalid_argument("damaged application record");
-  ProjectRecords::read(contents);
   Reader in(body);
   if (in.text() != schema || in.text() != producer_)
     return miss("a dependency or the configuration changed");

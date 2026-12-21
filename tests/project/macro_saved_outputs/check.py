@@ -134,7 +134,8 @@ def records():
 
 def targets():
     """A target built second restores what the first one recorded. Its proofs
-    are those of a build of that target alone."""
+    are those of a build of that target alone, also of a macro of its own that
+    uses another constant."""
     namespace = secrets.token_hex(32)
     saved = []
     try:
@@ -144,8 +145,16 @@ def targets():
             for name in ("first", "second"):
                 with (app / "gti.toml").open("a") as manifest:
                     manifest.write(f'\n[targets.{name}]\nkind = "test"\nroot = "src/{name}.gti"\n')
+                if name == "second":
+                    local = (app / "src/local.gti").read_text()
+                    for old, new in (("module local;", "module other;"), ("!= 11", "!= 13"),
+                                     ("= lib::value(4);", "= lib::value(4) + 2;")):
+                        assert old in local, old
+                        local = local.replace(old, new)
+                    (app / "src/other.gti").write_text(local)
                 (app / f"src/{name}.gti").write_text(
                     (app / "src/main.gti").read_text().replace("int main()", "int total()")
+                    .replace("local.gti", "local.gti" if name == "first" else "other.gti")
                     + "\n[[test]] void runs() { int sum = total(); }\n")
             status, report, states = build(namespace, {}, "targets", ("test", *selected))
             assert status == 0, "\n".join(report)

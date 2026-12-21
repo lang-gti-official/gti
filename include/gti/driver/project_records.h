@@ -16,7 +16,8 @@ public:
   static void open(const std::filesystem::path &cache);
   // A record written by this process, and one it read back. A second build
   // can write into the same directory while this one runs, so a record that
-  // this process did not write counts as another build's.
+  // this process did not write counts as another build's, also when the
+  // reader then refuses it.
   // The memory covers the whole process. A later target can restore what an
   // earlier one recorded and still save its proofs: this process derived
   // those records from a clean start, and the digest shows that the bytes are

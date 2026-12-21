@@ -2846,6 +2846,8 @@ readCompilationObjects(const std::filesystem::path &path, std::string_view key,
     return std::nullopt;
   std::string detail;
   auto record = readTextFile(path, detail);
+  if (record)
+    ProjectRecords::read(*record);
   constexpr std::size_t digestLength = 64;
   const auto headerSize = key.size() + digestLength;
   if (record && record->size() > headerSize && record->starts_with(key)) {
@@ -2875,10 +2877,8 @@ readCompilationObjects(const std::filesystem::path &path, std::string_view key,
           objects.emplace_back(payload.substr(0, *size));
           payload.remove_prefix(*size);
         }
-        if (objects.size() == *count && payload.empty()) {
-          ProjectRecords::read(*record);
+        if (objects.size() == *count && payload.empty())
           return objects;
-        }
       }
     }
   }
@@ -2999,10 +2999,10 @@ public:
         continue;
       std::string error;
       auto bytes = readTextFile(slot->path, error, maximumBytes);
-      if (bytes && *stamp == id + digestText(*bytes)) {
+      if (bytes)
         ProjectRecords::read(*bytes);
+      if (bytes && *stamp == id + digestText(*bytes))
         return bytes;
-      }
     }
     return {};
   }
