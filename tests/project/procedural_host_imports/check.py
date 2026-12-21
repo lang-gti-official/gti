@@ -13,7 +13,7 @@ TYPES = [f"{sign}int{width}_t" for sign in ("", "u") for width in (8, 16, 32, 64
 NAMESPACE = secrets.token_hex(32)
 ROOTS = [Path(pwd.getpwuid(os.geteuid()).pw_dir) / f".gti-macro-{kind}-v1" / NAMESPACE
          for kind in ("expansions", "producers", "libraries")]
-HEAD = "export module library;\nimport std.syntax;\n"
+HEAD = "export module library;\nimport std.memory;\nimport std.syntax;\n"
 MACRO = """
 export #macro(proc) std::syntax::expr pick(std::syntax::tokens input) {
   if (work(int(std::syntax::size(input)) - 3) == 123456)
@@ -99,6 +99,14 @@ operations = "".join(f"""constexpr int each_{t}(int n) {{
   return 0;
 }
 class Block { public: mut int[256] items = {}; constexpr Block() {} };
+constexpr int taken(int n) {
+  mut Block from{};
+  from.items[200] = n;
+  unsafe {
+    Block to = std::take_at(&from);
+    return to.items[200] - n;
+  }
+}
 constexpr Block fill(int n) { mut Block b{}; b.items[7] = n; return b; }
 constexpr int storage(int n) {
   mut int[512] many = {};
@@ -110,7 +118,7 @@ constexpr int storage(int n) {
 # Request 0 runs every accepted conversion and operation, each later request
 # one refused conversion.
 code = "".join(conversion(n, case) for n, case in enumerate(refused + accepted)) + operations
-every = "real(n) + storage(n)" + "".join(f" + each_{t}(n)" for t in TYPES)
+every = "real(n) + storage(n) + taken(n)" + "".join(f" + each_{t}(n)" for t in TYPES)
 code += "constexpr int all(int n) {\n  mut int total = " + every + ";\n" + "".join(
     f"  if (case_{n}(n) == 123456) return 123456;\n"
     for n in range(len(refused), len(refused + accepted))) + "  return total;\n}\n"

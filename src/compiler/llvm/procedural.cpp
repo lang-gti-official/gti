@@ -7,6 +7,7 @@
 #include "payloads.h"
 #include "placement.h"
 #include "places.h"
+#include <llvm/IR/IntrinsicInst.h>
 
 namespace lang::native_llvm {
 using namespace macro_abi;
@@ -2368,6 +2369,25 @@ void emitEntry(Session &session) {
 
 namespace lang {
 namespace {
+// llvm.memcpy may call the C library, by size and target. Every copy here has
+// a fixed size, so ask for the form that is always expanded in place.
+void inlineCopies(llvm::Module &module) {
+  std::vector<llvm::MemCpyInst *> copies;
+  for (auto &function : module)
+    for (auto &block : function)
+      for (auto &op : block)
+        if (auto *copy = llvm::dyn_cast<llvm::MemCpyInst>(&op);
+            copy && !copy->isForceInlined() &&
+            llvm::isa<llvm::ConstantInt>(copy->getLength()))
+          copies.push_back(copy);
+  for (auto *copy : copies) {
+    llvm::IRBuilder<> ir(copy);
+    ir.CreateMemCpyInline(copy->getRawDest(), copy->getDestAlign(),
+                          copy->getRawSource(), copy->getSourceAlign(),
+                          copy->getLength(), copy->isVolatile());
+    copy->eraseFromParent();
+  }
+}
 // A procedural host image imports nothing, so code generation may use only
 // what every supported target expands inline. Anything else is refused on
 // every host, not only on the one whose target would call the C library
@@ -2444,6 +2464,7 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
       throw BackendUnsupportedError("unexpected procedural module data");
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
+  inlineCopies(session.module());
   requireInline(session.module());
   auto artifact = session.emitObject(ir);
   if (artifact.objects.size() != 1)
