@@ -4973,14 +4973,24 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
             const PhaseTimeScope phase("staged-program-prove-again");
             reuse.effects = effects;
             reuse.effectsOnly = true;
+            const auto start = std::chrono::steady_clock::now();
             std::vector<MirLoweringError> ignored;
             const auto fresh = lower(hir, metadata, &reuse, ignored);
             reuse.effectsOnly = false;
-            if (fresh && mir_detail::StagedProgramCodec::encode(
-                             fresh->program(), model, locals) == *entry)
+            const bool same =
+                fresh && mir_detail::StagedProgramCodec::encode(
+                             fresh->program(), model, locals) == *entry;
+            if (same)
               record(*fresh, key, *entry);
             else
               effects->complete = false;
+            if (std::getenv("GTI_TRACE_MACRO_UNITS"))
+              std::fprintf(
+                  stderr, "macro-prove-again same=%u us=%llu\n", unsigned(same),
+                  static_cast<unsigned long long>(
+                      std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - start)
+                          .count()));
           } else if (effects)
             effects->complete = false;
           return result;

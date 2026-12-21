@@ -50,6 +50,7 @@ public:
   }
   void recordRoundBody(bool reused);
   void recordEndpointBodyReuse();
+  void recordStructureCheck();
   bool enabled() const { return cache != nullptr; }
   bool functionReceiptsEnabled() const;
   // The verified program goes on to a package's backend.

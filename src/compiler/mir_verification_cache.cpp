@@ -79,7 +79,8 @@ struct MirVerificationCache::Storage {
   std::atomic<std::size_t> replayedPrograms{0}, replayedConstants{0};
   FactTable<MirDominanceInfo> dominance;
   FactTable<std::monostate> boundaries;
-  std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0};
+  std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0},
+      structureChecks{0};
   // Restore once before analysis. Retain only functions reached and proven by
   // this invocation when publishing the next receipt set.
   static constexpr std::size_t maxReceipts = 65536,
@@ -339,6 +340,9 @@ std::string MirVerificationCache::verifiedFunctionSnapshot() const {
 std::size_t MirVerificationCache::restoredProceduralBodyHits() const {
   return storage->proceduralHits;
 }
+std::size_t MirVerificationCache::bodyStructureChecks() const {
+  return storage->structureChecks;
+}
 std::size_t MirVerificationCache::restoredFunctionHits() const {
   std::lock_guard lock(storage->functionMutex);
   return storage->functionHits;
@@ -488,6 +492,10 @@ static void incrementMetric(std::size_t &value) {
 void VerificationSession::recordEndpointBodyReuse() {
   if (work)
     incrementMetric(work->mirEndpointBodyReuses);
+}
+void VerificationSession::recordStructureCheck() {
+  if (cache)
+    ++cache->storage->structureChecks;
 }
 void VerificationSession::recordRoundBody(bool reused) {
   if (cache && reused && !effectsOnly)

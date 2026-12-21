@@ -80,6 +80,8 @@ public:
   [[nodiscard]] std::size_t restoredFunctionHits() const;
   [[nodiscard]] std::size_t restoredProceduralBodyHits() const;
   [[nodiscard]] std::size_t restoredFunctionLoanHits() const;
+  // Bodies whose structure was verified in full, not answered by a receipt.
+  [[nodiscard]] std::size_t bodyStructureChecks() const;
 
 private:
   friend class mir_detail::VerificationSession;

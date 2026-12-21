@@ -5976,6 +5976,12 @@ auto SemanticVisitor::Impl::restoreAttemptCheckpoint(
   if (requirementQueryWork)
     *requirementQueryWork = checkpoint.requirementQueryCharged;
   semanticModel.restoreNativeObjectLayoutMark(checkpoint.nativeObjectLayout);
+  // A staging worker copied the model with the discarded mark. Only a build
+  // that staged something in this attempt has one, so do not let it pass the
+  // mark on to a later evaluation.
+  if (!checkpoint.nativeObjectLayout && stagedWorker.impl &&
+      stagedWorker.impl->semanticModel.nativeObjectLayoutMarked())
+    stagedWorker = {};
 }
 
 auto SemanticVisitor::Impl::reapplyAttemptCharges(const AttemptCheckpoint &from,

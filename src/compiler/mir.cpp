@@ -13751,6 +13751,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                observations, program, analysis, reuse,
                                functionKey);
   }
+  if (reuse)
+    reuse->recordStructureCheck();
   if (auto sourceDebug = verifyMirSourceDebugStructure(body, owner);
       !sourceDebug.valid())
     return sourceDebug;

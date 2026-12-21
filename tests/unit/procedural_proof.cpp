@@ -3,6 +3,8 @@
 #include "gti/frontend.h"
 #include "unit_test.h"
 #include <cstdlib>
+#include <iostream>
+#include <map>
 
 GTI_UNIT_TEST(procedural_proof) {
   using namespace lang;
@@ -117,5 +119,102 @@ GTI_UNIT_TEST(procedural_proof) {
   saved.pop_back();
   require(!Codec::load("key", result.semantics, entry->declaration,
                        unit->syntaxTypes()));
+  return 0;
+}
+
+// A proof keeps only what the build that saves it has proved itself.
+GTI_UNIT_TEST(procedural_proof_proves_again) {
+  using namespace lang;
+  const auto require = [](bool ok, const char *what) {
+    if (!ok) {
+      std::cerr << what << '\n';
+      std::exit(1);
+    }
+  };
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto stdlib = root / "stdlib";
+  static std::size_t proofs = 0;
+  static const MacroProofAccess host{
+      [] { return true; }, [](std::string_view) { return std::string{}; },
+      [](std::string_view, std::string_view) { ++proofs; }};
+  installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
+                               MirProceduralRequest &, size_t, size_t,
+                               std::uint64_t,
+                               bool *) { return MirProceduralEvaluation{}; },
+                            &host);
+
+  class Store final : public StagedMacroStore {
+  public:
+    mutable std::map<std::string, std::string, std::less<>> programs;
+    std::optional<std::string> read(std::string_view key) const override {
+      const auto found = programs.find(key);
+      return found == programs.end() ? std::nullopt
+                                     : std::optional(found->second);
+    }
+    void write(std::string_view key, std::string_view program) const override {
+      programs.insert_or_assign(std::string(key), std::string(program));
+    }
+    void writeRetryHint(std::string_view, std::string_view) const override {}
+  };
+  struct Build {
+    std::size_t proofs, checks, hits, programs;
+    std::string receipts;
+  };
+  const auto build = [&](const std::shared_ptr<Store> &store,
+                         const std::string &receipts) {
+    FrontendOptions options;
+    options.stopAfter = FrontendPhase::Semantics;
+    options.mirVerificationCache = std::make_shared<MirVerificationCache>();
+    auto &cache = *options.mirVerificationCache;
+    cache.setStagedMacroStore(store);
+    cache.restoreVerifiedFunctionSnapshot(receipts, true);
+    proofs = 0;
+    const auto result = Frontend(options).analyze(
+        root / "tests/project/procedural_terminator_location/main.gti",
+        std::nullopt, {stdlib / "prelude.gti"}, {}, {stdlib});
+    return Build{
+        proofs, cache.bodyStructureChecks(), cache.restoredFunctionHits(),
+        cache.restoredStagedMacroPrograms(), cache.verifiedFunctionSnapshot()};
+  };
+
+  const auto empty = std::make_shared<Store>();
+  const auto cold = build(empty, {});
+  require(cold.proofs == 1 && cold.checks != 0 && cold.hits == 0 &&
+              !cold.receipts.empty() && empty->programs.size() == 1,
+          "the first build proves its macro and saves the proof");
+
+  // Receipts alone: every body they answer is verified in full again.
+  const auto receipts = build(std::make_shared<Store>(), cold.receipts);
+  require(receipts.proofs == 1 && receipts.hits != 0 &&
+              receipts.checks >= cold.checks &&
+              receipts.receipts == cold.receipts,
+          "a restored receipt is proved again before a proof keeps it");
+
+  // The stored program too, although the build goes on with that one.
+  const auto stored = std::make_shared<Store>(*empty);
+  const auto both = build(stored, cold.receipts);
+  require(both.proofs == 1 && both.programs == 1 &&
+              both.checks >= cold.checks && both.receipts == cold.receipts,
+          "a restored program is lowered and proved again");
+
+  // A stored program that verifies but is not what lowering gives. Change
+  // one byte at a time until builds have accepted a few such programs.
+  const auto &[key, bytes] = *empty->programs.begin();
+  std::size_t accepted = 0;
+  for (std::size_t at = 0; at < bytes.size() && accepted < 3; ++at) {
+    if (bytes[at] != 4)
+      continue;
+    const auto altered = std::make_shared<Store>();
+    auto other = bytes;
+    other[at] = 5;
+    altered->programs.emplace(key, other);
+    const auto after = build(altered, {});
+    if (after.programs != 1)
+      continue;
+    ++accepted;
+    require(after.proofs == 0, "a proof was saved for a differing program");
+  }
+  require(accepted != 0, "no differing program was accepted");
   return 0;
 }
