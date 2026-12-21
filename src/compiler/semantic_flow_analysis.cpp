@@ -9280,7 +9280,14 @@ auto SemanticVisitor::Impl::freshTemporaryBorrowValue(
     const ExprPtr &expression, bool allowFullExpressionOwners)
     -> FreshTemporaryValueAssessment {
   FreshTemporaryValueAssessment result = freshTemporaryValue(expression);
-  if (result.failure != FreshTemporaryValueFailure::BorrowedState) {
+  // A container result whose elements borrow is a carrier too, although its
+  // type does not say so.
+  const bool opaqueCarrier =
+      allowFullExpressionOwners &&
+      result.failure == FreshTemporaryValueFailure::UnsupportedProducer &&
+      holdsOpaqueBorrows(result.type);
+  if (result.failure != FreshTemporaryValueFailure::BorrowedState &&
+      !opaqueCarrier) {
     return result;
   }
 

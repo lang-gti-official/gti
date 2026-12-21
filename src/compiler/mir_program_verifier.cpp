@@ -2891,7 +2891,14 @@ mirFieldTypeThroughBases(const MirProgram &program,
               (target != nullptr && argumentPlace != nullptr &&
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
-                retainedCarrier));
+                retainedCarrier ||
+                // Loan flow keeps what a container's elements borrow live
+                // through the call, as for a local lent to it.
+                (opaqueBorrowResult(program, argumentPlace->type) &&
+                 (published == nullptr ||
+                  (published->kind == MirLoanKind::Stored &&
+                   !published->entry && !published->escapes &&
+                   published->producedBy == producer->hirValue)))));
         } else if (producer && argumentPlace &&
                    producer->kind == MirInstructionKind::Compute &&
                    producer->info.type == argumentPlace->type &&

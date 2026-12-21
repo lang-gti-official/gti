@@ -3307,9 +3307,10 @@ private:
     return lifecycleLoansForPlace(place, scopes);
   }
 
-  [[nodiscard]] MirTemporaryCarrierDependency
-  temporaryReceiverCarrier(const MirPlace &place,
-                           bool failureCleanup = false) const {
+  // The stored groups a temporary's cleanup needs.
+  [[nodiscard]] std::vector<MirLoanId>
+  temporaryReceiverCarriers(const MirPlace &place,
+                            bool failureCleanup = false) const {
     const auto carrier = findMirTemporaryCarrierDependency(output, place);
     if (!carrier)
       return observingOpaqueTemporary(place);
@@ -3345,8 +3346,9 @@ private:
             return true;
       return false;
     };
-    return receiver || copiedReceiver() ? carrier
-                                        : MirTemporaryCarrierDependency{};
+    if (receiver || copiedReceiver())
+      return {carrier.loan->id};
+    return {};
   }
 
   [[nodiscard]] std::unordered_set<MirLoanId>
@@ -3359,15 +3361,13 @@ private:
       const auto *drop = output.findDropObligation(temporary.obligation);
       const auto *place =
           drop == nullptr ? nullptr : output.findPlace(drop->place);
-      const auto carrier =
-          place == nullptr ? MirTemporaryCarrierDependency{}
-                           : temporaryReceiverCarrier(*place, failureCleanup);
-      if (!carrier)
+      if (place == nullptr)
         continue;
-      for (const MirLoan &loan : output.loans) {
-        if (mirLoanRetainsDependency(output, carrier.loan->id, loan.id))
-          retained.insert(loan.id);
-      }
+      for (const MirLoanId carrier :
+           temporaryReceiverCarriers(*place, failureCleanup))
+        for (const MirLoan &loan : output.loans)
+          if (mirLoanRetainsDependency(output, carrier, loan.id))
+            retained.insert(loan.id);
     }
     return retained;
   }
@@ -3380,10 +3380,10 @@ private:
     const auto *drop = output.findDropObligation(obligation);
     const auto *place =
         drop == nullptr ? nullptr : output.findPlace(drop->place);
-    const auto carrier = place == nullptr
-                             ? MirTemporaryCarrierDependency{}
-                             : temporaryReceiverCarrier(*place, failureCleanup);
-    if (!carrier)
+    const auto carriers =
+        place == nullptr ? std::vector<MirLoanId>{}
+                         : temporaryReceiverCarriers(*place, failureCleanup);
+    if (carriers.empty())
       return {};
     auto retained = failureCleanup ? temporaryCarrierLoans(retired, true)
                                    : retainedReborrowAncestors(retired);
@@ -3394,7 +3394,7 @@ private:
     // Otherwise a passive cursor can release its provider before the storage
     // owner has performed its resource deallocation on a failure edge.
     auto retiredLoans = alreadyEnded;
-    retiredLoans.push_back(carrier.loan->id);
+    retiredLoans.insert(retiredLoans.end(), carriers.begin(), carriers.end());
     const auto lifecycleRetained = lifecycleRetainedLoans(retiredLoans);
     retained.insert(lifecycleRetained.begin(), lifecycleRetained.end());
     std::vector<MirLoanId> result;
@@ -3405,11 +3405,14 @@ private:
            candidate != scope->loans.rend(); ++candidate) {
         const auto *loan = output.findLoan(*candidate);
         if (loan != nullptr && (failureCleanup || !loan->entry) &&
-            (!loan->lifecycleBound || loan->id == carrier.loan->id) &&
+            (!loan->lifecycleBound || containsLoan(carriers, loan->id)) &&
             !loan->escapes && (failureCleanup || loan->carriers.empty()) &&
             !retained.contains(loan->id) &&
             !containsLoan(alreadyEnded, loan->id) &&
-            mirLoanRetainsDependency(output, carrier.loan->id, loan->id)) {
+            std::any_of(
+                carriers.begin(), carriers.end(), [&](MirLoanId carrier) {
+                  return mirLoanRetainsDependency(output, carrier, loan->id);
+                })) {
           result.push_back(loan->id);
         }
       }
@@ -3549,37 +3552,14 @@ private:
   // RFC 0003 M6 (BC-8): a temporary opaque-borrow result whose cleanup
   // destroys lifecycle-bound elements reads its call's stored group when it
   // is dropped, so that group and its ancestry stay live until then, as a
-  // cleanup-bound carrier temporary's do.
-  [[nodiscard]] MirTemporaryCarrierDependency
+  // cleanup-bound carrier temporary's do. A temporary built from others, as
+  // in `Bag(views(x))`, reads the groups of those that moved into it.
+  [[nodiscard]] std::vector<MirLoanId>
   observingOpaqueTemporary(const MirPlace &place) const {
-    if ((place.root != MirPlaceRootKind::Value &&
-         place.root != MirPlaceRootKind::Temporary) ||
-        place.traits.containsBorrowedState || !observingCarrier(place.type) ||
+    if (!observingCarrier(place.type) ||
         !carrierTypes.opaqueBorrows(place.type))
       return {};
-    const auto materialization =
-        findMirTemporaryMaterialization(output, place, place.sourceValue);
-    const MirInstruction *producer = materialization.producer;
-    const MirLoan *loan = producer != nullptr && producer->loan
-                              ? output.findLoan(*producer->loan)
-                              : nullptr;
-    if (!materialization || producer->kind != MirInstructionKind::Call ||
-        producer->info.type != place.type || loan == nullptr ||
-        loan->kind != MirLoanKind::Stored || loan->entry || loan->escapes ||
-        !loan->carriers.empty() || loan->producedBy != place.sourceValue)
-      return {};
-    const MirDropObligation *drop = nullptr;
-    for (const auto &candidate : output.dropObligations) {
-      if (candidate.kind != MirDropObligationKind::Value ||
-          candidate.value != place.sourceValue)
-        continue;
-      if (drop != nullptr || candidate.place != place.id)
-        return {};
-      drop = &candidate;
-    }
-    if (drop == nullptr)
-      return {};
-    return {.materialization = materialization, .loan = loan, .drop = drop};
+    return mir_detail::temporaryHeldGroups(output, place);
   }
 
   // RFC 0003 M6: a by-value result that may hold borrows no stored-reference
@@ -13006,6 +12986,30 @@ private:
       if (moved != 0 && loan != nullptr && loan->kind == MirLoanKind::Stored)
         recordMovedCarrier(moved, loan->id);
     }
+    // RFC 0003 M6: a callee that takes a container of borrowing elements by
+    // value destroys it. When it returns no borrow and has nowhere to store
+    // one, the elements' owners are free as soon as it returns.
+    if (!construction && !value.constructorTarget && value.functionTarget &&
+        (borrowFreeScalar(value.info) ||
+         value.info.type.kind == SemanticType::Void) &&
+        !receiverValue(value) &&
+        std::none_of(call.parameterTypes.begin(), call.parameterTypes.end(),
+                     [](const SemanticType &parameter) {
+                       return parameter.kind == SemanticType::Reference &&
+                              parameter.referenceAccess == AccessMode::Mutable;
+                     }))
+      for (std::size_t index = 0;
+           index < arguments.size() && index < call.parameterTypes.size();
+           ++index) {
+        if (!carrierTypes.opaqueBorrows(call.parameterTypes[index]))
+          continue;
+        const auto moved = movedBorrowCarrierBinding(arguments[index]);
+        if (const auto found = bindingLoans.find(moved);
+            moved != 0 && found != bindingLoans.end())
+          for (const MirLoanId group : found->second.groups)
+            if (mirPlainStoredDependency(output.findLoan(group)))
+              recordMovedCarrier(moved, group);
+      }
     // A consuming method transfers its receiver by value just like an owned
     // formal. Its external references can survive, but the returned capability
     // must not remain a child of the consumed receiver's stored group.
@@ -15991,6 +15995,17 @@ private:
     return !lifecycleBoundCarrier(type) && !observingCarrier(type);
   }
 
+  // RFC 0003 M6: whether `loan` is the group of a container result whose
+  // elements borrow. Its cleanup may use the group, so it retires only when
+  // no temporary with such a cleanup is left: the callee destroyed it.
+  [[nodiscard]] bool consumedOpaqueGroup(const MirLoan &loan) const {
+    const HirValue *producer =
+        mirPlainStoredDependency(&loan) ? findValue(loan.producedBy) : nullptr;
+    return producer != nullptr &&
+           producer->info.category == ValueCategory::Value &&
+           carrierTypes.opaqueBorrows(producer->info.type);
+  }
+
   // Whether a value of `type` could hold a borrow anywhere in its structure:
   // a reference or view, or a class, array, owner or payload enum that may
   // contain one, including through its type arguments. Only built-in scalars
@@ -16120,7 +16135,7 @@ private:
             loan->entry || loan->lifecycleBound || loan->twoPhase ||
             conditionalRetainedLoans.contains(id) ||
             (loan->kind != MirLoanKind::CallResult &&
-             !inertTemporaryCarrierGroup(*loan)))
+             !inertTemporaryCarrierGroup(*loan) && !consumedOpaqueGroup(*loan)))
           continue;
         completed.push_back(id);
       }
@@ -16936,11 +16951,20 @@ private:
           registerTemporary(resultObligation);
         }
         (void)appendInstruction(std::move(initialize));
-        if (value.info.type.kind == SemanticType::StringView &&
-            value.info.traits.containsBorrowedState) {
+        const bool textView =
+            value.info.type.kind == SemanticType::StringView &&
+            value.info.traits.containsBorrowedState;
+        if (textView || carrierTypes.opaqueBorrows(value.info.type)) {
           // Keep each possible owner. Only a newly issued plain shared loan
           // needs a conditional endpoint; incoming loans keep their lifetime.
-          const auto held = loansForValue(arm);
+          // A container whose elements borrow is stored like an assignment to
+          // a local on each path, so its groups need only be plain.
+          auto held = loansForValue(arm);
+          if (!textView && held.groups.empty())
+            if (const auto *source = output.findPlace(operand.place))
+              for (const auto id :
+                   mir_detail::temporaryHeldGroups(output, *source))
+                held.groups.insert(id);
           auto &joined = copiedValueContents[value.id];
           for (const auto loan : held.groups) {
             joined.groups.insert(loan);
@@ -16951,7 +16975,8 @@ private:
             // storage they name, since the references end with the arm.
             if (loan != 0 && loan <= output.loans.size())
               rootGroup(output.loans[loan - 1]);
-            if (plainSharedDependency(loan))
+            if (textView ? plainSharedDependency(loan)
+                         : mirPlainStoredDependency(output.findLoan(loan)))
               conditionalRetainedLoans.insert(loan);
           }
         }

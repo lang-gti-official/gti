@@ -4298,6 +4298,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           for (const auto id : *inputs->second)
             if (mirPlainSharedDependency(body.findLoan(id), false))
               conditionalViewDependencies.insert(id);
+        // A container whose elements borrow is a class that does not say so.
+        // Each arm stores it like an assignment to a local, and carrier flow
+        // proves every read of what the join holds.
+        if (target && target->root == MirPlaceRootKind::Temporary &&
+            target->projections.empty() &&
+            target->type.kind == SemanticType::Class &&
+            !target->traits.containsBorrowedState)
+          for (const auto id : *inputs->second)
+            if (plainStoredDependency(id))
+              replacedDependencies.insert(id);
       }
       if (instruction.kind == MirInstructionKind::Initialize)
         continue;
@@ -5108,8 +5118,15 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       const auto carrier =
           place == nullptr ? MirTemporaryCarrierDependency{}
                            : findMirTemporaryCarrierDependency(body, *place);
-      if (!carrier)
+      if (!carrier) {
+        if (place != nullptr)
+          for (const MirLoanId held :
+               mir_detail::temporaryHeldGroups(body, *place))
+            for (const MirLoan &loan : body.loans)
+              if (mirLoanRetainsDependency(body, held, loan.id))
+                conditionalDependencies.insert(loan.id);
         continue;
+      }
       const bool receiver = std::any_of(
           body.loans.begin(), body.loans.end(), [&](const MirLoan &loan) {
             return (loan.kind == MirLoanKind::CallArgument ||

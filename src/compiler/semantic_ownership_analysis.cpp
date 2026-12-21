@@ -10396,6 +10396,13 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
       binary != nullptr && binary->oper().kind == TokenKind::COMMA) {
     return transientBorrowProduction(binary->right());
   }
+  // RFC 0003 M6: how long a container of borrowing elements keeps its owners
+  // depends on whether the callee consumed it. MIR loan flow decides that
+  // exactly; a full-expression lifetime here would reject valid operands.
+  if (const ExpressionInfo *info = semanticModel.findExpression(*expression);
+      info != nullptr && info->type.kind == SemanticType::Class &&
+      !info->traits.containsBorrowedState && holdsOpaqueBorrows(info->type))
+    return std::nullopt;
 
   const auto fromSource =
       [&](const ExprPtr &source, AccessMode resultAccess, bool producerMutable,

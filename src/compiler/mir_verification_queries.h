@@ -367,6 +367,11 @@ opaqueResultLendsReferentContents(const MirProgram &program,
                                   const SemanticType &parameter);
 [[nodiscard]] bool callerOwnedSharedContents(const MirBody &body,
                                              const MirLoan &loan);
+// RFC 0003 M6: the stored groups that a temporary, or an argument prepared for
+// a call, holds when its type does not name its borrows: its call's own group,
+// or those of the temporaries that moved into it, as in `Bag(views(x))`.
+[[nodiscard]] std::vector<MirLoanId> temporaryHeldGroups(const MirBody &body,
+                                                         const MirPlace &place);
 // RFC 0003 M6: whether `place` is a referent an immutable by-value carrier
 // formal's entry group designates: the formal, then exactly one of the group's
 // reference-field paths, then the dereference of that reference. The caller
