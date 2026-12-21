@@ -1934,7 +1934,12 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
         ir.CreatePtrToInt(result, ir.getInt64Ty()), amount};
     budget.service(0, args, nodes, nullptr, id, row.id);
   }
-  if (row.operation == MirOperation::Aggregate) {
+  const bool defaulted =
+      row.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction;
+  if (defaulted)
+    budget.debit(id, row.id, 1, ValueBudget);
+  if (row.operation == MirOperation::Aggregate ||
+      (defaulted && row.info.type.kind == SemanticType::Array)) {
     auto chargeArray = [&](auto &visit, const SemanticType &type,
                            size_t supplied) -> void {
       budget.debit(id, row.id, type.arrayLength, FieldBudget);

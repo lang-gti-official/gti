@@ -414,6 +414,12 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
           return part.kind == MirProjectionKind::RawDereference ||
                  part.kind == MirProjectionKind::RawIndex;
         }));
+  // T() for a type parameter that became a type without a constructor.
+  const bool defaulted =
+      plan.isMacro() && op.kind == MirInstructionKind::Call &&
+      op.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction &&
+      !op.receiver && !op.functionTarget && op.operands.empty() && op.result &&
+      supported(op.info.type, plan);
   const bool storage = plan.isMacro() && plan.storageCall(op);
   if (storage &&
       (op.intrinsic == IntrinsicKind::RawBorrow ||
@@ -487,7 +493,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
-       !text && !erased && op.intrinsic != IntrinsicKind::None) ||
+       !text && !erased && !defaulted && op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() ||
@@ -507,7 +513,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.kind == MirInstructionKind::Call) !=
           (op.functionTarget.has_value() || syntax || size || layout ||
            narrow || bounds || arithmetic || query || storage || checked ||
-           numeric || unique || erased || text) ||
+           numeric || unique || erased || text || defaulted) ||
       (syntax && op.functionTarget))
     reject(("unsupported operation or non-static dependency at instruction " +
             std::to_string(op.id) + " (intrinsic " +
@@ -1431,6 +1437,16 @@ ProceduralLowering::refusal(const MirInstruction &op) const {
               op.info.type.arguments.size() != 1 || op.operands.size() > 1 ||
               op.info.type.arguments.front().kind == SemanticType::Class)))
     return ConstantEvaluationFailure::UnsupportedExpression;
+  // The evaluator makes a default value of every type but a class, whose
+  // constructor it runs only when called: an array of them fails.
+  if (isMacro() &&
+      op.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction) {
+    const auto *element = &op.info.type;
+    while (element->kind == SemanticType::Array && element->arrayLength)
+      element = &element->arguments.front();
+    if (element->kind == SemanticType::Class)
+      return ConstantEvaluationFailure::UnsupportedType;
+  }
   // The evaluator constructs only through a selected constructor with no
   // receiver; any other construction fails where it is reached.
   if (isMacro() && op.kind == MirInstructionKind::Construct &&
