@@ -510,9 +510,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       if (op.info.type.arguments[0] != SemanticType::Void)
         (void)plan.layout(op.info.type.arguments[0]);
     }
+    // No operation computes text: its bytes belong to the request, and a view
+    // of them is written as a literal, copied, or read out of the storage that
+    // holds it. A selected payload field is such a read, and its enum's
+    // lifetime, active variant and budget are checked whatever the field's
+    // type is (ProceduralWork::before).
     if (op.info.type == SemanticType::StringView &&
         !(plan.isMacro() && op.operation == MirOperation::Identity &&
           op.operands.size() == 1 && op.operands[0].type == op.info.type) &&
+        !(plan.isMacro() && op.operation == MirOperation::PayloadExtract &&
+          op.operands.size() == 1 && op.enumVariant && op.payloadIndex) &&
         (op.operation != MirOperation::Literal || !op.literal ||
          !std::holds_alternative<std::string>(*op.literal)))
       reject("unsupported text producer");

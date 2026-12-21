@@ -1,0 +1,4 @@
+// Part 7 of 8 of procedural_value_carriers: every carrier of a value with every
+// kind of value, in both macro engines (run.py explains the table).
+slow
+$ python3 run.py "$GTI" --shard 7/8
