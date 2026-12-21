@@ -4,6 +4,7 @@
 #include "verified_macro_unit.h"
 
 #include "mir_body_verification_key.h"
+#include "staged_effects.h"
 
 namespace lang::mir_detail {
 struct MacroProof {
@@ -14,6 +15,12 @@ struct MacroProof {
   // Callees the program holds only as declarations (see the staged closure's
   // pendingCallees). The proof is stale once one of them is complete.
   std::vector<FunctionId> pendingCallees;
+  // What staging the producer left behind for the rest of the build, which a
+  // restored proof must leave too.
+  StagedEffects effects;
+  // The functions staging looked up in the caller's model, sorted. Bounded
+  // analysis completes the library bodies among them.
+  std::vector<FunctionId> consulted;
 };
 struct MacroInvocation {
   std::string key;

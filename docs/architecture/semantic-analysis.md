@@ -234,6 +234,17 @@ closure, even if the same staging worker checked them while preparing a
 different closure. Members of the same class instance can share the result
 within the lowering. This makes the recorded preparation cost independent
 of the order in which producers were staged or restored.
+Saving must not change what a build writes. The record therefore also holds
+what staging the producer adds to the build's own caches (`StagedEffects`):
+the encoded staged programs and their reference, the function and boundary
+receipts, the library functions it looked up, and the names of the nested
+constant results it leaves in memory. Restoring a proof publishes these again
+without staging. The query names whether the build keeps programs and receipts
+at all, because a proof saved without them cannot serve a build that does. A
+digest ties them to the contents of the bodies in the record: a proof whose
+receipts or programs were not sealed with its own program is refused. A staged
+program read back later is still decoded and verified like any other.
+
 Eviction may remove the in-memory closure between calls. The analysis
 retains up to 256 references to saved proofs of committed closures. A
 different argument or a change in pending declarations can change the

@@ -1,0 +1,119 @@
+"""Compare every file and message of a build with saving off, cold and warm."""
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+
+HOME = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+STORES = [HOME / f".gti-macro-{kind}-v1" for kind in ("producers", "libraries", "expansions")]
+source = Path.cwd()
+work = source / "work"  # Records name absolute paths, so every mode builds here.
+# off: nothing is saved. warm: proofs and results are restored. libraries:
+# proofs and native libraries are restored, and every request executes.
+MODES = {"off": {"GTI_MACRO_DISABLE_CACHE": "1"}, "cold": {}, "warm": {},
+         "libraries": {"GTI_MACRO_DISABLE_REPLAY": "1"}}
+WARNING = ("lib/src/helpers.gti", "int unchanged = n;", "mut int unchanged = n;")
+OUTPUT = ("app/src/local.gti", "  if (nested<int>(1)",
+          '  auto file = std::macro::caller().read("build/gti/absent.txt");\n  if (file || nested<int>(1)')
+IMPORT = ("app/src/local.gti", "import std.syntax;", "import std.macro;\nimport std.syntax;")
+ERROR = ("lib/src/helpers.gti", "int unchanged = n;", "int unchanged = missing;")
+# A project without packages, compiled first as one file. That compile saves
+# the same macro's proof but keeps none of the records a project build keeps.
+ALONE = (("app/src/local.gti", "import lib;\n", ""), ("app/src/local.gti", "lib::value(4)", "limit(5)"),
+         ("app/src/local.gti", "!= 11", "!= 14"),
+         ("app/src/main.gti", "import lib;\n", ""), ("app/src/main.gti", "lib::value(4)", "3"),
+         ("app/src/main.gti", " + lib::answer() + lib::again() +\n         same!({5}) - 82", " - 28"))
+CASES = {"clean": (), "warned": (WARNING, OUTPUT, IMPORT), "rejected": (ERROR,), "audited": (),
+         "direct": ALONE}
+# The second build of a project calls the packaged macro with a new input.
+EDIT = ("app/src/main.gti", "same!({5})", "same!({3 + 2})")
+
+
+def edit(path, old, new):
+    text = (work / path).read_text()
+    assert text.count(old) == 1, (path, old)
+    (work / path).write_text(text.replace(old, new))
+
+
+def files():
+    """Every file by path. A checked-library record also lists the identity and
+    times of the files it read; keep their sizes and names."""
+    result = {}
+    for path in sorted(work.rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            if "checked-v1" in path.parts:
+                data = re.sub(rb"(?m)^\d+ (\d+) \d+ \d+ \d+ /", rb"\1 /", data)
+                data = data.split(b"\n", 3)[0::3]
+            result[str(path.relative_to(work))] = data
+    return result
+
+
+def build(namespace, settings, case):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
+    env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
+               GTI_MACRO_CACHE_NAMESPACE=namespace, **settings)
+    if case == "direct":
+        subprocess.run([sys.argv[1], "src/main.gti", "--emit-mir", "-o", os.devnull],
+                       cwd=work / "app", env=env, check=True, capture_output=True, timeout=60)
+    options = ["--raw-pointer-audit=warn"] if case == "audited" else []
+    result = subprocess.run([sys.argv[1], "build", "app", "-v", "--offline", "--jobs", "1",
+                             "--progress=never", "--color=never", *options],
+                            cwd=work / "app", env=env, text=True, capture_output=True, timeout=60)
+    log = result.stdout + result.stderr
+    # Staging directories carry a process identity. The work counters count
+    # what saving avoids.
+    log = re.sub(r"(gti-stage-)[\d-]+", r"\1", log)
+    report = [line for line in log.splitlines()
+              if not re.match(r"macro-|project-replay|gti: work:", line)]
+    states = set(re.findall(r"^macro-proof .* state=(\w+)", log, re.M)) - {"memory"}
+    return result.returncode, report, states
+
+
+for case in sys.argv[2:]:
+    edits = CASES[case]
+    namespace = secrets.token_hex(32)
+    try:
+        expected = None
+        for mode, settings in MODES.items():
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir()
+            for part in ("app", "lib"):
+                shutil.copytree(source / part, work / part)
+            for change in edits:
+                edit(*change)
+            seen = []
+            for step in ("fresh", "edited")[:2 if case == "clean" else 1]:
+                if step == "edited":
+                    edit(*EDIT)
+                status, report, states = build(namespace, settings, case)
+                assert status == (65 if case == "rejected" else 0), "\n".join(report)
+                assert mode not in ("warm", "libraries") or "miss" not in states, states
+                seen.append((report, files()))
+            if expected is None:
+                expected = seen
+                built = "\n".join(line for report, _ in seen for line in report)
+                # The fixture must reach what it compares.
+                needed = {"clean": ("compiled procedural macro program",),
+                          "warned": ("GTI-S2096", "GTI-S2142"),
+                          "rejected": ("GTI-S2001", "GTI-S2124"),
+                          "audited": (), "direct": ()}[case]
+                assert all(text in built for text in needed), built
+                continue
+            for step, (was, now) in enumerate(zip(expected, seen)):
+                told = sorted(set(was[0]) ^ set(now[0])) or was[0] != now[0]
+                assert not told, "\n".join([case, mode, str(step), str(told)])
+                changed = [(path, len(was[1].get(path, "")), len(now[1].get(path, "")))
+                           for path in sorted(was[1].keys() | now[1].keys())
+                           if was[1].get(path) != now[1].get(path)]
+                assert not changed, (case, mode, step, changed)
+        if case != "rejected":
+            app, = (path for path in (work / "app/build/gti/dev").rglob("app") if path.is_file())
+            assert subprocess.run([app]).returncode == 0
+    finally:
+        for store in STORES:
+            shutil.rmtree(store / namespace, ignore_errors=True)

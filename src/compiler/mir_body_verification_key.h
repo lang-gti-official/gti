@@ -50,6 +50,7 @@ enum class ReceiptSpace {
 
 struct FunctionReceiptIdentities;
 inline constexpr char structureReceiptTag = 'S', loanReceiptTag = 'L';
+inline constexpr std::size_t functionReceiptBytes = 33;
 std::string stagedSourceKey(const SourceUnit &, std::string_view);
 // How many bodies were analysed first decides the number of a local. The key
 // and the archive of a staged program number its locals by where the HIR first
@@ -65,6 +66,10 @@ std::string stagedInputKey(const HirProgram &hir,
 std::string
 functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
                             const FunctionReceiptIdentities *identities);
+// The same body contents, compared across a saved proof instead of a receipt.
+// A restored proof uses one snapshot for the program and its place domain.
+std::string functionBodyBindingKey(const MirBody &body,
+                                   const MirProgram &program);
 std::string
 functionLoanVerificationKey(std::string_view structuralKey,
                             const MirCarrierFlow &carried,

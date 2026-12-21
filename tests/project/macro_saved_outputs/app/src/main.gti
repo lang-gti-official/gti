@@ -1,0 +1,13 @@
+import lib;
+import "local.gti";
+
+int late<T>(T value) {
+  constexpr int base = lib::value(4);
+  return base + int(sizeof(T));
+}
+
+int main() {
+  int early = local!({7});
+  return early + late<int>(1) + nested<int>(1) + lib::answer() + lib::again() +
+         same!({5}) - 82;
+}

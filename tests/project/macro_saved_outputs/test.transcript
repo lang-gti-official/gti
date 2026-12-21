@@ -1,0 +1,3 @@
+// Saving macro producers, libraries and results never changes what a build
+// writes or reports: a package library, its consumer, and every build record.
+$ python3 check.py "$GTI" clean

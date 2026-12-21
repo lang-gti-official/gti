@@ -590,7 +590,14 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
   // here why it is not saved.
   auto &[mir, root, types, input, host, layouts, origins, statements, names,
          services, restrictions, identity, sources] = unit;
-  auto &[proved, steps, native, warnings, pendingCallees] = proof;
+  auto &[proved, steps, native, warnings, pendingCallees, effects, consulted] =
+      proof;
+  auto &[program, programs, receipts, boundaries, checks, residents, complete] =
+      effects;
+  // Only the order of the checks matters, and only a complete record is saved.
+  static_cast<void>(checks);
+  static_cast<void>(complete);
+  auto orderedBoundaries = effects.orderedBoundaries();
   // Every unit takes the running compiler's host when it is constructed.
   static_cast<void>(host);
   // The unit itself: seal() passes it here and load() attaches it.
@@ -605,7 +612,37 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
   // show their loss: they only add the location of empty jump blocks, and no
   // step budget tried stops there. procedural_proof checks the archive itself.
   a.fields(statements, names, services, restrictions, identity, sources, steps,
-           native, warnings, pendingCallees);
+           native, warnings, pendingCallees, consulted, program,
+           orderedBoundaries);
+  auto used = receipts.size(), rows = programs.size(), kept = residents.size();
+  a.fields(used, rows, kept);
+  if constexpr (std::is_const_v<Proof>) {
+    for (const auto &[key, procedural] : receipts)
+      a.fields(key, procedural);
+    for (const auto &[key, bytes, prepared] : programs)
+      a.fields(key, bytes, prepared);
+    for (const auto &[query, resident] : residents)
+      a.fields(query, resident.depth, resident.pendingCallees);
+  } else {
+    for (const auto &boundary : orderedBoundaries)
+      effects.check(boundary);
+    while (used--) {
+      std::string key;
+      bool procedural = false;
+      a.fields(key, procedural);
+      receipts.emplace(std::move(key), procedural);
+    }
+    while (rows--) {
+      auto &[key, bytes, prepared] = programs.emplace_back();
+      a.fields(key, bytes, prepared);
+    }
+    while (kept--) {
+      std::string query;
+      StagedEffects::Resident resident;
+      a.fields(query, resident.depth, resident.pendingCallees);
+      residents.emplace(std::move(query), std::move(resident));
+    }
+  }
 }
 
 namespace {
@@ -832,12 +869,50 @@ std::string StagedProgramCodec::producerInputs(
   }
 }
 
+namespace {
+// What a build may publish from a proof, tied to the program it was verified
+// with. The receipts name bodies by the HIR that a restored proof does not
+// have, so the program enters as the contents of each decoded body.
+// Empty when a record could not have come from the verifier.
+std::string publicationBinding(const MirProgram &program,
+                               const StagedEffects &effects,
+                               const std::vector<FunctionId> &consulted) {
+  Archive<false> a;
+  for (const auto &function : program.functionInstances())
+    a.fields(functionBodyBindingKey(function.body, program));
+  for (const auto &[receipt, procedural] : effects.receipts) {
+    if (receipt.size() != functionReceiptBytes ||
+        (receipt.front() != structureReceiptTag &&
+         receipt.front() != loanReceiptTag))
+      return {};
+    a.fields(receipt, procedural);
+  }
+  a.fields(consulted, effects.program, effects.orderedBoundaries());
+  for (const auto &[key, bytes, prepared] : effects.programs) {
+    if (key.empty() || bytes.empty())
+      return {};
+    a.fields(key, bytes, prepared);
+  }
+  for (const auto &[query, resident] : effects.residents)
+    a.fields(query, resident.depth, resident.pendingCallees);
+  const auto digest = llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+      reinterpret_cast<const std::uint8_t *>(a.output.data()),
+      a.output.size()));
+  return {reinterpret_cast<const char *>(digest.data()), digest.size()};
+}
+} // namespace
+
 std::string StagedProgramCodec::seal(const MacroProof &proof) {
   try {
     Archive<false> a;
     a.snapshot = proof.unit->mir.semanticSnapshot();
     a.placeSnapshot = proof.unit->mir.module().placeDomain.snapshot;
     producer(*proof.unit, proof, a);
+    const auto binding =
+        publicationBinding(proof.unit->mir, proof.effects, proof.consulted);
+    if (binding.empty())
+      return {};
+    a.field(binding);
     return std::move(a.output);
   } catch (const BadArchive &) {
     return {};
@@ -864,6 +939,8 @@ StagedProgramCodec::load(std::string_view key, const SemanticModel &model,
         new VerifiedMacroUnit(MirProgram{}, 1, types));
     MacroProof proof;
     producer(*unit, proof, a);
+    std::string binding;
+    a.field(binding);
     unit->mir.target_ = model.analysisSeal().target;
     unit->mir.semanticSnapshot_ = a.snapshot;
     auto *entry = unit->mir.findFunctionInstance(unit->root);
@@ -872,7 +949,10 @@ StagedProgramCodec::load(std::string_view key, const SemanticModel &model,
         unit->names.size() != unit->mir.functionInstances().size() ||
         entry->declaration != root || unit->types != types ||
         unit->identity.size() != 64 ||
-        !verifyFailureMetadata(unit->mir.failureMetadata_).valid())
+        !verifyFailureMetadata(unit->mir.failureMetadata_).valid() ||
+        binding.empty() ||
+        binding !=
+            publicationBinding(unit->mir, proof.effects, proof.consulted))
       return {};
     proof.unit = std::move(unit);
     return proof;

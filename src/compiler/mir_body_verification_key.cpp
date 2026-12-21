@@ -292,6 +292,7 @@ public:
   llvm::SmallVector<char, 2048> bytes;
   bool complete = true;
   bool relativeSourceLabels = false;
+  bool bindingOnly = false;
 
   template <typename... T> void fields(const T &...values) {
     (write(values), ...);
@@ -401,7 +402,7 @@ public:
     const auto id = value.snapshot();
     if (!semanticSnapshot || id != semanticSnapshot)
       complete = false;
-    write(id == placeSnapshot);
+    write(!bindingOnly && id == placeSnapshot);
   }
   // Keep ordinary function receipts small. A staged program may contain
   // many bodies; its caller supplies a separate bound for the entire key.
@@ -1093,6 +1094,14 @@ functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
           inst.borrowOrigin != BorrowOriginKind::None)
         writer.write(copiedReferenceCallResult(inst, program));
   return writer.finish(structureReceiptTag);
+}
+
+std::string functionBodyBindingKey(const MirBody &body,
+                                   const MirProgram &program) {
+  BodyKeyWriter writer(body, &program);
+  writer.bindingOnly = true;
+  writer.fields(body);
+  return writer.finish('B');
 }
 
 std::string

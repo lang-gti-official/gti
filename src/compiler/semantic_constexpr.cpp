@@ -901,11 +901,15 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   std::size_t estimatedBytes = 0;
   double preparationCostPerByte = 0;
   std::string proofQuery;
+  // What preparing it added to this build's caches; null unless macro proofs
+  // are saved.
+  std::shared_ptr<const StagedEffects> effects;
 
   void measureRetention(std::chrono::steady_clock::duration preparation) {
     const auto &mir = program();
     estimatedBytes =
         sizeof(*this) + proofQuery.size() +
+        (effects ? effects->retainedBytes() : 0) +
         (macro ? macro->retainedBytes() : sizeof(*staged)) + programBytes(hir) +
         programBytes(mir) +
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
@@ -1478,9 +1482,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const auto *proofHost = context.procedural && reuseConstantEvaluations
                               ? macroProofAccess()
                               : nullptr;
+  // While macro proofs are saved: the nested evaluations a producer leaves
+  // resident are named, and those of a restored producer are recognized.
+  const bool savesProofs = reuseConstantEvaluations && macroProofAccess();
+  const auto &priorConstants = requestSession.stagedConstants;
+  const bool namesResidents = savesProofs && priorConstants &&
+                              priorConstants->enabled &&
+                              (!priorConstants->preparing.empty() ||
+                               !priorConstants->restored.residents.empty());
   const bool trackVisibility =
-      proofHost || (cache && !context.procedural && !expressionRoot &&
-                    !enclosingDepth && !concreteReanalysis());
+      proofHost || namesResidents ||
+      (cache && !context.procedural && !expressionRoot && !enclosingDepth &&
+       !concreteReanalysis());
   std::vector<FunctionId> visibleFunctions;
   std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
@@ -1548,6 +1561,67 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                               keyCompleted, constructors)
           : std::nullopt;
   const std::size_t depth = enclosingDepth + context.callDepth;
+  const auto residentIdentity = [&](bool closure) -> std::string {
+    if (!namesResidents || !reuseKey ||
+        (closure && !storageDependencies.empty()))
+      return {};
+    auto k = *reuseKey;
+    if (closure) {
+      k.arguments.clear();
+      k.receiver.reset();
+    }
+    // The parts of the key that name syntax.
+    std::string syntax = closure ? "closure" : "result";
+    const auto add = [&](const Token &token) {
+      syntax += token.source.text() + ":" + std::to_string(token.position) +
+                ":" + std::to_string(token.expansion) + ";";
+    };
+    if (k.declaration)
+      add(k.declaration->name());
+    syntax += k.generatedDefault ? "generated" : "written";
+    for (const auto *list : {&k.defaultArguments, &k.designatedArguments}) {
+      syntax += std::to_string(list->size()) + ";";
+      for (const Expr *value : *list)
+        if (value)
+          add(expressionToken(*value));
+    }
+    return stagedQueryIdentity({0,
+                                0,
+                                k.function,
+                                k.constructor,
+                                k.constructedType,
+                                k.typeArguments,
+                                k.valueArguments,
+                                k.parameterTypes,
+                                k.kind,
+                                k.directInitialization,
+                                k.substitution,
+                                k.arguments,
+                                k.receiver,
+                                concreteReanalysis(),
+                                visibleFunctions,
+                                visibleConstructors,
+                                keyCompleted,
+                                constructors,
+                                compileLimitsIdentity(compileLimits),
+                                std::move(syntax)});
+  };
+  const auto resultIdentity =
+      context.procedural ? std::string{} : residentIdentity(false);
+  const auto closureIdentity = residentIdentity(true);
+  // Only for a build's own evaluation. A producer staged now records what its
+  // nested evaluations publish.
+  const auto restoredResident = [&](const std::string &identity) {
+    if (identity.empty() || !stagedConstants->preparing.empty())
+      return false;
+    const auto &residents = stagedConstants->restored.residents;
+    const auto found = residents.find(identity);
+    return found != residents.end() && found->second.depth >= depth &&
+           std::ranges::none_of(
+               found->second.pendingCallees, [&](std::size_t callee) {
+                 return std::ranges::find(completed, callee) != completed.end();
+               });
+  };
   if (reuseKey && !context.procedural) {
     const auto *reused = stagedConstants->find(*reuseKey);
     // A void success replays only where a fresh void completion would be
@@ -1557,6 +1631,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         (!reused->voidCompletion || context.allowVoidCompletion)) {
       context.work->steps += reused->steps;
       appendStagedWarnings(reused->warnings);
+      stagedConstants->noteEffects(reused->effects, true);
+      stagedConstants->noteResident(resultIdentity, reused->depth);
       if (reused->nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       if (workMetrics != nullptr)
@@ -1570,8 +1646,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // Before preparing a worker, HIR or MIR, check whether this exact imported
   // invocation already ran. A nested staging request can depend on the
   // enclosing execution, so it stays on the ordinary path.
+  const bool resultResident = restoredResident(resultIdentity);
   const auto dependencyKey = [&]() -> std::string {
-    if (!cache || !stagedConstants->enabled || !reuseKey ||
+    if (resultResident || !cache || !stagedConstants->enabled || !reuseKey ||
         context.procedural || enclosingDepth || !storageDependencies.empty() ||
         requestSession.layoutAssertionWork)
       return {};
@@ -1672,6 +1749,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 *closureKey, depth,
                 compileLimits.constexprSteps - context.work->steps, completed)
           : nullptr;
+  const bool closureResident =
+      resultResident || (!closure && restoredResident(closureIdentity));
   using Codec = mir_detail::StagedProgramCodec;
   const auto proofStart = std::chrono::steady_clock::now();
   const auto proofKey = [&]() -> std::string {
@@ -1695,6 +1774,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // Strict differs from warn only in how findings are reported later.
     if (rawAuditEnabled())
       inputs += "raw-pointer-audit";
+    // A build that keeps no staged programs or receipts saved no such effects.
+    if (verificationCache)
+      if (const auto *entry = sourceGraph->findUnit(sourceGraph->entryUnit()))
+        inputs += verificationCache->effectsProfile(entry->path.string());
     return stagedQueryIdentity({info->sourceUnit,
                                 (*function)->name().position,
                                 k.function,
@@ -1770,6 +1853,30 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       restored->macro->trace();
       if (onMacroUnit)
         onMacroUnit(restored->macro);
+      // Leave behind what staging this producer would have: its program and
+      // receipts in the build's caches, the reference to that program, and
+      // the library bodies it consulted. Saving must not change what a build
+      // writes. A resident closure left them when it was prepared.
+      auto &reference = context.procedural->programReference;
+      reference.clear();
+      context.restoredProceduralProgram =
+          verificationCache && !closureResident &&
+          verificationCache->republish(saved->effects);
+      if (!closureResident && !saved->effects.program.empty()) {
+        mir_detail::MacroInvocation invocation{.key = saved->effects.program};
+        reference = Codec::reference(invocation);
+      }
+      for (const FunctionId id : saved->consulted)
+        if (const auto *consulted = stagingModel.findFunction(id);
+            consulted && consulted->declaration)
+          static_cast<void>(stagingModel.findFunction(*consulted->declaration));
+      restored->effects =
+          std::make_shared<StagedEffects>(std::move(saved->effects));
+      if (!restored->effects->residents.empty())
+        writeBodyDependentCache([stagedConstants, effects = restored->effects] {
+          for (const auto &[identity, resident] : effects->residents)
+            stagedConstants->restored.reside(identity, resident);
+        });
       restored->key = *closureKey;
       restored->proofQuery = std::move(query);
       restored->measureRetention(std::chrono::steady_clock::now() - proofStart);
@@ -1788,9 +1895,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const PhaseTimeScope stagedScope("constexpr-staged-mir", stagedDetail);
   // Trace-only: extraction and staging time for a procedural request.
   const auto stageStart = proofStart;
+  bool leavesClosure = false;
   if (closure != nullptr) {
     context.work->steps += closure->steps;
     appendStagedWarnings(closure->warnings);
+    stagedConstants->noteEffects(closure->effects,
+                                 std::string_view(proofState) != "hit");
+    stagedConstants->noteResident(closureIdentity, closure->depth,
+                                  closure->pendingCallees);
     if (closure->nativeObjectLayout)
       semanticModel.requireNativeObjectLayout();
     if (workMetrics != nullptr) {
@@ -1804,6 +1916,31 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // absent from the pre-staging key. Never publish that incomplete proof.
     auto *snapshot = proofKey.empty() ? nullptr : sourceGraph->macroInputs();
     const auto inputCount = snapshot ? snapshot->hostInputs().size() : 0;
+    // Nor one that needed a body this analysis had not completed: restoring
+    // it would lose the need.
+    const auto needs = bodyNeedSerial();
+    const auto effects = macroProofAccess() && stagedConstants->enabled
+                             ? std::make_shared<StagedEffects>()
+                             : nullptr;
+    struct PreparationScope {
+      StagedConstantResults &results;
+      const std::shared_ptr<StagedEffects> &effects;
+      PreparationScope(StagedConstantResults &results,
+                       const std::shared_ptr<StagedEffects> &effects)
+          : results(results), effects(effects) {
+        if (effects)
+          results.preparing.push_back({effects.get(), {}});
+      }
+      ~PreparationScope() {
+        if (!effects)
+          return;
+        results.preparing.pop_back();
+        results.noteEffects(effects, false);
+      }
+    } preparation{*stagedConstants, effects};
+    std::optional<FunctionDemandCapture> demands;
+    if (!proofKey.empty())
+      demands.emplace(stagingModel);
     // Reanalysis may reset all body-local scopes and flow. Never run it on
     // this in-progress visitor. A request-local snapshot reuses the ordinary
     // semantic provider and exact declaration identities without lending it
@@ -2016,7 +2153,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           (store->containsPackageSource(callSite.source.text()) ||
            (definition &&
             store->containsPackageSource(definition->source.text())));
-      const bool stored = projectMacro || packageConstant;
+      const bool stored = (projectMacro || packageConstant) && !closureResident;
       mir_detail::VerificationSession reuse(
           stored ? stagedConstants->proceduralVerificationCache.get() : &facts,
           measured ? &*measured : nullptr, projectMacro);
@@ -2024,6 +2161,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       // MIR bodies share the project's existing worker budget.
       if (projectMacro)
         reuse.bodyJobs = stagedConstants->proceduralBodyJobs;
+      if (stored)
+        reuse.effects = effects.get();
+      else if (closureResident && effects)
+        effects->complete = false;
       // A known unlowerable closure can wait for its current body needs.
       // Only this macro path retries without interpreting MIR diagnostics.
       const auto &bodyContext = requestSession.bodyContext;
@@ -2086,17 +2227,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     lowered->pendingCallees.erase(duplicates.begin(), duplicates.end());
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
+    lowered->effects = effects;
     if (!context.procedural)
       lowered->hir = std::move(hir.program);
     // Like a result, a closure lowered while a layout query exhausted its
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
-      if (!proofKey.empty() && lowered->macro &&
+      if (!proofKey.empty() && lowered->macro && bodyNeedSerial() == needs &&
+          effects->complete &&
           (!snapshot || snapshot->hostInputs().size() == inputCount)) {
         auto bytes = Codec::seal({lowered->macro, lowered->steps,
                                   lowered->nativeObjectLayout,
-                                  lowered->warnings, lowered->pendingCallees});
+                                  lowered->warnings, lowered->pendingCallees,
+                                  *effects, demands->consulted()});
         if (!bytes.empty()) {
           throwIfCancelled();
           lowered->proofQuery = proofKey;
@@ -2109,12 +2253,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       lowered->key = *closureKey;
       lowered->measureRetention(std::chrono::steady_clock::now() -
                                 preparationStart);
-      if (auto held = stagedConstants->reserveClosure(lowered))
+      if (auto held = stagedConstants->reserveClosure(lowered)) {
         writeBodyDependentCache(
             [stagedConstants, held] { stagedConstants->recordClosure(*held); });
+        leavesClosure = true;
+      }
     }
     closure = std::move(lowered);
   }
+  // Now that its own preparation is over, tell the producer being staged
+  // around it, if any, that the closure stays resident.
+  if (leavesClosure)
+    stagedConstants->noteResident(closureIdentity, closure->depth,
+                                  closure->pendingCallees);
   const HirProgram &hirProgram = closure->hir;
   const MirProgram &mirProgram = closure->program();
   const MirBodyAddress root = closure->root;
@@ -2302,16 +2453,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                               "constant value.");
     if (recordable)
       writeBodyDependentCache(
-          [stagedConstants,
-           recorded = StagedConstantResults::Result{
-               .key = *reuseKey,
-               .voidCompletion = true,
-               .steps = context.work->steps - stepsBefore,
-               .depth = depth,
-               .warnings = closure->warnings,
-               .nativeObjectLayout = nativeObjectLayout}]() mutable {
+          [stagedConstants, recorded = StagedConstantResults::Result{
+                                .key = *reuseKey,
+                                .voidCompletion = true,
+                                .steps = context.work->steps - stepsBefore,
+                                .depth = depth,
+                                .warnings = closure->warnings,
+                                .nativeObjectLayout = nativeObjectLayout,
+                                .effects = closure->effects}]() mutable {
             stagedConstants->record(std::move(recorded));
           });
+    if (recordable)
+      stagedConstants->noteResident(resultIdentity, depth);
     return ConstexprEvaluation{.voidCompletion = true, .location = callSite};
   }
   const auto sourceLocation =
@@ -2399,16 +2552,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         }
       }
       writeBodyDependentCache(
-          [stagedConstants,
-           recorded = StagedConstantResults::Result{
-               .key = *reuseKey,
-               .value = *result.value,
-               .steps = context.work->steps - stepsBefore,
-               .depth = depth,
-               .warnings = closure->warnings,
-               .nativeObjectLayout = nativeObjectLayout}]() mutable {
+          [stagedConstants, recorded = StagedConstantResults::Result{
+                                .key = *reuseKey,
+                                .value = *result.value,
+                                .steps = context.work->steps - stepsBefore,
+                                .depth = depth,
+                                .warnings = closure->warnings,
+                                .nativeObjectLayout = nativeObjectLayout,
+                                .effects = closure->effects}]() mutable {
             stagedConstants->record(std::move(recorded));
           });
+      stagedConstants->noteResident(resultIdentity, depth);
     }
     return ConstexprEvaluation{.value = std::move(result.value),
                                .location = callSite};

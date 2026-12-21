@@ -4910,6 +4910,8 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
   if (reference && !key.empty()) {
     mir_detail::MacroInvocation invocation{.key = key};
     *reference = mir_detail::StagedProgramCodec::reference(invocation);
+    if (reuse.effects)
+      reuse.effects->program = key;
   }
   if (!key.empty()) {
     if (const auto entry = store->read(key)) {
@@ -4939,6 +4941,8 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
           auto result = std::unique_ptr<StagedMirProgram>(
               new StagedMirProgram(std::move(*program)));
           result->restored_ = true;
+          if (reuse.effects)
+            reuse.effects->keep(key, *entry);
           return result;
         }
       }
@@ -4953,6 +4957,8 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
                                                         model, locals);
     if (!bytes.empty())
       store->write(key, bytes);
+    if (reuse.effects)
+      reuse.effects->keep(key, bytes);
   }
   return result;
 }

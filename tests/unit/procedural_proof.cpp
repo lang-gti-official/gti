@@ -25,7 +25,15 @@ GTI_UNIT_TEST(procedural_proof) {
 
   using Codec = mir_detail::StagedProgramCodec;
   static std::string saved;
-  saved = Codec::seal({unit, 41, true, {}, {3, 7}});
+  StagedEffects effects{.program = "Hown",
+                        .receipts = {{std::string(33, 'S'), true},
+                                     {std::string(33, 'L'), false}}};
+  for (const auto &boundary : {std::vector<std::size_t>{3}, {1, 2}, {3}})
+    effects.check(boundary);
+  effects.keep("constexpr:Hnested", "first");
+  effects.keep("Hown", "second");
+  effects.reside("result", {.depth = 2, .pendingCallees = {5}});
+  saved = Codec::seal({unit, 41, true, {}, {3, 7}, effects, {4, 9}});
   require(!saved.empty());
   // Installable once per process: each case has its own process.
   static const MacroProofAccess host{[] { return true; },
@@ -41,6 +49,19 @@ GTI_UNIT_TEST(procedural_proof) {
                                  unit->syntaxTypes());
   require(proof && proof->steps == 41 && proof->native &&
           proof->pendingCallees == std::vector<FunctionId>{3, 7});
+  // What staging the producer published comes back whole and in order.
+  const auto &kept = proof->effects;
+  require(proof->consulted == std::vector<FunctionId>{4, 9} &&
+          kept.program == effects.program &&
+          kept.receipts == effects.receipts &&
+          kept.orderedBoundaries() == effects.orderedBoundaries() &&
+          kept.boundaries.size() == 2 && kept.programs.size() == 2 &&
+          kept.programs[0].key == "constexpr:Hnested" &&
+          kept.programs[0].bytes == "first" && kept.programs[0].prepared == 1 &&
+          kept.programs[1].key == "Hown" && kept.residents.size() == 1 &&
+          kept.residents.at("result").depth == 2 &&
+          kept.residents.at("result").pendingCallees ==
+              std::vector<std::size_t>{5});
   const auto &restored = *proof->unit;
   require(restored.producerIdentity() == unit->producerIdentity());
 
@@ -60,6 +81,28 @@ GTI_UNIT_TEST(procedural_proof) {
                      restored.location(address, block.id, op.id)));
     }
   require(terminators != 0);
+
+  // Nor may a proof publish what its program was not verified with: another
+  // receipt or another program row.
+  const auto refused = [&](std::string_view from, std::string_view to) {
+    const auto intact = saved;
+    const auto at = saved.rfind(from);
+    require(at != std::string::npos && from.size() == to.size());
+    saved.replace(at, from.size(), to);
+    require(!Codec::load("key", result.semantics, entry->declaration,
+                         unit->syntaxTypes()));
+    saved = intact;
+    require(Codec::load("key", result.semantics, entry->declaration,
+                        unit->syntaxTypes())
+                .has_value());
+  };
+  refused(std::string(33, 'S'), std::string(32, 'S') + "T");
+  refused("second", "sEcond");
+  refused("constexpr:Hnested", "constexpr:Hnestee");
+  // A receipt of the wrong shape is not saved at all.
+  auto malformed = effects;
+  malformed.receipts.emplace("Sshort", true);
+  require(Codec::seal({unit, 41, true, {}, {}, malformed, {}}).empty());
 
   // A damaged record is no proof.
   saved.pop_back();
