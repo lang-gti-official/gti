@@ -2416,6 +2416,9 @@ private:
     bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
+    // The native host refused a unit whose own source already has a reported
+    // error, which explains the refusal.
+    bool refusalExplained = false;
     // Why the latest staged evaluation could not prepare its closure, when
     // staging knows. Staging still returns no result, so a context with a
     // compatibility evaluator keeps falling back to it; a context without
@@ -2496,6 +2499,9 @@ private:
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
+  // Whether an error already reported lies in a declaration the unit uses: one
+  // of its functions, its classes and their fields, or its constants.
+  [[nodiscard]] bool errorReportedIn(const VerifiedMacroUnit &unit) const;
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
 

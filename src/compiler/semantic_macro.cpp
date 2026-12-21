@@ -758,6 +758,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         if (!result)
           result = std::move(context.stagingRejection);
         if (!result || !context.proceduralResult) {
+          // A refusal adds nothing to the error that caused it, and the
+          // interpreter reports only that error.
+          if (context.refusalExplained) {
+            currentType = SemanticType::Unknown;
+            return true;
+          }
           if (context.proceduralDiagnostic) {
             diagnostics.push_back(std::move(*context.proceduralDiagnostic));
           } else if (result) {

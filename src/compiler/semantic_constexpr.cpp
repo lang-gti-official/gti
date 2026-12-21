@@ -1107,6 +1107,42 @@ auto SemanticVisitor::Impl::appendStagedWarnings(
   }
 }
 
+auto SemanticVisitor::Impl::errorReportedIn(const VerifiedMacroUnit &unit) const
+    -> bool {
+  const auto reported = [&](const Stmt *declaration) {
+    if (!declaration || !declaration->extent())
+      return false;
+    const auto &extent = *declaration->extent();
+    return std::ranges::any_of(diagnostics, [&](const Diagnostic &error) {
+      return error.severity == DiagnosticSeverity::Error &&
+             error.primary.source == extent.source &&
+             error.primary.start >= extent.start &&
+             error.primary.start < extent.end;
+    });
+  };
+  const auto &program = unit.program();
+  for (const auto &instance : program.functionInstances())
+    if (const auto *info = semanticModel.findFunction(instance.declaration))
+      if (reported(info->declaration) || reported(info->definition))
+        return true;
+  for (const auto &instance : program.classInstances())
+    for (const auto &field : instance.declaredFields)
+      if (reported(semanticModel.variableDeclaration(field.symbol)))
+        return true;
+  const auto constantReported = [&](const auto &instances) {
+    return std::ranges::any_of(instances, [&](const auto &instance) {
+      return std::ranges::any_of(
+          instance.body.places, [&](const MirPlace &place) {
+            return place.root == MirPlaceRootKind::Symbol &&
+                   reported(semanticModel.variableDeclaration(place.symbol));
+          });
+    });
+  };
+  return constantReported(program.functionInstances()) ||
+         constantReported(program.constructorInstances()) ||
+         constantReported(program.destructorInstances());
+}
+
 auto SemanticVisitor::Impl::stagedWorkerFor(
     const SemanticModel &stagingModel,
     const std::shared_ptr<ConstexprWorkBudget> &work) -> Impl & {
@@ -2189,6 +2225,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       };
       nativeObjectLayout |= execution.nativeObjectLayout;
       hostUnavailable = !execution.hostUnavailable.empty();
+      context.refusalExplained =
+          execution.unsupportedProgram && errorReportedIn(*closure->macro);
       if (hostUnavailable && std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr, "macro-host-unavailable engine=aot reason=%s\n",
                      execution.hostUnavailable.c_str());

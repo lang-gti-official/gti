@@ -1115,6 +1115,13 @@ SemanticModel::fullExpressions() const {
   return fullExpressionOrder;
 }
 
+const VariableDecl *SemanticModel::variableDeclaration(SymbolId id) const {
+  for (const auto &[declaration, binding] : variableBindings)
+    if (id && binding.symbol == id)
+      return declaration;
+  return base ? base->variableDeclaration(id) : nullptr;
+}
+
 [[nodiscard]] const BindingInfo *
 SemanticModel::findBinding(const VariableDecl &declaration) const {
   const auto found = variableBindings.find(&declaration);

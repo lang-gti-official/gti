@@ -40,6 +40,9 @@ struct MirProceduralEvaluation {
   // externally killed worker, a failed spawn or link). Empty when it ran.
   // Never a result of the macro: the request still fails, untranslated.
   std::string hostUnavailable;
+  // Native code was never made for the unit: its lowering has no form for
+  // something in the program. Nothing ran.
+  bool unsupportedProgram = false;
 };
 
 } // namespace lang
