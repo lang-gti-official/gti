@@ -441,6 +441,12 @@ public:
   template <class V>
     requires std::same_as<std::remove_cv_t<V>, MirFunctionInstance>
   void record(V &v) {
+    // A structured binding cannot name a base and a member together. The
+    // base has its own; a second member would accept a third initializer.
+    static_assert(
+        !requires {
+          std::remove_cv_t<V>{MirFunctionContract{}, MirBody{}, {}};
+        }, "a new MirFunctionInstance field must be archived");
     using Base =
         std::conditional_t<std::is_const_v<V>, const MirFunctionContract,
                            MirFunctionContract>;
@@ -515,7 +521,8 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
 namespace {
 template <class A>
 void invocationFields(A &archive, MacroInvocation &invocation) {
-  archive.fields(invocation.key, invocation.root);
+  auto &[key, root] = invocation;
+  archive.fields(key, root);
 }
 } // namespace
 
@@ -578,14 +585,27 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
   // The complete verified graph, including dormant helpers and failure maps.
   // Symbol numbers are private to this graph. No restored symbol is exported
   // to the caller or resolved against a different session's local variables.
-  contents(unit.mir, a);
-  auto &[identity, serialization, sources, sites, origins, callers, outcomes] =
-      unit.mir.failureMetadata_;
-  a.fields(identity, serialization, sources, sites, origins, callers, outcomes,
-           unit.root, unit.types, unit.input, unit.layouts, unit.origins,
-           unit.statements, unit.names, unit.services, unit.restrictions,
-           unit.identity, unit.sources, proof.steps, proof.native,
-           proof.warnings, proof.pendingCallees);
+  // This one function writes and reads the record. Adding a field to the unit
+  // or the proof breaks these structured bindings: archive it below, or say
+  // here why it is not saved.
+  auto &[mir, root, types, input, host, layouts, origins, statements, names,
+         services, restrictions, identity, sources] = unit;
+  auto &[proved, steps, native, warnings, pendingCallees] = proof;
+  // Every unit takes the running compiler's host when it is constructed.
+  static_cast<void>(host);
+  // The unit itself: seal() passes it here and load() attaches it.
+  static_cast<void>(proved);
+  contents(mir, a);
+  auto &[failureIdentity, serialization, failureSources, sites, failureOrigins,
+         callers, outcomes] = mir.failureMetadata_;
+  a.fields(failureIdentity, serialization, failureSources, sites,
+           failureOrigins, callers, outcomes, root, types, input, layouts,
+           origins);
+  // The statements locate a stop at a block terminator. No program is known to
+  // show their loss: they only add the location of empty jump blocks, and no
+  // step budget tried stops there. procedural_proof checks the archive itself.
+  a.fields(statements, names, services, restrictions, identity, sources, steps,
+           native, warnings, pendingCallees);
 }
 
 namespace {

@@ -1722,7 +1722,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!proofKey.empty()) {
     auto query = proofKey;
     // As for a resident closure, a callee completed since the proof was made
-    // would execute as a declaration.
+    // would execute as a declaration. No program is known to reach this
+    // refusal: the pending callees are part of the saved proof's key, so a
+    // completed callee asks for a different record. It guards a key that
+    // would lose them.
     const auto load = [&](std::string_view key) {
       auto proof =
           Codec::load(key, stagingModel, info->id, context.procedural->types);

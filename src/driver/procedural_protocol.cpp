@@ -93,15 +93,34 @@ struct Reader {
     return s;
   }
 };
+// A saved expansion is an encoded Response. The structured bindings here and
+// in Response::encode and decode make a new field fail to compile until it is
+// written and read.
 void writeEdge(Writer &w, const Edge &e) {
-  for (auto v :
-       {e.site, e.first, e.second, e.third, e.before, e.answer, e.after})
+  const auto &[site, first, second, third, before, answer, after, bytes] = e;
+  for (auto v : {site, first, second, third, before, answer, after})
     w.put(v);
-  w.text(e.bytes);
+  w.text(bytes);
 }
 Edge readEdge(Reader &r) {
-  return {r.get(), r.get(), r.get(), r.get(),
-          r.get(), r.get(), r.get(), r.text()};
+  Edge e{};
+  auto &[site, first, second, third, before, answer, after, bytes] = e;
+  for (auto *v : {&site, &first, &second, &third, &before, &answer, &after})
+    *v = r.get();
+  bytes = r.text();
+  return e;
+}
+void writeBudget(Writer &w, const SyntaxBudget &budget) {
+  const auto &[nodes, bytes, tokens] = budget;
+  for (auto v : {nodes, bytes, tokens})
+    w.put(v);
+}
+SyntaxBudget readBudget(Reader &r) {
+  SyntaxBudget budget;
+  auto &[nodes, bytes, tokens] = budget;
+  for (auto *v : {&nodes, &bytes, &tokens})
+    *v = r.get();
+  return budget;
 }
 std::string host() {
   const auto t = TargetInfo::host();
@@ -201,6 +220,8 @@ Request Request::decode(std::string_view bytes) {
   return q;
 }
 std::string Response::encode(std::string_view binding) const {
+  const auto &[status, observations, receipt, packet, storage, edges, error] =
+      *this;
   Writer w;
   w.put(protocol);
   w.text(binding);
@@ -220,9 +241,7 @@ std::string Response::encode(std::string_view binding) const {
   w.put(observations);
   w.put(packet[NativeLayout]);
   w.text(receipt);
-  w.put(storage.nodes);
-  w.put(storage.bytes);
-  w.put(storage.tokens);
+  writeBudget(w, storage);
   w.text(error);
   w.put(edges.size());
   for (const auto &e : edges)
@@ -234,8 +253,8 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   Reader r{bytes};
   require(r.get() == protocol && r.text() == binding);
   Response out;
-  out.status = r.get();
-  auto &p = out.packet;
+  auto &[status, observations, receipt, p, storage, edges, error] = out;
+  status = r.get();
   for (unsigned i = 0; i < Trace; i++)
     p[i] = r.get();
   require(p[DepthLimit] <= maxSyntaxDepth() && p[Depth] <= p[DepthLimit]);
@@ -245,18 +264,17 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   p[RequestIdentity] = r.get();
   p[Generation] = r.get();
   p[Invocations] = r.get();
-  out.observations = r.get();
+  observations = r.get();
   p[NativeLayout] = r.get();
-  out.receipt = r.text();
-  require(
-      out.observations <= MacroInputAccess::observationLimit &&
-      (out.receipt.size() == 64 || (!out.observations && out.receipt.empty())));
-  out.storage = {r.get(), r.get(), r.get()};
-  out.error = r.text();
+  receipt = r.text();
+  require(observations <= MacroInputAccess::observationLimit &&
+          (receipt.size() == 64 || (!observations && receipt.empty())));
+  storage = readBudget(r);
+  error = r.text();
   auto count = r.get();
   require(count <= maxEdges && r.bytes.size() >= count * 64);
   for (Word i = 0; i < count; ++i)
-    out.edges.push_back(readEdge(r));
+    edges.push_back(readEdge(r));
   require(r.bytes.empty());
   return out;
 }
