@@ -239,6 +239,12 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
       });
   MirCarrierAnalysis carriers(mir);
   ApplicationBodies result;
+  if (summaries.storageFreePointerClosure)
+    for (const auto address : *summaries.storageFreePointerClosure)
+      result.storageFreePointerClosure.emplace_back(address.kind,
+                                                    address.owner);
+  for (const auto address : summaries.storageFreeBodies)
+    result.storageFreeBodies.emplace(address.kind, address.owner);
   // Only a verified application with an inventory-dependent entry can
   // supply these conditional contracts. Never export them to a package.
   if (ids &&

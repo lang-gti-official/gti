@@ -1416,17 +1416,21 @@ program takes must be one the edit took or assumed. Bodies are matched by persis
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
 
-An omitted lambda has no checked declaration to supply its effects. Before
-verification, the compiler maps the previous program's address-taken lambdas
-to the edited instances. If any is absent, ambiguous or no longer has a
-visible pointer conversion, an indirect call keeps the known targets and
-also has unknown effects. In particular, it can write any persistent storage.
-This protects live borrows through transitive callers without requiring every
-unrelated edit to materialize every lambda. Target identities and the exact
-storage effects of visible adapters still have to match the record.
-These conditions supplement the ordinary storage and
-retention checks for native dependencies. They do not change what a library
-can export to other applications.
+An omitted lambda has no checked declaration to supply its effects.
+The compiler keeps the indirect call boundary open when a previously
+address-taken lambda or its pointer conversion is missing. For ambient
+storage only, a complete build can prove that every address-taken lambda
+comes from a dependency and reaches no persistent storage. It records
+the identities of those lambdas and their transitive callees, including
+cleanup. Missing identities, unknown effects, conditional effects and
+pointer targets lost when trimming diagnostic MIR prevent this proof.
+
+During an edit, the storage checker still follows visible calls and requires
+the named targets. Before accepting the result, the driver checks that every
+replacement in the recorded closure still has a verified empty storage
+summary. Otherwise the edit requires a complete build. The usual inventory,
+adapter, retention and failure checks still apply. This proof cannot close
+a call for optimization or change what a library exports.
 
 While checking a recorded edit, the compiler can defer inline overrides in
 a verified package whose declarations have matching checked contracts.

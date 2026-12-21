@@ -22,7 +22,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-8";
+constexpr std::string_view schema = "gti-application-records-9";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -466,6 +466,12 @@ void ApplicationRecords::save(
                                           built.mir, nullptr, &ids);
   const auto &inventory = recorded.inventory;
   auto indirect = indirectTargets(graph, built.hir, built.mir, ids);
+  // The diagnostic program verifies every application function. If a
+  // pointer formation is trimmed from the executable prefix, its target
+  // cannot be reconstructed from this record. Require a complete build
+  // for the next edit, even when the new call visibly forms another target.
+  if (built.omittedPointerFormations)
+    indirect.reset();
   if (indirect)
     for (auto &[owner, facts] : indirect->lambdaOwners)
       facts = ownedLambdaFacts(indirect->ownedLambdas[owner], recorded);
@@ -626,6 +632,27 @@ void ApplicationRecords::save(
     }
     named.emplace(BodyName(unsigned(address.first), std::move(identity)),
                   std::move(row));
+  }
+  // A dependency adapter may reach application code through a generic
+  // instance. Reuse only with a proof for the entire invocation closure,
+  // including cleanup. Its replacement bodies are checked again below.
+  std::set<BodyName> closure;
+  if (!built.omittedPointerFormations && indirect &&
+      !indirect->addressTakenLambdas.empty() &&
+      std::ranges::includes(indirect->pointerLambdas,
+                            indirect->addressTakenLambdas)) {
+    for (const auto &[kind, owner] : recorded.storageFreePointerClosure) {
+      BodyName key(unsigned(kind), name(kind, owner));
+      if (key.second.empty() || !closure.insert(key).second) {
+        closure.clear();
+        break;
+      }
+    }
+  }
+  out.number(closure.size());
+  for (const auto &[kind, identity] : closure) {
+    out.number(kind);
+    out.text(identity);
   }
   out.number(named.size());
   for (const auto &[body, row] : named) {
@@ -818,6 +845,11 @@ bool ApplicationRecords::read() {
           rows.push_back({position, {std::move(path), target}});
         }
       }
+  }
+  for (auto count = in.number(); count != 0; --count) {
+    const auto kind = static_cast<unsigned>(in.number());
+    if (!pointerClosure_.emplace(kind, in.text()).second)
+      return miss("duplicate callback dependency");
   }
   for (auto count = in.number(); count != 0; --count) {
     const auto kind = static_cast<unsigned>(in.number());
@@ -1202,6 +1234,13 @@ ApplicationRecords::entries() const {
   if (indirect_) {
     result->pointerFunctions = indirect_->pointerFunctions;
     result->addressTakenLambdas = indirect_->addressTakenLambdas;
+    result->pointerLambdasStorageFree =
+        !pointerClosure_.empty() &&
+        std::ranges::all_of(indirect_->addressTakenLambdas,
+                            [&](const auto &id) {
+                              return pointerClosure_.contains(
+                                  {unsigned(MirBodyKind::Lambda), id});
+                            });
   }
   std::map<std::string, CheckedPackageFunctions> checked;
   for (const auto &unit : units_)
@@ -1241,6 +1280,7 @@ ApplicationRecords::replacement(const FrontendResult &built,
   LlvmReplacement result{
       .base = &base_, .failures = &failures_, .moved = moved_};
   std::set<BodyName> compiled;
+  std::vector<ApplicationBodies::Body> replacedDependencies;
   std::map<std::pair<MirBodyKind, std::size_t>, bool> raised;
   const auto match = [&](MirBodyKind kind, std::size_t owner,
                          const std::vector<std::string> &names, bool changed) {
@@ -1253,6 +1293,8 @@ ApplicationRecords::replacement(const FrontendResult &built,
       base_.bodies.emplace(std::pair(kind, owner), found->second.symbol);
       raised.emplace(std::pair(kind, owner), found->second.raises);
     }
+    if (changed && pointerClosure_.contains(name))
+      replacedDependencies.emplace_back(kind, owner);
     if (changed)
       compiled.insert(std::move(name));
   };
@@ -1385,6 +1427,14 @@ ApplicationRecords::replacement(const FrontendResult &built,
   const auto now =
       applicationBodies(built.semantics, built.sourceGraph, hir, built.mir,
                         &edited, inventory_ ? &ids : nullptr);
+  // Unchanged bodies retain their verified edges. All replacements on
+  // those paths must still contribute no storage, including changed lambda
+  // specializations, even when their persistent identity stayed the same.
+  if (!std::ranges::all_of(replacedDependencies, [&](const auto &body) {
+        return now.storageFreeBodies.contains(body);
+      }))
+    return miss("an indirect callback dependency changed storage effects"),
+           std::nullopt;
   if (inventory_ && (!now.inventory || !inventory_->covers(*now.inventory)))
     return miss("the dynamic call targets could not be proved unchanged"),
            std::nullopt;

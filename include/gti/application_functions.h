@@ -12,6 +12,7 @@
 namespace lang {
 
 class MirProgram;
+enum class MirBodyKind;
 class PackageInstanceKeys;
 class SemanticModel;
 class SourceGraph;
@@ -104,6 +105,10 @@ indirectTargets(const SourceGraph &, const HirProgram &, const MirProgram &,
                 const PersistentInstanceIdentities &);
 
 struct ApplicationBodies {
+  using Body = std::pair<MirBodyKind, std::size_t>;
+  // Producer dependencies and current proofs, respectively.
+  std::vector<Body> storageFreePointerClosure;
+  std::set<Body> storageFreeBodies;
   std::optional<ApplicationInventory> inventory;
   std::map<HirFunctionInstanceId, ApplicationFunction> functions;
   // The facts of those whose users need not see the body.

@@ -137,6 +137,8 @@ private:
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
   std::map<std::string, std::string> adapterStorage_;
+  // Nonempty only for a complete, uniquely named zero-storage closure.
+  std::set<BodyName> pointerClosure_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;

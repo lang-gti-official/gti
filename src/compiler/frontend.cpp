@@ -2987,12 +2987,16 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         assumed.functions.insert(index + 1);
     assumed.incomplete = found.size() != previous->pointerFunctions.size();
     assumed.recorded = previous->pointerFunctions;
+    assumed.pointerLambdasStorageFree = previous->pointerLambdasStorageFree &&
+                                        !previous->addressTakenLambdas.empty();
     found.clear();
     for (std::size_t index = 0; index < ids.lambdas.size(); ++index) {
       const auto &name = ids.lambdas[index];
       if (previous->addressTakenLambdas.contains(name)) {
-        if (!found.insert(name).second)
+        if (!found.insert(name).second) {
           assumed.missingLambda = true;
+          assumed.pointerLambdasStorageFree = false;
+        }
         assumed.lambdas.insert(index + 1);
       }
     }
@@ -3164,6 +3168,32 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
+  // The executable is a prefix of the diagnostic program. Even a function
+  // never executed can form a pointer the complete borrow check considers.
+  // Keep the target IDs only across this trim (which preserves instance IDs).
+  using PointerSet = std::set<std::pair<MirBodyKind, std::size_t>>;
+  const auto pointers = [](const MirProgram &program) {
+    PointerSet formed;
+    for (const auto address : enumerateMirBodyAddresses(program)) {
+      const auto *body = lang::findMirBody(program, address);
+      if (!body)
+        continue;
+      for (const auto &block : body->blocks)
+        for (const auto &inst : block.instructions) {
+          if (inst.tombstone)
+            continue;
+          if (inst.functionPointerFunctionTarget)
+            formed.emplace(MirBodyKind::Function,
+                           *inst.functionPointerFunctionTarget);
+          if (inst.functionPointerLambdaTarget)
+            formed.emplace(MirBodyKind::Lambda,
+                           *inst.functionPointerLambdaTarget);
+        }
+    }
+    return formed;
+  };
+  PointerSet diagnosticPointers;
+  result.omittedPointerFormations = false;
   if (hir.reachable && !options.retainApplicationBodies) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -3172,6 +3202,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     FailureMetadataBuildResult completeMetadata =
         FailureMetadataBuilder().build(result.sourceGraph, result.sources,
                                        checked, entryPath);
+    result.omittedPointerFormations = true;
     if (completeMetadata.valid()) {
       verification.prepareFunctionIdentities(checked, result.sourceGraph, model,
                                              completeMetadata.metadata);
@@ -3217,6 +3248,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       } else {
         if (rejectedAwaitHolds(complete.program, checked))
           return;
+        if (options.recordWrittenUses)
+          diagnosticPointers = pointers(complete.program);
         checkedApplication.emplace(std::move(complete.program));
       }
     }
@@ -3257,6 +3290,9 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
           std::move(*checkedApplication), result.hir, result.failureMetadata);
       checkedApplication.reset();
       if (prefix) {
+        result.omittedPointerFormations =
+            !diagnosticPointers.empty() &&
+            !std::ranges::includes(pointers(*prefix), diagnosticPointers);
         if (options.workMetrics)
           ++options.workMetrics->mirReachablePrefixReuses;
         return {.program = std::move(*prefix)};

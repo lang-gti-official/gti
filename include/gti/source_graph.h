@@ -159,6 +159,8 @@ struct CheckedPackageEntries {
   // an indirect call may reach each.
   std::set<std::string> pointerFunctions;
   std::set<std::string> addressTakenLambdas;
+  // Conditional on checking all replacements in the recorded call closure.
+  bool pointerLambdasStorageFree = false;
   std::set<std::pair<std::string, std::size_t>> edited;
   std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };
