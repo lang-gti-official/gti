@@ -31,3 +31,13 @@ $ gti run --verbose --progress=never
 ? 70
 stderr: compiled every function, because a generated or implicit call uses an edited function
 stderr: GTI-R0002
+// A long chain propagates the new failure fact. The distinct overload stays green.
+$ cp deep.gti src/main.gti
+$ python3 edit.py "return 10 / divisor;" "return 10;"
+$ gti run
+? 11
+$ python3 edit.py "return 10;" "return 10 / divisor;"
+$ gti run --verbose --progress=never
+? 70
+stderr: compiled only 7 edited functions
+stderr: GTI-R0002

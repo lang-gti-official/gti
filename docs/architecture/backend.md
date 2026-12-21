@@ -6914,6 +6914,9 @@ internal (`Session::linkReplacement`).
 LLVM reachability looks up lowered bodies by kind and owner. The completed
 inventory supplies row numbers. Each lookup checks the row’s current address
 and falls back to the inventory scan if the hint is missing or stale.
+Each traversal indexes exact body addresses and generated identities for
+membership queries. The worklist retains discovery order. Publication follows
+the sealed inventory for bodies and discovery order for generated items.
 
 After recording cross-unit uses, the owning thread prunes unused declarations
 from source-partition clones before writing bitcode. Definitions, IR uses,

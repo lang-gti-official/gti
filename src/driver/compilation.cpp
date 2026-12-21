@@ -792,8 +792,11 @@ detail::compileEdited(const CompilationRequest &request,
   std::optional<LlvmReplacement> replacement;
   std::shared_ptr<const CheckedPackageEntries> application;
   // Each change to what the callers of a function rely on adds them.
+  // Bound expensive frontend retries. If the precise rounds still
+  // propagate new facts, check the rest of the caller closure together.
+  constexpr int preciseRounds = 4;
   for (int round = 0; !replacement; ++round) {
-    if (round == 4)
+    if (round > preciseRounds)
       return records.miss("too many functions depend on the edited ones"),
              std::nullopt;
     application = records.entries();
@@ -803,7 +806,7 @@ detail::compileEdited(const CompilationRequest &request,
       return records.miss("an edited function has errors or other warnings"),
              std::nullopt;
     const PhaseTimeScope timeScope("gti-match-records");
-    replacement = records.replacement(frontend);
+    replacement = records.replacement(frontend, round + 1 == preciseRounds);
     if (!replacement && !records.widened())
       return std::nullopt;
   }

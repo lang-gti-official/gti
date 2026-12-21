@@ -3,6 +3,10 @@
 #include "gti/lowered_program.h"
 
 #include <optional>
+#include <set>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace lang {
 struct LlvmPackageCode;
@@ -10,12 +14,29 @@ struct LlvmReplacement;
 } // namespace lang
 namespace lang::native_llvm {
 
-struct Reachability {
-  std::vector<MirBodyAddress> bodies;
-  std::vector<LoweredGeneratedItemIdentity> generated;
-  bool conservative = false;
+class Reachability {
+public:
+  const std::vector<MirBodyAddress> bodies;
+  const std::vector<LoweredGeneratedItemIdentity> generated;
+  const bool conservative;
   [[nodiscard]] bool contains(MirBodyAddress address) const;
   [[nodiscard]] bool contains(LoweredGeneratedItemIdentity identity) const;
+
+private:
+  using BodyIndex = std::set<std::pair<MirBodyKind, std::size_t>>;
+  using GeneratedIndex =
+      std::set<std::tuple<LoweredGeneratedItemKind, std::size_t, std::size_t>>;
+  Reachability(std::vector<MirBodyAddress> bodies,
+               std::vector<LoweredGeneratedItemIdentity> generated,
+               bool conservative, BodyIndex bodyIndex,
+               GeneratedIndex generatedIndex);
+
+  BodyIndex bodyIndex;
+  GeneratedIndex generatedIndex;
+
+  friend Reachability reachableProgram(const LoweredProgram &,
+                                       const LlvmPackageCode *,
+                                       const LlvmReplacement *);
 };
 
 // Exact source implementations already selected by the sealed active-class

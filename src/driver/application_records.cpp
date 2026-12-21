@@ -1115,32 +1115,38 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
     if (!findEdits(units_[i], *text))
       return false;
   if (!edited_.empty())
-    return expandUnrecorded();
+    return expandPending();
   // Something must be compiled, if only to say where the source has moved.
   for (const auto &unit : units)
     if (const auto *source = unit.entry ? read(unit.path.string()) : nullptr)
       for (const auto &function : source->functions)
         if (function.name == "main" && !function.method)
-          return edit(unit.path.string(), function) && expandUnrecorded();
+          return edit(unit.path.string(), function) && expandPending();
   return miss("the program's entry cannot be found");
 }
 
 // Close over known misses before spending a frontend pass discovering each
 // one. Never infer a hit here: the fresh comparison remains authoritative.
-bool ApplicationRecords::expandUnrecorded() {
+// On the last widening step, close the remaining caller graph in one
+// worklist traversal. edit() queues each source body at most once.
+bool ApplicationRecords::expandPending(bool closeCallers) {
   while (!pending_.empty()) {
     auto name = std::move(pending_.back());
     pending_.pop_back();
     const auto found = unrecorded_.find(name);
-    if (found == unrecorded_.end())
+    if (found == unrecorded_.end() && !closeCallers)
       continue;
-    if (found->second == Recheck::Program)
+    if (found != unrecorded_.end() && found->second == Recheck::Program)
       return miss("the entry has no reusable facts");
     const auto &[path, position] = name;
     const auto *source = read(path);
     const auto *function = source ? source->find(position) : nullptr;
     if (!function)
       return miss("an edited function cannot be found");
+    // Only the entry itself is a terminal caller. The final pass still
+    // compares its recorded failure contract and every dispatch target.
+    if (closeCallers && function->name == "main" && !function->method)
+      continue;
     if (!affect(*function, path))
       return false;
   }
@@ -1182,7 +1188,7 @@ ApplicationRecords::entries() const {
 }
 
 std::optional<LlvmReplacement>
-ApplicationRecords::replacement(const FrontendResult &built) {
+ApplicationRecords::replacement(const FrontendResult &built, bool closeCallers) {
   if (testSuite_ && built.testCases != testCases_)
     return miss("the test catalog changed"), std::nullopt;
   if (!std::ranges::includes(macroInputs_,
@@ -1423,7 +1429,7 @@ ApplicationRecords::replacement(const FrontendResult &built) {
             now.destructors))
     return miss("what a constructor or destructor does changed"), std::nullopt;
   if (!holds) {
-    if (!expandUnrecorded())
+    if (!expandPending(closeCallers))
       return std::nullopt;
     widened_ = edited_.size() != before;
     if (widened_)

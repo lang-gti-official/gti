@@ -48,7 +48,7 @@ public:
   [[nodiscard]] std::shared_ptr<const CheckedPackageEntries> entries() const;
   // What to compile. Nothing if the edits change what other functions rely on.
   [[nodiscard]] std::optional<LlvmReplacement>
-  replacement(const FrontendResult &);
+  replacement(const FrontendResult &, bool closeCallers);
   // Whether those functions have since been added to `entries`.
   [[nodiscard]] bool widened() { return std::exchange(widened_, false); }
   // The objects to link, with the new one last.
@@ -116,7 +116,7 @@ private:
   [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
   [[nodiscard]] bool edit(const std::string &path, const SourceFunction &);
   void restore(const Unit &, const Body &, std::size_t position);
-  [[nodiscard]] bool expandUnrecorded();
+  [[nodiscard]] bool expandPending(bool closeCallers = false);
   [[nodiscard]] bool affect(const SourceFunction &,
                             const std::string &path = {});
   [[nodiscard]] bool redeclare(const SourceFunction &);

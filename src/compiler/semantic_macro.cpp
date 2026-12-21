@@ -637,7 +637,19 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         }
       }
     }
-    std::optional<ProceduralCachedExpansion> pendingCache;
+    struct ProducedExpansion {
+      SyntaxBudget storage;
+      std::size_t steps, retainedBytes;
+      bool nativeObjectLayout, hasWarnings;
+      std::vector<Diagnostic> localWarnings;
+    };
+    const auto fitsLocally = [&](std::size_t retainedBytes) {
+      constexpr std::size_t localLimit = 8 * 1024 * 1024;
+      return proceduralExpansions.size() < 256 &&
+             retainedBytes <=
+                 localLimit - std::min(proceduralCacheBytes, localLimit);
+    };
+    std::optional<ProducedExpansion> produced;
     std::optional<SealedSyntaxExpression> sealed;
     std::string programKey;
     if (independent && cache->fixedForProgram(function->sourceUnit) &&
@@ -881,37 +893,23 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       // if earlier results used all the expansion slots.
       if (diagnostics.size() != warningsBefore)
         request.programReference.clear();
-      const auto storage =
-          SyntaxBudget{proceduralSyntaxBudget->nodes - storageBefore.nodes,
-                       proceduralSyntaxBudget->bytes - storageBefore.bytes,
-                       proceduralSyntaxBudget->tokens - storageBefore.tokens};
+      const SyntaxBudget storage{
+          proceduralSyntaxBudget->nodes - storageBefore.nodes,
+          proceduralSyntaxBudget->bytes - storageBefore.bytes,
+          proceduralSyntaxBudget->tokens - storageBefore.tokens};
       const auto retainedBytes =
           storage.bytes + key.size() +
           sealed->syntax->tokens.size() * sizeof(Token) * 2;
-      if (reuseConstantEvaluations && proceduralExpansions.size() < 256 &&
-          retainedBytes <=
-              8 * 1024 * 1024 - std::min(proceduralCacheBytes,
-                                         std::size_t{8 * 1024 * 1024})) {
-        pendingCache = ProceduralCachedExpansion{
-            .key = std::move(key),
-            .genericContext = genericContext,
-            .sealed = *sealed,
-            .caller = callerContext,
-            .definition = definitionContext,
-            .fresh = std::move(freshContexts),
-            .storage = storage,
-            .retainedBytes = retainedBytes,
-            .steps = proceduralWork->steps - stepsBefore,
-            .nativeObjectLayout = context.proceduralNativeLayout,
-            .warnings = std::vector<Diagnostic>(
-                diagnostics.begin() + warningsBefore, diagnostics.end()),
-            .portableKey = std::move(portableKey),
-            .source = first.source,
-            .sourceBegin = written.start,
-            .sourceEnd = written.start + written.text.size(),
-            .sourceLine = first.line,
-            .observations = fileInputs.observations};
-      }
+      produced = ProducedExpansion{
+          .storage = storage,
+          .steps = proceduralWork->steps - stepsBefore,
+          .retainedBytes = retainedBytes,
+          .nativeObjectLayout = context.proceduralNativeLayout,
+          .hasWarnings = diagnostics.size() != warningsBefore};
+      if (reuseConstantEvaluations && produced->hasWarnings &&
+          fitsLocally(retainedBytes))
+        produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
+                                       diagnostics.end());
     }
     const auto expression = sealed->expression;
     proceduralActive.back().expression = expression;
@@ -935,50 +933,69 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         cache->retain(key, value);
       });
     }
-    if (pendingCache) {
-      // Never import an expansion identity that this invocation cannot rebind.
-      if (!dependencyKey.empty() &&
-          (pendingCache->observations.empty() || independentlyObserved) &&
-          pendingCache->warnings.empty() &&
-          std::ranges::none_of(pendingCache->observations,
+    if (produced && reuseConstantEvaluations) {
+      auto &facts = *produced;
+      const bool observed = !fileInputs.observations.empty();
+      // The wire row retains the finished syntax and the work it must
+      // charge, independent of the local cache's temporary arena estimate.
+      const auto room = dependencyKey.empty()
+                            ? 0
+                            : cache->expansionRoom(dependencyKey.size());
+      if (room && (!observed || independentlyObserved) && !facts.hasWarnings &&
+          std::ranges::none_of(fileInputs.observations,
                                [](const auto &file) {
                                  return file.path.starts_with("build/gti/");
                                }) &&
-          std::ranges::all_of(
-              pendingCache->sealed.syntax->tokens, [&](const Token &token) {
-                return !token.expansion || token.expansion == callerContext ||
-                       token.expansion == definitionContext ||
-                       std::ranges::find(pendingCache->fresh,
-                                         token.expansion) !=
-                           pendingCache->fresh.end();
-              })) {
+          std::ranges::all_of(sealed->syntax->tokens, [&](const Token &token) {
+            return !token.expansion || token.expansion == callerContext ||
+                   token.expansion == definitionContext ||
+                   std::ranges::find(freshContexts, token.expansion) !=
+                       freshContexts.end();
+          })) {
         auto bytes = encodeStagedExpansion(
-            {.syntax = *pendingCache->sealed.syntax,
-             .caller = pendingCache->caller,
-             .definition = pendingCache->definition,
-             .fresh = pendingCache->fresh,
-             .storage = pendingCache->storage,
-             .steps = pendingCache->steps,
-             .nativeObjectLayout = pendingCache->nativeObjectLayout,
-             .source = pendingCache->source,
-             .start = pendingCache->sourceBegin,
-             .line = pendingCache->sourceLine,
-             .observations = pendingCache->observations});
-        writeBodyDependentCache(
-            [cache, key = std::move(dependencyKey), bytes = std::move(bytes),
-             observed =
-                 independentlyObserved && !pendingCache->observations.empty()] {
-              if (observed)
-                cache->retainObservedExpansion(key, bytes);
-              else
-                cache->retain(key, bytes);
-            });
+            {.syntax = *sealed->syntax,
+             .caller = callerContext,
+             .definition = definitionContext,
+             .fresh = freshContexts,
+             .storage = facts.storage,
+             .steps = facts.steps,
+             .nativeObjectLayout = facts.nativeObjectLayout,
+             .source = first.source,
+             .start = written.start,
+             .line = first.line,
+             .observations = fileInputs.observations},
+            room);
+        if (auto publish = cache->deferExpansion(std::move(dependencyKey),
+                                                 std::move(bytes), observed))
+          writeBodyDependentCache(
+              [cache, publish = std::move(publish)] { publish(*cache); });
       }
-      proceduralCacheBytes += pendingCache->retainedBytes;
-      if (!pendingCache->portableKey.empty())
-        proceduralPortableExpansions.try_emplace(pendingCache->portableKey,
-                                                 proceduralExpansions.size());
-      proceduralExpansions.push_back(std::move(*pendingCache));
+
+      if (fitsLocally(facts.retainedBytes) &&
+          (!facts.hasWarnings || !facts.localWarnings.empty())) {
+        proceduralCacheBytes += facts.retainedBytes;
+        if (!portableKey.empty())
+          proceduralPortableExpansions.try_emplace(portableKey,
+                                                   proceduralExpansions.size());
+        proceduralExpansions.push_back(ProceduralCachedExpansion{
+            .key = std::move(key),
+            .genericContext = genericContext,
+            .sealed = *sealed,
+            .caller = callerContext,
+            .definition = definitionContext,
+            .fresh = std::move(freshContexts),
+            .storage = facts.storage,
+            .retainedBytes = facts.retainedBytes,
+            .steps = facts.steps,
+            .nativeObjectLayout = facts.nativeObjectLayout,
+            .warnings = std::move(facts.localWarnings),
+            .portableKey = std::move(portableKey),
+            .source = first.source,
+            .sourceBegin = written.start,
+            .sourceEnd = written.start + written.text.size(),
+            .sourceLine = first.line,
+            .observations = fileInputs.observations});
+      }
     }
     semanticModel.recordExpressionAlias(call, expression);
     if (const auto *info = semanticModel.findExpression(*expression))

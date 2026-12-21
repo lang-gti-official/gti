@@ -1124,7 +1124,12 @@ budget. A mismatch restores the snapshot before fresh execution. Observations
 from a compiled library and paths under `build/gti/` stay on the execution
 path, where the compiler can issue output-tree warnings.
 A miss, damaged entry or disabled cache leaves normal evaluation in place.
-Verbose output counts reused expansions separately from restored programs.
+The compiler budgets serialized expansions by their encoded size, independent
+of its local cache for arena-backed results. Deferred rows reserve room in
+the same bounded table as committed rows, and discarding a frontend attempt
+releases its reservation. Replay still charges the original syntax and
+execution costs. Verbose output counts reused expansions separately from
+restored programs.
 
 When the invocation tokens change, the ordinary table can link a macro in
 a fixed dependency to its authenticated, verified interpreter program.
@@ -1168,7 +1173,10 @@ availability and execution limits. Storage addresses, interpreter allocations,
 unresolved arguments and nested staging stay on the fresh path. A changed
 argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
-current build and retained program links. Each saved expansion records
+current build and retained program links. Deferred publications reserve
+capacity against both limits until committed or discarded. An expansion
+can still fit in this table after the in-memory syntax cache fills.
+Each saved expansion records
 its first eight distinct source names once and uses local indices for
 repetitions in tokens and origin spans. Other paths remain literal.
 Decoding rejects unknown indices and charges each copied origin against
@@ -1297,7 +1305,9 @@ another compiler or configuration is not used.
 
 **What an edit affects.** `changedSource` parses the recorded and current text
 of each changed file and matches functions by their declarations. Everything
-outside function bodies must have the same tokens. The build then compiles:
+outside function bodies must have the same tokens. Each surviving macro call
+in a declaration must also have identical argument bytes, since a macro can
+observe token adjacency. The build then compiles:
 
 - each edited function and constructor;
 - every function that mentions the name of one that was added, removed or
@@ -1307,7 +1317,9 @@ outside function bodies must have the same tokens. The build then compiles:
   build has native code but no comparable facts, following the chain until
   it reaches recorded facts or needs a complete build;
 - after checking those, the callers of functions whose facts are no longer
-  as recorded, and so on for at most four rounds.
+  as recorded. After four rounds the driver follows all remaining caller
+  edges before one final check. A missing dependency or a change that still
+  needs more callers requires a complete build.
 
 An unaffected function is bound in HIR like a package function: its recorded
 facts are installed and its body is neither checked nor lowered. An edited

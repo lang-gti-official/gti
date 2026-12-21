@@ -1,6 +1,7 @@
 #include "mir_staged_program_codec.h"
 #include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
+#include "staged_closure_journal.h"
 #include "staged_dependency_results.h"
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/Support/SHA256.h>
@@ -65,6 +66,7 @@ public:
     std::size_t count = 0;
   };
   Sources *sources = nullptr;
+  std::size_t writeLimit = limit;
   void writeSource(const std::string &name) {
     for (std::size_t i = 0; i < sources->count; ++i)
       if (sources->names[i].text() == name) {
@@ -153,12 +155,14 @@ public:
       }
       throw BadArchive{};
     } else {
-      if (output.size() > limit - 10)
-        throw BadArchive{};
       while (value >= 128) {
+        if (output.size() >= writeLimit)
+          throw BadArchive{};
         output.push_back(static_cast<char>((value & 127) | 128));
         value >>= 7;
       }
+      if (output.size() >= writeLimit)
+        throw BadArchive{};
       output.push_back(static_cast<char>(value));
       return 0;
     }
@@ -213,7 +217,7 @@ public:
         input.remove_prefix(len);
       } else {
         number(value.size());
-        if (value.size() > limit - output.size())
+        if (value.size() > writeLimit - output.size())
           throw BadArchive{};
         output.append(value);
       }
@@ -656,6 +660,7 @@ void StagedDependencyCache::prepare(std::string outline,
   current.clear();
   observedPrevious.clear();
   observedCurrent.clear();
+  pendingExpansions.reset();
   independentExpansionUnits.clear();
   expansions = programs = constants = bytes = 0;
 }
@@ -676,6 +681,52 @@ StagedDependencyCache::findObservedExpansion(const std::string &key) const {
 void StagedDependencyCache::retainObservedExpansion(const std::string &key,
                                                     std::string_view value) {
   retain(observedCurrent, key, value);
+}
+
+struct StagedDependencyCache::PendingExpansions {
+  struct Row {
+    std::string key, value;
+    bool observed;
+  };
+  StagedClosureJournal<Row> rows{maxResultRows, maxResultBytes};
+};
+
+std::size_t StagedDependencyCache::expansionRoom(std::size_t keyBytes) const {
+  const auto rows = pendingExpansions ? pendingExpansions->rows.remainingCount()
+                                      : maxResultRows;
+  const auto capacity = pendingExpansions
+                            ? pendingExpansions->rows.remainingBytes()
+                            : maxResultBytes;
+  if (current.size() + observedCurrent.size() >= rows || bytes >= capacity ||
+      keyBytes >= capacity - bytes)
+    return 0;
+  return capacity - bytes - keyBytes;
+}
+
+std::function<void(StagedDependencyCache &)>
+StagedDependencyCache::deferExpansion(std::string key, std::string value,
+                                      bool observed) {
+  if (key.empty() || value.empty() || value.size() > expansionRoom(key.size()))
+    return {};
+  if (!pendingExpansions)
+    pendingExpansions = std::make_shared<PendingExpansions>();
+  const auto size = key.size() + value.size();
+  auto row = std::make_shared<const PendingExpansions::Row>(
+      PendingExpansions::Row{std::move(key), std::move(value), observed});
+  auto reserved = pendingExpansions->rows.reserve(std::move(row), size);
+  if (!reserved)
+    return {};
+  return [owner = std::weak_ptr(pendingExpansions),
+          reserved = std::move(reserved)](StagedDependencyCache &cache) {
+    const auto journal = owner.lock();
+    if (auto row = reserved->take();
+        row && journal && journal == cache.pendingExpansions) {
+      if (row->observed)
+        cache.retainObservedExpansion(row->key, row->value);
+      else
+        cache.retain(row->key, row->value);
+    }
+  };
 }
 
 std::string StagedDependencyCache::observedExpansionSnapshot() const {
@@ -738,10 +789,7 @@ void StagedDependencyCache::retain(const std::string &key,
 
 void StagedDependencyCache::retain(Rows &rows, const std::string &key,
                                    std::string_view value) {
-  if (key.empty() || value.empty() ||
-      current.size() + observedCurrent.size() >= maxResultRows ||
-      key.size() > maxResultBytes - bytes ||
-      value.size() > maxResultBytes - bytes - key.size())
+  if (key.empty() || value.empty() || value.size() > expansionRoom(key.size()))
     return;
   if (rows.try_emplace(key, value).second)
     bytes += key.size() + value.size();
@@ -795,9 +843,12 @@ std::string stagedQueryIdentity(StagedConstantQuery q) {
 }
 
 namespace {
-template <class T> std::string encodeResult(const T &result) {
+template <class T>
+std::string encodeResult(const T &result,
+                         std::size_t maximumBytes = mir_detail::limit) {
   try {
     mir_detail::Archive<false> out;
+    out.writeLimit = std::min(maximumBytes, mir_detail::limit);
     mir_detail::Archive<false>::Sources sources;
     if constexpr (std::same_as<T, StagedExpansion>)
       out.sources = &sources;
@@ -827,8 +878,9 @@ template <class T> std::optional<T> decodeResult(std::string_view bytes) {
   return {};
 }
 } // namespace
-std::string encodeStagedExpansion(const StagedExpansion &result) {
-  return encodeResult(result);
+std::string encodeStagedExpansion(const StagedExpansion &result,
+                                  std::size_t maximumBytes) {
+  return encodeResult(result, maximumBytes);
 }
 std::optional<StagedExpansion> decodeStagedExpansion(std::string_view bytes) {
   return decodeResult<StagedExpansion>(bytes);

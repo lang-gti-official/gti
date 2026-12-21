@@ -32,6 +32,8 @@ GTI_UNIT_TEST(staged_expansion_source_table) {
       decoded->observations != sample.observations ||
       decoded->syntax.origins != sample.syntax.origins ||
       decoded->syntax.tokens.size() != sample.syntax.tokens.size() ||
+      encodeStagedExpansion(sample, encoded.size()) != encoded ||
+      !encodeStagedExpansion(sample, encoded.size() - 1).empty() ||
       decodeStagedExpansion(encoded.substr(0, encoded.size() - 1)))
     return 1;
   for (std::size_t i = 0; i < sample.syntax.tokens.size(); ++i)
@@ -170,4 +172,39 @@ GTI_UNIT_TEST(staged_observation_table_isolated) {
   reader.prepare("changed outline", {}, {});
   reader.prepareObservedExpansions(observations, {false, true});
   return reader.findObservedExpansion("macro:asset").empty() ? 0 : 1;
+}
+
+GTI_UNIT_TEST(staged_deferred_expansion_budget) {
+  using namespace lang;
+  StagedDependencyCache cache, reader;
+  cache.prepare("outline", {}, {});
+  const auto room = cache.expansionRoom(1);
+  auto pending = cache.deferExpansion("a", "old", false);
+  if (!pending || cache.expansionRoom(1) != room - 4 ||
+      !cache.snapshot().empty())
+    return 1;
+  auto copy = pending;
+  pending = {};
+  if (cache.expansionRoom(1) != room - 4)
+    return 1;
+  copy = {};
+  if (cache.expansionRoom(1) != room)
+    return 1;
+
+  auto previous = cache.deferExpansion("a", "previous", false);
+  cache.prepare("outline", {}, {});
+  auto current = cache.deferExpansion("b", "current", true);
+  if (!previous || !current)
+    return 1;
+  previous(cache);
+  current(cache);
+  current(cache);
+  reader.prepare("outline", {}, cache.snapshot());
+  reader.prepareObservedExpansions(cache.observedExpansionSnapshot(),
+                                   {false, true});
+  return reader.find("a").empty() && reader.find("b").empty() &&
+                 reader.findObservedExpansion("b") == "current" &&
+                 cache.expansionRoom(1) == room - 8
+             ? 0
+             : 1;
 }

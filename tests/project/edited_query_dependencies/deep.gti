@@ -1,0 +1,11 @@
+import query.leaf;
+
+int compute(bool state) { return state ? 1 : 0; }
+int unrelated() { return compute(true); }
+
+int first(int x) { return compute(x); }
+int second(int x) { return first(x); }
+int third(int x) { return second(x); }
+int fourth(int x) { return third(x); }
+int fifth(int x) { return fourth(x); }
+int main() { return fifth(0) + unrelated(); }

@@ -21,7 +21,9 @@ struct StagedExpansion {
   std::vector<MacroObservation> observations;
 };
 
-std::string encodeStagedExpansion(const StagedExpansion &result);
+std::string encodeStagedExpansion(const StagedExpansion &result,
+                                  std::size_t maximumBytes = std::size_t{8} *
+                                                             1024 * 1024);
 std::optional<StagedExpansion> decodeStagedExpansion(std::string_view bytes);
 
 // Only concrete, storage-independent inputs may use this key. Declaration
