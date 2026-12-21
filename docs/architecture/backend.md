@@ -4663,6 +4663,10 @@ No destructor execution is admitted in this phase.
 symbol check allows one versioned producer-and-root entry and no undefined
 symbols. The driver links it in a private temporary directory with a fixed
 host command. Darwin requires the system umbrella even with no imports.
+Emission therefore admits only operations every supported target expands
+inline: integer arithmetic to 64 bits, `memcpy.inline`, and float conversions
+whose range check compares the value itself. `llvm.trunc`, `frem` and wide
+division are library calls on some target, so they are refused on every host.
 The loader checks the expected identity and version, resolves that one entry
 locally and removes the files after loading. Each invocation has fresh
 fixed-width storage. The caller validates status, result range, budget,

@@ -2367,6 +2367,68 @@ void emitEntry(Session &session) {
 } // namespace lang::native_llvm
 
 namespace lang {
+namespace {
+// A procedural host image imports nothing, so code generation may use only
+// what every supported target expands inline. Anything else is refused on
+// every host, not only on the one whose target would call the C library
+// (trunc, floor, fmod, memcpy, ...) or the compiler's (__divti3, ...). The
+// emitted object's symbol table is still checked after this.
+void requireInline(const llvm::Module &module) {
+  for (const auto &function : module) {
+    if (function.isDeclaration() && !function.use_empty())
+      switch (function.getIntrinsicID()) {
+      case llvm::Intrinsic::sadd_with_overflow:
+      case llvm::Intrinsic::ssub_with_overflow:
+      case llvm::Intrinsic::smul_with_overflow:
+      case llvm::Intrinsic::uadd_with_overflow:
+      case llvm::Intrinsic::usub_with_overflow:
+      case llvm::Intrinsic::umul_with_overflow:
+        if (function.getArg(0)->getType()->getIntegerBitWidth() <= 64)
+          break;
+        [[fallthrough]];
+      default:
+        throw BackendUnsupportedError("procedural host may import " +
+                                      function.getName().str());
+      // Copies LLVM must expand, unlike llvm.memcpy.
+      case llvm::Intrinsic::memcpy_inline:
+      case llvm::Intrinsic::assume:
+        break;
+      }
+    for (const auto &block : function)
+      for (const auto &op : block) {
+        auto *integer = llvm::dyn_cast<llvm::IntegerType>(op.getType());
+        const bool wide = integer && integer->getBitWidth() > 64;
+        switch (op.getOpcode()) {
+        case llvm::Instruction::Mul:
+        case llvm::Instruction::SDiv:
+        case llvm::Instruction::UDiv:
+        case llvm::Instruction::SRem:
+        case llvm::Instruction::URem:
+        case llvm::Instruction::Shl:
+        case llvm::Instruction::LShr:
+        case llvm::Instruction::AShr:
+        case llvm::Instruction::FPToSI:
+        case llvm::Instruction::FPToUI:
+          if (!wide)
+            break;
+          [[fallthrough]];
+        case llvm::Instruction::FRem:
+          throw BackendUnsupportedError(
+              std::string("procedural host may import a library routine for ") +
+              op.getOpcodeName());
+        case llvm::Instruction::SIToFP:
+        case llvm::Instruction::UIToFP:
+          if (op.getOperand(0)->getType()->getIntegerBitWidth() > 64)
+            throw BackendUnsupportedError(
+                "procedural host may import a wide integer conversion");
+          break;
+        default:
+          break;
+        }
+      }
+  }
+}
+} // namespace
 ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
                                         std::string *ir) {
   native_llvm::Session session(plan);
@@ -2382,6 +2444,7 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
       throw BackendUnsupportedError("unexpected procedural module data");
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
+  requireInline(session.module());
   auto artifact = session.emitObject(ir);
   if (artifact.objects.size() != 1)
     throw std::logic_error("expected one procedural host object");

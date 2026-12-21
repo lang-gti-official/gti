@@ -464,7 +464,14 @@ llvm::Value *Scalars::convert(llvm::Value *value, const SemanticType &from,
     return ir.CreateFPCast(value, output);
   if (value->getType()->isFloatingPointTy() && output->isIntegerTy()) {
     const auto width = output->getIntegerBitWidth();
-    auto *truncated = ir.CreateUnaryIntrinsic(llvm::Intrinsic::trunc, value);
+    // A procedural host image has no imports, and llvm.trunc is a C library
+    // call on baseline x86-64. Compare the untruncated value there: the upper
+    // boundary is an integer, and truncation reaches the lower one from
+    // anything above the next integer below it.
+    const bool imports = session.procedural() == nullptr;
+    auto *truncated =
+        imports ? ir.CreateUnaryIntrinsic(llvm::Intrinsic::trunc, value)
+                : value;
     const auto boundary =
         llvm::APInt(128, 1).shl(signedType(target) ? width - 1 : width);
     llvm::APFloat upper(value->getType()->isDoubleTy()
@@ -476,9 +483,17 @@ llvm::Value *Scalars::convert(llvm::Value *value, const SemanticType &from,
       lower.changeSign();
     else
       lower = llvm::APFloat::getZero(upper.getSemantics());
+    auto below = lower;
+    // When the next integer below is not representable, neither is any value
+    // between it and the boundary.
+    const bool open =
+        !imports && below.subtract(llvm::APFloat::getOne(upper.getSemantics()),
+                                   llvm::APFloat::rmNearestTiesToEven) ==
+                        llvm::APFloat::opOK;
     auto *valid = ir.CreateAnd(
-        ir.CreateFCmpOGE(truncated,
-                         llvm::ConstantFP::get(session.context(), lower)),
+        ir.CreateFCmp(
+            open ? llvm::CmpInst::FCMP_OGT : llvm::CmpInst::FCMP_OGE, truncated,
+            llvm::ConstantFP::get(session.context(), open ? below : lower)),
         ir.CreateFCmpOLT(truncated,
                          llvm::ConstantFP::get(session.context(), upper)));
     guard(ir.CreateNot(valid), failure);

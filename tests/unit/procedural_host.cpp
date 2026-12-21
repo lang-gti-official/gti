@@ -1,5 +1,6 @@
 // Prove native execution from a detached, verified procedural macro.
 #include "../../src/compiler/llvm/coverage.h"
+#include "../../src/compiler/llvm/session.h"
 #include "../../src/compiler/procedural_lowering.h"
 #include "../../src/compiler/procedural_mir_queries.h"
 #include "../../src/compiler/verified_macro_unit.h"
@@ -7,6 +8,9 @@
 #include "gti/backend.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/LegacyPassManager.h>
+#include <llvm/Target/TargetMachine.h>
 #include <fstream>
 #include <tuple>
 #include <set>
@@ -1032,6 +1036,44 @@ GTI_UNIT_TEST(procedural_resolve_size) {
           "borrow lowered at the limit");
   require(!lowers(macro_abi::resolveSizeLimit, "Big b = *p; return 1;"),
           "whole read lowered at the limit");
+  return 0;
+}
+} // namespace
+namespace {
+// Emission refuses anything that may import (procedural.cpp requireInline).
+// The object's own symbol table is still checked before it is linked, so a
+// library call that code generation adds is refused, never bound and run.
+GTI_UNIT_TEST(procedural_import_refused) {
+  const auto target = TargetInfo::host();
+  const auto machine = native_llvm::makeMachine(target, {});
+  for (const char *import : {"trunc", "fmod", "memcpy", "__divti3"}) {
+    llvm::LLVMContext context;
+    llvm::Module module("import", context);
+    module.setDataLayout(machine->createDataLayout());
+    module.setTargetTriple(machine->getTargetTriple());
+    auto *type = llvm::FunctionType::get(llvm::Type::getVoidTy(context), false);
+    const auto external = llvm::GlobalValue::ExternalLinkage;
+    auto *entry = llvm::Function::Create(type, external, "entry", module);
+    auto *callee = llvm::Function::Create(type, external, import, module);
+    llvm::IRBuilder<> ir(llvm::BasicBlock::Create(context, "entry", entry));
+    ir.CreateCall(callee);
+    ir.CreateRetVoid();
+    llvm::SmallString<0> bytes;
+    llvm::raw_svector_ostream stream(bytes);
+    llvm::legacy::PassManager passes;
+    require(!machine->addPassesToEmitFile(passes, stream, nullptr,
+                                          llvm::CodeGenFileType::ObjectFile),
+            "no object emission");
+    passes.run(module);
+    std::string refusal;
+    try {
+      verifyCompiledScalarObject(bytes.str(), target, {"entry"}, {});
+    } catch (const std::invalid_argument &e) {
+      refusal = e.what();
+    }
+    require(refusal.find(import) != std::string::npos,
+            std::string("import not refused: ") + import);
+  }
   return 0;
 }
 } // namespace
