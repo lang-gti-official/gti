@@ -493,7 +493,12 @@ region supplies only the parts that the result's type stores in it: `first`
 holds `x` and `second` holds `y`, as with Rust's
 `fn make<'a, 'b>(x: &'a i32, y: &'b i32) -> Pair<'a, 'b>`. Callers keep every
 named supplier borrowed while the result is live, so writing `x` or `y` then
-is GTI-S2017. An argument for a region that the result does not name, such
+is GTI-S2017. The same holds when a part is a container or a nested
+aggregate, such as a `std::vector<Guard<b>>` field beside an `int&<a>`, and
+for a by-value parameter the body relays into the result
+(`Index<a> relay_add<lifetime a>(Index<a> ix, int&<a> y)`): every owner the
+parts reach stays borrowed while the result lives and is free once it has
+been consumed or has ended. An argument for a region that the result does not name, such
 as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,
 int&<b> y, int&<c> z)`, stays free. A body may fill each part with any of
 that part's suppliers, directly, through a helper or a local, or on any
