@@ -2496,7 +2496,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         std::fprintf(stderr,
                      "macro-execution engine=%s steps=%zu failure=%u "
                      "function=%u block=%u instruction=%u\n",
-                     executor ? "aot" : "interpreter",
+                     executor                    ? "aot"
+                     : execution.inProcessNative ? "jit"
+                                                 : "interpreter",
                      execution.execution.steps,
                      static_cast<unsigned>(execution.execution.failure),
                      static_cast<unsigned>(execution.execution.function),

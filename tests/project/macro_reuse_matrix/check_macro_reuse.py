@@ -2,7 +2,10 @@
 """Audit native macro reuse across independent direct-source compilations.
 
 Pass one or more paths to GTI entry files. Each is run from its directory.
-Use a fresh output directory. The replay-disabled admission pass and the
+Use a fresh output directory. `--resident on|off` selects GTI_MACRO_RESIDENT
+for the native runs (off: one fresh worker per request; on: a key's first
+request in a process reads the store or compiles, and later ones in that
+process reuse the resident image). The replay-disabled admission pass and the
 cold/warm pair have separate private namespaces. The interpreter and disabled
 native runs also bypass storage. No test programs are executed by this script.
 """
@@ -100,19 +103,37 @@ def trace(text, mode):
                         f"_{producer}_" in rec["worker"]["entry"] and
                         rec["native"]["calls"] == "1" and
                         rec["native"]["steps"] == end["steps"], rid)
-                row.update(state=counts["state"], published=int(counts["published"]))
+                row.update(state=counts["state"], published=int(counts["published"]),
+                           hits=int(counts.get("resident_hits", 0)),
+                           resident=counts.get("mode", "off"))
             row.update({k: int(counts[k]) for k in COUNTS})
         require(set(rec) == expected, f"{rid}: inconsistent records {set(rec) ^ expected}")
         rows.append(row)
     return rows
 
 
-def verify(rows, mode, seen):
+def verify(rows, mode, seen, resident="off"):
+    """`rows` are one compiler process's requests."""
+    here = set()
     for row in rows:
         if mode == "interpreter":
             continue
         first = row["key"] not in seen
         replay = row["replays"]
+        if not replay:
+            require(row["resident"] == resident, row)
+        if resident == "on" and not replay and row["key"] in here:
+            # A later request for a key in the same process: the resident
+            # image, with no store read or write, compilation or load.
+            require(row["state"] == "resident" and not row["published"]
+                    and row["hits"] == 1, row)
+            require([row[k] for k in COUNTS] == [0, 0, 0, 1], row)
+            seen.add(row["key"])
+            continue
+        if not replay:
+            here.add(row["key"])
+            require(row["loads"] + row.get("hits", 0) == row["executions"] == 1
+                    and row.get("hits", 0) == 0, row)
         if mode == "warm":
             require(replay and not row["staged"] and row["proof"] in ("hit", "memory"),
                     f"warm miss {row}")
@@ -133,11 +154,12 @@ def signature(rows):
             for r in rows]
 
 
-def settings(mode, namespace):
+def settings(mode, namespace, resident="off"):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO_")}
     env.update(GTI_MACRO_ENGINE="interpreter" if mode == "interpreter" else "aot",
                GTI_TRACE_MACRO_UNITS="1", GTI_TRACE_MACRO_LIBRARY_KEYS="1",
-               GTI_MACRO_CACHE_NAMESPACE=namespace)
+               GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_MACRO_RESIDENT=resident,
+               GTI_MACRO_RESIDENT_IDLE="0")
     if mode in ("admission", "disabled", "interpreter"):
         env["GTI_MACRO_DISABLE_REPLAY"] = "1"
     if mode in ("disabled", "interpreter"):
@@ -145,12 +167,12 @@ def settings(mode, namespace):
     return env
 
 
-def compile_case(gti, source, folder, mode, namespace, flags=()):
+def compile_case(gti, source, folder, mode, namespace, flags=(), resident="off"):
     mir = folder / "program.mir"
     mir.unlink(missing_ok=True)
     process = subprocess.run([gti, source.name, "--emit-mir", "-o", mir,
                               "--progress=never", "--color=never", *flags],
-                             cwd=source.parent, env=settings(mode, namespace),
+                             cwd=source.parent, env=settings(mode, namespace, resident),
                              capture_output=True, text=True, timeout=2400)
     stderr = process.stderr
     (folder / (mode + ".log")).write_text(stderr)
@@ -176,7 +198,7 @@ def compare(value, reference, mode):
                 f"{mode} different library identities")
 
 
-def audit(gti, sources, out, flags=(), expected=None):
+def audit(gti, sources, out, flags=(), expected=None, resident="off"):
     out.mkdir(parents=True)
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     spaces = {mode: secrets.token_hex(32) for mode in MODES}
@@ -196,17 +218,17 @@ def audit(gti, sources, out, flags=(), expected=None):
             for i, source in enumerate(sources):
                 folder = out / str(i)
                 folder.mkdir(exist_ok=True)
-                value = compile_case(gti, source, folder, mode, spaces[mode], flags)
+                value = compile_case(gti, source, folder, mode, spaces[mode], flags, resident)
                 rows = value["requests"]
                 require(rows, f"{source}: no requests")
                 if expected is not None:
                     require(len(rows) == expected, f"{source}: expected {expected} requests")
                 if mode != "admission":
                     compare(value, json.loads((folder / "admission.json").read_text()), mode)
-                verify(rows, mode, seen)
+                verify(rows, mode, seen, resident)
                 counts["requests"] += len(rows)
                 for r in rows:
-                    counts.update({k: r.get(k, 0) for k in (*COUNTS, "staged", "replays")})
+                    counts.update({k: r.get(k, 0) for k in (*COUNTS, "staged", "replays", "hits")})
             if mode == "cold":
                 cold = seen
             if mode in ("interpreter", "disabled"):
@@ -227,7 +249,8 @@ if __name__ == "__main__":
     parser.add_argument("--gti", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--expected", type=int, help="required requests per source")
+    parser.add_argument("--resident", choices=("on", "off"), default="on")
     parser.add_argument("source", type=Path, nargs="+")
     args = parser.parse_args()
     audit(args.gti.resolve(), [p.resolve() for p in args.source], args.out.resolve(),
-          expected=args.expected)
+          expected=args.expected, resident=args.resident)

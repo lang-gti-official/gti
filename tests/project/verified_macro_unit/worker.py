@@ -1,4 +1,8 @@
-"""Force complete worker executions and compare to independent interpretation."""
+"""Force complete worker executions and compare to independent interpretation.
+
+GTI_TEST_RESIDENT selects resident libraries off (one fresh worker per
+request, the default) or on (the aot default: requests share a worker that
+keeps the image loaded); the expectations of each are stated for it."""
 
 import os
 from pathlib import Path
@@ -19,8 +23,9 @@ trace = os.environ.get("GTI_WORKER_TEST_LOG")
 worker = re.compile(
     r"^macro-worker request=(\d+) pid=(\d+) parent=(\d+) "
     r"entry=gti_macro_syntax_v15_([a-f0-9]{64})_1 image=([a-f0-9]{64}) "
-    r"binding=([a-f0-9]{64})$", re.M,
+    r"binding=([a-f0-9]{64})( resident=1)?$", re.M,
 )
+RESIDENT = "off"
 
 
 def invoke(case, engine, *flags, expected=None, error=None, interrupt=False):
@@ -29,17 +34,27 @@ def invoke(case, engine, *flags, expected=None, error=None, interrupt=False):
     if expected is None:
         command.append("--emit-mir")
     env = dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_TRACE_MACRO_UNITS="1",
-               GTI_MACRO_DISABLE_REPLAY="1")
+               GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_RESIDENT=RESIDENT,
+               GTI_MACRO_RESIDENT_IDLE="0")
     killed = []
+    retried = stops = None
     with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as p:
         if interrupt:
             # A loaded worker enters a long checked helper on this input.
             # Watch only this compiler's first worker, never an unrelated PID.
+            # A resident worker's request runs again on a fresh worker, which
+            # enters the same helper: that one is stopped too.
+            # Under GTI_COMPILER_VALIDATION a resident failure is never
+            # retried: the request fails as a one-shot one would.
+            retried = RESIDENT == "on" and not os.environ.get("GTI_COMPILER_VALIDATION")
+            stops = 2 if retried else 1
+
             def stop_worker():
                 for line in iter(p.stderr.readline, ""):
                     lines.append(line)
                     m = worker.match(line)
-                    if m and not killed and int(m[3]) == p.pid:
+                    if m and len(killed) < stops and int(m[3]) == p.pid and \
+                            (not killed or m[1] == killed[0]):
                         pid = int(m[2])
                         time.sleep(0.03)
                         os.kill(pid, signal.SIGKILL)
@@ -70,12 +85,22 @@ def invoke(case, engine, *flags, expected=None, error=None, interrupt=False):
     elif expected is not None:
         assert subprocess.run([str(output.absolute())], timeout=5).returncode == expected, log
     if interrupt:
-        assert len(killed) == 1 and "macro-native request=" + killed[0] + " " not in log, log
+        assert len(killed) == stops and "macro-native request=" + killed[0] + " " not in log, log
         # A kill from outside is a host that could not run the request,
         # never a native refusal.
         assert log.count("macro-host-unavailable engine=aot reason=") == 1, log
-        assert len(worker.findall(log)) == 2 and log.count("macro-native ") == 1, log
+        assert len(worker.findall(log)) == 1 + stops and log.count("macro-native ") == 1, log
         assert re.search(r"engine=aot steps=[1-9]\d+ failure=0", log), log
+        if retried:
+            # The resident attempt was retried once, on a one-shot worker.
+            first, retry, after = worker.findall(log)
+            assert first[6] and not retry[6] and after[6], log
+            assert log.count("gti: resident macro worker failed (procedural worker killed by "
+                             "signal 9 (SIGKILL)); request " + killed[0] + " retried") == 1, log
+            assert "resident macro defect" not in log, log
+    else:
+        # Resident: every native execution is on a resident worker.
+        assert all(bool(m[6]) == (RESIDENT == "on") for m in worker.findall(log)), log
     return log
 
 
@@ -87,6 +112,16 @@ def compare(case, steps, *flags, expected=None, error=None, grammar="tokens"):
     assert len(attempts) == count and not worker.search(ref), native
     for field in (0, 5):
         assert len({call[field] for call in attempts}) == count, native
+    # Off: a fresh worker for each request. On: one worker, the image loaded once.
+    assert len({call[1] for call in attempts}) == (count if RESIDENT == "off" else 1), native
+    libraries = re.findall(r"^macro-library .* loads=(\d) executions=1 published=\d"
+                           r"(?: resident_hits=(\d) .* mode=(\w+) resident_key=[0-9a-f]{64})?$", native, re.M)
+    assert len(libraries) == count, native
+    if RESIDENT == "off":
+        assert all(row == ("1", "", "") for row in libraries), native
+    else:
+        assert [(row[0], row[1]) for row in libraries] == \
+            [("1", "0")] + [("0", "1")] * (count - 1) and {row[2] for row in libraries} == {"on"}, native
     keys = re.findall(r"^macro-unit \w+ ([0-9a-f]{64}) " + grammar + " ", native, re.M)
     assert len(keys) == 1 and all(c[3] == keys[0] and c[1] != c[2] for c in attempts), native
     pairs = [(a[0], a[3]) for a in attempts]
@@ -111,7 +146,7 @@ def compare(case, steps, *flags, expected=None, error=None, grammar="tokens"):
     return keys[0]
 
 
-try:
+def scenario():
     original = compare("rfc", [142, 130], expected=20)
     main.write_text(source.replace("{7}", "{8}"))
     assert compare("eight", [142, 130], expected=21) == original
@@ -194,6 +229,15 @@ export #macro(proc) std::syntax::expr halt(std::syntax::tokens input) {
     main.write_text(source)
     library.write_text(producer)
     compare("recovery", [142, 130], expected=20)
+
+
+try:
+    # Resident libraries off here, on in verified_macro_unit_resident.
+    for RESIDENT in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
+        assert RESIDENT in ("off", "on"), RESIDENT
+        main.write_text(source)
+        library.write_text(producer)
+        scenario()
 finally:
     main.write_text(source)
     library.write_text(producer)

@@ -97,6 +97,36 @@ libraryIdentity(const ProceduralLowering &plan, const LibraryEnvironment &env) {
   return key.finish();
 }
 
+// The resident image table's key, within one compiler process only. Every
+// library-key input that is not read from the plan (compiler and linker
+// identity, backend and code generation settings, the charge trace) is
+// fixed for the life of a process, so the plan's own inputs identify an image
+// there; it costs no digest of the compiler executable. Never stored and never
+// compared across processes. Compare mode checks it against a fresh emission.
+inline std::string residentIdentity(const ProceduralLowering &plan) {
+  detail::IdentityBuilder key;
+  key.add("format", "gti-procedural-resident-v1");
+  key.add("profile", VerifiedMacroUnit::profile);
+  key.add("entry", plan.symbol());
+  key.add("grammar", static_cast<Word>(plan.unit().grammar()));
+  key.add("host",
+          plan.host().arch + "-" + plan.host().vendor + "-" + plan.host().os);
+  key.add("services", plan.services().size());
+  for (const auto &[id, kind, arity, owner, block, instruction] :
+       plan.services()) {
+    key.add("site", id);
+    key.add("kind", static_cast<Word>(kind));
+    key.add("arity", arity);
+    key.add("owner", owner);
+    key.add("block", block);
+    key.add("instruction", instruction);
+  }
+  key.add("literals", plan.literals().size());
+  for (const auto &text : plan.literals())
+    key.add("literal", text);
+  return key.finish();
+}
+
 inline const std::optional<LibraryEnvironment> &cachedLibraryEnvironment() {
   static const auto environment = currentLibraryEnvironment();
   return environment;

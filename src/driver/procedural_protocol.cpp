@@ -168,6 +168,7 @@ std::string Request::encode() const {
     w.put(s.block);
     w.put(s.instruction);
   }
+  w.put(scratch);
   return w.bytes;
 }
 Request Request::decode(std::string_view bytes) {
@@ -224,6 +225,9 @@ Request Request::decode(std::string_view bytes) {
          static_cast<HirFunctionInstanceId>(owner),
          static_cast<MirBlockId>(block), static_cast<MirInstructionId>(op)});
   }
+  q.scratch = r.get();
+  require(q.scratch == 0 || (q.scratch > macro_abi::stackScratchWords &&
+                             q.scratch <= macro_abi::maxScratchWords));
   require(r.bytes.empty() && q.encode() == bytes);
   return q;
 }
@@ -2938,7 +2942,7 @@ struct Invocation {
     try {
       auto &g = s->graph;
       auto &edges = s->out.edges;
-      require(p[Version] == macro_abi::syntaxVersion &&
+      require(p[Version] == macro_abi::entryVersion(g.q.scratch != 0) &&
               p[RequestIdentity] == g.q.id && p[Generation] == g.q.generation &&
               p[Depth] < p[DepthLimit] && p[DepthLimit] == g.q.depth &&
               p[Steps] <= p[StepLimit] && p[StepLimit] == g.q.input.steps);
@@ -3024,7 +3028,7 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   auto &p = out.packet;
   require(q.depth <= maxSyntaxDepth());
   p.resize(syntaxWords(q.depth));
-  p[Version] = macro_abi::syntaxVersion;
+  p[Version] = macro_abi::entryVersion(q.scratch != 0);
   p[Input] = graph.input;
   p[StepLimit] = q.input.steps;
   p[DepthLimit] = q.depth;
@@ -3032,12 +3036,31 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   p[Generation] = q.generation;
   p[Callback] =
       reinterpret_cast<uintptr_t>(static_cast<Service>(&Invocation::dispatch));
+  // Request-owned scratch: zeroed, its word count first. Released when the
+  // request ends, whatever the outcome.
+  std::unique_ptr<Word[]> scratch;
+  if (q.scratch) {
+    scratch.reset(new (std::nothrow) Word[q.scratch + 1]());
+    if (!scratch) {
+      Response refused;
+      refused.packet = p;
+      refused.status = Invalid;
+      refused.error = std::string(invalidHostResponse) +
+                      ": the request's scratch could not be allocated";
+      return refused;
+    }
+    scratch[0] = q.scratch;
+    p[Scratch] = reinterpret_cast<uintptr_t>(scratch.get());
+  }
   Invocation ctx{graph, out, exchange, 0, {}};
   require(!Invocation::active && entry);
   const auto initial = p;
   Invocation::active = &ctx;
   out.status = entry(p.data(), p.size());
   Invocation::active = nullptr;
+  // An entry that refused before taking the host's block leaves it named.
+  if (scratch && p[Scratch] == reinterpret_cast<uintptr_t>(scratch.get()))
+    p[Scratch] = 0;
   // A failed host check answers the compiler with that check through the
   // protocol: the worker does not exit. Only the request's own packet, no
   // edges or storage, goes back with it.
@@ -3239,11 +3262,11 @@ MirProceduralEvaluation InputBroker::finish(const Response &out,
   const auto &p = out.packet;
   require(q.depth <= maxSyntaxDepth() && p.size() == syntaxWords(q.depth) &&
           (out.status == Success || out.status == Failed) &&
-          p[Version] == macro_abi::syntaxVersion && p[Invocations] == 1 &&
-          p[RequestIdentity] == q.id && p[Generation] == q.generation &&
-          p[StepLimit] == q.input.steps && p[DepthLimit] == q.depth &&
-          p[Steps] <= q.input.steps + 1 && p[Depth] <= q.depth &&
-          out.edges.size() <= maxEdges);
+          p[Version] == macro_abi::entryVersion(q.scratch != 0) &&
+          p[Invocations] == 1 && p[RequestIdentity] == q.id &&
+          p[Generation] == q.generation && p[StepLimit] == q.input.steps &&
+          p[DepthLimit] == q.depth && p[Steps] <= q.input.steps + 1 &&
+          p[Depth] <= q.depth && out.edges.size() <= maxEdges);
   if (r.cancelled && r.cancelled())
     throw SyntaxError("Syntax request cancelled.");
   // Validate backwards references, syntax work and failure ordering in

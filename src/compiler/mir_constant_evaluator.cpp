@@ -129,6 +129,9 @@ public:
     procedural = request;
   }
 
+  // Whether the in-process native image entered any body.
+  [[nodiscard]] bool ranNative() const { return nativeEntries != 0; }
+
   MirProceduralEvaluation runProcedural(HirFunctionInstanceId root) {
     MirProceduralEvaluation output;
     traceRoot = {MirBodyKind::Function, root};
@@ -5112,7 +5115,9 @@ VerifiedMacroUnit::evaluate(MirProceduralRequest &request, std::size_t steps,
       }
     throw std::logic_error("Missing verified macro layout dependency");
   };
-  auto result = Evaluation(*this, limits, &request).runProcedural(root);
+  Evaluation evaluation(*this, limits, &request);
+  auto result = evaluation.runProcedural(root);
+  result.inProcessNative = evaluation.ranNative();
   if (std::getenv("GTI_TRACE_MACRO_UNITS"))
     std::fprintf(stderr, "macro-run %s steps=%zu\n", identity.c_str(),
                  result.execution.steps);

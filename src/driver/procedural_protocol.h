@@ -17,7 +17,7 @@ struct ProceduralTransport {
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
-inline constexpr Word protocol = 5, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 6, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::vector<Word>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
@@ -36,6 +36,9 @@ struct Request {
   SyntaxCategory grammar = SyntaxCategory::Tokens;
   std::vector<std::string> literals;
   std::vector<ServiceDescriptor> sites;
+  // Words of request-owned scratch the entry takes from the host: zero
+  // when its scratch is on its own stack (macro_abi::stackScratchWords).
+  Word scratch = 0;
   std::string encode() const;
   static Request decode(std::string_view);
 };
@@ -76,6 +79,37 @@ void requireWorkerExit(int waitStatus);
 MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit>,
                                 MirProceduralRequest &, size_t, size_t,
                                 Inspection &);
+// One request through the worker engine as configured (resident or not), as
+// the installed executor runs it, for tests.
+MirProceduralEvaluation runProcedural(std::shared_ptr<const VerifiedMacroUnit>,
+                                      MirProceduralRequest &, size_t, size_t);
+// Tests: one resident worker loads each image (bytes, entry symbol) in turn,
+// each from its own new file, and runs `request` on it; the earlier image is
+// unloaded first when `unloadBetween`, and otherwise stays loaded.
+std::vector<Response>
+residentProbe(const std::vector<std::pair<std::string, std::string>> &images,
+              Request request, bool unloadBetween);
+// Totals of this process's resident host since it started.
+struct ResidentCounters {
+  std::uint64_t produced, compilations, loads, hits, executions, evictions,
+      retries, starts, retirements, unloads;
+};
+ResidentCounters residentCounters();
+// Tests: the resident memory of each live resident worker, in bytes.
+std::vector<std::uint64_t> residentWorkerMemory();
+// Tests: called once, in the next resident request after its request frame
+// is sent, with the worker's pid. It may block (that worker stays busy) or
+// kill the worker, and returns whether it killed it.
+void holdResidentForTest(std::function<bool(int)> hold);
+// Tests: called once by the next request that finds its image ready, between
+// its lookup and taking the image.
+void holdResidentLookupForTest(std::function<void()> hold);
+// Tests: hold every resident compilation (after configureResidentForTest).
+void delayResidentCompilationForTest(unsigned milliseconds);
+// Tests: empty the resident host (no request may be running) and select a
+// mode (0 off, 1 on, 2 compare) and limits; idle expiry off.
+void configureResidentForTest(int mode, unsigned workers, unsigned libraries,
+                              std::uint64_t bytes = std::uint64_t(256) << 20);
 using Exchange = std::function<std::string(std::string_view)>;
 Response execute(const Request &, macro_abi::Entry, const Exchange & = {});
 
@@ -102,6 +136,10 @@ void verifyImage(std::string_view bytes, std::string_view symbol);
 // image asks of the loader, and a Mach-O image's chained-fixups blob.
 void verifyElfLoad(std::string_view bytes, std::uint16_t machine);
 void verifyChainedFixups(std::string_view blob);
+// After a load: the loader mapped exactly these verified bytes at `base`
+// (dladdr's dli_fbase), compared by content in every segment that is not
+// writable. Throws otherwise.
+void verifyMapped(const void *base, std::string_view bytes);
 // Whether the storage service checks its own invariants at the end of each
 // request: under GTI_COMPILER_VALIDATION, which a worker cannot read (it
 // starts with an empty environment), so its compiler passes it on in the

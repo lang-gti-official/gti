@@ -1,0 +1,4 @@
+// macro_library_cache with resident libraries off: a killed worker is not
+// retried, and a faulting image is dropped.
+env GTI_MACRO_RESIDENT=off
+$ python3 check.py "$GTI"
