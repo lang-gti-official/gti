@@ -214,6 +214,11 @@ struct MirRetainingStoreEffects {
   // Known formal/receiver contents forwarded by normal returns. Nullopt is
   // unknown, while an empty vector proves an independent returned value.
   std::optional<std::vector<MirCarrierRoot>> returnedOrigins;
+  // RFC 0003 M6: the returned origins of a summary incomplete only for calls
+  // of overrides on caller storage, when every origin is a by-value formal.
+  // Those calls cannot reach a by-value formal's storage, so the result holds
+  // what those formals held whatever the overrides do.
+  std::optional<std::vector<MirCarrierRoot>> returnedOriginsBesideOverrides;
   // Body-local origins for each retaining instruction, before flattening the
   // callable's summary. Only usable when complete is true. This distinguishes
   // a modeled store from another use of the same input (which may still need

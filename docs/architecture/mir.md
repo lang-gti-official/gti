@@ -3808,11 +3808,13 @@ from functions and moved into other storage.
   class can hold no borrow it borrows the receiver instead, and so does every
   virtual method and override, whose contracts must be equal
   (`elidedOpaqueBorrowsReceiver`). What a generic class holds is unknown to its
-  declaration, so its methods relay. A read-only result may weaken a sole
-  `mut T&` input whose referent holds no borrows. When the declared result
-  holds borrows only through type parameters, `narrowToTypeParameterSuppliers`
-  leaves an instance only the inputs whose declared types mention them, and
-  never the receiver. A result may likewise
+  declaration, so its methods relay. So does a result that names a region its
+  class binds, as `std::vector<View<a>> take() mut` in `Take<lifetime a>` does,
+  dispatched or not: it holds what the receiver holds there. A read-only
+  result may weaken a sole `mut T&` input whose referent holds no borrows.
+  When the declared result holds borrows only through type parameters,
+  `narrowToTypeParameterSuppliers` leaves an instance only the inputs whose
+  declared types mention them, and never the receiver. A result may likewise
   relay what a reference parameter's referent holds, as `std::exchange` and
   Rust's `mem::replace` do. Callers take these contents from the callee's
   return relation, which covers `vector::clone`, `swap`, `exchange` and
@@ -3827,6 +3829,15 @@ from functions and moved into other storage.
   storage the caller owns: a place in a reference formal's referent or in the
   receiver, or one reborrowed from such a place (`callerOwnedOpaqueContents`).
   Lambda bodies have no such proof and may not return these results.
+  A borrow made below a borrowed input through `mut` stored references alone,
+  as `this.items[0]` with `mut std::vector<int>&<a> items`, is bounded by the
+  input's own borrow, as Rust bounds `&self.items[0]` by `&self`: it is none of
+  the input's contents, so returning it is rejected unless the receiver is
+  consumed (`crossesSharedStoredReference`). Crossing a shared stored reference
+  reaches its region, which may be returned.
+  A summary incomplete only for calls of overrides on caller storage, with no
+  argument that may hold a borrow, still names what a by-value formal it
+  returns held (`returnedOriginsBesideOverrides`).
 - Caller: the call's result loan is a Stored group over its suppliers. A result
   relayed from an input keeps that input's groups as well, unless its own loan
   covers them. A by-value supplier that holds nothing, such as an empty
@@ -3874,6 +3885,27 @@ from functions and moved into other storage.
   has stores its summary cannot state is rejected. Stores that are unknown only
   because the callee calls a virtual method are not (`unresolvedOnlyByDispatch`):
   no override may keep what its base does not declare.
+- Override calls: a virtual call with no declared stores and no argument that
+  may hold a borrow, as `sink.poll()`, can store only what its receiver holds,
+  and only in storage a reference in the receiver names (`overrideCall`).
+  Concrete carrier flow writes the receiver's contents there
+  (`mirCallerReach`), so a view an override stores through the receiver's
+  `mut` reference cannot outlive its owner. A receiver that reaches no storage
+  able to hold a borrow gives it nowhere to store one, and a shared receiver
+  writes only storage that allows writes through shared access. A receiver
+  that is a local object, or a field or element of any object, has exactly its
+  static type; when that type, its bases included, holds no borrow, it gives
+  the override nothing to store (`exactObjectHoldsNoBorrow`). A callee whose
+  only stores in its caller are such calls names `overrideReach`, and its
+  caller stores what its inputs' referents hold where that reaches, never the
+  borrows the inputs themselves are, so `adjust(held.meter)` stores nothing.
+  Lowering and the declared-store checks read that target as
+  `mirCallerReach`. Its result, when it names no input and the call has no
+  argument, holds what the receiver holds, in lowering and carrier flow
+  alike, as a static callee's does (`overrideRelay`). A summary cannot name
+  what a formal reaches, so it leaves such a call unresolved. A by-value
+  container moved into a callee whose only unresolved stores are such calls
+  on other inputs is not kept by them (`overridesCannotTake`).
 - Transfer into storage: a value holding opaque borrows that is moved into a
   container (`push_back`, `insert`, `emplace_back`, assignment to an element,
   moving or swapping whole containers, any nesting depth) moves its groups into
@@ -3902,9 +3934,21 @@ from functions and moved into other storage.
   object exclusively borrowed, however many views, copies or calls lie between
   them, so even a shared method of the object conflicts while the view is in
   use (`exclusiveOrigins`). Reads through another shared view of the same
-  result do not.
+  result do not. A call result reached through a local `mut` reference and
+  rooted at the owner, as `Keep k{q.items}` with `mut Store& q = l`, is held at
+  that owner: lending `q` to a call that can write conflicts with it while it
+  is live.
+- Range loops: a range-for over a reference formal whose referent holds opaque
+  borrows, as `std::vector<Plain>&` does, gives its hidden range reference a
+  loop-local reborrow below the formal's entry loan, as for a formal whose
+  entry group is stored. The cursor and element then share that traversal.
 - Program verifier: a call result that names the owner behind a local's stored
-  reference preserves its source (`ownerBehindReference`). A `mut View&` to a
+  reference preserves its source (`ownerBehindReference`). The owner is
+  followed through each local the carrier was made from, with the fields
+  selected behind each reference, and a group holding one owner per field, as
+  `Pair<a, b>` does, names the owner of the selected field. Its parent may be
+  the selected argument's own loan, as `Keep b{m}` reborrows `m` with
+  `mut std::vector<T>& m = c.r.items`. A `mut View&` to a
   local that received a later borrow is accepted only when no borrow is copied
   or made through it (`handsOnBorrow`), because such a borrow would name one
   group of several.

@@ -6887,14 +6887,23 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
       };
       // What `holder.items` refers to, reached through the local `holder` or
       // a reference to it, is the owner that `holder` borrows, and so on
-      // through each local that `holder` was made from. The loan names one of
-      // those owners. It keeps the group it reborrows from as its parent, or
-      // none once rooted.
+      // through each local that `holder` was made from, with the fields
+      // selected behind each reference. The loan names one of those owners.
+      // It keeps the group it reborrows from as its parent, or none once
+      // rooted. That group may also be the selected argument's own loan, as
+      // `Keep b{m}` reborrows `m` with `mut std::vector<T>& m = c.r.items`.
       const auto ownerBehindReference = [&] {
         const MirPlace *selected = body.findPlace(expectedSource.value_or(0));
-        if (selected == nullptr)
+        const MirPlace *named = body.findPlace(loan->source);
+        if (selected == nullptr || named == nullptr)
           return false;
         MirPlace path = *selected;
+        const MirLoan *parent =
+            loan->parent != 0 ? body.findLoan(loan->parent) : nullptr;
+        const auto keepsParent = [&](const MirLoan &held) {
+          return loan->parent == 0 || loan->parent == held.id ||
+                 (parent != nullptr && parent->source == *expectedSource);
+        };
         for (std::size_t depth = 0; depth <= body.loans.size(); ++depth) {
           const auto reference = std::find_if(
               path.projections.begin(), path.projections.end(),
@@ -6904,18 +6913,51 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           const auto carriers = bindingLoans.find(path.binding);
           if (path.root != MirPlaceRootKind::Binding ||
               reference == path.projections.end() ||
-              carriers == bindingLoans.end() || carriers->second.size() != 1)
+              carriers == bindingLoans.end() || carriers->second.empty())
             return false;
-          const MirLoan *held = body.findLoan(carriers->second.front());
-          const MirPlace *source =
-              held == nullptr ? nullptr : body.findPlace(held->source);
-          if (source == nullptr || held->entry ||
-              !held->additionalDependencies.empty())
+          // The fields before the reference select the one the group holds,
+          // and so the group, when the binding holds one per region.
+          std::vector<SymbolId> selector;
+          for (auto part = path.projections.begin(); part != reference; ++part)
+            if (part->kind == MirProjectionKind::Field)
+              selector.push_back(part->field);
+          const MirLoan *held = nullptr;
+          for (const MirLoanId id : carriers->second) {
+            const MirLoan *candidate = body.findLoan(id);
+            if (candidate == nullptr)
+              return false;
+            if (carriers->second.size() > 1 &&
+                candidate->designatedFields != selector)
+              continue;
+            if (held != nullptr)
+              return false;
+            held = candidate;
+          }
+          if (held == nullptr || held->entry)
             return false;
+          // A group of several owners, one per field, as `Pair<a, b>` holds,
+          // names the owner of the selected field.
+          MirPlaceId owned = held->source;
+          if (!held->additionalDependencies.empty()) {
+            owned = held->designatedFields == selector ? held->source : 0;
+            for (const MirLoanDependency &dependency :
+                 held->additionalDependencies) {
+              if (dependency.designatedFields != selector)
+                continue;
+              if (owned != 0 || dependency.parent != 0 ||
+                  !dependency.conditions.empty())
+                return false;
+              owned = dependency.source;
+            }
+          }
+          const MirPlace *source = body.findPlace(owned);
+          if (source == nullptr)
+            return false;
+          std::vector<MirPlaceProjection> rest(std::next(reference),
+                                               path.projections.end());
           if (held->kind == MirLoanKind::Local &&
+              held->additionalDependencies.empty() &&
               reference == path.projections.begin()) {
-            std::vector<MirPlaceProjection> rest(std::next(reference),
-                                                 path.projections.end());
             path = *source;
             path.projections.insert(path.projections.end(), rest.begin(),
                                     rest.end());
@@ -6923,9 +6965,19 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           }
           if (held->kind != MirLoanKind::Stored)
             return false;
-          if (held->source == loan->source)
-            return loan->parent == 0 || loan->parent == held->id;
+          if (owned == loan->source)
+            return keepsParent(*held);
+          if (!held->designatedFields.empty() &&
+              selector != held->designatedFields &&
+              held->additionalDependencies.empty())
+            return false;
           path = *source;
+          path.projections.insert(path.projections.end(), rest.begin(),
+                                  rest.end());
+          if (!rest.empty() && path.root == named->root &&
+              path.binding == named->binding &&
+              path.projections == named->projections)
+            return keepsParent(*held);
         }
         return false;
       };
@@ -9972,6 +10024,42 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
   return {};
 }
 
+// RFC 0003 M6: whether a borrow at `projections` below storage of `type`, which
+// a caller lends, crosses a shared stored reference. Its region, which that
+// storage holds, then bounds the borrow. A borrow crossing only exclusive
+// references is bounded by the lending borrow itself, as `&(*self.r)[0]` with
+// `r: &'a mut Vec<i32>` is bounded by `self` in Rust. Unknown when a step's
+// type is not known here.
+[[nodiscard]] std::optional<bool>
+crossesSharedStoredReference(const MirProgram &program, SemanticType type,
+                             std::span<const MirPlaceProjection> projections) {
+  bool shared = false;
+  for (const MirPlaceProjection &projection : projections) {
+    if (projection.kind == MirProjectionKind::Field) {
+      const MirClassFieldInfo *field = nullptr;
+      for (const MirClassInstance &instance : program.classInstances())
+        if (instance.type == type)
+          for (const MirClassFieldInfo &candidate : instance.declaredFields)
+            if (candidate.symbol == projection.field)
+              field = &candidate;
+      if (field == nullptr)
+        return std::nullopt;
+      type = field->type;
+    } else if (projection.kind == MirProjectionKind::Dereference &&
+               type.kind == SemanticType::Reference &&
+               type.arguments.size() == 1) {
+      shared |= type.referenceAccess == AccessMode::ReadOnly;
+      type = SemanticType(type.arguments.front());
+    } else if (projection.kind == MirProjectionKind::Index &&
+               type.kind == SemanticType::Array && type.arguments.size() == 1) {
+      type = SemanticType(type.arguments.front());
+    } else {
+      return std::nullopt;
+    }
+  }
+  return shared;
+}
+
 // Every loan a returned value carries, with everything that loan depends on,
 // must be of the suppliers or of static storage. A value whose loans are not
 // known is never taken for one that borrows nothing.
@@ -10133,10 +10221,26 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
         mir_detail::canonicalBorrowOrigin(body, id, bindingLoans);
     if (place.ambiguous || place.capture != 0)
       return Origin::Local;
+    // A borrow made below what a borrowed input holds through exclusive
+    // references alone is bounded by that input's borrow: it is none of the
+    // input's contents. What the input held on entry is.
+    const auto exclusiveOnly = [&](const SemanticType &type,
+                                   std::span<const MirPlaceProjection> path) {
+      return !loan.entry &&
+             std::any_of(path.begin(), path.end(),
+                         [](const MirPlaceProjection &projection) {
+                           return projection.kind ==
+                                  MirProjectionKind::Dereference;
+                         }) &&
+             crossesSharedStoredReference(program, type, path) == false;
+    };
     if (place.root == MirPlaceRootKind::This && relay)
       return (loan.entry && loan.kind == MirLoanKind::Stored) ||
                      (receiverClass != nullptr &&
-                      contentsOnly(loan, place, receiverClass->type))
+                      contentsOnly(loan, place, receiverClass->type) &&
+                      (instance.receiverMutability ==
+                           ReceiverMutability::Consuming ||
+                       !exclusiveOnly(receiverClass->type, place.projections)))
                  ? Origin::Supplied
                  : Origin::Local;
     if (place.root == MirPlaceRootKind::This)
@@ -10166,8 +10270,16 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
       // contents, never its storage, and only where the return relation
       // names it: its callers relay those contents from that relation, and
       // an unknown one relays nothing.
+      const auto belowReferent =
+          std::span<const MirPlaceProjection>(place.projections)
+              .subspan(!place.projections.empty() &&
+                               place.projections.front().kind ==
+                                   MirProjectionKind::Dereference
+                           ? 1
+                           : 0);
       return reference && formal.arguments.size() == 1 &&
                      contentsOnly(loan, place, formal.arguments.front()) &&
+                     !exclusiveOnly(formal.arguments.front(), belowReferent) &&
                      (relayedReferences == nullptr ||
                       std::find(relayedReferences->begin(),
                                 relayedReferences->end(),
@@ -10490,8 +10602,13 @@ verifyMirOpaqueReturn(const MirProgram &program,
   };
   // The reference formals the return relation names.
   std::vector<std::size_t> relayedReferences;
-  if (effects.complete && effects.returnedOrigins) {
-    for (const MirCarrierRoot &root : *effects.returnedOrigins) {
+  const auto *origins = effects.complete && effects.returnedOrigins
+                            ? &*effects.returnedOrigins
+                        : effects.returnedOriginsBesideOverrides
+                            ? &*effects.returnedOriginsBesideOverrides
+                            : nullptr;
+  if (origins != nullptr) {
+    for (const MirCarrierRoot &root : *origins) {
       const auto index =
           root.kind == MirPlaceRootKind::Binding
               ? mirRetainingParameterIndex(body, instance.parameterTypes,

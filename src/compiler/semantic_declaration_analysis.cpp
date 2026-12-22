@@ -10037,7 +10037,8 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
     }
     FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
         updated.returnType, updated.parameterTypes, updated.ownerClass,
-        updated.staticMember, updated.intrinsic);
+        updated.staticMember, updated.intrinsic, std::nullopt, false,
+        updated.bodyDeclaration());
     // A result written `static` never elides to a parameter: only static
     // storage, which the body's global-origin inference proves, supplies it.
     const FunctionDecl *resultSyntax = updated.bodyDeclaration();
@@ -11126,7 +11127,8 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
           ? FunctionReturnBorrowSummary{}
           : functionReturnBorrowSummary(
                 candidate.returnType, candidate.parameterTypes, ownerClass,
-                candidate.staticMember, candidate.record().intrinsic);
+                candidate.staticMember, candidate.record().intrinsic,
+                std::nullopt, false, &function);
   declaration->qualifiedName =
       qualifiedName(qualifiedScope, function.name().lexeme);
   declaration->namespaceScope = namespaceScope;

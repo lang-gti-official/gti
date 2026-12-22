@@ -7083,9 +7083,18 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           };
           for (const auto id : liveLoanIds()) {
             const MirLoan &group = body.loans[id - 1];
+            // RFC 0003 M6: `keep.items[0]` names the owner itself when `keep`
+            // was made through `mut Store& q`, and outlives `keep`. Lending
+            // `q` lends that owner, as a group held at it does. Made while
+            // the lent loan was active, the group could only reach the owner
+            // through it.
+            const bool rooted = group.kind == MirLoanKind::CallResult &&
+                                !group.entry && group.parent == 0 &&
+                                group.storedDependency == 0 &&
+                                id > resolved.loan;
+            const bool held = plainStoredDependency(id) || rooted;
             if (active[id - 1] == MirLoanFlowState::Inactive ||
-                id == resolved.loan ||
-                (!plainStoredDependency(id) && madeThrough[id - 1].empty()) ||
+                id == resolved.loan || (!held && madeThrough[id - 1].empty()) ||
                 passedElement(id, resolved.loan, instruction) ||
                 wasMadeThrough(resolved.loan, id) || takenFrom(id) ||
                 (!writes && sharesExclusiveBorrow(group, resolved.loan, true)))
@@ -7093,7 +7102,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             // What an exclusive group lends is reached through it. A group
             // produced through exclusive access excludes reads too, so even
             // a shared lend of its source conflicts.
-            const auto held = [&](MirPlaceId source, AccessMode access) {
+            const auto overlaps = [&](MirPlaceId source, AccessMode access) {
               if (access == AccessMode::Mutable || group.exclusiveSource
                       ? mirLoanRetainsDependency(body, resolved.loan, id)
                       : !writes)
@@ -7117,12 +7126,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             const auto also = std::find_if(
                 group.additionalDependencies.begin(),
                 group.additionalDependencies.end(), [&](const auto &part) {
-                  return held(part.source, part.access);
+                  return overlaps(part.source, part.access);
                 });
-            const bool primary = through || (plainStoredDependency(id) &&
-                                             held(group.source, group.access));
-            if (!primary && (!plainStoredDependency(id) ||
-                             also == group.additionalDependencies.end()))
+            const bool primary =
+                through || (held && overlaps(group.source, group.access));
+            if (!primary &&
+                (!held || also == group.additionalDependencies.end()))
               continue;
             MirVerificationResult rejected =
                 failure(body, owner,

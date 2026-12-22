@@ -462,6 +462,61 @@ private:
     return type.kind == SemanticType::Class || type.kind == SemanticType::Enum;
   }
 
+  // RFC 0003 M6: whether every store of `callee` that is not resolved is a
+  // call of an override, on another input, with no argument that may hold a
+  // borrow, as `sink.poll()` is, and no resolved store takes input `index`.
+  // Any override may run, and its own checks reject every store it makes of
+  // a borrow of its own: it stores only what its receiver holds, so never
+  // what that input holds.
+  bool overridesCannotTake(const MirFunctionInstance &callee,
+                           std::size_t index) {
+    const MirRetainingStoreEffects &effects = retainedBy(callee);
+    const auto input =
+        [&](const MirCarrierRoot &root) -> std::optional<std::size_t> {
+      if (root.kind == MirPlaceRootKind::This)
+        return std::nullopt;
+      return mirRetainingParameterIndex(callee.body, callee.parameterTypes,
+                                        callee.parameterBindings, root);
+    };
+    if (!effects.otherwiseComplete || effects.unresolved.empty() ||
+        std::any_of(effects.effects.begin(), effects.effects.end(),
+                    [&](const MirRetainingStoreEffect &effect) {
+                      return input(effect.source) == index;
+                    }))
+      return false;
+    for (const MirInstructionId id : effects.unresolved) {
+      const MirInstruction *call = nullptr;
+      for (const auto &block : callee.body.blocks)
+        for (const auto &instruction : block.instructions)
+          if (instruction.id == id)
+            call = &instruction;
+      const MirFunctionInstance *declared =
+          call != nullptr && call->kind == MirInstructionKind::Call &&
+                  call->dispatch == CallDispatch::Virtual &&
+                  call->functionTarget && call->receiver
+              ? program.findFunctionInstance(*call->functionTarget)
+              : nullptr;
+      if (declared == nullptr || !declared->declaredStores.empty() ||
+          std::any_of(call->operands.begin(), call->operands.end(),
+                      [&](const MirOperand &operand) {
+                        const SemanticType &type = operand.type;
+                        return type.kind == SemanticType::Unknown ||
+                               mirTypeMayHoldBorrow(
+                                   program,
+                                   type.kind == SemanticType::Reference &&
+                                           type.arguments.size() == 1
+                                       ? SemanticType(type.arguments.front())
+                                       : type);
+                      }))
+        return false;
+      const auto receiver = operandRoot(callee.body, *call->receiver, 8);
+      if (!receiver || (receiver->kind != MirPlaceRootKind::This &&
+                        (!input(*receiver) || input(*receiver) == index)))
+        return false;
+    }
+    return true;
+  }
+
   // Borrows that an object carries move with it. A callee whose stores are
   // not resolved may keep the object, and this body would no longer know it.
   void verifyMovedBorrows(const MirBody &body, std::size_t owner) {
@@ -486,7 +541,8 @@ private:
         for (std::size_t index = 0; index < target->parameterTypes.size() &&
                                     index < instruction.operands.size();
              ++index) {
-          if (!byValueAggregate(target->parameterTypes[index]))
+          if (!byValueAggregate(target->parameterTypes[index]) ||
+              overridesCannotTake(*target, index))
             continue;
           const auto &operand = instruction.operands[index];
           const auto *producer = operand.kind == MirOperandKind::Value

@@ -3378,7 +3378,8 @@ private:
       const std::vector<SemanticType> &parameterTypes, ClassId ownerClass,
       bool staticMember, IntrinsicKind intrinsic,
       std::optional<std::size_t> exactReturnParameter = std::nullopt,
-      bool allowReadOnlyReferenceReborrow = false) const;
+      bool allowReadOnlyReferenceReborrow = false,
+      const FunctionDecl *declaration = nullptr) const;
 
   void applyFunctionReturnBorrowSummary(CallableCandidate &function) const;
 

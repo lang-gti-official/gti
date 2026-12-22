@@ -8671,7 +8671,8 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       function.returnType, function.parameterTypes, function.ownerClass,
       function.staticMember, function.record().intrinsic,
       declarationInfo == nullptr ? std::nullopt
-                                 : exactMovedReturnParameter(*declarationInfo));
+                                 : exactMovedReturnParameter(*declarationInfo),
+      false, function.declaration);
   // A generic-result declaration with an explicit contract (attribute or
   // result region) decides its origin per substitution; the selected instance's
   // contract binds this call exactly as its own reanalysis records it.

@@ -769,7 +769,8 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       const FunctionReturnBorrowSummary borrow = functionReturnBorrowSummary(
           concreteFunction.returnType, concreteFunction.parameterTypes,
           concreteFunction.ownerClass, concreteFunction.staticMember,
-          concreteFunction.intrinsic, exactMovedReturnParameter(*function));
+          concreteFunction.intrinsic, exactMovedReturnParameter(*function),
+          false, function->bodyDeclaration());
       concreteFunction.returnBorrowOrigin = borrow.origin;
       concreteFunction.returnBorrowParameter = borrow.parameter;
       concreteFunction.returnBorrowAccess = borrow.access;
@@ -785,7 +786,8 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const FunctionReturnBorrowSummary borrow = functionReturnBorrowSummary(
         concreteFunction.returnType, concreteFunction.parameterTypes,
         concreteFunction.ownerClass, concreteFunction.staticMember,
-        concreteFunction.intrinsic, exactMovedReturnParameter(*function));
+        concreteFunction.intrinsic, exactMovedReturnParameter(*function), false,
+        function->bodyDeclaration());
     concreteFunction.returnBorrowOrigin = borrow.origin;
     concreteFunction.returnBorrowParameter = borrow.parameter;
     concreteFunction.returnBorrowAccess = borrow.access;

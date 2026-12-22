@@ -13422,10 +13422,61 @@ private:
                            return !loansForValue(argument).groups.empty();
                          });
     };
+    // RFC 0003 M6: an override's result that names no input, as
+    // `std::vector<View<a>> take() mut` in `Take<lifetime a>` does, holds
+    // what the receiver holds there, as carrier flow takes it. No override
+    // can store a borrow of its own, and it has no other input.
+    const auto receiverContentsFree = [&] {
+      // Contents a destructor uses keep their own carrier.
+      const auto held = referentLocalContents(*receiverValue(value));
+      return held && std::none_of(held->groups.begin(), held->groups.end(),
+                                  [&](MirLoanId id) {
+                                    const auto *loan = output.findLoan(id);
+                                    return !loan || loan->lifecycleBound;
+                                  });
+    };
+    const auto *overridden =
+        retainingProgram && value.functionTarget &&
+                value.dispatch == CallDispatch::Virtual
+            ? retainingProgram->findFunctionInstance(*value.functionTarget)
+            : nullptr;
+    // Only independent shared groups of owners that hold no borrow, as
+    // carrier flow relays them.
+    const auto reachesNothing = [&](const MirLoan &loan) {
+      std::vector<MirPlaceId> sources{loan.source};
+      for (const auto &dependency : loan.additionalDependencies)
+        sources.push_back(dependency.source);
+      return std::all_of(sources.begin(), sources.end(), [&](MirPlaceId id) {
+        const auto *place = output.findPlace(id);
+        return place && !mirTypeMayHoldDependencies(
+                            place->type.kind == SemanticType::Reference &&
+                                    place->type.arguments.size() == 1
+                                ? place->type.arguments.front()
+                                : place->type,
+                            {});
+      });
+    };
+    const bool overrideRelay =
+        overridden && overridden->declaredStores.empty() && origin == 0 &&
+        value.borrowOrigin == BorrowOriginKind::None && arguments.empty() &&
+        receiverValue(value) && opaqueBorrowResult(value) &&
+        receiverContentsFree() && [&] {
+          const auto held = loansForValue(*receiverValue(value));
+          return !held.groups.empty() &&
+                 std::all_of(
+                     held.groups.begin(), held.groups.end(), [&](MirLoanId id) {
+                       const auto *loan = output.findLoan(id);
+                       return loan && loan->kind == MirLoanKind::Stored &&
+                              loan->access == AccessMode::ReadOnly &&
+                              !loan->lifecycleBound && loan->parent == 0 &&
+                              loan->storedDependency == 0 &&
+                              reachesNothing(*loan);
+                     });
+        }();
     // RFC 0003 M6: so does an opaque result whose suppliers hold nothing and
     // which therefore borrows no storage of its own.
     if (!copiesReferenceContents && retainingProgram && value.functionTarget &&
-        value.dispatch == CallDispatch::Static &&
+        (value.dispatch == CallDispatch::Static || overrideRelay) &&
         (value.borrowOrigin == BorrowOriginKind::None ||
          (origin == 0 && opaqueBorrowResult(value))) &&
         value.info.category == ValueCategory::Value &&
@@ -13434,7 +13485,12 @@ private:
       const auto *target =
           retainingProgram->findFunctionInstance(*value.functionTarget);
       if (target && target->returnType.kind != SemanticType::Reference) {
-        const auto &effects = callRetention(*target);
+        const mir_detail::CallRetention overrideEffects{
+            .returnedOrigins =
+                std::vector<MirCarrierRoot>{{MirPlaceRootKind::This, 0}},
+            .complete = true};
+        const auto &effects =
+            overrideRelay ? overrideEffects : callRetention(*target);
         // RFC 0003 M6: a method's result that holds borrows only in its
         // elements, names no input and has no other input relays what the
         // receiver holds, as carrier flow takes it, even when the body does
@@ -13444,16 +13500,8 @@ private:
         const bool receiverRelay =
             effects.complete && !effects.returnedOrigins && origin == 0 &&
             value.borrowOrigin == BorrowOriginKind::None && arguments.empty() &&
-            receiverValue(value) && opaqueBorrowResult(value) && [&] {
-              // Contents a destructor uses keep their own carrier.
-              const auto held = referentLocalContents(*receiverValue(value));
-              return held &&
-                     std::none_of(held->groups.begin(), held->groups.end(),
-                                  [&](MirLoanId id) {
-                                    const auto *loan = output.findLoan(id);
-                                    return !loan || loan->lifecycleBound;
-                                  });
-            }();
+            receiverValue(value) && opaqueBorrowResult(value) &&
+            receiverContentsFree();
         const auto *returnedOrigins = effects.returnedOrigins
                                           ? &*effects.returnedOrigins
                                       : receiverRelay ? &receiverOnly
@@ -19883,21 +19931,41 @@ private:
     // not identify the selected range storage. Give its hidden reference
     // a loop-local reborrow below the formal. The cursor and element then
     // share that exact traversal and keep the separate stored dependency.
+    const auto structuralRange = [&] {
+      return std::any_of(source.statements.begin(), source.statements.end(),
+                         [&](const HirStatement &statement) {
+                           const auto &range = statement.rangeIteration;
+                           return range && range->rangeCarrier == binding &&
+                                  range->strategy ==
+                                      RangeIterationStrategy::Structural;
+                         });
+    };
     if (through->entry && through->kind == MirLoanKind::Parameter &&
         through->access == AccessMode::ReadOnly && through->storedDependency) {
       const auto *group = output.findLoan(through->storedDependency);
       if (group && group->entry && group->kind == MirLoanKind::Stored &&
           group->designatedFields.empty() && group->conditions.empty() &&
-          group->additionalDependencies.empty() &&
-          std::any_of(source.statements.begin(), source.statements.end(),
-                      [&](const HirStatement &statement) {
-                        const auto &range = statement.rangeIteration;
-                        return range && range->rangeCarrier == binding &&
-                               range->strategy ==
-                                   RangeIterationStrategy::Structural;
-                      }))
+          group->additionalDependencies.empty() && structuralRange())
         return 0;
     }
+    // RFC 0003 M6: so does a formal whose referent holds borrows that no
+    // stored reference path reaches, as `std::vector<Plain>&` does once a
+    // result borrows from it. Its entry loan has no stored entry, and a
+    // cursor below it would root each element at the formal.
+    const auto holdsBorrows = [&] {
+      const MirPlace *place = output.findPlace(referent);
+      if (place == nullptr)
+        return false;
+      const SemanticType &type = place->type;
+      return carrierTypes.opaqueBorrows(
+          type.kind == SemanticType::Reference && type.arguments.size() == 1
+              ? SemanticType(type.arguments.front())
+              : type);
+    };
+    if (through->entry && through->kind == MirLoanKind::Parameter &&
+        through->access == AccessMode::ReadOnly && !through->storedDependency &&
+        holdsBorrows() && structuralRange())
+      return 0;
     // A loan held only through read-only references grants its reborrowers
     // shared authority whatever the loan itself protects.
     const auto heldReadOnly = [&] {
