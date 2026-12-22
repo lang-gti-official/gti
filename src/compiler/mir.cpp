@@ -4268,6 +4268,27 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   const auto plainStoredDependency = [&](MirLoanId id) {
     return mirPlainStoredDependency(body.findLoan(id));
   };
+  // A stored group that also retains a further input under that input's own
+  // loan (`Sink<_> b{out, xs[0u64]}` keeps `xs[0u64]` under its call-result
+  // loan) is the same kind of dependency once that loan may have ended too:
+  // what a store copied out of the group reads the input's referent, which
+  // nothing protects any more. While the loan is live, a group relayed from
+  // it (`forward_view(std::move(view))`) still holds the referent.
+  const auto composedStoredDependency = [&](MirLoanId id,
+                                            const MirLoanState &state) {
+    const MirLoan *loan = body.findLoan(id);
+    return loan && loan->kind == MirLoanKind::Stored && !loan->entry &&
+           !loan->escapes && !loan->parent && !loan->storedDependency &&
+           !loan->lifecycleBound && !loan->twoPhase &&
+           std::any_of(loan->additionalDependencies.begin(),
+                       loan->additionalDependencies.end(),
+                       [&](const auto &dependency) {
+                         return dependency.parent != 0 &&
+                                dependency.parent <= state.size() &&
+                                loanFlowContains(state[dependency.parent - 1],
+                                                 MirLoanFlowState::Inactive);
+                       });
+  };
   // Ending the temporary access does not expire the underlying
   // immutable data. Check each retained loan independently so a static
   // input cannot hide a local dependency of the same store.
@@ -7483,7 +7504,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             // fields, and the text a view parameter shows stay valid for the
             // whole call: nothing changes them through it, and its caller
             // keeps them. Ending such a loan only ends this body's access.
-            if ((plainStoredDependency(loan) || bodyText(loan) ||
+            if ((plainStoredDependency(loan) ||
+                 composedStoredDependency(loan, active) || bodyText(loan) ||
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
                 instruction.loan != loan && !mirReferentFormal(body, loan) &&

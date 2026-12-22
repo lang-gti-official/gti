@@ -4457,6 +4457,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           !noStoreDestination && instruction.intrinsic == IntrinsicKind::None &&
           !instruction.rawMemoryAccess) {
         OuterTargets targets;
+        // Writes already resolved input by input.
+        std::optional<std::vector<AssumedWrite>> objectWrites;
         bool contentsOnly = overridden != nullptr;
         std::vector<MirOperand> inputs;
         std::function<const MirOperand *(Root)> actual;
@@ -4500,6 +4502,69 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // keeps in itself it already held. A summary leaves the call
           // unresolved: it cannot name what the receiver reaches.
           targets = std::vector<Root>{callerReach};
+        } else if (const auto *declared =
+                       instruction.kind == MirInstructionKind::Call &&
+                               instruction.dispatch == CallDispatch::Virtual &&
+                               instruction.functionTarget &&
+                               !instruction.lambdaTarget
+                           ? program->findFunctionInstance(
+                                 *instruction.functionTarget)
+                           : nullptr;
+                   declared && declared->declaredStores.empty() &&
+                   call(declared)) {
+          // RFC 0003 M6: any override may run, and one given an object by
+          // `mut` reference (`int poll(mut Bin& b)`) can call that object's
+          // own methods. Those keep what the object holds where it reaches,
+          // as an override call on it would. The override's own checks
+          // reject any other store, since its base declares none, so each
+          // input keeps its own contents within its own reach.
+          const auto typeOf = [&](const MirOperand &operand) {
+            const auto *place = body.findPlace(operand.place);
+            return operand.type.kind == SemanticType::Unknown && place
+                       ? place->type
+                       : operand.type;
+          };
+          const auto sharedReference = [](const SemanticType &type) {
+            return type.kind == SemanticType::Reference &&
+                   type.referenceAccess != AccessMode::Mutable;
+          };
+          // A result that can hold a borrow would need its own model.
+          const bool plainResult =
+              !instruction.result ||
+              instruction.info.type.kind == SemanticType::Void ||
+              isPassiveScalarValue(*program, instruction.info.type);
+          if (plainResult && std::any_of(instruction.operands.begin(),
+                                         instruction.operands.end(),
+                                         [&](const MirOperand &operand) {
+                                           const auto type = typeOf(operand);
+                                           return type.kind ==
+                                                      SemanticType::Reference &&
+                                                  !sharedReference(type) &&
+                                                  type.arguments.size() == 1 &&
+                                                  type.arguments.front().kind ==
+                                                      SemanticType::Class;
+                                         })) {
+            std::vector<AssumedWrite> each;
+            bool known = true;
+            for (const auto &input : inputs) {
+              const bool receiver =
+                  instruction.receiver && &input == &inputs.back();
+              const bool writable =
+                  receiver
+                      ? receiverAllowsMutation(declared->receiverMutability)
+                      : !sharedReference(typeOf(input));
+              const auto found =
+                  assumedWrites(context, body, state, {callerReach}, {input},
+                                actual, nullptr, true, writable);
+              if (!found) {
+                known = false;
+                break;
+              }
+              each.insert(each.end(), found->begin(), found->end());
+            }
+            if (known)
+              objectWrites = std::move(each);
+          }
         } else if (instruction.kind == MirInstructionKind::Call &&
                    instruction.lambdaTarget) {
           const auto id = *instruction.lambdaTarget;
@@ -4596,10 +4661,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             !overridden ||
             receiverAllowsMutation(overridden->receiverMutability);
         if (const auto writes =
-                targets ? assumedWrites(context, body, state, *targets, inputs,
-                                        actual, &closureCaptures, contentsOnly,
-                                        writable)
-                        : std::nullopt) {
+                objectWrites ? objectWrites
+                : targets    ? assumedWrites(context, body, state, *targets,
+                                             inputs, actual, &closureCaptures,
+                                             contentsOnly, writable)
+                             : std::nullopt) {
           assumedEffects = true;
           if (instruction.kind == MirInstructionKind::Call)
             checkedCallEffects = true;
