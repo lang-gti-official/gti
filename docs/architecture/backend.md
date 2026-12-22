@@ -4675,7 +4675,10 @@ form is refused. An ELF image's dynamic and relocation tables are read through
 its program headers. They may hold only the host's relative relocations, each
 writing an address inside the image to a writable, non-executable segment
 outside the dynamic table. There are no needed libraries, PLT, init or fini
-tags, flags or packed relocations.
+tags, flags or packed relocations. Loaded segments ascend and share no page,
+none is both writable and executable, the stack is not executable, and only
+loaded, dynamic, stack and read-only-after-relocation headers appear. The
+symbol, string and hash tables lie in segments nothing writes.
 The loader checks the expected identity and version, resolves that one entry
 locally and removes the files after loading. Each invocation has fresh
 fixed-width storage. The caller validates status, result range, budget,

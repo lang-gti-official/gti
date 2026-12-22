@@ -12,9 +12,10 @@ namespace {
 template <class T> void put(std::string &bytes, std::size_t offset, T value) {
   std::memcpy(bytes.data() + offset, &value, sizeof(T));
 }
-// Header and program headers at 0, the relocation table at 0x200 (read-only
-// segment), text at 0x1000, and at 0x2000 a writable segment holding the
-// dynamic table (nine entries) followed by data at 0x20a0.
+// Header and program headers at 0, the string and symbol tables at 0x100
+// and the relocation table at 0x200 (read-only segment), text at 0x1000, and at
+// 0x2000 a writable segment holding the dynamic table (nine entries) followed
+// by data at 0x20a0.
 struct Elf {
   std::string bytes = std::string(0x2100, '\0');
   explicit Elf(std::uint16_t machine, std::uint32_t relative) {
@@ -27,14 +28,16 @@ struct Elf {
     put<std::uint16_t>(bytes, 16, 3); // ET_DYN
     put<std::uint16_t>(bytes, 18, machine);
     put<std::uint32_t>(bytes, 20, 1);
-    put<std::uint64_t>(bytes, 32, 64); // e_phoff
-    put<std::uint16_t>(bytes, 52, 64); // e_ehsize
-    put<std::uint16_t>(bytes, 54, 56); // e_phentsize
-    put<std::uint16_t>(bytes, 56, 4);  // e_phnum
-    segment(0, 1, 4, 0, 0x1000);       // R
-    segment(1, 1, 5, 0x1000, 0x10);    // R E
-    segment(2, 1, 6, 0x2000, 0x100);   // RW
-    segment(3, 2, 6, 0x2000, 0x90);    // PT_DYNAMIC
+    put<std::uint64_t>(bytes, 32, 64);        // e_phoff
+    put<std::uint16_t>(bytes, 52, 64);        // e_ehsize
+    put<std::uint16_t>(bytes, 54, 56);        // e_phentsize
+    put<std::uint16_t>(bytes, 56, 6);         // e_phnum
+    segment(0, 1, 4, 0, 0x1000);              // R
+    segment(1, 1, 5, 0x1000, 0x10);           // R E
+    segment(2, 1, 6, 0x2000, 0x100);          // RW
+    segment(3, 2, 6, 0x2000, 0x90);           // PT_DYNAMIC
+    segment(4, 0x6474e552, 4, 0x2000, 0x100); // PT_GNU_RELRO
+    segment(5, 0x6474e551, 6, 0, 0);          // PT_GNU_STACK
     const std::uint64_t tags[][2] = {{5, 0x100}, {6, 0x110},      {10, 1},
                                      {11, 24},   {7, 0x200},      {8, 24},
                                      {9, 24},    {0x6ffffff9, 1}, {0, 0}};
@@ -133,9 +136,39 @@ GTI_UNIT_TEST(procedural_image_elf) {
     refused("table outside the image accepted",
             [](Elf &e) { e.tag(4, 7, 0x5000); });
     refused("table without a count accepted", [](Elf &e) { e.tag(7, 10, 1); });
-    refused("repeated table accepted", [](Elf &e) { e.tag(2, 7, 0x200); });
+    refused("repeated table accepted", [](Elf &e) { e.tag(3, 7, 0x200); });
     refused("writable code accepted",
             [](Elf &e) { e.segment(2, 1, 7, 0x2000, 0x100); });
+    // The loader's view of the segments, and what dlsym reads.
+    refused("overlapping pages accepted",
+            [](Elf &e) { e.segment(1, 1, 5, 0x1000, 0x1100); });
+    refused("descending segments accepted", [](Elf &e) {
+      e.segment(1, 1, 6, 0x2000, 0x100);
+      e.segment(2, 1, 5, 0x1000, 0x10);
+    });
+    refused("symbol table in writable data accepted",
+            [](Elf &e) { e.tag(1, 6, 0x20f0); });
+    refused("string table in writable data accepted",
+            [](Elf &e) { e.tag(0, 5, 0x20f0); });
+    refused("string table past its segment accepted",
+            [](Elf &e) { e.tag(2, 10, 0x1000); });
+    refused("hash table in writable data accepted",
+            [](Elf &e) { e.tag(3, 0x6ffffef5, 0x20f0); });
+    refused("missing string table accepted", [](Elf &e) { e.tag(0, 11, 24); });
+    {
+      Elf hashed(host.machine, host.relative);
+      hashed.tag(3, 0x6ffffef5, 0x120);
+      expect(accepted(hashed.bytes, host.machine), "read-only hash refused");
+    }
+    refused("executable stack accepted",
+            [](Elf &e) { e.segment(5, 0x6474e551, 7, 0, 0); });
+    refused("missing stack header accepted",
+            [](Elf &e) { put<std::uint16_t>(e.bytes, 56, 5); });
+    refused("second stack header accepted",
+            [](Elf &e) { e.segment(4, 0x6474e551, 6, 0, 0); });
+    for (const std::uint32_t type : {3u, 4u, 6u, 7u, 0x6474e550u, 0x6474e553u})
+      refused("unexpected program header accepted",
+              [&](Elf &e) { e.segment(4, type, 4, 0, 0); });
     for (const std::uint64_t name :
          {std::uint64_t(1), std::uint64_t(3), std::uint64_t(12),
           std::uint64_t(15), std::uint64_t(16), std::uint64_t(17),
@@ -143,7 +176,7 @@ GTI_UNIT_TEST(procedural_image_elf) {
           std::uint64_t(29), std::uint64_t(30), std::uint64_t(35),
           std::uint64_t(36), std::uint64_t(0x6ffffffb)})
       refused("unexpected dynamic tag accepted",
-              [&](Elf &e) { e.tag(2, name, 0); });
+              [&](Elf &e) { e.tag(3, name, 0); });
   }
 
   std::string fixups(28, '\0');

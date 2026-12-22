@@ -40,22 +40,54 @@ void verifyElfLoad(std::string_view bytes, std::uint16_t machine) {
   std::vector<Elf64_Phdr> loads;
   std::optional<Elf64_Phdr> dynamic;
   std::uint64_t low = UINT64_MAX, high = 0;
+  bool stack = false;
   for (std::uint64_t i = 0; i < header.e_phnum; ++i) {
     const auto p =
         at<Elf64_Phdr>(bytes, header.e_phoff + i * sizeof(Elf64_Phdr));
     require(p.p_vaddr <= UINT64_MAX - p.p_memsz);
-    if (p.p_type == PT_LOAD) {
+    switch (p.p_type) {
+    case PT_LOAD: {
+      // The loader maps each segment over whole pages, a later one over an
+      // earlier one: ascending and apart by page, every byte has one segment.
+      const auto align = p.p_align;
       require(p.p_filesz <= p.p_memsz && p.p_offset <= bytes.size() &&
-              p.p_filesz <= bytes.size() - p.p_offset);
+              p.p_filesz <= bytes.size() - p.p_offset && align >= 4096 &&
+              (align & (align - 1)) == 0 &&
+              p.p_vaddr % align == p.p_offset % align &&
+              !((p.p_flags & PF_W) && (p.p_flags & PF_X)));
+      if (!loads.empty()) {
+        const auto page = std::max(align, loads.back().p_align);
+        const auto end = loads.back().p_vaddr + loads.back().p_memsz;
+        require(end <= UINT64_MAX - page &&
+                p.p_vaddr / page >= (end + page - 1) / page);
+      }
       low = std::min(low, p.p_vaddr);
       high = std::max(high, p.p_vaddr + p.p_memsz);
       loads.push_back(p);
-    } else if (p.p_type == PT_DYNAMIC) {
+      break;
+    }
+    case PT_DYNAMIC:
       require(!dynamic);
       dynamic = p;
+      break;
+    case PT_GNU_STACK:
+      require(!stack && !(p.p_flags & PF_X));
+      stack = true;
+      break;
+    case PT_GNU_RELRO:
+      break;
+    default:
+      throw std::runtime_error("unexpected procedural program header");
     }
   }
-  require(!loads.empty() && dynamic);
+  require(!loads.empty() && dynamic && stack);
+  // Whether [address, address + size) lies in one segment nothing can write.
+  const auto readOnly = [&](std::uint64_t address, std::uint64_t size) {
+    return std::ranges::any_of(loads, [&](const auto &p) {
+      return !(p.p_flags & PF_W) && address >= p.p_vaddr && size <= p.p_memsz &&
+             address - p.p_vaddr <= p.p_memsz - size;
+    });
+  };
   // The file offset holding [address, address + size) of one loaded segment.
   const auto mapped = [&](std::uint64_t address, std::uint64_t size) {
     for (const auto &p : loads)
@@ -66,7 +98,7 @@ void verifyElfLoad(std::string_view bytes, std::uint16_t machine) {
   };
   const auto table = mapped(dynamic->p_vaddr, dynamic->p_filesz);
   require(table == dynamic->p_offset);
-  std::optional<std::uint64_t> rela, size, entry, count;
+  std::optional<std::uint64_t> rela, size, entry, count, strings, stringSize;
   const auto once = [](std::optional<std::uint64_t> &slot, std::uint64_t v) {
     require(!slot);
     slot = v;
@@ -79,9 +111,16 @@ void verifyElfLoad(std::string_view bytes, std::uint16_t machine) {
     switch (d.d_tag) {
     case DT_HASH:
     case DT_GNU_HASH:
-    case DT_STRTAB:
     case DT_SYMTAB:
+      // What dlsym reads cannot be changed by a relocation.
+      require(readOnly(d.d_un.d_ptr, 1));
+      break;
+    case DT_STRTAB:
+      once(strings, d.d_un.d_ptr);
+      break;
     case DT_STRSZ:
+      once(stringSize, d.d_un.d_val);
+      break;
     case DT_SYMENT:
       break;
     case DT_RELA:
@@ -100,6 +139,7 @@ void verifyElfLoad(std::string_view bytes, std::uint16_t machine) {
       throw std::runtime_error("unexpected procedural dynamic tag");
     }
   }
+  require(strings && stringSize && readOnly(*strings, *stringSize));
   if (!rela && !size && !entry && !count)
     return;
   require(rela && size && entry && count && *entry == sizeof(Elf64_Rela) &&
