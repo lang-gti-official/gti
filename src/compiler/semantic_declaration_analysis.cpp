@@ -6392,6 +6392,53 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
              "Base borrow-origin contract is declared here."});
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
+      } else if (candidate.declaration != nullptr &&
+                 base.declaration != nullptr) {
+        // A call through the base relies on which parameters supply each
+        // region the result writes, as `first` from `x` in `Pair<a, b>
+        // make(int&<a> x, int&<b> y)`. An override that writes them in other
+        // parts (`Pair<b, a>`) or takes one from another parameter would
+        // return borrows the caller does not keep (Rust: E0308). A part may
+        // take fewer of its base suppliers (`Pair<b, a>` over `int&<a> x,
+        // int&<b> y` for `Pair<a, a>` over `int&<a> x, int&<a> y`), but
+        // dispatch keeps the base's suppliers, so together the parts must
+        // still borrow every one of them.
+        const auto layout = resultRegionLayout(
+            *candidate.declaration, candidate.parameterTypes,
+            candidate.staticMember ? 0 : candidate.ownerClass);
+        const auto baseLayout =
+            resultRegionLayout(*base.declaration, base.parameterTypes,
+                               base.staticMember ? 0 : base.ownerClass);
+        const auto suppliers = [](const auto &parts) {
+          std::set<std::size_t> all;
+          for (const auto &part : parts)
+            all.insert(part.parameters.begin(), part.parameters.end());
+          return all;
+        };
+        const auto same = [&] {
+          return layout->size() == baseLayout->size() &&
+                 std::equal(layout->begin(), layout->end(), baseLayout->begin(),
+                            [](const auto &supplier, const auto &allowed) {
+                              return supplier.fixed == allowed.fixed &&
+                                     std::includes(allowed.parameters.begin(),
+                                                   allowed.parameters.end(),
+                                                   supplier.parameters.begin(),
+                                                   supplier.parameters.end());
+                            }) &&
+                 suppliers(*layout) == suppliers(*baseLayout);
+        };
+        if (layout && baseLayout && !same()) {
+          Diagnostic diagnostic = makeDiagnostic(
+              "GTI-S2042", DiagnosticPhase::Semantics,
+              candidate.declaration->returnType().name.last(),
+              "Override result must take each region from the same "
+              "parameters, in the same parts, as the base declaration's.");
+          diagnostic.related.push_back(
+              {tokenSpan(base.declaration->returnType().name.last()),
+               "Base result regions are declared here."});
+          diagnostics.emplace_back(std::move(diagnostic));
+          validOverride = false;
+        }
       }
       roots.insert(roots.end(), base.virtualRoots.begin(),
                    base.virtualRoots.end());

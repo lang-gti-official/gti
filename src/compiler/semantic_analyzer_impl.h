@@ -3422,6 +3422,20 @@ private:
   explicitLifetimeResult(const FunctionDecl &syntax,
                          std::span<const SemanticType> parameterTypes,
                          ClassId ownerClass) const;
+  // What supplies each region a by-value result writes, in the order the
+  // result writes them: `static` or `this`, or else the expanded parameter
+  // positions carrying that region. `Pair<a, b> make(int&<a> x, int&<b> y)`
+  // gives {0}, {1} and `Pair<b, a>` over the same parameters {1}, {0}.
+  // Empty when the result is a reference, or names `_` or a class binder,
+  // whose suppliers are not written as parameter positions.
+  struct ResultRegionSupplier {
+    std::string fixed; // `static` or `this`; empty for parameters
+    std::vector<std::size_t> parameters;
+  };
+  [[nodiscard]] std::optional<std::vector<ResultRegionSupplier>>
+  resultRegionLayout(const FunctionDecl &syntax,
+                     std::span<const SemanticType> parameterTypes,
+                     ClassId ownerClass) const;
   // The region, in the written result's own names, that a stored reference
   // path of a by-value result belongs to: read through each carrier field's
   // lifetime arguments from the class the result names. Empty when the walk

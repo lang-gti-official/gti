@@ -374,6 +374,43 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
   return result;
 }
 
+auto SemanticVisitor::Impl::resultRegionLayout(
+    const FunctionDecl &syntax, std::span<const SemanticType> parameterTypes,
+    ClassId ownerClass) const
+    -> std::optional<std::vector<ResultRegionSupplier>> {
+  const TypeRef &result = syntax.returnType();
+  if (result.reference)
+    return std::nullopt;
+  std::vector<std::string> written;
+  collectRegionNames(result, written);
+  std::vector<ResultRegionSupplier> layout;
+  if (written.empty())
+    return layout;
+  // Elision decides what `_` borrows; the written layout cannot say.
+  if (contains(written, "_"))
+    return std::nullopt;
+  const auto lifetime =
+      explicitLifetimeResult(syntax, parameterTypes, ownerClass);
+  if (lifetime.classBinder)
+    return std::nullopt;
+  for (const auto &name : written) {
+    if (name == "static" || name == "this") {
+      layout.push_back({.fixed = name});
+      continue;
+    }
+    const auto found = std::find_if(
+        lifetime.regionParameters.begin(), lifetime.regionParameters.end(),
+        [&](const auto &entry) { return entry.first == name; });
+    // A region written after `static` or `this` has no positions here.
+    if (found == lifetime.regionParameters.end())
+      return std::nullopt;
+    ResultRegionSupplier supplier{.parameters = found->second};
+    std::sort(supplier.parameters.begin(), supplier.parameters.end());
+    layout.push_back(std::move(supplier));
+  }
+  return layout;
+}
+
 auto SemanticVisitor::Impl::storedPathResultRegion(
     const TypeRef &written, const SemanticType &result,
     std::span<const StoredField> fields, bool referent) const

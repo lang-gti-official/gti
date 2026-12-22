@@ -894,7 +894,13 @@ accepts are still rejected, never the reverse:
   has no summary of the self-call or of the dispatched call to check the
   result's parts against. The virtual method itself is accepted, as is a
   pure virtual one in an interface; each override's body is checked against
-  its own result regions. Relaying
+  its own result regions. Each part of an override's result must borrow
+  only from the parameters its base borrows that part from, and the parts
+  together from all of the base's: `Pair<b, a>` for `Pair<a, b>`, or `b`
+  moved to another parameter, is GTI-S2042. `Pair<b, a>` over `int&<a> x,
+  int&<b> y` overrides `Pair<a, a>` over `int&<a> x, int&<a> y`. An
+  override that leaves one of the base's suppliers unborrowed is rejected
+  too, though Rust accepts it. Relaying
   it through a generic by-value function (`return id(Pair<a, b>(x, y));`)
   or wrapping it in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`) is
   accepted: MIR follows each part through the callee's own shown flow. A method result naming its class's region
