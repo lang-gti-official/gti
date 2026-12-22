@@ -54,18 +54,10 @@ saved::Store projectProof(std::string_view input, std::string_view instance,
                           bool create) {
   const auto path = ProjectRecords::directory().string();
   const auto key = proofKey(input);
-  const auto lifetime = path.empty() || key.empty()
-                            ? std::string()
-                            : saved::lifetime(path, create);
-  if (lifetime.empty())
-    return saved::Store({}, saved::Record::Project);
-  detail::IdentityBuilder slot, binding;
-  slot.add("directory", path);
-  slot.add("instance", instance);
-  binding.add("proof", key);
-  binding.add("directory", path);
-  binding.add("lifetime", lifetime);
-  return saved::Store(slot.finish(), saved::Record::Project, binding.finish());
+  return saved::projectStore(key, path, instance,
+                             path.empty() || key.empty()
+                                 ? std::string()
+                                 : saved::lifetime(path, create));
 }
 const MacroProofAccess proofAccess{
     []() { return cacheEnabled && !std::getenv("GTI_MACRO_DISABLE_CACHE"); },

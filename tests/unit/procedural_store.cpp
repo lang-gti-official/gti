@@ -1,8 +1,13 @@
 // Authenticate the exact binary payload and reject malformed cache names.
 #include "unit_test.h"
 #if defined(__APPLE__) || defined(__linux__)
+#include "../../src/compiler/verified_macro_unit.h"
 #include "../../src/driver/procedural_store.h"
+#include "../../src/driver/procedural_worker.h"
+#include "gti/driver/project_records.h"
 #include <algorithm>
+#include <filesystem>
+#include <iostream>
 #include <thread>
 #include <vector>
 
@@ -102,7 +107,67 @@ GTI_UNIT_TEST(procedural_store_project) {
   require(finds(Record::Producer, {}) == Hit);
   require(!rename(producer.c_str(), project.c_str()));
   require(finds(Record::Project, one) == Invalid);
-  require(!unlink(project.c_str()) && !rmdir(root.c_str()));
+  require(!unlink(project.c_str()));
+
+  // A record of one project under another's name and with the same lifetime
+  // value is refused by its HMAC, not missed for its name.
+  auto first = projectStore("proof", "/first", "macro", one);
+  auto second = projectStore("proof", "/second", "macro", one);
+  require(first.publish("bytes", {}) && first.name() != second.name());
+  require(second.read(100, bytes) == Miss);
+  require(!rename((root + "/" + first.name()).c_str(),
+                  (root + "/" + second.name()).c_str()));
+  require(second.read(100, bytes) == Invalid);
+  require(!unlink((root + "/" + second.name()).c_str()) &&
+          !rmdir(root.c_str()));
+  return 0;
+}
+
+// A clean build never reads a project's proof, also when the directory gets
+// one while it runs, as from another process.
+GTI_UNIT_TEST(procedural_store_clean_build) {
+  using namespace lang::driver::worker::saved;
+  using lang::driver::ProjectRecords;
+  auto require = [](bool ok, const char *what) {
+    if (!ok) {
+      std::cerr << what << '\n';
+      std::exit(1);
+    }
+  };
+  std::array<unsigned char, 32> random{};
+  std::string space;
+  require(!getentropy(random.data(), random.size()), "no entropy");
+  for (const auto byte : random)
+    for (const auto digit : {byte >> 4, byte & 15})
+      space += "0123456789abcdef"[digit];
+  require(!setenv("GTI_MACRO_CACHE_NAMESPACE", space.c_str(), 1) &&
+              !setenv("GTI_MACRO_ENGINE", "aot", 1) &&
+              !unsetenv("GTI_NATIVE_MACROS") &&
+              !unsetenv("GTI_MACRO_DISABLE_CACHE"),
+          "no environment");
+  char program[] = "gti";
+  char *arguments[] = {program, nullptr};
+  require(!lang::driver::worker::configure(1, arguments), "no native engine");
+  const auto *access = lang::macroProofAccess();
+  require(access != nullptr, "no proof host");
+  const auto cache =
+      std::filesystem::absolute("procedural-store-clean") / "cache";
+  std::filesystem::remove_all(cache.parent_path());
+  ProjectRecords::open(cache);
+  std::filesystem::create_directories(cache);
+  using Reach = lang::MacroProofAccess::Reach;
+  require(access->saves() == Reach::Shared, "the build is not clean");
+  access->write("query", "macro", "proof", Reach::Project);
+  require(std::filesystem::is_regular_file(cache / "macro-lifetime-v1"),
+          "no project record was saved");
+  require(access->read("query", "macro").empty(), "a clean build read one");
+  require(ProjectRecords::ownOnly(), "a clean build counted one as read");
+  ProjectRecords::read("another build's record");
+  require(access->read("query", "macro") == "proof",
+          "a build with earlier records does not read it");
+  std::filesystem::remove_all(cache.parent_path());
+  std::filesystem::remove_all(std::string(getpwuid(geteuid())->pw_dir) +
+                              "/.gti-macro-producers-v1/" + space);
   return 0;
 }
 #endif

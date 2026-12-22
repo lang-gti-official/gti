@@ -2,6 +2,7 @@
 
 // Private to the driver. A repository, build directory or environment variable
 // must never supply either the authority key or the root of executable storage.
+#include "build_source_identity.h"
 #include "sha256.h"
 #include <array>
 #include <atomic>
@@ -353,6 +354,7 @@ public:
       root = File();
   }
   bool available() const { return root.fd >= 0; }
+  const std::string &name() const { return key; }
   enum class Lookup { Miss, Invalid, Hit };
   // The HMAC covers the domain, namespace, full library key (which binds
   // producer, host, entry and service tables), and every linked byte.
@@ -398,4 +400,20 @@ public:
       unlinkat(root.fd, key.c_str(), 0);
   }
 };
+
+// The record of a proof for one cache directory and macro instance. Its name
+// says which; the binding, which the HMAC covers, says what it rests on.
+inline Store projectStore(std::string_view proof, const std::string &path,
+                          std::string_view instance,
+                          const std::string &lifetime) {
+  if (proof.empty() || path.empty() || lifetime.empty())
+    return Store({}, Record::Project);
+  detail::IdentityBuilder slot, binding;
+  slot.add("directory", path);
+  slot.add("instance", instance);
+  binding.add("proof", proof);
+  binding.add("directory", path);
+  binding.add("lifetime", lifetime);
+  return Store(slot.finish(), Record::Project, binding.finish());
+}
 } // namespace lang::driver::worker::saved
