@@ -5,6 +5,7 @@ of its address, so a record must never decide over the object that holds the
 address next. Every case counts destructor runs (a Loud adds 1, a Shout of the
 same size 100) and fails in the macro itself when the count is wrong.
 """
+import atexit
 import os
 from pathlib import Path
 import re
@@ -56,7 +57,10 @@ if not (os.environ.get("GTI_MACRO_DISABLE_CACHE") == "1" or
     sys.exit("run.py: set GTI_MACRO_DISABLE_CACHE=1 or a private "
              "GTI_MACRO_CACHE_NAMESPACE of 64 lowercase hex digits")
 
+# Each case writes library.gti from this template; the template is put back
+# when the run ends, also on a failure, so a later run reads it again.
 template = Path("library.gti").read_text()
+atexit.register(Path("library.gti").write_text, template)
 start, tail = template.split("constexpr void work(uint64_t* p) {", 1)
 _, end = tail.split("\n}", 1)
 row = re.compile(r"^macro-execution engine=\S+ (steps=(\d+) .*)$", re.M)

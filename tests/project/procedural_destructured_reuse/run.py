@@ -30,6 +30,7 @@ export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
 cases = [
     ("loop_ptr", "constexpr int helper() { mut int s = 0; mut const int* p = nullptr; for (mut int i = 0; i < 2; i += 1) { auto [t, n] = std::pair<int, int>(i + 5, 1); if (i == 1) { unsafe { s = *p; } } unsafe { p = &t; } } return s; }", None),
     ("seq_ptr", "constexpr int helper() { mut const int* p = nullptr; { auto [t, n] = std::pair<int, int>(5, 1); unsafe { p = &t; } } { auto [u, m] = std::pair<int, int>(7, 1); unsafe { return *p; } } }", None),
+    ("arr_ptr_once", "constexpr int helper() { int[2] v = {1, 2}; auto [l, r] = v; mut const int* p = nullptr; unsafe { p = &r; return *p; } }", 2),
     ("loop_ref", "constexpr int helper() { mut int s = 0; for (mut int i = 0; i < 3; i += 1) { auto [t, n] = std::pair<int, int>(i + 5, 1); mut const int* p = nullptr; unsafe { p = &t; s += *p + n; } } return s; }", 21),
 ]
 row = re.compile(r"^macro-execution engine=\S+ (steps=.*)$", re.M)
