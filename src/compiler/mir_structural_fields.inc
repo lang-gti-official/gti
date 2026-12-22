@@ -9,7 +9,7 @@ MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
                    unknownReadsAfterEnd, requiresClassInventory,
                    receiverReads, argumentReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
-                   stores, storeInputs, storeTargets, storeInputsByTarget,
+                   stores, storeInputs, storeTargets, storeInputsByTarget, ownReachSites,
                    hiddenStores, unknownResults, retainingInputs, mappedVirtualStores, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,
                    complete, effectsComplete, incompleteEffectInstructions)

@@ -163,6 +163,10 @@ struct MirCarrierFlow {
   // cross-destination lifetime dependencies.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
       storeInputsByTarget;
+  // RFC 0003 M6: virtual calls whose stores were modelled input by input,
+  // each input one of the body's formals or its receiver. Each keeps what it
+  // holds within its own reach, which a caller can map argument by argument.
+  std::vector<MirInstructionId> ownReachSites;
   // Known inputs stored among unknown contents, which a later read of that
   // storage therefore does not show.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>

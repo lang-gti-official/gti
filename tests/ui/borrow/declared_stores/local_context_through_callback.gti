@@ -1,0 +1,96 @@
+// A local context that borrows parameters, passed by `mut` reference to a
+// callback the receiver reaches, keeps those borrows within the context.
+// What the context refers to (`int&`, `mut std::vector<int>&`) can hold no
+// borrow, so the callback has nowhere else to put one, whether it is an
+// erased function, an interface method or a wrapper over an erased target.
+// Rust accepts each shape, with `Box<dyn FnMut(&mut Ctx<'_>)>` behind `&self`
+// or `&mut self`.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.memory;
+import std.functional;
+
+class Ctx {
+  int& style_;
+  mut std::vector<int>& commands_;
+public:
+  Ctx(int& style, mut std::vector<int>& commands) : style_(style), commands_(commands) {}
+  Ctx(Ctx& other) = delete;
+  Ctx(Ctx&& other) = delete;
+  void push(int v) mut { this.commands_.push_back(v + this.style_); }
+};
+
+using Callback = std::move_only_function<void(mut Ctx&)>;
+
+// An erased function reached through a `mut` reference.
+void paint_function(mut Callback& callback, mut std::vector<int>& commands) {
+  int style = 10;
+  mut Ctx ctx{style, commands};
+  callback(ctx);
+}
+
+// An interface method.
+interface Painter { void paint(mut Ctx& c) mut; };
+
+class Adder : public Painter {
+  int amount;
+public:
+  Adder(int amount) : amount(amount) {}
+  void paint(mut Ctx& c) mut override { c.push(this.amount); }
+};
+
+void paint_interface(mut Painter& painter, mut std::vector<int>& commands) {
+  int style = 20;
+  mut Ctx ctx{style, commands};
+  painter.paint(ctx);
+}
+
+// A wrapper whose method calls an erased target it owns.
+class Wrapper {
+  mut std::unique_ptr<Painter> target{};
+public:
+  Wrapper(std::unique_ptr<Painter> target) : target(std::move(target)) {}
+  void call(mut Ctx& c) mut { this.target->paint(c); }
+};
+
+void paint_wrapper(mut Wrapper& wrapper, mut std::vector<int>& commands) {
+  int style = 30;
+  mut Ctx ctx{style, commands};
+  wrapper.call(ctx);
+}
+
+// A shared callback reached through a read-only receiver, with a context
+// that borrows what the receiver computes, as a styled element paints.
+struct Handler {
+  mut std::shared_ptr<Callback> callback{};
+  Handler() = default;
+};
+
+class Node {
+  int style = 40;
+  mut Handler paint_{};
+public:
+  Node(std::shared_ptr<Callback> callback) { this.paint_.callback = std::move(callback); }
+  int& computed_style() { return this.style; }
+  void paint(mut std::vector<int>& commands) {
+    mut Ctx ctx{this.computed_style(), commands};
+    (*this.paint_.callback)(ctx);
+  }
+};
+
+int main() {
+  mut std::vector<int> commands{};
+  mut Callback callback{[](mut Ctx& c) -> void { c.push(1); }};
+  paint_function(callback, commands);
+  mut Adder adder{2};
+  paint_interface(adder, commands);
+  mut Wrapper wrapper{std::upcast_unique<Painter, Adder>(std::make_unique<Adder>(3))};
+  paint_wrapper(wrapper, commands);
+  Node node{std::make_shared<Callback>([](mut Ctx& c) -> void { c.push(4); })};
+  node.paint(commands);
+  if (commands.size() != 4u64) return 1;
+  if (commands[0u64] != 11 || commands[1u64] != 22) return 2;
+  if (commands[2u64] != 33 || commands[3u64] != 44) return 3;
+  return 0;
+}
