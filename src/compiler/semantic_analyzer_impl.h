@@ -3362,6 +3362,10 @@ private:
   holdsOpaqueBorrows(const SemanticType &type,
                      std::vector<SemanticType> &visiting,
                      std::optional<AccessMode> access = std::nullopt) const;
+  [[nodiscard]] bool
+  computeHoldsOpaqueBorrows(const SemanticType &type,
+                            std::vector<SemanticType> &visiting,
+                            std::optional<AccessMode> access) const;
   // Whether an elided opaque result of a method of `owner` borrows the
   // receiver, rather than relaying what the receiver holds.
   [[nodiscard]] bool elidedOpaqueBorrowsReceiver(ClassId owner) const;
@@ -4956,6 +4960,9 @@ private:
   // The enums whose fields are being proved comparable, in this analysis and
   // in the queries that started it. A field can own its enclosing enum.
   mutable std::vector<SemanticType> activePayloadComparisons;
+  // Walks of holdsOpaqueBorrows cut short at a type already being walked. A
+  // negative answer reached without one is complete and may be remembered.
+  mutable std::size_t opaqueBorrowCycleCuts = 0;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
@@ -7942,6 +7949,11 @@ private:
       std::optional<bool> activeCleanup;
       std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
       std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
+      // RFC 0003 M6: holdsOpaqueBorrows, with no access, read-only access
+      // and mutable access.
+      std::optional<bool> opaqueBorrows;
+      std::optional<bool> opaqueReadBorrows;
+      std::optional<bool> opaqueMutableBorrows;
       // Generic enums among its parts, which each model asked must record.
       std::vector<SemanticType> enums;
     };
