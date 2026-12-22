@@ -1,0 +1,36 @@
+// Raw access: a payload enum matched through a raw pointer to it, by copied and borrowed bindings.
+//@ run-pass
+import std.string;
+enum Shape { empty, square(int side), rect(int w, int h) };
+class Box { public: int tag; constexpr Box(int t) : tag(t) {} };
+enum Held { none, box(Box b) };
+int area(const Shape* p) {
+  unsafe {
+    switch (*p) {
+      case Shape::empty: return 0;
+      case Shape::square(s): return s * s;
+      case Shape::rect(w, h): return w * h;
+    }
+  }
+}
+int second(const Shape* first) { unsafe { switch (first[1]) { case Shape::square(s): return s; default: return -1; } } }
+int held(const Held* p) { unsafe { switch (*p) { case Held::box(b): return b.tag; case Held::none: return 0; } } }
+enum Message { none, text(std::string s) };
+int length(const Message* m) { unsafe { switch (*m) { case Message::text(auto& s): if (s.size() == 5) { return 5; } return -1; case Message::none: return 0; } } }
+int main() {
+  Shape r = Shape::rect(6, 7);
+  Shape e = Shape::empty;
+  Shape[2] pair = {Shape::square(1), Shape::square(7)};
+  Held h = Held::box(Box(45));
+  Held n = Held::none;
+  if (area(&r) != 42) { return 1; }
+  if (second(&pair[0]) != 7) { return 2; }
+  if (area(&e) != 0) { return 3; }
+  if (held(&h) != 45) { return 4; }
+  if (held(&n) != 0) { return 5; }
+  Message m = Message::text(std::string("hello"));
+  Message q = Message::none;
+  if (length(&m) != 5) { return 6; }
+  if (length(&q) != 0) { return 7; }
+  return 0;
+}

@@ -1,7 +1,7 @@
 // gti-test: discovers `.gti` test files under a directory and checks each
 // against its directives and diagnostic annotations, in worker processes
 // that share one analysed standard library per worker. See
-// tests/ui/README.md and docs/plans/test-suite-redesign.md.
+// tests/ui/README.md and docs/plans/archive/test-suite-redesign.md.
 
 #include "../../src/driver/native_macro.h"
 #include "../../src/driver/procedural_worker.h"

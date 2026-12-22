@@ -530,7 +530,10 @@ Constraint satisfaction also preserves the alternatives themselves: a source
 concept or transparent predicate wrapper can prove an equivalent disjunction
 regardless of alternative order. Every possible provided branch must imply
 the required alternative; one successful branch is insufficient. This bounded
-implication check does not execute or infer arbitrary predicate bodies. Recursive query
+implication check also matches transparent type relations such as
+`std::meta::is_same<T, U>()` when the resolved relation, ordered subjects
+and polarity agree. It does not substitute one subject for another or
+execute arbitrary predicate bodies. Recursive query
 checking is bounded to 64 active checks.
 
 Within one provided branch, a compiler-verified fact of a type parameter also

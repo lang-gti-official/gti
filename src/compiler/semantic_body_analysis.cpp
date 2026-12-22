@@ -926,15 +926,15 @@ auto SemanticVisitor::Impl::analyzeDestructorInstance(
     ClassId classId, const std::vector<SemanticType> &classTypeArguments,
     const std::vector<CompileTimeValue> &classValueArguments)
     -> SemanticInstanceAnalysis {
-  const ClassTypeInfo *classType = semanticModel.findClassType(classId);
-  const ClassLifecycleInfo *lifecycle =
-      classType == nullptr || classType->declaration == nullptr
-          ? nullptr
-          : semanticModel.findClassLifecycle(*classType->declaration);
   InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Destructor,
                                       .declaration = classId,
                                       .classTypes = classTypeArguments,
                                       .classValues = classValueArguments});
+  const ClassTypeInfo *classType = scope.baseModel.findClassType(classId);
+  const ClassLifecycleInfo *lifecycle =
+      classType == nullptr || classType->declaration == nullptr
+          ? nullptr
+          : scope.baseModel.findClassLifecycle(*classType->declaration);
   if (lifecycle == nullptr || !lifecycle->declaredDestructor ||
       lifecycle->declaredDestructor->declaration == nullptr) {
     return scope.finish();
@@ -958,12 +958,12 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
     ClassId classId, const std::vector<SemanticType> &classTypeArguments,
     const std::vector<CompileTimeValue> &classValueArguments)
     -> SemanticInstanceAnalysis {
-  const ClassTypeInfo *classType = semanticModel.findClassType(classId);
   InstanceAnalysisScope scope(
       *this, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
               .declaration = classId,
               .classTypes = classTypeArguments,
               .classValues = classValueArguments});
+  const ClassTypeInfo *classType = scope.baseModel.findClassType(classId);
   if (classType == nullptr || classType->declaration == nullptr) {
     return scope.finish();
   }

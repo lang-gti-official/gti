@@ -1,0 +1,25 @@
+// Forwarding an owning closure before a trailing pack calls and drops it once.
+//@ run-pass
+//@ stdout: 7
+//@ stdout: 107
+//@ stdout: 8
+//@ stdout: 108
+import std.utility;
+
+struct Token {
+  int value;
+  Token(int value) : value(value) {}
+  ~Token() { std::println(this.value + 100); }
+};
+
+void invoke<F, Args...>(F callback, Args &... rest) { callback(); }
+void forward<F, Args...>(F callback, Args &... rest) {
+  invoke(std::move(callback), rest...);
+}
+
+int main() {
+  int key = 1;
+  forward([token = Token(7)]() { std::println(token.value); });
+  forward([token = Token(8)]() { std::println(token.value); }, key);
+  return 0;
+}

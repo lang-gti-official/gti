@@ -3,6 +3,7 @@
 #include "gti/ast.h"
 #include "gti/lexer.h"
 #include "gti/parser.h"
+#include "gti/syntax_capture.h"
 
 #include <algorithm>
 #include <set>
@@ -147,6 +148,62 @@ std::vector<Piece> piecesOf(const SourceText &source,
   return result;
 }
 
+// An empty spelling means there is no argument group. Failure to recover a
+// written group instead makes the edit ineligible.
+std::optional<std::string_view> macroArgument(std::span<const Token> tokens,
+                                              std::size_t bang,
+                                              std::string_view text) {
+  if (bang + 1 >= tokens.size() ||
+      (tokens[bang + 1].kind != TokenKind::LEFT_PAREN &&
+       tokens[bang + 1].kind != TokenKind::LEFT_BRACE))
+    return std::string_view{};
+  const auto group = balancedSyntax(tokens, bang + 1);
+  if (!group.complete)
+    return std::nullopt;
+  const auto start = tokens[bang + 1].position;
+  const auto &close = tokens[group.end];
+  if (start > close.position || close.position > text.size() ||
+      close.lexeme.size() > text.size() - close.position)
+    return std::nullopt;
+  return text.substr(start, close.position + close.lexeme.size() - start);
+}
+
+bool sameMacroArgument(std::span<const Token> before, std::size_t oldBang,
+                       std::string_view beforeText,
+                       std::span<const Token> after, std::size_t newBang,
+                       std::string_view afterText) {
+  const auto oldArgument = macroArgument(before, oldBang, beforeText);
+  const auto newArgument = macroArgument(after, newBang, afterText);
+  return oldArgument && newArgument && *oldArgument == *newArgument;
+}
+
+// Constructor initializers are grouped with their constructor's body by
+// piecesOf, but callers can depend on what the initializer does.
+std::span<const Token> initializerTokens(std::span<const Token> tokens,
+                                         const SourceFunction &function) {
+  const auto begin =
+      std::ranges::lower_bound(tokens, function.body, {}, &Token::position);
+  const auto end =
+      std::ranges::lower_bound(tokens, function.block, {}, &Token::position);
+  return {begin, end};
+}
+
+bool sameInitializerMacros(std::span<const Token> before,
+                           std::string_view beforeText,
+                           std::span<const Token> after,
+                           std::string_view afterText) {
+  if (before.size() != after.size())
+    return false;
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    if (before[i].kind != after[i].kind)
+      return false;
+    if (before[i].kind == TokenKind::BANG &&
+        !sameMacroArgument(before, i, beforeText, after, i, afterText))
+      return false;
+  }
+  return true;
+}
+
 int linesBefore(std::string_view text, std::size_t end) {
   return static_cast<int>(std::ranges::count(text.substr(0, end), '\n'));
 }
@@ -239,6 +296,13 @@ std::optional<SourceChange> compareSources(const SourceText &before,
       if (token->kind != newToken->kind || token->lexeme != newToken->lexeme ||
           token->numericSuffix != newToken->numericSuffix)
         return std::nullopt;
+      // Compare surviving calls at their matched token positions. Removed
+      // declarations cannot supply arguments for a different declaration.
+      if (token->kind == TokenKind::BANG &&
+          !sameMacroArgument(before.tokens, token - before.tokens.data(),
+                             beforeText, after.tokens,
+                             newToken - after.tokens.data(), afterText))
+        return std::nullopt;
       move(token->position, token->position + token->lexeme.size(),
            newToken->position, newToken->line - token->line);
       continue;
@@ -253,7 +317,12 @@ std::optional<SourceChange> compareSources(const SourceText &before,
                linesBefore(beforeText, body->body));
     } else {
       result.edited.push_back(newBody->position);
-      result.initializers |= body->initializers != newBody->initializers;
+      result.initializers |=
+          body->initializers != newBody->initializers ||
+          (body->constructor &&
+           !sameInitializerMacros(
+               initializerTokens(before.tokens, *body), beforeText,
+               initializerTokens(after.tokens, *newBody), afterText));
       continues = false;
     }
   }

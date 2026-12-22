@@ -1938,6 +1938,60 @@ void testConstantEvaluationReuse() {
          "a replay charges the recorded steps, so exhaustion through "
          "repeated calls is identical with and without reuse");
 
+  // Reuse the same lowered function with different arguments. The second
+  // evaluation needs the failing helper's expression and its caller site.
+  const auto relayed = both(
+      "constexpr uint64_t divide(uint64_t n) { return uint64_t(42) / n; }\n"
+      "consteval uint64_t relay(uint64_t n) { return divide(n); }\n"
+      "uint64_t ok() { return relay(uint64_t(2)); }\n"
+      "uint64_t fail() { return relay(uint64_t(0)); }",
+      defaultSteps);
+  expect(relayed.first.metrics.constexprClosureReuses > 0 &&
+             errorsOf(relayed.first.result.diagnostics).size() == 1,
+         "a reused closure preserves diagnostics from nested calls");
+
+  // Exhaustion at the generated cursor operation must still locate the
+  // range colon after the generic instance and its temporary HIR are gone.
+  const std::string cursorProgram = R"(class Source {
+  mut int count = 0;
+  int limit;
+public:
+  constexpr Source(int n) : limit(n) {}
+  constexpr bool has_next() { return this.count < this.limit; }
+  constexpr int take_next() mut { this.count++; return this.count; }
+};
+consteval int sum<T>(int n) {
+  mut int result = 0;
+  for (int value : Source(n)) { result += value; }
+  return result;
+}
+int ok() { return sum<int>(1); }
+int fail() { return sum<int>(80); }
+int main() { return 0; }
+)";
+  const auto cursor = [&](bool reuse) {
+    Observed run;
+    auto options = stepLimited(190);
+    options.reuseConstantEvaluations = reuse;
+    options.workMetrics = &run.metrics;
+    run.result =
+        lang::Frontend(std::move(options))
+            .analyze("cursor.gti", cursorProgram, {standardLibraryPrelude()},
+                     {}, {standardLibraryRoot()});
+    return run;
+  };
+  const auto reused = cursor(true);
+  const auto fresh = cursor(false);
+  const auto errors = errorsOf(reused.result.diagnostics);
+  expect(reused.metrics.constexprClosureReuses > 0 &&
+             sameDiagnostics(reused.result.diagnostics,
+                             fresh.result.diagnostics) &&
+             errors.size() == 1 && errors.front().code == "GTI-S2057" &&
+             !errors.front().related.empty() &&
+             errors.front().related.front().span.start ==
+                 cursorProgram.find(": Source"),
+         "the generated range calls keep their source owner across reuse");
+
   // Failures are never recorded as successes: each failing call reports.
   const auto failing = both(
       "consteval uint64_t checked(uint64_t n) { return uint64_t(1) / n; }\n"
@@ -2126,6 +2180,33 @@ int main() { return 0; }
 }
 
 } // namespace
+
+GTI_UNIT_TEST(staged_closure_working_set) {
+  lang::StagedClosureJournal<int> journal(3, 10);
+  auto value = std::make_shared<const int>(42);
+  auto pending = journal.reserve(value, 7);
+  std::size_t reused = 0;
+  const auto fits = [&](std::size_t count, std::size_t bytes) {
+    return journal.fitsPublished(
+        count, bytes, [&](std::size_t excess) { return reused >= excess; });
+  };
+  expect(pending && fits(1, 3) && !fits(1, 4),
+         "cold published work and pending writes share the ordinary budget");
+  reused = 7;
+  expect(fits(1, 7) && fits(2, 8) && !fits(2, 9) && !fits(3, 7),
+         "one reused closure permits bounded overlap without extra entries");
+  expect(!journal.reserve(value, 4) && !journal.reserve(value, 11),
+         "a cache hit cannot grow the speculative budget");
+  reused = 2;
+  expect(fits(2, 5) && !fits(2, 6),
+         "the allowance cannot exceed the surviving reused implementation");
+  reused = 0;
+  expect(!fits(1, 4), "evicting the last reused closure removes the allowance");
+  pending.reset();
+  expect(fits(3, 10) && !fits(3, 11),
+         "discarding pending work restores the ordinary budget");
+  return failures == 0 ? 0 : 1;
+}
 
 GTI_UNIT_TEST(staged_closure_journal_limits) {
   lang::StagedClosureJournal<int> journal(2, 10);

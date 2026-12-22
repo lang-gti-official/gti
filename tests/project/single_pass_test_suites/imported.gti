@@ -1,0 +1,6 @@
+// A private imported test is eligible when it belongs to the suite package.
+export module imported;
+
+namespace imported {
+  [[test]] void private_test() {}
+}

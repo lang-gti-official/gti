@@ -1,49 +1,50 @@
-# Archived Plan Records
+# Historical Plan Archive
 
-The documents in this directory preserve completed delivery plans, migration
-records, and implementation checkpoints. They remain useful design and audit
-evidence, but they do not describe current GTI behavior or the active work
-queue.
+This archive preserves GTI's implementation sequences, roadmaps, proposals,
+delivery records, and migration evidence as historical material. Status
+labels, milestone orders, and outstanding work in these documents reflect their
+original context. The archive carries no authority over current priorities.
 
-For current behavior, use [`docs/architecture/`](../../architecture/) and
-[`docs/language/`](../../language/). For active work, use the plans linked from
-the [documentation map](../../index.md#plans), especially the
-[implementation sequence](../implementation-sequence.md),
-[systems-readiness roadmap](../roadmap-to-1.0.md), and
-[language restriction ledger](../language-alignment.md).
+Use the [documentation map](../../index.md) for implemented language and
+compiler contracts, the [RFC repository](https://github.com/lang-gti-official/rfcs)
+for feature proposals and design decisions, and [GitHub issues](https://github.com/lang-gti-official/gti/issues)
+for currently tracked work.
 
-Archived records retain their original milestone names, version checkpoints,
-measurements, and implementation rationale. Those historical details should
-not be updated merely to match a later compiler state. Correct a record only
-when its own evidence or links are wrong.
+## Archived records
 
-[`gitea-issue-map.md`](gitea-issue-map.md) maps every migrated Gitea issue
-number to its GitHub issue.
+- [`borrowed-container-elements.md`](borrowed-container-elements.md)
+- [`build-system.md`](build-system.md)
+- [`c-interop-target-surface.md`](c-interop-target-surface.md)
+- [`callable-ownership-and-escape.md`](callable-ownership-and-escape.md)
+- [`compiler-bug-finding-and-triage.md`](compiler-bug-finding-and-triage.md)
+- [`compiler-library-migration.md`](compiler-library-migration.md)
+- [`compiler-roadmap-status.md`](compiler-roadmap-status.md)
+- [`compiler-structural-baseline.json`](compiler-structural-baseline.json)
+- [`compiler-structural-refactor.md`](compiler-structural-refactor.md)
+- [`concurrency-memory-model.md`](concurrency-memory-model.md)
+- [`conditional-compilation.md`](conditional-compilation.md)
+- [`constructor-local-type-generics.md`](constructor-local-type-generics.md)
+- [`diagnostic-quality.md`](diagnostic-quality.md)
+- [`gitea-actions`](gitea-actions/)
+- [`gitea-issue-map.md`](gitea-issue-map.md)
+- [`github-actions`](github-actions/)
+- [`github-actions-20261024`](github-actions-20261024/)
+- [`implementation-sequence.md`](implementation-sequence.md)
+- [`iterators-and-ranges.md`](iterators-and-ranges.md)
+- [`language-alignment.md`](language-alignment.md)
+- [`lsp-evolution.md`](lsp-evolution.md)
+- [`mutable-field-groups.md`](mutable-field-groups.md)
+- [`mutable-temporary-receivers.md`](mutable-temporary-receivers.md)
+- [`native-bindings-import.md`](native-bindings-import.md)
+- [`optimization.md`](optimization.md)
+- [`performance-tooling.md`](performance-tooling.md)
+- [`place-and-ownership-state.md`](place-and-ownership-state.md)
+- [`read-only-receiver-diagnostics.md`](read-only-receiver-diagnostics.md)
+- [`reflection.md`](reflection.md)
+- [`static-assertions.md`](static-assertions.md)
+- [`systems-readiness-roadmap-2026-10-11.md`](systems-readiness-roadmap-2026-10-11.md)
+- [`test-suite-redesign.md`](test-suite-redesign.md)
 
-The bug-finding record also retains a
-[legacy redirect](../compiler-bug-finding-and-triage.md) because repository
-debugging and fuzzing tools cite that established path.
-
-## Contents
-
-- [C interop target surface](c-interop-target-surface.md)
-- [Compiler bug-finding and triage tooling](compiler-bug-finding-and-triage.md)
-- [Compiler library migration](compiler-library-migration.md)
-- [Compiler roadmap checkpoint](compiler-roadmap-status.md)
-- [Systems-readiness roadmap checkpoint (2026-10-11)](systems-readiness-roadmap-2026-10-11.md)
-  preserves the earlier milestone structure and measurements; the active
-  roadmap reconciles delivered capabilities rather than restarting them
-- [Compiler structural refactor](compiler-structural-refactor.md)
-- [Conditional compilation and configuration flags](conditional-compilation.md)
-- [Constructor-local type generics and constraints](constructor-local-type-generics.md)
-- [Mutable field groups](mutable-field-groups.md)
-- [Mutable temporary receivers](mutable-temporary-receivers.md)
-- [Read-only receiver diagnostic precision](read-only-receiver-diagnostics.md)
-- [Static assertions](static-assertions.md)
-- [Gitea Actions workflows](gitea-actions/README.md), archived 2026-10-11 when CI
-  hosting moved to the `gti-lang-official/gti` GitHub repository; the earlier
-  [GitHub Actions workflows](github-actions/) they replaced sit beside them
-
-That hosting event is historical. The current canonical compiler repository is
-`lang-gti-official/gti`; current CI and publication contracts belong in
-[the workflow architecture](../../architecture/agent-workflow.md).
+The [deleted 1.0 roadmap](https://github.com/lang-gti-official/gti/blob/a7a05988f55092ad632b40cadb3898778c8a9eff/docs/plans/roadmap-to-1.0.md)
+is preserved in Git history. The [Gitea issue map](gitea-issue-map.md) gives
+the GitHub number for each migrated issue.

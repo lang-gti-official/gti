@@ -1,0 +1,27 @@
+// Cold test suites check semantics once and preserve dispatch and source diagnostics.
+$ python3 count_checks.py "$GTI"
+stdout: "target":"bare","name":"local_test","status":"passed"
+stdout: "target":"bare","name":"imported::private_test","status":"passed"
+stdout: "target":"rows","name":"cases::row/café au lait","status":"passed"
+stdout: "target":"rows","name":"cases::row/ padded ","status":"passed"
+stdout: "target":"legacy","name":"legacy","status":"passed"
+stdout: "discovered":5,"selected":5,"started":5,"completed":5,"passed":5
+!stdout: inactive
+stderr: warning[GTI-S2096]: Mutable binding 'observed' is never used mutably.
+stderr: Diagnostics: 0 errors, 1 warning
+stderr: Semantic checks: bare=1, legacy=1, rows=1
+$ cp conflicting_main.gti bare.gti
+$ gti test bare -O0 --no-cache --progress never
+? 65
+stderr: error[GTI-S2099]
+stderr: An annotated test suite supplies its own entry point
+$ cp invalid_row.gti rows.gti
+$ gti test rows -O0 --no-cache --progress never
+? 65
+stderr: error[GTI-S2003]
+!stderr: The compiler could not construct the annotated test dispatcher
+$ cp dispatcher_lookup.gti bare.gti
+$ gti test bare -O0 --no-cache --progress never
+? 65
+stderr: $DIR/bare.gti:7:15: error[GTI-S2001]: Undefined name 'main'.
+stdout: Diagnostics: 1 error, 0 warnings

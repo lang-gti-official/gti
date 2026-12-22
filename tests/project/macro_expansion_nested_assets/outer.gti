@@ -1,0 +1,21 @@
+// Both procedural invocations directly read a separate, unchanged asset.
+export module outer;
+import "flags.gti";
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr via_helper(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    auto first = std::macro::caller().read("first.txt");
+    if (first && load_flag() == 3)
+        return std::syntax::parse(std::syntax::literal("5", at));
+    return std::syntax::parse(std::syntax::literal("7", at));
+}
+
+export #macro(proc) std::syntax::expr via_initializer(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    auto first = std::macro::caller().read("first.txt");
+    if (first && initial_flag == 3)
+        return std::syntax::parse(std::syntax::literal("6", at));
+    return std::syntax::parse(std::syntax::literal("8", at));
+}

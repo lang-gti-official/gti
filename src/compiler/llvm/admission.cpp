@@ -302,10 +302,12 @@ private:
           return false;
         owner = candidate;
       }
-      if (native_llvm::nativeAtomicElement(program, selected))
-        return true;
       if (!owner)
         return false;
+      if (owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AtomicStorage &&
+          native_llvm::nativeAtomicElement(program, selected))
+        return true;
       if (owner->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer)
         return mir_detail::functionPointerSignature(program, selected) !=
@@ -330,14 +332,17 @@ private:
         visiting.erase(owner->id);
         return valid;
       }
-      if (const auto handle =
-              native_llvm::nativeThreadHandle(program, selected))
+      if (owner->compilerCapability ==
+          CompilerCapabilityTypeKind::ThreadHandle) {
+        const auto handle = native_llvm::nativeThreadHandle(program, selected);
         // The handle stores runtime pointers only; a joined result lives in
         // its runtime box until take. Like an owner's pointee, the result is
         // a native value or hierarchy storage with exact dispatch metadata;
         // the box relocates and destroys it under independent use proofs.
-        return !handle->resultBearing || self(self, handle->result) ||
-               pointee(handle->result);
+        return handle &&
+               (!handle->resultBearing || self(self, handle->result) ||
+                pointee(handle->result));
+      }
       // A task or waker is one frame address. The frame's result and slots
       // are admitted with the async body that owns them.
       if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
@@ -1334,7 +1339,7 @@ private:
       return false;
     pointeeVisits.push_back(pointee);
     const bool result =
-        native_llvm::mutexComposition(program, pointee,
+        native_llvm::mutexComposition(program, types, pointee,
                                       [this](const SemanticType &leaf) {
                                         return natives(leaf) ||
                                                metadata(leaf).has_value();
@@ -3717,7 +3722,7 @@ public:
     // A payload or other leaf may be hierarchy storage with exact dispatch
     // metadata; its operations keep their own hierarchy proofs.
     const auto composition = native_llvm::mutexComposition(
-        program, type,
+        program, types, type,
         [this](const SemanticType &leaf) { return representedValue(leaf); });
     if (!composition)
       return std::nullopt;
@@ -3738,10 +3743,18 @@ public:
             leaf->kind == SemanticType::RawPointer) &&
            leaf->arguments.size() == 1)
       leaf = &leaf->arguments[0];
-    if (native_llvm::nativeAtomicElement(program, *leaf) && nativeValue(type))
-      return Shape::NativeAtomicStorage;
-    if (native_llvm::nativeThreadHandle(program, *leaf) && nativeValue(type))
-      return Shape::NativeThreadHandle;
+    const auto matches = leaf->kind == SemanticType::Class
+                             ? types.classes(*leaf)
+                             : std::span<const MirClassInstance *const>{};
+    if (matches.size() == 1) {
+      const auto capability = matches.front()->compilerCapability;
+      if (capability == CompilerCapabilityTypeKind::AtomicStorage &&
+          native_llvm::nativeAtomicElement(program, *leaf) && nativeValue(type))
+        return Shape::NativeAtomicStorage;
+      if (capability == CompilerCapabilityTypeKind::ThreadHandle &&
+          native_llvm::nativeThreadHandle(program, *leaf) && nativeValue(type))
+        return Shape::NativeThreadHandle;
+    }
     if (leaf->kind == SemanticType::UniqueOwner && nativeValue(type))
       return leaf->arguments.size() == 1 && mutexShape(leaf->arguments[0])
                  ? Shape::NativeOwnedMutexStorage
@@ -3757,7 +3770,6 @@ public:
                  ? Shape::CallableMetadata
                  : Shape::NativeCallableStorage;
     if (leaf->kind == SemanticType::Class && nativeValue(type)) {
-      const auto matches = types.classes(*leaf);
       const auto *owner = matches.empty() ? nullptr : matches.front();
       if (owner && native_llvm::sharedOwnerRepresentation(program, *owner))
         return Shape::NativeSharedOwnership;
@@ -4033,12 +4045,17 @@ public:
     }
     return nativeClass(*leaf) && representedValue(type);
   }
+  // A place reached through a raw pointer to a native object: a class, an
+  // array of one, or a payload enum stored natively. The place is the same
+  // storage an ordinary place of that type names, so reading or matching it
+  // through the pointer is the access the type already lowers.
   bool nativeRawPlace(const MirBody &mir, const MirPlace &place) const {
     const auto *root = mir.findValue(place.value);
     if (place.root != MirPlaceRootKind::Value || !root ||
         root->info.type.kind != SemanticType::RawPointer ||
         root->info.type.arguments.size() != 1 ||
-        !nativeClassPointee(root->info.type.arguments[0]))
+        (!nativeClassPointee(root->info.type.arguments[0]) &&
+         !nativePayloadPointee(root->info.type.arguments[0])))
       return false;
     auto type = root->info.type;
     auto access = AccessMode::ReadOnly;
@@ -4151,10 +4168,10 @@ public:
                .has_value();
   }
   // An exact payload enum whose own storage is admitted as native payload
-  // storage. Raw access through it never reads the tag or a payload field:
-  // arithmetic strides by the payload layout and a raw reference transports
-  // the selected address unchanged. A separate stride-only check below
-  // handles hierarchy payloads without granting raw-reference formation.
+  // storage. Arithmetic strides by the payload layout and a raw reference
+  // transports the selected address unchanged; a read or match of the pointee
+  // goes through nativeRawPlace, as for a class. A separate stride-only check
+  // below handles hierarchy payloads without granting raw-reference formation.
   bool nativePayloadPointee(const SemanticType &type) const {
     return type.kind == SemanticType::Enum && types.payloadEnum(type) &&
            nativeValue(type) && classShape(type) == Shape::NativePayloadStorage;
@@ -4255,6 +4272,22 @@ public:
       }
       return false;
     };
+    // A by-value argument copied from a field read through the pointer is the
+    // same read a Load of that field performs, published into the argument's
+    // prepared slot. Only a copyable field type reaches this stage; a
+    // generated hierarchy copy is lowered by the call-input copy path.
+    if (stage.kind == MirInstructionKind::CallInput &&
+        stage.callInputKind == HirCallInputKind::CopyValue) {
+      const auto *to =
+          stage.destination ? mir.findPlace(*stage.destination) : nullptr;
+      return !stage.tombstone && stage.rawMemoryAccess && stage.result &&
+             stage.callSite && stage.hirValue &&
+             stage.callInputRole == MirCallInputRole::Argument &&
+             stage.operands.size() == 1 &&
+             stage.operands.front().kind == MirOperandKind::Copy &&
+             stage.operands.front().type == stage.info.type && to &&
+             to->type == stage.info.type && field(stage.operands.front().place);
+    }
     if (stage.kind == MirInstructionKind::CallInput) {
       const bool mutableBorrow =
           stage.callInputKind == HirCallInputKind::MutableBorrow;

@@ -39,7 +39,7 @@ the ownership and compatibility contracts freeze, GTI needs one answer for:
 - how task lifetime and the defined-failure contract compose.
 
 The design analysis is recorded in the
-[D-MEM-01 proposal](../plans/concurrency-memory-model.md). This record adopts
+[D-MEM-01 proposal](../plans/archive/concurrency-memory-model.md). This record adopts
 its bounded direction. The decision itself does not add concurrency syntax;
 current implementation status and selection spelling live in the canonical
 language and architecture documents.

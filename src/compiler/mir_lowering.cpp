@@ -258,6 +258,10 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
   });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
+  // Diagnostic lowering saw the larger HIR. The executable prefix must keep
+  // exactly the assumptions projected onto its retained instance tables.
+  program.hiddenImplementations_ = reachable.hiddenImplementations();
+  program.assumedPointerTargets_ = reachable.assumedPointerTargets();
 
   // The hosted wrapper's domain and native-thread startup depend on the final
   // set of bodies. Reconstruct it against that exact domain and metadata.

@@ -3,7 +3,7 @@
 """Capture a GTI compiler failure as a deterministic, replayable bundle.
 
 Implements the `Q-FUZZ-01A` slice of
-docs/plans/compiler-bug-finding-and-triage.md: a failure found by hand, by the
+docs/plans/archive/compiler-bug-finding-and-triage.md: a failure found by hand, by the
 local language audit, or later by a fuzzer becomes a directory that preserves
 the exact input, environment, probe outcomes, and a normalized failure
 signature — instead of a screenshot and an expired temporary directory.

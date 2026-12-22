@@ -1,0 +1,5 @@
+// One test observes the macro input while the other is edited independently.
+import "theme.gti";
+
+[[test]] void observe_theme() { std::println(theme_text!({})); }
+[[test]] void edited() { std::println("before-edit"); }

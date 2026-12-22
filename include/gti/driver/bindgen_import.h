@@ -10,8 +10,8 @@
 #include <vector>
 
 // Driver-owned generation for manifest-declared bindgen imports (BUILD-01 in
-// docs/plans/native-bindings-import.md). Each `[bindgen.<alias>]` table a
-// build plan carries is turned into `bindings.gti` inside its synthetic
+// docs/plans/archive/native-bindings-import.md). Each `[bindgen.<alias>]` table
+// a build plan carries is turned into `bindings.gti` inside its synthetic
 // package source root before source loading, so `#include <alias/bindings>`
 // resolves like any package include. Generation is deterministic and keyed:
 // an unchanged preprocessed header, options, target, and tool identity reuse

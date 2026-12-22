@@ -183,7 +183,7 @@ MIR_RECEIPT_FIELDS(MirLiteralProvenance, kind, sourceValue, sourceOperation,
       referenceSelection, access, idOf(Value, producedBy),                     \
       idOf(Binding, carriers), idOf(Symbol, storedField),                      \
       idOf(Symbol, designatedFields), conditions, lifecycleBound, twoPhase,    \
-      entry, escapes
+      exclusiveSource, entry, escapes
 MIR_LABELED_RECORD(MirLoan, MIR_LOAN_MEMBERS)
 #undef MIR_LOAN_MEMBERS
 #define MIR_LOAN_DEPENDENCY_MEMBERS(idOf)                                      \

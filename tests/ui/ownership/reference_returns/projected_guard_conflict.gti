@@ -1,0 +1,25 @@
+// A projected range through a guard prevents a second mutable access to the guard.
+import std.memory;
+import std.ref_cell;
+import std.vector;
+
+struct State {
+  mut std::vector<int> items{};
+  mut int selected = 0;
+  State() = default;
+};
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<State>>(State());
+  auto select = [owner = cell.clone()]() -> void {
+    mut auto view = owner->borrow_mut();
+    for (auto& item : view->items) {
+      if (item == 42) {
+        view->selected = item; //~ ERROR GTI-S2017
+        return;
+      }
+    }
+  };
+  select();
+  return 0;
+}

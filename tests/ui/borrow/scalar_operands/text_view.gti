@@ -1,0 +1,28 @@
+// A string view of a guarded string ends with the scalar left operand of &&,
+// so the right operand may mutate the guarded owner.
+import std.string;
+import std.string_view;
+
+struct Document {
+  mut std::string text{};
+  mut int items = 2;
+  Document() = default;
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+class Guard {
+  mut Document& document;
+public:
+  Guard(mut Document& document) : document(document) {}
+  mut Document& get() mut { return this.document; }
+};
+bool check(mut Document& d) {
+  mut Guard guard{d};
+  return guard.get().text.view() == "" && guard.get().grow() == 3;
+}
+int main() {
+  mut Document d{};
+  return check(d) ? 0 : 1;
+}

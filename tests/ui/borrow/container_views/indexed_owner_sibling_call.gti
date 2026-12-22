@@ -1,0 +1,41 @@
+// Disjoint fields of one indexed owner remain separate during a mutating call.
+//@ run-pass
+import std.memory;
+import std.vector;
+
+struct Tree {
+  Tree() = default;
+  mut std::shared_ptr<Tree> child{};
+  int value = 42;
+};
+
+struct Cache {
+  Cache() = default;
+  mut int last = 0;
+  void update(Tree& tree) mut {
+    this.last = tree.value;
+  }
+};
+
+struct Slot {
+  Slot() = default;
+  mut Cache cache{};
+  mut Tree tree{};
+};
+
+struct Workspace {
+  Workspace() = default;
+  mut std::vector<Slot> slots{};
+
+  int inspect(uint64_t index) mut {
+    mut auto& slot = this.slots[index];
+    slot.cache.update(slot.tree);
+    return slot.cache.last;
+  }
+};
+
+int main() {
+  mut Workspace workspace{};
+  workspace.slots.push_back(Slot());
+  return workspace.inspect(0) == 42 ? 0 : 1;
+}

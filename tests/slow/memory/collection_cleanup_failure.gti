@@ -152,7 +152,7 @@
 //@[phase25] stdout: 2
 //@[phase25] stdout: 1
 //@[phase25] stdout: 9
-//@[phase25] stderr-contains: <std/detail/memory_storage>:616: runtime error[GTI-R0010]: invalid_storage_state in uninitialized_access
+//@[phase25] stderr-contains: <std/detail/memory_storage>:632: runtime error[GTI-R0010]: invalid_storage_state in uninitialized_access
 //@[phase26] args: phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase phase
 //@[phase26] stdout: 2
 //@[phase26] stdout: 4

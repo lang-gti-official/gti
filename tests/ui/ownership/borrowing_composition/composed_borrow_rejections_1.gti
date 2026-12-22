@@ -100,10 +100,12 @@ int entry() {
 }
 
 namespace case_later_method_operand_secondary_mutation {
+// The destructor reads both owners when the full expression ends.
 struct PairView {
   int& first;
   int& second;
   PairView(int& a, int& b) : first(a), second(b) {}
+  ~PairView() { int seen = first + second; }
   int sum() { return first + second; }
   int sum_with(int other) { return first + second + other; }
   int mutate_argument(mut int& other) { other = 9; return first + second; }

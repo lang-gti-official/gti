@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,12 +29,18 @@ public:
   ApplicationRecords() = default;
   // `producer` identifies everything that the objects depend on except the
   // application's source.
-  ApplicationRecords(std::filesystem::path file, std::string producer)
-      : file_(std::move(file)), producer_(std::move(producer)) {}
+  ApplicationRecords(std::filesystem::path file, std::string producer,
+                     bool testSuite,
+                     std::span<const MacroHostInput> macroInputs)
+      : file_(std::move(file)), producer_(std::move(producer)),
+        testSuite_(testSuite), currentMacroInputs_(macroInputs) {}
 
+  [[nodiscard]] bool canSave() const { return !file_.empty(); }
   void save(const FrontendResult &, const LlvmBaseDefinitions &,
             const std::vector<Diagnostic> &warnings,
-            const std::vector<std::string> &objects) const;
+            const std::vector<std::string> &objects,
+            const std::vector<std::string> &testCases,
+            const std::optional<std::string> &writtenEntry) const;
 
   // Whether a build of these inputs can extend the recorded one.
   [[nodiscard]] bool load(const CompilationInputs &);
@@ -41,7 +48,7 @@ public:
   [[nodiscard]] std::shared_ptr<const CheckedPackageEntries> entries() const;
   // What to compile. Nothing if the edits change what other functions rely on.
   [[nodiscard]] std::optional<LlvmReplacement>
-  replacement(const FrontendResult &);
+  replacement(const FrontendResult &, bool closeCallers);
   // Whether those functions have since been added to `entries`.
   [[nodiscard]] bool widened() { return std::exchange(widened_, false); }
   // The objects to link, with the new one last.
@@ -55,6 +62,9 @@ public:
   // Notes why the build compiles everything. False.
   bool miss(std::string_view reason);
   [[nodiscard]] const std::string &outcome() const { return outcome_; }
+  [[nodiscard]] const std::vector<MacroHostInput> &macroInputs() const {
+    return macroInputs_;
+  }
 
 private:
   // A source file and a position in it.
@@ -65,17 +75,26 @@ private:
     CheckedPackageFunction checked;
     Recheck recheck = Recheck::Compare;
   };
+  struct FunctionUse {
+    std::size_t position = 0;
+    SourceName target;
+  };
   struct Unit {
     std::string path;
     std::uint64_t digest = 0;
     std::string embedded;
     std::string logicalName;
-    std::size_t lastSourceLine = 0;
+    // Last line used by an observer that cannot be recompiled on its own.
+    std::size_t lastUnboundSourceLine = 0;
+    // Written location token and the declaration whose native code embeds it.
+    std::vector<std::pair<std::size_t, std::size_t>> sourceObservers;
     // Only for the application's own files.
     std::string text;
     std::vector<Body> bodies;
-    // Direct call name offset -> resolved definition in the complete build.
-    std::map<std::size_t, SourceName> calls;
+    // Reverse query candidates. A resolved target narrows a candidate only
+    // while declaration lookup and the consumer source remain unchanged.
+    std::map<std::string, std::vector<FunctionUse>, std::less<>> functionUses;
+    bool indexedUses = false;
     // Not the compiler's own.
     bool ordinary = false;
   };
@@ -87,21 +106,31 @@ private:
     std::string symbol;
     bool raises = true;
     SourceName source;
+    // The dispatcher uses an empty selector. Named test wrappers use theirs.
+    std::optional<std::string> testSelector;
     std::string facts;
   };
 
+  [[nodiscard]] bool
+  checkDiagnosticPointers(const FrontendResult &,
+                          const std::set<BodyName> &compiled,
+                          const std::set<BodyName> &reverifiedFormers);
   [[nodiscard]] bool read();
   [[nodiscard]] const SourceText *read(const std::string &path);
   [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
   [[nodiscard]] bool edit(const std::string &path, const SourceFunction &);
   void restore(const Unit &, const Body &, std::size_t position);
-  [[nodiscard]] bool expandUnrecorded();
+  [[nodiscard]] bool expandPending(bool closeCallers = false);
   [[nodiscard]] bool affect(const SourceFunction &,
                             const std::string &path = {});
   [[nodiscard]] bool redeclare(const SourceFunction &);
 
   std::filesystem::path file_;
   std::string producer_;
+  bool testSuite_ = false;
+  std::span<const MacroHostInput> currentMacroInputs_;
+  std::vector<MacroHostInput> macroInputs_;
+  std::vector<std::string> testCases_;
   std::vector<Unit> units_;
   std::map<std::string, Function> functions_;
   std::map<BodyName, Defined> bodies_;
@@ -111,6 +140,10 @@ private:
   std::optional<ApplicationInventory> inventory_;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
+  std::optional<DiagnosticPointerReceipt> diagnosticPointers_;
+  std::map<std::string, std::string> adapterStorage_;
+  // Nonempty only for a complete, uniquely named zero-storage closure.
+  std::set<BodyName> pointerClosure_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;
@@ -118,6 +151,9 @@ private:
   std::vector<std::string> objects_;
   const SourceManager *sources_ = nullptr;
   std::map<std::string, std::optional<SourceText>> read_;
+  std::set<std::string> changedUnits_;
+  // Callees with checked uses the source index cannot locate.
+  std::set<std::string> opaqueCallees_;
   // The functions to compile, and the names whose users are among them.
   std::set<SourceName> edited_;
   std::map<SourceName, Recheck> unrecorded_;

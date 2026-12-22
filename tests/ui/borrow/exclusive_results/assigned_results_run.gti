@@ -1,0 +1,155 @@
+// A result assigned or inserted after a shared call through a borrow taken
+// exclusively is a shared reborrow of that borrow. Other shared reborrows of
+// the same borrow stay usable beside it: a range over a `mut` accessor keeps
+// reading and advancing, and a named `mut` result is read again. A `mut T&`
+// parameter or named `mut` reference lent to a `T&` parameter is reborrowed
+// shared, so the source stays readable while the assigned or inserted
+// result is live.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+import std.utility;
+import std.vector;
+
+class Word {
+public:
+  mut std::string text;
+  mut std::ref_cell<std::string> cell;
+  Word(std::string text)
+      : text(std::move(text)), cell(std::ref_cell<std::string>(std::string("c"))) {}
+  std::string_view view() { return this.text.view(); }
+  void swap_cell() { std::string old = this.cell.replace(std::string("y")); }
+};
+class Shelf {
+public:
+  mut std::vector<Word> words;
+  mut std::ref_cell<std::vector<Word>> cell;
+  Shelf()
+      : words(std::vector<Word>()),
+        cell(std::ref_cell<std::vector<Word>>(std::vector<Word>())) {}
+  mut std::vector<Word>& all() mut { return this.words; }
+  std::vector<Word>& celled() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<Word> old = this.cell.replace(std::vector<Word>()); }
+  void add(std::string text) {
+    mut auto words = this.cell.borrow_mut();
+    words->push_back(Word(std::move(text)));
+  }
+};
+std::string_view view_of(Word& w) { return w.text.view(); }
+
+int range_push(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.all())
+    views.push_back(w.view());
+  return int(views[0u64].size());
+}
+int range_push_argument(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.all())
+    views.push_back(view_of(w));
+  return int(views[1u64].size());
+}
+int range_bound_then_pushed(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.all()) {
+    std::string_view v = w.view();
+    views.push_back(v);
+  }
+  return int(views.size());
+}
+int range_assign(mut Shelf& shelf) {
+  mut std::string_view last = "";
+  for (Word& w : shelf.all())
+    last = w.view();
+  return int(last.size());
+}
+int range_shared_call_beside(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.celled()) {
+    views.push_back(w.view());
+    views.push_back(view_of(w));
+    w.swap_cell();
+  }
+  return int(views.size());
+}
+int named_result_read_again(mut Shelf& shelf) {
+  mut std::string_view last = "";
+  std::vector<Word>& ws = shelf.celled();
+  last = ws[0u64].view();
+  int n = int(ws.size());
+  return int(last.size()) + n;
+}
+int reset_after_last_use(mut Shelf& shelf) {
+  mut std::vector<std::string_view> views{};
+  for (Word& w : shelf.celled())
+    views.push_back(w.view());
+  int n = int(views.size());
+  shelf.reset();
+  return n;
+}
+
+struct Slice<lifetime a> {
+  int&<a> e;
+  Slice(int&<a> e) : e(e) {}
+};
+class Text {
+  mut std::vector<int> data;
+
+public:
+  Text() : data(std::vector<int>()) { this.data.push_back(3); }
+  int count() { return int(this.data.size()); }
+  Slice<_> slice() { return Slice(this.data[0u64]); }
+};
+Slice<a> slice_of<lifetime a>(Text&<a> t) { return t.slice(); }
+int first_of<lifetime a>(Slice<a>& s) { return s.e; }
+int param_slice_assign(mut Text& t, int& z) {
+  mut Slice sl{z};
+  sl = slice_of(t);
+  int k = t.count();
+  return first_of(sl) + k;
+}
+int param_slice_push(mut Text& t) {
+  mut std::vector<Slice<_>> list{};
+  list.push_back(slice_of(t));
+  int k = t.count();
+  return first_of(list[0u64]) + k;
+}
+int named_reference_slice_assign(mut Text& t, int& z) {
+  mut Text& m = t;
+  mut Slice sl{z};
+  sl = slice_of(m);
+  int k = m.count();
+  return first_of(sl) + k;
+}
+struct Keep<lifetime a> {
+  std::vector<int>&<a> v;
+  Keep(std::vector<int>&<a> v) : v(v) {}
+};
+Keep<a> wrap<lifetime a>(std::vector<int>&<a> v) { return Keep(v); }
+int kept_size<lifetime a>(Keep<a>& k) { return int(k.v.size()); }
+int param_wrap_assign(mut std::vector<int>& v, std::vector<int>& z) {
+  mut Keep k{z};
+  k = wrap(v);
+  int n = int(v.size());
+  return kept_size(k) + n;
+}
+
+int main() {
+  mut Shelf shelf{};
+  shelf.words.push_back(Word(std::string("hello")));
+  shelf.words.push_back(Word(std::string("hi")));
+  shelf.add(std::string("abc"));
+  int a = range_push(shelf) + range_push_argument(shelf) +
+          range_bound_then_pushed(shelf) + range_assign(shelf);
+  int b = range_shared_call_beside(shelf) + named_result_read_again(shelf) +
+          reset_after_last_use(shelf);
+  mut Text t{};
+  int z = 0;
+  int c = param_slice_assign(t, z) + param_slice_push(t) +
+          named_reference_slice_assign(t, z);
+  mut std::vector<int> v{};
+  v.push_back(1);
+  std::vector<int> none{};
+  int d = param_wrap_assign(v, none);
+  return a == 11 && b == 7 && c == 12 && d == 2 ? 0 : 1;
+}

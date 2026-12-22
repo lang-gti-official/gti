@@ -1,0 +1,2 @@
+import "lib.gti";
+int main() { return choose!({2, 7}); }

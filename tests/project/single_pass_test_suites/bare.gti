@@ -1,0 +1,8 @@
+// Run a root test and a private test from an imported source unit.
+import "imported.gti";
+
+namespace fixture {
+  int main() { return 7; }
+}
+
+[[test]] void local_test() { [[discard]] fixture::main(); }

@@ -1,0 +1,31 @@
+// A guard in the right operand of && retains its own temporary receiver.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.string_view;
+import std.utility;
+
+struct Flags {
+  Flags() = default;
+  std::string_view name = "";
+  bool visible = true;
+};
+
+using Handle = std::shared_ptr<std::ref_cell<Flags>>;
+struct Props {
+  Handle pane;
+  Props(Handle p) : pane(std::move(p)) {}
+};
+
+bool visible(Props props, bool enabled) {
+  auto& pane = props.pane;
+  return enabled && pane->borrow()->visible;
+}
+
+int main() {
+  auto pane = std::make_shared<std::ref_cell<Flags>>(Flags());
+  Props skipped{pane.clone()};
+  if (visible(std::move(skipped), false)) return 2;
+  Props props{std::move(pane)};
+  return visible(std::move(props), true) ? 0 : 1;
+}

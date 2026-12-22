@@ -1,0 +1,8 @@
+import "theme.gti";
+
+int selection() { return 3; }
+
+int main() {
+  std::println(theme!({}));
+  return selection();
+}

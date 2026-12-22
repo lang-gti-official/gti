@@ -16,14 +16,6 @@
 
 namespace lang {
 
-// Last successful test discovery on this target. A subsequent analysis
-// may try its dispatcher, then checks the complete current semantic catalog.
-// A mismatch or diagnostic retries ordinary discovery from parsed source.
-struct TestCatalogHint {
-  std::vector<std::string> names;
-  bool reused = false;
-};
-
 // A managed project build can retain portable parser body recipes. The
 // compiler owns their interpretation; storage owns identity and publication.
 class ParsedBodyStore {

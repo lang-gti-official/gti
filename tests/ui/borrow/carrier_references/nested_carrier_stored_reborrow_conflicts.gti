@@ -1,0 +1,156 @@
+// A reference reached through a carrier's stored `mut` reference keeps the
+// carrier's referent and that referent's owner borrowed until its last use:
+// writes, and reads that could observe an exclusive child's writes, are
+// rejected, whether they name the owner directly or go through the carrier.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 0;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  mut int32_t tag = 0;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+  Holder& peekMut() mut { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  mut int32_t tag = 0;
+  Outer(mut View& v) : v(v) {}
+};
+
+// Growing the vector through `view` while `e` is live could reallocate it.
+int32_t view_write() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  view.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t holder_write() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+// `e` came from exclusive access to `view`; Rust also rejects these reads.
+int32_t view_read() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t& e = o.v.get().items[0];
+  int32_t c = view.h.n;  //~ ERROR GTI-S2017
+  e = c;
+  return e;
+}
+
+int32_t holder_read() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t& e = o.v.get().items[0];
+  int32_t c = holder.n;  //~ ERROR GTI-S2017
+  e = c;
+  return e;
+}
+
+int32_t view_method() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  mut Holder& h = view.get();  //~ ERROR GTI-S2017
+  return e + h.n;
+}
+
+int32_t view_peek() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t& e = o.v.get().items[0];
+  int32_t c = view.peek().n;  //~ ERROR GTI-S2017
+  e = c;
+  return e;
+}
+
+int32_t shared_then_view_write() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  Outer o{view};
+  Holder& p = o.v.peek();
+  view.h.n = 3;  //~ ERROR GTI-S2017
+  return p.n;
+}
+
+// Two exclusive references through the same carrier.
+int32_t two_exclusive() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut Holder& a = o.v.get();
+  mut Holder& b = o.v.get();  //~ ERROR GTI-S2017
+  a.n = 1;
+  return b.n;
+}
+
+int32_t shared_then_exclusive() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Holder& p = o.v.peek();
+  o.v.get().n = 1;  //~ ERROR GTI-S2017
+  return p.n;
+}
+
+int32_t grow_through_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  o.v.get().items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+// A read through the carrier while an exclusive child may still write.
+int32_t exclusive_then_carrier_read() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t& e = o.v.get().items[0];
+  int32_t c = o.v.peek().n;  //~ ERROR GTI-S2017
+  e = c;
+  return e;
+}
+
+int32_t carrier_view_field_write() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Holder& p = o.v.peek();
+  o.v.tag = 3;  //~ ERROR GTI-S2017
+  return p.n;
+}
+
+int main() { return 0; }

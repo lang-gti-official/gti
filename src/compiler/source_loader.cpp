@@ -946,6 +946,15 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                found != deferredSources.end()) {
       deferredText = found->second();
       exactSource = deferredText;
+    } else if (readForCache && cache) {
+      // BuildInputs already recorded this path. Leave failed reads to
+      // Lexer::consume so they receive ordinary source diagnostics.
+      std::ifstream file(path, std::ios::binary);
+      std::ostringstream contents;
+      if (file && (contents << file.rdbuf())) {
+        deferredText = std::move(contents).str();
+        exactSource = deferredText;
+      }
     }
     std::uint64_t generation = 0;
     if (sourceGenerations != nullptr && !packageMetadataSources.contains(key)) {

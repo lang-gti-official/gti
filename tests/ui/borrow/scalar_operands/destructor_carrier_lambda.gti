@@ -1,0 +1,24 @@
+// A lambda in a later operand cannot mutate the owner while a carrier whose
+// destructor reads the borrow waits for the end of the full expression.
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int size() { return this.source; }
+  ~Span() { int seen = this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+int check(mut Mail& m) { return m.text_view().size() + [mut &m]() -> int { return m.grow(); }(); }  //~ ERROR GTI-S2017
+int main() {
+  mut Mail m{};
+  return check(m) == 4 ? 0 : 1;
+}

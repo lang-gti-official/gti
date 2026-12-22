@@ -1,6 +1,6 @@
 # gti-test: the directory-walking test runner. One `.gti` file under
 # tests/ui is one test; adding a test touches no registration. See
-# tests/ui/README.md and docs/plans/test-suite-redesign.md.
+# tests/ui/README.md and docs/plans/archive/test-suite-redesign.md.
 add_executable(gti-test
   "${PROJECT_SOURCE_DIR}/tests/runner/main.cpp"
   "${PROJECT_SOURCE_DIR}/tests/runner/execute.cpp"

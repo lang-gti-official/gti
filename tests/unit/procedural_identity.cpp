@@ -67,10 +67,10 @@ GTI_UNIT_TEST(procedural_identity) {
   const auto dependency = graph.sourceUnitForPath(
       (root / "tests/project/verified_macro_unit/library.gti").string());
   require(dependency != 0);
-  graph.markVerifiedProjectBodies(dependency);
+  // Main 65bfcf66a removed SourceUnit::verifiedProjectBodies, the runtime
+  // scheduling flag this step used to set; producer inputs never read it.
   if (inputs(target) != fresh)
-    throw std::runtime_error(
-        "runtime verification invalidated the macro producer");
+    throw std::runtime_error("producer inputs are not stable");
   const auto plan = ProceduralLowering::macro(unit);
   const auto env = currentLibraryEnvironment();
   require(env.has_value());

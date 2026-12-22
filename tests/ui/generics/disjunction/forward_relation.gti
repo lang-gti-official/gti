@@ -1,0 +1,17 @@
+// A mixed disjunction including type identity is preserved through a generic call.
+import std.meta;
+import std.format;
+struct Children { Children() = default; };
+concept Element<T> = requires(T value) {
+    { value.child_count() } -> uint64_t;
+};
+int append_value<P, T>(P parent, T value)
+    requires (Element<P> || std::meta::is_same<P, Children>())
+        && (Element<T> || std::formattable<T> || std::meta::is_same<T, Children>()) {
+    return 0;
+}
+int forward<U>(U value)
+    requires Element<U> || std::formattable<U> || std::meta::is_same<U, Children>() {
+    return append_value(Children(), value);
+}
+int main() { return forward(42) + forward(Children()); }

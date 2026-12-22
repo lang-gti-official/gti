@@ -1,0 +1,23 @@
+import std.functional;
+
+using Fn = std::function_ptr<int(int)>;
+mut int slot = 0;
+
+int diagnostic_helper(int value) { return value; }
+
+Fn diagnostic_only() {
+  return Fn([](int value) -> int { return diagnostic_helper(value); });
+}
+
+Fn live_callback() {
+  return Fn([](int value) -> int { return value; });
+}
+
+int invoke(Fn callback) {
+  mut int& held = slot;
+  int result = 8;
+  held = held + result;
+  return held;
+}
+
+int main() { return invoke(live_callback()); }

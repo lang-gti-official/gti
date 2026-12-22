@@ -1,0 +1,8 @@
+import query.leaf;
+import query.invoke;
+
+int apply<Operation>(Operation operation, int x) {
+  return operation(x);
+}
+
+int main() { return apply(item!({}), 0) + 1; }

@@ -6036,10 +6036,34 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                   receiverLoans->second.size() == 1 && receiverPlace != nullptr
               ? body.findLoan(receiverLoans->second.front())
               : nullptr;
+      // A staged value can be a guard borrowing through a local alias.
+      // selectedSource follows its Stored loan to that alias, but the
+      // alias is not the receiver. Verify the guard's exact temporary
+      // and drop below, including a hidden slot on a short-circuit edge.
+      const auto storedValueReceiver = [&] {
+        if (!instruction.receiver ||
+            instruction.receiver->kind != MirOperandKind::Value)
+          return false;
+        const auto *stage = definitionFor(body, instruction.receiver->value);
+        if (!stage || stage->kind != MirInstructionKind::CallInput ||
+            stage->callInputRole != MirCallInputRole::Receiver ||
+            stage->callInputKind != HirCallInputKind::Value ||
+            stage->operands.size() != 1 ||
+            stage->operands.front().kind != MirOperandKind::Value)
+          return false;
+        const auto *producer =
+            definitionFor(body, stage->operands.front().value);
+        const auto *stored = producer && producer->loan
+                                 ? body.findLoan(*producer->loan)
+                                 : nullptr;
+        return stored && stored->kind == MirLoanKind::Stored &&
+               producer->info.category == ValueCategory::Value &&
+               producer->info.traits.containsBorrowedState;
+      };
       const bool opaqueRangeCarrier =
           receiverLoan != nullptr &&
           ((receiverLoan->kind == MirLoanKind::Local &&
-            receiverLoan->storedDependency == 0) ||
+            receiverLoan->storedDependency == 0 && !storedValueReceiver()) ||
            ((receiverLoan->kind == MirLoanKind::Local ||
              receiverLoan->kind == MirLoanKind::CallResult) &&
             std::any_of(body.rangeIterations.begin(),
@@ -7617,13 +7641,36 @@ completeBorrowParameterEntryFact(const MirProgram &program, const MirBody &body,
       function && function->owner && !function->staticMember && !binding
           ? program.findClassInstance(*function->owner)
           : nullptr;
-  if (!bindings || !types || bindings->size() != types->size() ||
+  if (!bindings || !types ||
       (!receiverClass &&
        (!binding ||
         std::count(bindings->begin(), bindings->end(), binding) != 1)))
     return std::nullopt;
-  const auto index = std::find(bindings->begin(), bindings->end(), binding) -
-                     bindings->begin();
+  const std::size_t index =
+      std::find(bindings->begin(), bindings->end(), binding) -
+      bindings->begin();
+  // One trailing source binding can represent zero or many ABI lanes.
+  // Only the fixed prefix still maps one-to-one. Verify the concrete
+  // suffix before using a prefix slot; never index an empty pack as a lane.
+  if (bindings->size() != types->size()) {
+    if (bindings->empty() || (!receiverClass && index >= bindings->size() - 1))
+      return std::nullopt;
+    const auto fixed = bindings->size() - 1;
+    if (types->size() < fixed ||
+        !std::any_of(
+            body.places.begin(), body.places.end(), [&](const MirPlace &place) {
+              return place.root == MirPlaceRootKind::Binding &&
+                     place.binding == bindings->back() &&
+                     place.projections.empty() && place.initiallyAvailable &&
+                     !place.foreignStorage &&
+                     place.type.kind == SemanticType::TypePack &&
+                     place.type.concretePack &&
+                     std::equal(place.type.arguments.begin(),
+                                place.type.arguments.end(),
+                                types->begin() + fixed, types->end());
+            }))
+      return std::nullopt;
+  }
   const auto &formal = receiverClass ? receiverClass->type : (*types)[index];
   const bool reference =
       receiverClass || formal.kind == SemanticType::Reference;
@@ -21981,7 +22028,12 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
     }
 
     const std::vector<InstructionLocation> &ends = listed(loanEnds, loan.id);
-    if (ends.empty()) {
+    const auto reachableEnd = [&](const InstructionLocation &end) {
+      return dominance->isReachable(end.block->id);
+    };
+    if (ends.empty() ||
+        ((!producer || dominance->isReachable(producer->block->id)) &&
+         std::none_of(ends.begin(), ends.end(), reachableEnd))) {
       return verificationFailure(
           body, owner,
           "local lifecycle-bound borrowed carrier loan has no explicit end",
@@ -21989,6 +22041,11 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
           producer ? producer->instruction->id : 0);
     }
     for (const InstructionLocation &end : ends) {
+      // A loop that always exits can still have a structural increment
+      // and its failure cleanup. An unreachable endpoint has no execution
+      // order and cannot witness the end of a live carrier above.
+      if (!reachableEnd(end))
+        continue;
       const auto activeRecords =
           failureRecordsById.find(end.block->activeFailure);
       const bool producerFailure =
@@ -22182,7 +22239,8 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
                 body.blocks.begin(), body.blocks.end(),
                 [&](const MirBlock &exit) {
                   const auto &term = exit.terminator;
-                  if (term.kind != MirTerminatorKind::Return ||
+                  if (!dominance->isReachable(exit.id) ||
+                      term.kind != MirTerminatorKind::Return ||
                       term.returnLoan != transferred->id || !term.value ||
                       term.value->kind != MirOperandKind::Value ||
                       term.value->type != carrierType)
