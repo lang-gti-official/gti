@@ -30,6 +30,11 @@ GTI_UNIT_TEST(project_records_own) {
   ProjectRecords::wrote("record");
   ProjectRecords::read("record");
   require(ProjectRecords::ownOnly(), "a record this build wrote counts");
+  require(ProjectRecords::directory() == std::filesystem::canonical(cache),
+          "the only cache directory has no name");
+  ProjectRecords::open(cache.parent_path() / "second");
+  require(ProjectRecords::directory().empty(),
+          "one of two directories is named");
   ProjectRecords::read("another");
   require(!ProjectRecords::ownOnly(), "another build's record does not count");
   ProjectRecords::wrote("another");

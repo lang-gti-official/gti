@@ -125,12 +125,16 @@ using ProceduralExecutor = MirProceduralEvaluation (*)(
 // Installed by the native driver. Only this host can authenticate a record.
 // The codec never accepts producer proofs from the project MIR cache.
 struct MacroProofAccess {
+  // Who may read a proof prepared now: every build if no record of an earlier
+  // build can have decided it, otherwise later builds with the same records.
+  enum class Reach { None, Project, Shared };
   bool (*enabled)();
-  std::string (*read)(std::string_view);
-  void (*write)(std::string_view, std::string_view);
-  // Whether a proof prepared now may be saved: no record of an earlier build
-  // can have decided it.
-  bool (*saves)();
+  // A key names everything a proof rests on. The instance only names the
+  // macro: a project keeps its latest proof for each.
+  std::string (*read)(std::string_view key, std::string_view instance);
+  void (*write)(std::string_view key, std::string_view instance,
+                std::string_view proof, Reach);
+  Reach (*saves)();
 };
 const MacroProofAccess *macroProofAccess();
 void installProceduralExecutor(ProceduralExecutor,

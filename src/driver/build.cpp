@@ -2999,9 +2999,10 @@ public:
         continue;
       std::string error;
       auto bytes = readTextFile(slot->path, error, maximumBytes);
-      if (bytes)
-        ProjectRecords::read(*bytes);
-      if (bytes && *stamp == id + digestText(*bytes))
+      if (!bytes || bytes->empty())
+        continue;
+      ProjectRecords::read(*bytes);
+      if (*stamp == id + digestText(*bytes))
         return bytes;
     }
     return {};
@@ -5217,9 +5218,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       const auto text = std::filesystem::exists(file, missing)
                             ? readTextFile(file, ignored)
                             : std::nullopt;
-      if (text)
+      const bool found = text && !text->empty();
+      if (found)
         ProjectRecords::read(*text);
-      const auto recorded = text ? parseMacroHostInputs(*text) : std::nullopt;
+      const auto recorded = found ? parseMacroHostInputs(*text) : std::nullopt;
       const BuildInputs::Unnoted unnoted;
       for (const auto &input :
            recorded.value_or(std::vector<MacroHostInput>{})) {

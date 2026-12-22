@@ -17,13 +17,14 @@ std::string digest(std::string_view record) {
 }
 std::atomic<bool> foreign = false;
 std::mutex mutex;
-std::set<std::filesystem::path> opened;
+std::set<std::filesystem::path> opened, caches;
 std::set<std::string, std::less<>> written;
 } // namespace
 
 void ProjectRecords::open(const std::filesystem::path &cache) {
   const auto path = cache.lexically_normal();
   const std::scoped_lock lock(mutex);
+  caches.insert(path);
   // Compiled packages lie beside the cache and are reused without it. This
   // look is secondary, as the cache can be elsewhere: the guard for packages
   // is the report in findLocalCompiledPackage.
@@ -54,4 +55,13 @@ void ProjectRecords::read(std::string_view record) {
 }
 
 bool ProjectRecords::ownOnly() { return !foreign; }
+
+std::filesystem::path ProjectRecords::directory() {
+  const std::scoped_lock lock(mutex);
+  if (caches.size() != 1)
+    return {};
+  std::error_code error;
+  auto path = std::filesystem::canonical(*caches.begin(), error);
+  return error ? std::filesystem::path() : path;
+}
 } // namespace lang::driver

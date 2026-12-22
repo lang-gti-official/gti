@@ -227,11 +227,29 @@ is in the key as one digest. The project's own records are not, so a build
 saves proofs only while it can have used none from another build
 (`ProjectRecords`): the project's cache and compiled packages did not exist
 when the build began, and every record read since is one this process wrote. Reading
-a saved proof has no such condition. A build after an edit therefore prepares
-a changed producer without saving it, and the next build that starts without
-a cache directory saves it. Saved libraries and expansions need no such rule.
-Their keys name the verified unit and the complete request by content, and
-replay compares every file and package observation again.
+a saved proof has no such condition. Saved libraries and expansions need no
+such rule. Their keys name the verified unit and the complete request by
+content, and replay compares every file and package observation again. Finding
+one never replaces a proof: only a verified unit can name a library, and it
+comes from staging or from a proof.
+
+A build that may have used earlier records saves its proofs for its own project
+instead: in the same store, but as another kind of record with its own file
+name and HMAC domain. Such a record is bound to the complete key above, to the
+canonical path of the project's cache directory and to a random value that this
+directory keeps in `macro-lifetime-v1`. The first such save creates that file,
+exclusively. A clean build, or one with saving off, never writes it. Without a
+readable value, or when one process uses several cache directories, nothing is
+saved for a project. Only a build that already counts as having used earlier
+records looks for a project's proofs, so what it derives from one cannot reach
+the shared proofs. The trust of a project's proof is that of the records this
+cache directory has held, not of those it holds now. Deleting the directory or
+its contents (`gti clean`) resets it. A restored proof passes the same checks
+and has the same effects as a shared one.
+
+A project keeps one such file for each entry file and macro instance, and a
+later proof replaces it. Nothing removes the files of a deleted project, and no
+saved store has a size limit. That is still open.
 
 The authenticated record contains the whole verified MIR graph, concrete
 helper and service mappings, value and statement origins, restrictions,

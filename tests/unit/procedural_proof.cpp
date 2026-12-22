@@ -46,16 +46,19 @@ GTI_UNIT_TEST(procedural_proof) {
   require(!saved.empty());
   // Installable once per process: each case has its own process.
   static const MacroProofAccess host{
-      [] { return true; }, [](std::string_view) { return saved; },
-      [](std::string_view, std::string_view) {}, [] { return true; }};
+      [] { return true; },
+      [](std::string_view, std::string_view) { return saved; },
+      [](std::string_view, std::string_view, std::string_view,
+         MacroProofAccess::Reach) {},
+      [] { return MacroProofAccess::Reach::Shared; }};
   installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
                                MirProceduralRequest &, size_t, size_t,
                                std::uint64_t,
                                bool *) { return MirProceduralEvaluation{}; },
                             &host);
   const auto entry = unit->program().findFunctionInstance(unit->entry());
-  const auto proof = Codec::load("key", result.semantics, entry->declaration,
-                                 unit->syntaxTypes());
+  const auto proof = Codec::load("key", "macro", result.semantics,
+                                 entry->declaration, unit->syntaxTypes());
   require(proof && proof->steps == 41 && proof->native &&
           proof->pendingCallees == std::vector<FunctionId>{3, 7});
   // What staging the producer published comes back whole and in order.
@@ -100,10 +103,10 @@ GTI_UNIT_TEST(procedural_proof) {
     const auto at = saved.rfind(from);
     require(at != std::string::npos && from.size() == to.size());
     saved.replace(at, from.size(), to);
-    require(!Codec::load("key", result.semantics, entry->declaration,
+    require(!Codec::load("key", "macro", result.semantics, entry->declaration,
                          unit->syntaxTypes()));
     saved = intact;
-    require(Codec::load("key", result.semantics, entry->declaration,
+    require(Codec::load("key", "macro", result.semantics, entry->declaration,
                         unit->syntaxTypes())
                 .has_value());
   };
@@ -117,7 +120,7 @@ GTI_UNIT_TEST(procedural_proof) {
 
   // A damaged record is no proof.
   saved.pop_back();
-  require(!Codec::load("key", result.semantics, entry->declaration,
+  require(!Codec::load("key", "macro", result.semantics, entry->declaration,
                        unit->syntaxTypes()));
   return 0;
 }
@@ -136,14 +139,17 @@ GTI_UNIT_TEST(procedural_proof_proves_again) {
   const auto stdlib = root / "stdlib";
   static std::size_t proofs = 0;
   static std::string saved;
-  static bool saves = true;
+  using Reach = MacroProofAccess::Reach;
+  static auto reach = Reach::Shared, wrote = Reach::None;
   static const MacroProofAccess host{
-      [] { return true; }, [](std::string_view) { return std::string{}; },
-      [](std::string_view key, std::string_view) {
+      [] { return true; },
+      [](std::string_view, std::string_view) { return std::string{}; },
+      [](std::string_view key, std::string_view, std::string_view, Reach to) {
         ++proofs;
         saved = key;
+        wrote = to;
       },
-      [] { return saves; }};
+      [] { return reach; }};
   installProceduralExecutor([](std::shared_ptr<const VerifiedMacroUnit>,
                                MirProceduralRequest &, size_t, size_t,
                                std::uint64_t,
@@ -201,11 +207,16 @@ GTI_UNIT_TEST(procedural_proof_proves_again) {
   build(std::make_shared<Store>(), {}, "two");
   require(saved != one, "other package data gives the same key");
 
-  // The host refuses while a record of an earlier build may have decided it.
-  saves = false;
+  // The host decides who may read a proof, or that nobody may.
+  require(wrote == Reach::Shared, "a shared proof went elsewhere");
+  reach = Reach::Project;
+  require(build(std::make_shared<Store>(), {}).proofs == 1 &&
+              wrote == Reach::Project,
+          "a project's proof went elsewhere");
+  reach = Reach::None;
   require(build(std::make_shared<Store>(), {}).proofs == 0,
           "a proof was saved although the host refuses");
-  saves = true;
+  reach = Reach::Shared;
 
   // Receipts alone: every body they answer is verified in full again.
   const auto receipts = build(std::make_shared<Store>(), cold.receipts);

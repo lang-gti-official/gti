@@ -48,21 +48,55 @@ std::string proofKey(std::string_view input) {
   key.add("query", input);
   return key.finish();
 }
+// One record for each cache directory and macro, bound to the complete key and
+// to the directory's present contents. A later proof replaces it.
+saved::Store projectProof(std::string_view input, std::string_view instance,
+                          bool create) {
+  const auto path = ProjectRecords::directory().string();
+  const auto key = proofKey(input);
+  const auto lifetime = path.empty() || key.empty()
+                            ? std::string()
+                            : saved::lifetime(path, create);
+  if (lifetime.empty())
+    return saved::Store({}, saved::Record::Project);
+  detail::IdentityBuilder slot, binding;
+  slot.add("directory", path);
+  slot.add("instance", instance);
+  binding.add("proof", key);
+  binding.add("directory", path);
+  binding.add("lifetime", lifetime);
+  return saved::Store(slot.finish(), saved::Record::Project, binding.finish());
+}
 const MacroProofAccess proofAccess{
     []() { return cacheEnabled && !std::getenv("GTI_MACRO_DISABLE_CACHE"); },
-    [](std::string_view key) {
-      saved::Store store(proofKey(key), saved::Record::Producer);
+    [](std::string_view key, std::string_view instance) {
       std::string bytes;
-      if (store.available())
-        store.read(64u << 20, bytes);
+      const auto read = [&](saved::Store store) {
+        return store.available() &&
+               store.read(64u << 20, bytes) == saved::Store::Lookup::Hit;
+      };
+      // Only a process that already counts as having used an earlier build's
+      // records looks at the project's proofs. That answer never changes back,
+      // so nothing it derives from one can reach the shared proofs.
+      if (!read(saved::Store(proofKey(key), saved::Record::Producer)) &&
+          !ProjectRecords::ownOnly())
+        read(projectProof(key, instance, false));
       return bytes;
     },
-    [](std::string_view key, std::string_view bytes) {
-      saved::Store store(proofKey(key), saved::Record::Producer);
+    [](std::string_view key, std::string_view instance, std::string_view bytes,
+       MacroProofAccess::Reach reach) {
+      auto store = reach == MacroProofAccess::Reach::Shared
+                       ? saved::Store(proofKey(key), saved::Record::Producer)
+                       : projectProof(key, instance, true);
       if (store.available())
         store.publish(bytes, {});
     },
-    []() { return ProjectRecords::ownOnly(); }};
+    []() {
+      using Reach = MacroProofAccess::Reach;
+      return ProjectRecords::ownOnly()             ? Reach::Shared
+             : ProjectRecords::directory().empty() ? Reach::None
+                                                   : Reach::Project;
+    }};
 constexpr int channel = 3, imageFile = 4;
 #endif
 // The worker's exit status when its own exchange deadline passed.

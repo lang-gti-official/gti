@@ -248,7 +248,31 @@ inline void removeAbandonedLinks(const char *temporary) {
   });
 }
 
-enum class Record { Library, Producer, Expansion };
+// A name for as long as this directory keeps its contents: a random value in
+// a file of its own, made exclusively and only for the first record that needs
+// it. Empty if there is none or it cannot be read back.
+inline std::string lifetime(const std::string &path, bool create) {
+  constexpr size_t length = 32;
+  const File dir(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+  if (dir.fd < 0)
+    return {};
+  constexpr const char *name = "macro-lifetime-v1";
+  std::string value(length, '\0');
+  if (create && !getentropy(value.data(), value.size())) {
+    const File file(openat(dir.fd, name,
+                           O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW,
+                           0600));
+    if (file.fd >= 0 && !writeAll(file.fd, value))
+      unlinkat(dir.fd, name, 0);
+  }
+  const auto kept = readFile(openFile(dir.fd, name).fd, length);
+  return kept && kept->size() == length ? *kept : std::string();
+}
+
+// Producer proofs outlive every project. Project proofs rest on records of one
+// project cache: another name, another domain and a binding, which only builds
+// that use the same cache can state, keep them apart.
+enum class Record { Library, Producer, Expansion, Project };
 class Store final {
   File root;
   std::string secret;
@@ -257,8 +281,11 @@ class Store final {
   std::string accepted;
   Record kind;
   static constexpr std::string_view authority = "gti-native-macro-v1:";
-  bool initialize(std::string_view identity, Record record) {
-    if (!validName(identity) || getuid() != geteuid())
+  bool initialize(std::string_view identity, Record record,
+                  std::string_view binding) {
+    if (!validName(identity) ||
+        (record == Record::Project ? !validName(binding) : !binding.empty()) ||
+        getuid() != geteuid())
       return false;
     struct passwd user{}, *result = nullptr;
     std::array<char, 16384> buf{};
@@ -305,19 +332,24 @@ class Store final {
     root = directory(base.fd, space ? space : "default");
     if (root.fd < 0)
       return false;
-    key = identity;
+    key = record == Record::Project ? "project-" : "";
+    key += identity;
     label =
         std::string(record == Record::Expansion ? "gti-native-expansion-v1:"
                     : record == Record::Library ? authority
+                    : record == Record::Project ? "gti-native-project-v1:"
                                                 : "gti-native-producer-v1:") +
         (space ? space : "default") + ":" + key;
+    if (!binding.empty())
+      (label += ":") += binding;
     return true;
   }
 
 public:
-  explicit Store(std::string_view identity, Record record = Record::Library)
+  explicit Store(std::string_view identity, Record record = Record::Library,
+                 std::string_view binding = {})
       : kind(record) {
-    if (!initialize(identity, record))
+    if (!initialize(identity, record, binding))
       root = File();
   }
   bool available() const { return root.fd >= 0; }
@@ -350,7 +382,7 @@ public:
     Lock lock(root.fd);
     if (!lock || !tmp.publish(key.c_str(), cancelled))
       return false;
-    static std::atomic_flag swept[3];
+    static std::atomic_flag swept[4];
     if (!swept[static_cast<size_t>(kind)].test_and_set())
       removeAbandonedRecords(root.fd);
     return true;

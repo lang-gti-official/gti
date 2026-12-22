@@ -80,6 +80,8 @@ std::optional<ProjectLibrarySnapshot> CheckedLibrary::find() const {
     if (!file)
       return std::nullopt;
     const std::string text{std::istreambuf_iterator<char>(file), {}};
+    if (text.empty())
+      return std::nullopt;
     ProjectRecords::read(text);
     std::string_view rest = text;
     if (takeLine(rest) != format || takeLine(rest) != key_)

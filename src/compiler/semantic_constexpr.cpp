@@ -1815,6 +1815,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 compileLimitsIdentity(compileLimits),
                                 std::move(inputs)});
   }();
+  std::string proofInstance;
+  if (!proofKey.empty()) {
+    for (const auto unit : {sourceGraph->entryUnit(), info->sourceUnit})
+      if (const auto *source = sourceGraph->findUnit(unit))
+        proofInstance += source->path.string() + '\n';
+    proofInstance += info->qualifiedName;
+    for (const auto &type : closureKey->parameterTypes)
+      proofInstance += '\n' + typeSpelling(type);
+    std::set<std::string> types;
+    for (const auto &[_, type] : substitution.types)
+      types.insert(typeSpelling(type));
+    for (const auto &type : types)
+      proofInstance += "\n=" + type;
+  }
   const char *proofState = closure            ? "memory"
                            : proofKey.empty() ? "bypass"
                                               : "miss";
@@ -1826,8 +1840,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // completed callee asks for a different record. It guards a key that
     // would lose them.
     const auto load = [&](std::string_view key) {
-      auto proof =
-          Codec::load(key, stagingModel, info->id, context.procedural->types);
+      auto proof = Codec::load(key, proofInstance, stagingModel, info->id,
+                               context.procedural->types);
       if (proof &&
           std::ranges::any_of(proof->pendingCallees, [&](FunctionId callee) {
             return std::ranges::find(completed, callee) != completed.end();
@@ -2257,7 +2271,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
       // The key does not name a package's native entries. Staging binds none.
-      if (!proofKey.empty() && lowered->macro && proofHost->saves() &&
+      using Reach = MacroProofAccess::Reach;
+      const auto reach = proofKey.empty() ? Reach::None : proofHost->saves();
+      if (reach != Reach::None && lowered->macro &&
           hir.program.packageEntries().empty() && bodyNeedSerial() == needs &&
           effects->complete &&
           (!snapshot || snapshot->hostInputs().size() == inputCount)) {
@@ -2268,10 +2284,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         if (!bytes.empty()) {
           throwIfCancelled();
           lowered->proofQuery = proofKey;
-          writeBodyDependentCache(
-              [proofHost, proofKey, bytes = std::move(bytes)] {
-                proofHost->write(proofKey, bytes);
-              });
+          writeBodyDependentCache([proofHost, proofKey, proofInstance, reach,
+                                   bytes = std::move(bytes)] {
+            proofHost->write(proofKey, proofInstance, bytes, reach);
+          });
         }
       }
       lowered->key = *closureKey;

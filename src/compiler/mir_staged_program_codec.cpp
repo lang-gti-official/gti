@@ -938,13 +938,13 @@ std::string StagedProgramCodec::seal(const MacroProof &proof) {
 }
 
 std::optional<MacroProof>
-StagedProgramCodec::load(std::string_view key, const SemanticModel &model,
-                         FunctionId root,
+StagedProgramCodec::load(std::string_view key, std::string_view instance,
+                         const SemanticModel &model, FunctionId root,
                          const VerifiedMacroUnit::SyntaxTypes &types) {
   const auto *host = macroProofAccess();
   if (!host || key.empty())
     return {};
-  auto bytes = host->read(key);
+  auto bytes = host->read(key, instance);
   if (bytes.empty() || bytes.size() > limit)
     return {};
   try {

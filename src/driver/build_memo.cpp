@@ -45,6 +45,8 @@ void BuildMemo::open(std::filesystem::path file) {
     return;
   std::ifstream input(state.file, std::ios::binary);
   const std::string text{std::istreambuf_iterator<char>(input), {}};
+  if (text.empty())
+    return;
   ProjectRecords::read(text);
   std::string_view rest = text;
   if (!rest.starts_with(format))

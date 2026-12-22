@@ -40,6 +40,7 @@ struct StagedProgramCodec {
                                     const Program *program = nullptr);
   static std::string seal(const MacroProof &);
   static std::optional<MacroProof> load(std::string_view key,
+                                        std::string_view instance,
                                         const SemanticModel &, FunctionId,
                                         const VerifiedMacroUnit::SyntaxTypes &);
   static std::string reference(MacroInvocation &);
