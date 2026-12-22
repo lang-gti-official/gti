@@ -913,7 +913,10 @@ accepts are still rejected, never the reverse:
   only from the parameters its base borrows that part from, and the parts
   together from all of the base's: `Pair<b, a>` for `Pair<a, b>`, or `b`
   moved to another parameter, is GTI-S2042. `Pair<b, a>` over `int&<a> x,
-  int&<b> y` overrides `Pair<a, a>` over `int&<a> x, int&<a> y`. An
+  int&<b> y` overrides `Pair<a, a>` over `int&<a> x, int&<a> y`. A virtual
+  method's elided result borrows its receiver, so an override may elide the
+  `this` its base writes (`std::vector<View>` for `std::vector<View<this>>`)
+  or write the `this` its base elides. An
   override that leaves one of the base's suppliers unborrowed is rejected
   too, though Rust accepts it. Relaying
   it through a generic by-value function (`return id(Pair<a, b>(x, y));`)

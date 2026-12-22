@@ -6427,7 +6427,19 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                             }) &&
                  suppliers(*layout) == suppliers(*baseLayout);
         };
-        if (layout && baseLayout && !same()) {
+        // A virtual method's elided result borrows its receiver, so an
+        // elided result matches one that writes `this` in every part
+        // (`std::vector<View>` for `std::vector<View<this>>`), either way.
+        const auto elidedThis = [](const auto &elided, const auto &written) {
+          return elided.empty() && !written.empty() &&
+                 std::all_of(
+                     written.begin(), written.end(), [](const auto &part) {
+                       return part.fixed == "this" && part.parameters.empty();
+                     });
+        };
+        if (layout && baseLayout && !same() &&
+            !elidedThis(*layout, *baseLayout) &&
+            !elidedThis(*baseLayout, *layout)) {
           Diagnostic diagnostic = makeDiagnostic(
               "GTI-S2042", DiagnosticPhase::Semantics,
               candidate.declaration->returnType().name.last(),
