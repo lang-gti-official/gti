@@ -1,7 +1,8 @@
 // A reference into an element's own storage, returned through a reference
 // formal given an owned local, keeps that local borrowed: clearing, moving or
-// reassigning it while the reference is live is rejected. Rust rejects each
-// (E0502, E0505, E0506).
+// reassigning it while the reference is live is rejected, also when the
+// result names the formal's own region (`int&<b>` for `&<b> v`). Rust rejects
+// each (E0502, E0505, E0506).
 //@ check-fail
 import std.vector;
 import std.utility;
@@ -13,6 +14,9 @@ struct Box2<lifetime a> {
 };
 
 int& pickown<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }
+int&<b> pickown_in<lifetime a, lifetime b>(std::vector<Box2<a>>&<b> v) {
+  return v[0u64].own;
+}
 
 struct Held<lifetime a> {
   int&<a> r;
@@ -41,6 +45,15 @@ int moved() {
   return r - 9;
 }
 
+int cleared_named() {
+  int x = 1;
+  mut std::vector<Box2<_>> v{};
+  v.push_back(Box2<_>(x));
+  int& r = pickown_in(v);
+  v.clear();  //~ ERROR GTI-S2017
+  return r - 9;
+}
+
 int carrier_moved() {
   int x = 1;
   mut std::vector<Held<_>> keep{};
@@ -59,4 +72,7 @@ int carrier_reassigned() {
   return r - 9;
 }
 
-int main() { return cleared() + moved() + carrier_moved() + carrier_reassigned(); }
+int main() {
+  return cleared() + moved() + cleared_named() + carrier_moved() +
+         carrier_reassigned();
+}

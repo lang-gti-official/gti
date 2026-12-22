@@ -504,7 +504,10 @@ reference parameter given such a vector, as `deep(v)` returning
 `v[0u64].plain[0u64].ref()` or `pickown(v)` returning `v[0u64].own` for a
 `std::vector<Both<a, b>>& v`, keeps the vector borrowed, and the owners its
 elements borrow with it: clearing, moving or replacing the vector while the
-reference is used is rejected, as in Rust. A carrier made from one part,
+reference is used is rejected, as in Rust. A written result region does not
+yet release the vector: `int&<b>` for `std::vector<Box2<a>>&<b> v` keeps it
+borrowed as Rust does, and so does `int&<a>`, where Rust would let the vector
+change while the reference lives. A carrier made from one part,
 as `Plain q{p.first}` or `Plain q{mk(x, y).first}`, borrows only that part's
 owner. An argument for a region that the result does not name, such
 as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,
