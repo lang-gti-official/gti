@@ -9954,6 +9954,57 @@ private:
         });
   }
 
+  // RFC 0003 M6: a field holding borrows that no stored reference path
+  // describes, as `std::vector<View<a>> held` beside a reference field does.
+  // Its carrier's stored entry is the only group it has for them, as it is
+  // for the same field through a reference formal.
+  [[nodiscard]] bool opaqueCarrierField(const MirPlace &place) const {
+    if (place.projections.empty() ||
+        place.projections.front().kind != MirProjectionKind::Field ||
+        !place.projections.front().field)
+      return false;
+    const auto whole = std::find_if(
+        output.places.begin(), output.places.end(), [&](const MirPlace &row) {
+          return row.root == place.root && row.binding == place.binding &&
+                 row.symbol == place.symbol && row.capture == place.capture &&
+                 row.loan == place.loan && row.value == place.value &&
+                 row.temporary == place.temporary && row.projections.empty();
+        });
+    if (whole == output.places.end())
+      return false;
+    const auto field =
+        borrowedFieldType(whole->type, place.projections.front().field);
+    return field && opaqueBorrowsOnly(*field);
+  }
+
+  // RFC 0003 M6: a value whose borrows are all held where no stored
+  // reference path describes them, as a vector of views.
+  [[nodiscard]] bool opaqueBorrowsOnly(const SemanticType &type) const {
+    return type.kind != SemanticType::Reference &&
+           type.kind != SemanticType::RawPointer &&
+           !resolvedTraits(type).containsBorrowedState &&
+           carrierTypes.opaqueBorrows(type);
+  }
+
+  // RFC 0003 M6: a class that stores a reference and also owns a field or
+  // base holding such borrows, as a vector of views beside a reference field.
+  [[nodiscard]] bool storedAndOpaqueBorrows(const SemanticType &type) const {
+    if (type.kind != SemanticType::Class ||
+        !resolvedTraits(type).containsBorrowedState)
+      return false;
+    const auto owner = program.findClassByType(type);
+    if (owner == program.classInstances().end())
+      return false;
+    return std::any_of(owner->fields.begin(), owner->fields.end(),
+                       [&](const auto &field) {
+                         return opaqueBorrowsOnly(field.info.type);
+                       }) ||
+           std::any_of(owner->bases.begin(), owner->bases.end(),
+                       [&](const auto &base) {
+                         return !base.interface && opaqueBorrowsOnly(base.type);
+                       });
+  }
+
   // A stored group describes external referents, not every field of the
   // object carrying them. Only exclude it on an exact field divergence
   // from every path; a prefix or an opaque projection cannot prove that.
@@ -10117,7 +10168,7 @@ private:
       if (!exactAbstract && !carried)
         continue;
       if (exactAbstract && place->root == MirPlaceRootKind::This &&
-          unrelatedStoredField(*place, loan))
+          unrelatedStoredField(*place, loan) && !opaqueCarrierField(*place))
         continue;
       const MirLoanId dependency =
           loan.kind == MirLoanKind::Stored ? loan.id : loan.storedDependency;
@@ -13605,14 +13656,20 @@ private:
       }
     }
     // So can an object whose constructor keeps an input in opaque storage.
+    // RFC 0003 M6: an object that also stores a reference keeps those
+    // contents beside the group its reference field names.
+    std::optional<BindingLoanSet> opaqueConstruction;
     if (construction && retainingAnalysis && value.constructorTarget &&
-        value.borrowOrigin == BorrowOriginKind::None &&
+        (value.borrowOrigin == BorrowOriginKind::None ||
+         storedAndOpaqueBorrows(value.info.type)) &&
         mirTypeMayHoldDependencies(value.info.type, value.info.traits) &&
         hasRetainedCallInput()) {
       BindingLoanSet contents;
       for (const auto index :
            retainingAnalysis->constructedFrom(*value.constructorTarget))
-        if (index < arguments.size() && index < value.parameterTypes.size())
+        if (index < arguments.size() && index < value.parameterTypes.size() &&
+            (value.borrowOrigin == BorrowOriginKind::None ||
+             value.parameterTypes[index].kind != SemanticType::Reference))
           contents.groups.merge(loansForValue(arguments[index]).groups);
       if (!contents.groups.empty() &&
           std::all_of(contents.groups.begin(), contents.groups.end(),
@@ -13620,8 +13677,12 @@ private:
                         const auto *held = output.findLoan(id);
                         return held && held->kind == MirLoanKind::Stored &&
                                !held->lifecycleBound;
-                      }))
-        copiedValueContents.insert_or_assign(value.id, std::move(contents));
+                      })) {
+        if (value.borrowOrigin == BorrowOriginKind::None)
+          copiedValueContents.insert_or_assign(value.id, std::move(contents));
+        else
+          opaqueConstruction = std::move(contents);
+      }
     }
     if (!copiesReferenceContents &&
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
@@ -14793,6 +14854,11 @@ private:
               true;
       }
       valueLoans.insert_or_assign(value.id, loan);
+      if (opaqueConstruction && kind == MirLoanKind::Stored) {
+        opaqueConstruction->groups.insert(loan);
+        copiedValueContents.insert_or_assign(value.id,
+                                             std::move(*opaqueConstruction));
+      }
       // RFC 0003 M6: a by-value carrier formal supplies what its entry group
       // designates, the caller-owned referents behind its reference fields,
       // never its own storage, which ends with the function. A result whose

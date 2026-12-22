@@ -1702,6 +1702,23 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
   return mir_detail::mirHoldsOpaqueBorrows(type, parts, visiting);
 }
 
+// RFC 0003 M6: a class that stores a reference and also owns a field or base
+// whose borrows no stored-reference path describes, as a vector of views
+// beside a reference field.
+[[nodiscard]] bool storedAndOpaqueBorrows(const MirProgram &program,
+                                          const SemanticType &type) {
+  if (type.kind != SemanticType::Class)
+    return false;
+  const auto traits = concreteMirTypeTraits(program, type);
+  if (!traits || !traits->containsBorrowedState)
+    return false;
+  const auto parts = mirNominalParts(program, type);
+  return std::any_of(parts.owned.begin(), parts.owned.end(),
+                     [&](const SemanticType &part) {
+                       return opaqueBorrowResult(program, part);
+                     });
+}
+
 // RFC 0003 M6: the referent types of every reference a value of `result`
 // may hold, directly, in a carrier or among a container's elements. False
 // when the type holds text views or cannot be resolved.
@@ -14297,6 +14314,11 @@ private:
 bool mir_detail::opaqueBorrowResult(const MirProgram &program,
                                     const SemanticType &type) {
   return lang::opaqueBorrowResult(program, type);
+}
+
+bool mir_detail::storedAndOpaqueBorrows(const MirProgram &program,
+                                        const SemanticType &type) {
+  return lang::storedAndOpaqueBorrows(program, type);
 }
 
 mir_detail::MirDebugEntryPlaces

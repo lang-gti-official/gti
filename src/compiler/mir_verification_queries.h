@@ -355,6 +355,9 @@ borrowSourceForValue(const MirBody &body, MirValueId value, std::size_t depth);
 // stored-reference path of its type describes.
 [[nodiscard]] bool opaqueBorrowResult(const MirProgram &program,
                                       const SemanticType &type);
+// RFC 0003 M6: whether a class both stores a reference and holds such borrows.
+[[nodiscard]] bool storedAndOpaqueBorrows(const MirProgram &program,
+                                          const SemanticType &type);
 // RFC 0003 M6: whether a reference formal of type `parameter` supplies such a
 // result only with what its referent holds: no reference the result may keep
 // can designate the referent or any storage it owns. A caller then relays the
