@@ -684,21 +684,14 @@ int workerMain() {
   return 1;
 #endif
 }
-std::optional<int> serveWorker(int argc, char **argv) {
-  if (argc != 2)
-    return std::nullopt;
-  const std::string_view mode = argv[1];
-  if (mode == "--internal-procedural-worker")
+std::optional<int> configure(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
     return workerMain();
-  if (mode == "--internal-procedural-worker-validating") {
+  if (argc == 2 &&
+      std::string_view(argv[1]) == "--internal-procedural-worker-validating") {
     validateServices();
     return workerMain();
   }
-  return std::nullopt;
-}
-std::optional<int> configure(int argc, char **argv) {
-  if (auto status = serveWorker(argc, argv))
-    return status;
   if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
     if (std::string_view(engine) == "aot") {
       // The worker engine and the in-process engine (GTI_NATIVE_MACROS) are
