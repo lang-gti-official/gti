@@ -6691,7 +6691,28 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               {.place = place, .write = write, .input = inputIndex});
           if (place.throughLoan != 0 &&
               body.loans[place.throughLoan - 1].storedDependency != 0) {
-            appendLoanSources(body.loans[place.throughLoan - 1], write);
+            const auto &result = body.loans[place.throughLoan - 1];
+            const auto *entry = body.findLoan(result.storedDependency);
+            // A field projected through a single accessor result already
+            // names its owner and the exact accessor in the canonical place.
+            // Adding the entire container again would alias sibling fields
+            // of that same result. Keep all independent stored dependencies.
+            const bool projectedOwner =
+                result.kind == MirLoanKind::CallResult &&
+                result.additionalDependencies.empty() &&
+                result.designatedFields.empty() && !place.ambiguous &&
+                !place.accessors.empty() &&
+                place.accessors.back().second == result.id &&
+                place.accessors.back().first < place.projections.size() &&
+                place.projections[place.accessors.back().first].kind ==
+                    MirProjectionKind::Field &&
+                entry && abstractStoredEntry(body, *entry) &&
+                mir_detail::ownedContentEntry(body, *entry) &&
+                canonicalPlaceContains(
+                    canonicalPlace(body, entry->source, bindingLoans, active),
+                    canonicalPlace(body, result.source, bindingLoans, active));
+            if (!projectedOwner)
+              appendLoanSources(result, write);
           }
         } else if (resolved.kind == MirOperandKind::Loan) {
           const MirLoan *loan = body.findLoan(resolved.loan);
