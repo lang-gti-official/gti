@@ -1,0 +1,17 @@
+export module deplambda;
+import std.functional;
+
+export namespace dep {
+mut int state = 0;
+
+std::function_ptr<int(int)> make_dep() {
+  return std::function_ptr<int(int)>([](int value) -> int { return value; });
+}
+}
+
+std::function_ptr<int(int)> unused() {
+  return std::function_ptr<int(int)>([](int value) -> int {
+    dep::state = 1;
+    return value;
+  });
+}

@@ -219,12 +219,6 @@ void SourceGraph::markVerifiedPackageBodies(
   unit->checkedFunctions = std::move(functions);
   unit->checkedTypes = std::move(types);
 }
-void SourceGraph::markVerifiedProjectBodies(SourceUnitId id) {
-  auto *unit = findUnit(id);
-  if (!unit || unit->entry || unit->role != SourceUnitRole::Application)
-    throw std::invalid_argument("invalid verified project body provenance");
-  unit->verifiedProjectBodies = true;
-}
 void SourceGraph::attachPackageEntries(
     SourceUnitId id, std::shared_ptr<const CheckedPackageEntries> entries) {
   auto *unit = findUnit(id);
@@ -251,7 +245,6 @@ void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
     unit.recordedBodies = false;
-    unit.verifiedProjectBodies = false;
     std::erase_if(unit.packageEntries, [&](const auto &entries) {
       return !keepToolchainEntries || !entries->toolchain;
     });

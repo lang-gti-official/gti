@@ -295,6 +295,9 @@ public:
   // Cleared only to lower a program in which every normal exit destroys its
   // own live owners.
   bool shareExitCleanupEnabled = true;
+  // Cleared only to lower a program in which the first carrier destroyed ends
+  // a group that later ones hold too.
+  bool keepForLaterCarriers = true;
   mir_detail::VerificationSession *verificationSession = nullptr;
 
   MirBodyLowerer(
@@ -1166,6 +1169,9 @@ public:
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
+  [[nodiscard]] bool keptGroupsForLaterCarriers() const {
+    return keptForLaterCarrier;
+  }
   [[nodiscard]] bool joinedExits() const { return exitsJoined; }
   [[nodiscard]] const MirVerificationResult &proof() const {
     return verification;
@@ -1179,6 +1185,20 @@ public:
       std::pair<HirValueId, MirBorrowRejectionKind>> &
   userRejection() const {
     return firstUserRejection;
+  }
+  // RFC 0003 M6: a cleanup-bound group stored from a branch or loop into a
+  // local of an enclosing scope has no conditional endpoint, and a container
+  // result holding several owners' groups has no single origin. Should such a
+  // body still fail to verify once each group ends with its first carrier,
+  // MIR refuses the program at that group's producer, or else at the first
+  // container result that borrows, instead of reporting an internal error.
+  bool rejectUnverifiedBorrowingResult() {
+    const auto producer =
+        relocatedCleanupGroup ? relocatedCleanupGroup : firstBorrowingResult;
+    if (!producer || firstUserRejection)
+      return false;
+    rejectSource(*producer, MirBorrowRejectionKind::UnrepresentedRetention);
+    return true;
   }
 
 private:
@@ -1225,6 +1245,10 @@ private:
   }
   std::optional<std::pair<HirValueId, MirBorrowRejectionKind>>
       firstUserRejection;
+  // The producer of the first cleanup-bound group moved to a local of an
+  // enclosing scope, and the first call whose container result borrows.
+  std::optional<HirValueId> relocatedCleanupGroup;
+  std::optional<HirValueId> firstBorrowingResult;
   // Lowering records every possible retained group of a local. A consumer
   // that needs one physical authority must explicitly request exact(); it
   // cannot accidentally select the first owner of a control-flow join.
@@ -3329,10 +3353,41 @@ private:
         if (loan && loan->lifecycleBound && !loan->escapes &&
             std::find(loan->carriers.begin(), loan->carriers.end(),
                       place.binding) != loan->carriers.end() &&
-            !containsLoan(result, loan->id))
+            !containsLoan(result, loan->id) &&
+            !heldByLaterDrop(*loan, place.binding, scopeState))
           result.push_back(loan->id);
       }
     return result;
+  }
+
+  // Whether an object destroyed after `dropped` still needs `loan`: after
+  // `r.push_back(std::move(n))` both locals carry what `n` held, and `r` is
+  // destroyed last. A carrier that outlives the referent keeps nothing alive.
+  [[nodiscard]] bool
+  heldByLaterDrop(const MirLoan &loan, HirBindingId dropped,
+                  const std::vector<Scope> &scopeState) const {
+    if (!keepForLaterCarriers || loan.carriers.size() < 2)
+      return false;
+    const auto owners = retainedLocalOwners(loan);
+    bool held = false;
+    bool pending = true;
+    for (const Scope &scope : scopeState)
+      for (const HirBindingId binding : scope.bindings) {
+        // An owner declared later dies before the carriers found so far.
+        if (std::find(owners.begin(), owners.end(), binding) != owners.end())
+          held = false;
+        pending = pending && binding != dropped;
+        if (!pending || std::find(loan.carriers.begin(), loan.carriers.end(),
+                                  binding) == loan.carriers.end())
+          continue;
+        const auto root = bindingPlaces.find(binding);
+        const auto *place = root == bindingPlaces.end()
+                                ? nullptr
+                                : output.findPlace(root->second);
+        held = held || (place != nullptr && observingCarrier(place->type));
+      }
+    keptForLaterCarrier = keptForLaterCarrier || held;
+    return held;
   }
 
   [[nodiscard]] std::vector<MirLoanId>
@@ -3606,31 +3661,86 @@ private:
 
   // A stored group can be shared by several carriers. Its last observing
   // drop may need it, but no cleanup can extend the local owner's lifetime.
-  bool pendingObserver(const Scope &scope, MirLoanId id,
-                       const std::vector<MirDropObligationId> &consumed) const {
+  // The locals of `scope` and then of each scope around it are destroyed
+  // in reverse declaration order: a group made in a loop body for a
+  // container declared before the loop waits for that container, unless a
+  // local owner is destroyed first. An owner with no destructor, such as an
+  // `int`, still ends there.
+  bool
+  pendingObserver(const Scope &scope, MirLoanId id,
+                  const std::vector<MirDropObligationId> &consumed,
+                  const std::vector<Scope> *scopeState = nullptr,
+                  std::optional<std::size_t> position = std::nullopt) const {
     const auto *loan = output.findLoan(id);
     if (!loan || loan->kind != MirLoanKind::Stored || loan->carriers.empty())
       return false;
     const auto owners = retainedLocalOwners(*loan);
-    for (auto it = scope.drops.rbegin(); it != scope.drops.rend(); ++it) {
-      const auto *place = output.findPlace(*it);
-      if (!place || place->root != MirPlaceRootKind::Binding)
-        continue;
-      if (std::find(owners.begin(), owners.end(), place->binding) !=
-          owners.end())
-        break;
-      if (std::find(loan->carriers.begin(), loan->carriers.end(),
-                    place->binding) != loan->carriers.end() &&
-          std::none_of(consumed.begin(), consumed.end(),
-                       [&](auto obligation) {
-                         const auto *drop =
-                             output.findDropObligation(obligation);
-                         return drop && drop->place == place->id;
-                       }) &&
-          observingCarrier(place->type))
-        return true;
-    }
+    // `scope` is an element of the stack or, given `position`, a copy of
+    // the element there.
+    const auto &stack = scopeState ? *scopeState : scopes;
+    std::size_t at = stack.size();
+    if (position && *position < stack.size())
+      at = *position;
+    for (std::size_t index = 0; !position && index < stack.size(); ++index)
+      if (&stack[index] == &scope)
+        at = index;
+    const auto observes = [&](HirBindingId binding) {
+      if (std::find(loan->carriers.begin(), loan->carriers.end(), binding) ==
+          loan->carriers.end())
+        return false;
+      const auto root = bindingPlaces.find(binding);
+      const auto *place = root == bindingPlaces.end()
+                              ? nullptr
+                              : output.findPlace(root->second);
+      return place != nullptr && observingCarrier(place->type) &&
+             std::none_of(
+                 consumed.begin(), consumed.end(), [&](auto obligation) {
+                   const auto *drop = output.findDropObligation(obligation);
+                   return drop && drop->place == place->id;
+                 });
+    };
+    const auto walk = [&](const Scope &current) -> std::optional<bool> {
+      for (auto it = current.bindings.rbegin(); it != current.bindings.rend();
+           ++it) {
+        if (std::find(owners.begin(), owners.end(), *it) != owners.end())
+          return false;
+        if (observes(*it))
+          return true;
+      }
+      return std::nullopt;
+    };
+    if (at == stack.size())
+      return walk(scope).value_or(false);
+    if (const auto found = walk(scope))
+      return *found;
+    for (std::size_t index = at; index-- > 0;)
+      if (const auto found = walk(stack[index]))
+        return *found;
     return false;
+  }
+
+  // What a group held for a pending observer was reborrowed from: with
+  // `mut int& r = x`, the loan of `r` outlasts `guards(r)` until the
+  // container is destroyed.
+  std::unordered_set<MirLoanId>
+  observedAncestors(const std::vector<MirLoanId> &ended,
+                    const std::vector<MirDropObligationId> &consumed,
+                    const std::vector<Scope> *scopeState) const {
+    std::unordered_set<MirLoanId> retained;
+    for (const Scope &scope : scopeState ? *scopeState : scopes)
+      for (const auto id : scope.loans) {
+        const auto *loan = output.findLoan(id);
+        if (loan == nullptr || containsLoan(ended, id) ||
+            (loan->parent == 0 && loan->storedDependency == 0 &&
+             loan->additionalDependencies.empty()) ||
+            !pendingObserver(scope, id, consumed, scopeState))
+          continue;
+        for (const auto &candidate : output.loans)
+          if (candidate.id != id &&
+              mirLoanRetainsDependency(output, id, candidate.id))
+            retained.insert(candidate.id);
+      }
+    return retained;
   }
 
   // The loans of `scope` that its cleanup ends now, given the loans already
@@ -3640,14 +3750,16 @@ private:
   scopeLoansToEnd(const Scope &scope, const std::vector<MirLoanId> &ended,
                   bool failureCleanup,
                   const std::vector<MirDropObligationId> &consumed,
-                  const std::vector<Scope> *scopeState = nullptr) const {
-    const auto retained = lifecycleRetainedLoans(ended, scopeState);
+                  const std::vector<Scope> *scopeState = nullptr,
+                  std::optional<std::size_t> position = std::nullopt) const {
+    auto retained = lifecycleRetainedLoans(ended, scopeState);
+    retained.merge(observedAncestors(ended, consumed, scopeState));
     const auto *returned = output.findLoan(pendingReturnLoan);
     std::vector<MirLoanId> ending;
     for (const auto id :
          childFirstMirLoans(scopeCleanupLoans(scope, scopeState))) {
       if (containsLoan(ended, id) || retained.contains(id) ||
-          pendingObserver(scope, id, consumed) ||
+          pendingObserver(scope, id, consumed, scopeState, position) ||
           containsLoan(constructorPublishedLoans, id) ||
           (!failureCleanup && returned != nullptr &&
            returned->storedDependency == id))
@@ -4257,6 +4369,32 @@ private:
     valid = verification.valid() && valid;
   }
 
+  // The locals whose destruction reads what `loan` borrows while its owner is
+  // still alive, given the bindings of each live scope, outermost first. Their
+  // group ends after the last of them. A carrier declared before the owner
+  // outlives it, so the group cannot wait for that one.
+  [[nodiscard]] std::vector<HirBindingId>
+  observingCarriers(const MirLoan &loan,
+                    const std::vector<std::vector<HirBindingId>> &live) const {
+    const auto owners = retainedLocalOwners(loan);
+    std::vector<HirBindingId> observing;
+    for (const auto &bindings : live)
+      for (const HirBindingId binding : bindings) {
+        if (std::find(owners.begin(), owners.end(), binding) != owners.end())
+          observing.clear();
+        if (std::find(loan.carriers.begin(), loan.carriers.end(), binding) ==
+            loan.carriers.end())
+          continue;
+        const auto root = bindingPlaces.find(binding);
+        const auto *place = root == bindingPlaces.end()
+                                ? nullptr
+                                : output.findPlace(root->second);
+        if (place != nullptr && observingCarrier(place->type))
+          observing.push_back(binding);
+      }
+    return observing;
+  }
+
   // Emits every planned failure cleanup, sharing suffixes, then verifies the
   // body. Should the shared schedule not verify, the body is lowered again
   // with one cleanup chain per failure edge, its established form.
@@ -4335,12 +4473,41 @@ private:
               return index;
           return plan.scopeBindings.size();
         };
-        if (std::any_of(
-                plan.steps.begin(), plan.steps.end(), [&](const auto &step) {
+        // A cleanup lowered before a later store made a local carry the
+        // group may already end it, before that local is destroyed. The
+        // group then ends after the last such local instead.
+        if (const auto existing = std::find_if(
+                plan.steps.begin(), plan.steps.end(),
+                [&](const auto &step) {
                   return step.kind == PlannedCleanupStep::Kind::EndBorrow &&
                          step.loan == id;
-                }))
+                });
+            existing != plan.steps.end()) {
+          const auto observing = observingCarriers(*loan, plan.scopeBindings);
+          const auto from = static_cast<std::size_t>(
+              std::distance(plan.steps.begin(), existing));
+          std::optional<std::size_t> last;
+          for (std::size_t index = from + 1; index < plan.steps.size();
+               ++index) {
+            const auto &step = plan.steps[index];
+            const auto *place = step.kind == PlannedCleanupStep::Kind::Drop
+                                    ? output.findPlace(step.destination)
+                                    : nullptr;
+            if (place && place->root == MirPlaceRootKind::Binding &&
+                std::find(observing.begin(), observing.end(), place->binding) !=
+                    observing.end())
+              last = index;
+          }
+          if (last) {
+            const PlannedCleanupStep moved = plan.steps[from];
+            plan.steps.insert(plan.steps.begin() +
+                                  static_cast<std::ptrdiff_t>(*last + 1),
+                              moved);
+            plan.steps.erase(plan.steps.begin() +
+                             static_cast<std::ptrdiff_t>(from));
+          }
           continue;
+        }
         auto extent = plan.scopeBindings.size();
         for (const auto binding : loan->carriers)
           extent = std::min(extent, scopeOf(binding));
@@ -4351,7 +4518,7 @@ private:
           if (ownerScope != plan.scopeBindings.size())
             extent = std::max(extent, ownerScope);
         }
-        const auto endpoint = std::find_if(
+        auto endpoint = std::find_if(
             plan.steps.begin(), plan.steps.end(), [&](const auto &step) {
               if (step.kind != PlannedCleanupStep::Kind::Drop)
                 return false;
@@ -4359,6 +4526,16 @@ private:
               return place && place->root == MirPlaceRootKind::Binding &&
                      scopeOf(place->binding) <= extent;
             });
+        const auto observing = observingCarriers(*loan, plan.scopeBindings);
+        for (auto step = endpoint; step != plan.steps.end(); ++step) {
+          const auto *place = step->kind == PlannedCleanupStep::Kind::Drop
+                                  ? output.findPlace(step->destination)
+                                  : nullptr;
+          if (place && place->root == MirPlaceRootKind::Binding &&
+              std::find(observing.begin(), observing.end(), place->binding) !=
+                  observing.end())
+            endpoint = std::next(step);
+        }
         plan.steps.insert(
             endpoint,
             {.kind = PlannedCleanupStep::Kind::EndBorrow, .loan = id});
@@ -12829,6 +13006,35 @@ private:
       if (lane != 0 && !laneEntryGroupsAt(lane).empty())
         origin = lane;
     }
+    // RFC 0003 M6: a by-value supplier holding groups of several owners, such
+    // as a container of views of two locals, names no one origin. Its result
+    // cannot yet hold them all, so the call is rejected rather than left
+    // without the loan that verification requires.
+    if (origin == 0 && !call.noNormalBorrowResult &&
+        opaqueBorrowResult(value) &&
+        value.borrowOrigin == BorrowOriginKind::Argument &&
+        !value.borrowPlace && value.borrowFields.empty()) {
+      const auto suppliers =
+          value.borrowArguments.empty()
+              ? std::vector<std::size_t>{value.borrowArgument}
+              : value.borrowArguments;
+      if (std::any_of(
+              suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+                if (index >= arguments.size() ||
+                    index >= call.parameterTypes.size() ||
+                    call.parameterTypes[index].kind == SemanticType::Reference)
+                  return false;
+                const auto held = loansForValue(arguments[index]).groups;
+                return held.size() > 1 &&
+                       std::any_of(held.begin(), held.end(), [&](auto group) {
+                         const auto *loan = output.findLoan(group);
+                         return loan != nullptr && !loan->entry;
+                       });
+              }))
+        rejectSource(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
+    }
+    if (origin != 0 && opaqueBorrowResult(value) && !firstBorrowingResult)
+      firstBorrowingResult = value.id;
     // Inline text values carry external owners, not their array storage.
     // Preserve every declared supplier's actual group, including when the
     // primary supplier is a literal or one argument carries several owners.
@@ -13074,16 +13280,10 @@ private:
     }
     // RFC 0003 M6: a callee that takes a container of borrowing elements by
     // value destroys it. When it returns no borrow and has nowhere to store
-    // one, the elements' owners are free as soon as it returns.
-    if (!construction && !value.constructorTarget && value.functionTarget &&
-        (borrowFreeScalar(value.info) ||
-         value.info.type.kind == SemanticType::Void) &&
-        !receiverValue(value) &&
-        std::none_of(call.parameterTypes.begin(), call.parameterTypes.end(),
-                     [](const SemanticType &parameter) {
-                       return parameter.kind == SemanticType::Reference &&
-                              parameter.referenceAccess == AccessMode::Mutable;
-                     }))
+    // one, the elements' owners are free as soon as it returns. Carrier flow
+    // still rejects a later read of anything that kept one.
+    std::vector<MirLoanId> consumedOpaqueGroups;
+    if (!construction && !value.constructorTarget && callKeepsNoBorrow(value))
       for (std::size_t index = 0;
            index < arguments.size() && index < call.parameterTypes.size();
            ++index) {
@@ -13091,10 +13291,24 @@ private:
           continue;
         const auto moved = movedBorrowCarrierBinding(arguments[index]);
         if (const auto found = bindingLoans.find(moved);
-            moved != 0 && found != bindingLoans.end())
+            moved != 0 && found != bindingLoans.end()) {
           for (const MirLoanId group : found->second.groups)
-            if (mirPlainStoredDependency(output.findLoan(group)))
+            if (consumableStoredGroup(output.findLoan(group)))
               recordMovedCarrier(moved, group);
+          continue;
+        }
+        auto held = loansForValue(arguments[index]).groups;
+        if (const MirPlace *place =
+                held.empty() ? output.findPlace(placeForValue(arguments[index]))
+                             : nullptr)
+          for (const MirLoanId group :
+               mir_detail::temporaryHeldGroups(output, *place))
+            held.insert(group);
+        for (const MirLoanId group : held)
+          if (const MirLoan *loan = output.findLoan(group);
+              consumableStoredGroup(loan) && loan->carriers.empty() &&
+              !containsLoan(consumedOpaqueGroups, group))
+            consumedOpaqueGroups.push_back(group);
       }
     // A consuming method transfers its receiver by value just like an owned
     // formal. Its external references can survive, but the returned capability
@@ -14717,12 +14931,14 @@ private:
       // results the call read them through (`make(owner[0])`). Another value
       // may replace this one, or join it after a branch. A result made through
       // an exclusive reference keeps that link: until the result ends, the
-      // owner may not even be read.
+      // owner may not even be read. A `mut` reference parameter is this
+      // body's only name for its referent, so the group itself covers it.
       if (kind == MirLoanKind::Stored && opaqueBorrowResult(value)) {
         bool exclusive = false;
         for (auto id = output.loans[loan - 1].parent; id != 0 && !exclusive;
              id = output.loans[id - 1].parent)
-          exclusive = output.loans[id - 1].access == AccessMode::Mutable;
+          exclusive = !output.loans[id - 1].entry &&
+                      output.loans[id - 1].access == AccessMode::Mutable;
         if (!exclusive)
           rootGroup(output.loans[loan - 1]);
       }
@@ -14999,7 +15215,10 @@ private:
       std::erase_if(movedArgumentLoans, [&](MirLoanId input) {
         return mirLoanRetainsDependency(output, *call.loan, input);
       });
-    const auto consumedPreparedLoans = transferredPreparedParameterLoans(call);
+    auto consumedPreparedLoans = transferredPreparedParameterLoans(call);
+    for (const MirLoanId group : childFirstMirLoans(consumedOpaqueGroups))
+      if (!containsLoan(consumedPreparedLoans, group))
+        consumedPreparedLoans.push_back(group);
     recordExclusiveSource(call);
     (void)appendInstruction(std::move(call), true, true, !deferredUnreachable);
     for (const auto loan : movedArgumentLoans) {
@@ -16102,15 +16321,64 @@ private:
     return !lifecycleBoundCarrier(type) && !observingCarrier(type);
   }
 
+  // A stored group that ends with the value holding it. Its parent, if any,
+  // only reborrows: `views(r)` with `mut int& r = x`.
+  [[nodiscard]] static bool consumableStoredGroup(const MirLoan *loan) {
+    return loan != nullptr && loan->kind == MirLoanKind::Stored &&
+           !loan->entry && !loan->escapes && !loan->storedDependency &&
+           !loan->lifecycleBound && !loan->twoPhase;
+  }
+
   // RFC 0003 M6: whether `loan` is the group of a container result whose
   // elements borrow. Its cleanup may use the group, so it retires only when
   // no temporary with such a cleanup is left: the callee destroyed it.
   [[nodiscard]] bool consumedOpaqueGroup(const MirLoan &loan) const {
     const HirValue *producer =
-        mirPlainStoredDependency(&loan) ? findValue(loan.producedBy) : nullptr;
+        consumableStoredGroup(&loan) ? findValue(loan.producedBy) : nullptr;
     return producer != nullptr &&
            producer->info.category == ValueCategory::Value &&
            carrierTypes.opaqueBorrows(producer->info.type);
+  }
+
+  // Whether nothing the call can write or return may hold a borrow, so an
+  // argument it takes by value is gone when it returns.
+  [[nodiscard]] bool callKeepsNoBorrow(const HirValue &value) const {
+    if (!borrowFreeScalar(value.info) &&
+        value.info.type.kind != SemanticType::Void)
+      return false;
+    const auto mayHold = [&](const SemanticType &type) {
+      std::unordered_set<HirClassInstanceId> visiting;
+      return typeMayHoldBorrow(type, visiting);
+    };
+    if (std::any_of(value.parameterTypes.begin(), value.parameterTypes.end(),
+                    [&](const SemanticType &parameter) {
+                      return parameter.kind == SemanticType::Reference &&
+                             parameter.referenceAccess == AccessMode::Mutable &&
+                             (parameter.arguments.size() != 1 ||
+                              mayHold(parameter.arguments.front()));
+                    }))
+      return false;
+    if (value.functionTarget) {
+      const auto *callee = program.findFunctionInstance(*value.functionTarget);
+      if (callee == nullptr)
+        return false;
+      if (callee->receiverMutability != ReceiverMutability::Mutable)
+        return true;
+      // An override may belong to a type that holds more than the base, but
+      // no override may keep a borrow it was passed.
+      const auto receiver = receiverValue(value);
+      const HirValue *object = receiver ? findValue(*receiver) : nullptr;
+      return object != nullptr && !mayHold(object->info.type);
+    }
+    const HirLambda *lambda =
+        value.lambdaTarget && value.dispatch == CallDispatch::Static
+            ? program.findLambda(*value.lambdaTarget)
+            : nullptr;
+    return lambda != nullptr &&
+           std::none_of(lambda->captures.begin(), lambda->captures.end(),
+                        [&](const LambdaCaptureInfo &capture) {
+                          return mayHold(capture.type);
+                        });
   }
 
   // Whether a value of `type` could hold a borrow anywhere in its structure:
@@ -18079,6 +18347,9 @@ private:
         conditionalRetainedLoans.insert(id);
       for (auto &scope : scopes)
         std::erase(scope.loans, id);
+      if (loan->lifecycleBound && groupScope + 1 < scopes.size() &&
+          !relocatedCleanupGroup && findValue(loan->producedBy) != nullptr)
+        relocatedCleanupGroup = loan->producedBy;
       // The references this group reborrows stay active for as long as it
       // does, whatever block they belong to.
       std::vector<MirLoanId> references;
@@ -21465,6 +21736,8 @@ private:
     BindingLoanState *bindingLoans = nullptr;
     std::vector<MirDropObligationId> consumed;
     std::vector<MirLoanId> ended;
+    // The index in `scopes` of the scope being walked, which is a copy.
+    std::size_t walking = 0;
   };
 
   struct PendingScopeEndpoint {
@@ -21493,9 +21766,76 @@ private:
     if (const auto *returned = output.findLoan(pendingReturnLoan))
       point.excluded.push_back(returned->storedDependency);
     for (const auto id : conditionalRetainedLoans)
-      if (pendingObserver(scope, id, state.consumed))
+      if (pendingObserver(scope, id, state.consumed, &state.scopes,
+                          state.walking))
         point.excluded.push_back(id);
     pendingScopeEndpoints.push_back(std::move(point));
+  }
+
+  // Where the exit cleanup at `point` has destroyed the last of the ending
+  // scope's locals that read `loan`, if it destroys one. The cleanup is
+  // followed only through blocks no other path enters.
+  [[nodiscard]] std::optional<std::pair<MirBlockId, std::size_t>>
+  afterObservingDrops(const PendingScopeEndpoint &point, const MirLoan &loan,
+                      const std::vector<MirBlockId> &entries) const {
+    const auto observing = observingCarriers(loan, point.bindings);
+    const auto reads = [&](const MirInstruction &instruction) {
+      const auto *place = instruction.kind == MirInstructionKind::Drop &&
+                                  instruction.destination
+                              ? output.findPlace(*instruction.destination)
+                              : nullptr;
+      return place && place->root == MirPlaceRootKind::Binding &&
+             place->projections.empty() &&
+             std::find(observing.begin(), observing.end(), place->binding) !=
+                 observing.end() &&
+             std::find(point.endingScope.begin(), point.endingScope.end(),
+                       place->binding) != point.endingScope.end();
+    };
+    std::optional<std::pair<MirBlockId, std::size_t>> after;
+    if (observing.empty())
+      return after;
+    std::set<MirBlockId> visited;
+    for (const auto *block = output.findBlock(point.block);
+         block && visited.insert(block->id).second;) {
+      const auto &terminator = block->terminator;
+      const bool forward = terminator.kind == MirTerminatorKind::Invoke ||
+                           terminator.kind == MirTerminatorKind::Goto;
+      const auto *next = forward && terminator.target < entries.size() &&
+                                 entries[terminator.target] == block->id
+                             ? output.findBlock(terminator.target)
+                             : nullptr;
+      for (std::size_t index = 0; index < block->instructions.size(); ++index) {
+        const auto &instruction = block->instructions[index];
+        if ((block->id == point.block && instruction.id < point.before) ||
+            !reads(instruction))
+          continue;
+        // Nothing may follow a fallible drop in its own block.
+        if (terminator.kind != MirTerminatorKind::Invoke ||
+            terminator.invokeInstruction != instruction.id)
+          after = {block->id, index + 1};
+        else if (next)
+          after = {next->id, 0};
+        else
+          return std::nullopt;
+      }
+      block = next;
+    }
+    return after;
+  }
+
+  // For each block, the one block with an edge to it, or none.
+  [[nodiscard]] std::vector<MirBlockId> soleEntries() const {
+    std::vector<MirBlockId> entries(output.blocks.size() + 1);
+    std::vector<bool> shared(output.blocks.size() + 1);
+    for (const auto &block : output.blocks)
+      for (const auto successor :
+           mir_detail::terminatorSuccessors(block.terminator)) {
+        if (successor >= entries.size())
+          continue;
+        shared[successor] = shared[successor] || entries[successor] != 0;
+        entries[successor] = shared[successor] ? 0 : block.id;
+      }
+    return entries;
   }
 
   // A normal early exit, like a failure edge, may precede the producer in
@@ -21503,6 +21843,10 @@ private:
   // only once every retained group and carrier is known.
   void reconcileRetainedNormalEndpoints() {
     const auto originalNextInstruction = nextInstruction;
+    const auto entries =
+        pendingScopeEndpoints.empty() || conditionalRetainedLoans.empty()
+            ? std::vector<MirBlockId>{}
+            : soleEntries();
     for (const auto &point : pendingScopeEndpoints) {
       auto *block = output.findBlock(point.block);
       if (!block)
@@ -21530,10 +21874,18 @@ private:
           if (std::find(point.endingScope.begin(), point.endingScope.end(),
                         owner) != point.endingScope.end())
             ownsEndpoint = true;
-        if (ownsEndpoint)
-          endpoints.push_back({.id = nextInstruction++,
-                               .kind = MirInstructionKind::EndBorrow,
-                               .loan = id});
+        if (!ownsEndpoint)
+          continue;
+        MirInstruction end{.id = nextInstruction++,
+                           .kind = MirInstructionKind::EndBorrow,
+                           .loan = id};
+        if (const auto after = afterObservingDrops(point, *loan, entries)) {
+          auto &instructions = output.blocks[after->first - 1].instructions;
+          instructions.insert(instructions.begin() + after->second,
+                              std::move(end));
+        } else {
+          endpoints.push_back(std::move(end));
+        }
       }
       const auto insertion =
           std::find_if(block->instructions.begin(), block->instructions.end(),
@@ -21559,6 +21911,7 @@ private:
       // Loans ended by a scope's walk leave every scope's inventory once that
       // scope is complete, so the scope is walked from a copy.
       const Scope scope = state.scopes[depth - 1];
+      state.walking = depth - 1;
       if (!walkScope(state, scope, visitor)) {
         return;
       }
@@ -21573,8 +21926,9 @@ private:
         state.ended.push_back(loan);
       }
     };
-    if (const std::vector<MirLoanId> loans = scopeLoansToEnd(
-            scope, state.ended, false, state.consumed, &state.scopes);
+    if (const std::vector<MirLoanId> loans =
+            scopeLoansToEnd(scope, state.ended, false, state.consumed,
+                            &state.scopes, state.walking);
         !loans.empty()) {
       if (!visitor.beginUnit(state, false)) {
         return false;
@@ -21599,7 +21953,7 @@ private:
       visitor.drop(*drop, place, obligation, lifecycleLoans, state);
       endLoans(lifecycleLoans);
       endLoans(scopeLoansToEnd(scope, state.ended, false, state.consumed,
-                               &state.scopes));
+                               &state.scopes, state.walking));
       visitor.dropped(obligation);
       visitor.endUnit();
     }
@@ -25395,6 +25749,7 @@ private:
   std::unordered_map<HirValueId, HirValueId> forwardedBorrowValues;
   BindingLoanState bindingLoans;
   std::unordered_set<HirBindingId> copiedContractText;
+  mutable bool keptForLaterCarrier = false;
   // Cleanup-only obligations; never consulted by loanForValue/loanIsActive.
   std::set<MirLoanId> conditionalRetainedLoans;
   // The complete dependency set each local currently holds.
@@ -25454,7 +25809,8 @@ MirBody MirLowerer::lowerBody(
       definedFailureEffects, inputs ? &inputs->reads : nullptr,
       inputs ? inputs->functions
              : std::span<const mir_detail::MirFunctionSummary>{});
-  const auto lowerWith = [&](bool shareExitCleanup) {
+  const auto lowerWith = [&](bool shareExitCleanup,
+                             bool keepForLaterCarriers = true) {
     auto lowerer = std::make_unique<MirBodyLowerer>(
         program, failureMetadata, body, kind, returnType, effectInputs,
         implicitZeroReturn, function, constructor, lambda,
@@ -25466,6 +25822,7 @@ MirBody MirLowerer::lowerBody(
     if (inputs)
       lowerer->summaries = inputs->functions;
     lowerer->shareExitCleanupEnabled = shareExitCleanup;
+    lowerer->keepForLaterCarriers = keepForLaterCarriers;
     lowerer->verificationSession = verification;
     // Loan liveness is a MIR analysis: lower once without deciding loan
     // ends, derive them from that pass's loans and CFG uses, then lower with
@@ -25490,6 +25847,7 @@ MirBody MirLowerer::lowerBody(
       if (inputs)
         lowerer->summaries = inputs->functions;
       lowerer->shareExitCleanupEnabled = shareExitCleanup;
+      lowerer->keepForLaterCarriers = keepForLaterCarriers;
       lowerer->verificationSession = verification;
       lowerer->applyLoanEnds(std::move(ends));
     }
@@ -25516,6 +25874,22 @@ MirBody MirLowerer::lowerBody(
     lowerer = std::move(unshared.first);
     result = std::move(unshared.second);
   }
+  if (!lowerer->isValid() && lowerer->keptGroupsForLaterCarriers() &&
+      (lowerer->proof().errors.empty() ||
+       lowerer->proof().errors.front().borrow.kind ==
+           MirBorrowRejectionKind::None)) {
+    // A cleanup-bound group has no conditional endpoint, so one made in a
+    // branch or a loop cannot wait for an outer carrier. End such a group with
+    // its first carrier, which rejects what that outer carrier then holds.
+    auto ended = lowerWith(false, false);
+    lowerer = std::move(ended.first);
+    result = std::move(ended.second);
+  }
+  if (!lowerer->isValid() && !lowerer->userRejection() &&
+      (lowerer->proof().errors.empty() ||
+       lowerer->proof().errors.front().borrow.kind ==
+           MirBorrowRejectionKind::None))
+    (void)lowerer->rejectUnverifiedBorrowingResult();
   if (inputs)
     inputs->owned = std::move(lowerer->ownedContents);
   if (lowerer->joinedExits()) {

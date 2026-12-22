@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -288,39 +289,101 @@ std::vector<MirLoanId> temporaryHeldGroups(const MirBody &body,
   return held;
 }
 
-// RFC 0003 M6: a retired local Stored capability whose every path, primary
-// and additional, names a caller-owned referent at that path's own access.
-bool callerOwnedOpaqueContents(const MirBody &body, const MirLoan &loan) {
-  if (loan.kind != MirLoanKind::Stored || loan.entry || loan.escapes ||
-      loan.parent || loan.storedDependency || loan.lifecycleBound ||
-      loan.twoPhase || loan.storedField || !loan.conditions.empty())
-    return false;
-  const auto callerReferent = [&](MirPlaceId id, AccessMode access) {
-    if (access == AccessMode::ReadOnly && entryDesignatedReferent(body, id))
-      return true;
-    const auto *source = body.findPlace(id);
-    if (!source || source->root != MirPlaceRootKind::Binding ||
-        !source->initiallyAvailable || !source->projections.empty() ||
-        source->type.kind != SemanticType::Reference ||
-        source->type.referenceAccess != access ||
-        source->type.arguments.size() != 1)
-      return false;
-    return std::any_of(
-        body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
-          return entry.kind == MirLoanKind::Parameter && entry.entry &&
-                 entry.source == source->id && entry.access == access &&
-                 !entry.parent && !entry.storedDependency && !entry.escapes &&
-                 std::find(entry.carriers.begin(), entry.carriers.end(),
-                           source->binding) != entry.carriers.end();
-        });
-  };
-  if (!callerReferent(loan.source, loan.access))
-    return false;
-  return std::all_of(loan.additionalDependencies.begin(),
-                     loan.additionalDependencies.end(), [&](const auto &part) {
-                       return !part.parent && part.conditions.empty() &&
-                              callerReferent(part.source, part.access);
+static bool throughRawPointer(const MirPlace &place) {
+  return std::any_of(place.projections.begin(), place.projections.end(),
+                     [](const MirPlaceProjection &projection) {
+                       return projection.kind ==
+                              MirProjectionKind::RawDereference;
                      });
+}
+
+// Whether `place` is, or lies in, storage the caller owns: the receiver, the
+// referent of a reference formal that grants `access`, or what an immutable
+// by-value carrier formal's entry group designates. Raw pointers prove no
+// owner. A consuming receiver ends with the call, which the opaque-return
+// proof checks.
+static bool callerOwnedReferent(const MirBody &body, MirPlaceId id,
+                                AccessMode access) {
+  if (access == AccessMode::ReadOnly && entryDesignatedReferent(body, id))
+    return true;
+  const auto *source = body.findPlace(id);
+  if (!source || source->capture || throughRawPointer(*source))
+    return false;
+  if (source->root == MirPlaceRootKind::This)
+    return true;
+  if (source->root != MirPlaceRootKind::Binding)
+    return false;
+  return std::any_of(
+      body.loans.begin(), body.loans.end(), [&](const MirLoan &entry) {
+        const auto *formal = body.findPlace(entry.source);
+        return entry.kind == MirLoanKind::Parameter && entry.entry && formal &&
+               formal->root == MirPlaceRootKind::Binding && !formal->capture &&
+               formal->binding == source->binding &&
+               formal->initiallyAvailable &&
+               formal->type.kind == SemanticType::Reference &&
+               formal->type.arguments.size() == 1 &&
+               formal->type.referenceAccess == entry.access &&
+               formal->projections.size() <= source->projections.size() &&
+               std::equal(formal->projections.begin(),
+                          formal->projections.end(),
+                          source->projections.begin()) &&
+               (entry.access == AccessMode::Mutable ||
+                access == AccessMode::ReadOnly) &&
+               !entry.parent && !entry.storedDependency && !entry.escapes &&
+               std::find(entry.carriers.begin(), entry.carriers.end(),
+                         source->binding) != entry.carriers.end();
+      });
+}
+
+// RFC 0003 M6: a retired local Stored capability whose every path, primary
+// and additional, names caller-owned storage at that path's own access, or
+// was reborrowed from a capability of which the same holds. Only a function
+// states and proves such a result's suppliers; a lambda's callers would not
+// know them.
+bool callerOwnedOpaqueContents(const MirBody &body, const MirLoan &loan) {
+  if (body.kind != MirBodyKind::Function || loan.kind != MirLoanKind::Stored ||
+      loan.entry || loan.escapes || loan.storedDependency ||
+      loan.lifecycleBound || loan.twoPhase || loan.storedField ||
+      !loan.conditions.empty())
+    return false;
+  std::unordered_map<MirLoanId, bool> lenders;
+  std::function<bool(const MirLoan &)> owned;
+  // What a body-local borrow lent, at an access that borrow grants.
+  const auto lentBy = [&](MirLoanId id, AccessMode access) {
+    const MirLoan *lender = id != 0 ? body.findLoan(id) : nullptr;
+    if (lender == nullptr || (lender->access != AccessMode::Mutable &&
+                              access != AccessMode::ReadOnly))
+      return false;
+    if (const auto [known, fresh] = lenders.emplace(id, false); !fresh)
+      return known->second;
+    const bool lends = !lender->entry && !lender->escapes &&
+                       !lender->storedDependency &&
+                       lender->conditions.empty() &&
+                       (lender->kind == MirLoanKind::Local ||
+                        lender->kind == MirLoanKind::CallResult) &&
+                       owned(*lender);
+    lenders[id] = lends;
+    return lends;
+  };
+  const auto path = [&](MirPlaceId id, AccessMode access, MirLoanId parent) {
+    if (callerOwnedReferent(body, id, access) || lentBy(parent, access))
+      return true;
+    // A place in what an accessor returned, as `owner.box->field`.
+    const MirPlace *source = body.findPlace(id);
+    return source != nullptr && source->root == MirPlaceRootKind::Loan &&
+           !source->capture && !throughRawPointer(*source) &&
+           lentBy(source->loan, access);
+  };
+  owned = [&](const MirLoan &borrowed) {
+    return path(borrowed.source, borrowed.access, borrowed.parent) &&
+           std::all_of(borrowed.additionalDependencies.begin(),
+                       borrowed.additionalDependencies.end(),
+                       [&](const auto &part) {
+                         return part.conditions.empty() &&
+                                path(part.source, part.access, part.parent);
+                       });
+  };
+  return owned(loan);
 }
 
 // Explicit failure intrinsics snapshot any message into the owned failure

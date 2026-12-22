@@ -2552,10 +2552,47 @@ auto SemanticVisitor::Impl::typeParameterResultSuppliers(
 }
 
 auto SemanticVisitor::Impl::narrowToTypeParameterSuppliers(
-    FunctionInfo &function) -> void {
+    FunctionInfo &function, const FunctionInfo &declared) const -> void {
+  // RFC 0003 M6: `std::vector<T> f<T>(int& n, T t)` elides no region. What the
+  // result holds comes from `T`, so neither `n` nor a receiver supplies it.
+  const auto opaque = [this](const SemanticType &type) {
+    return type.kind != SemanticType::Reference &&
+           !containsBorrowedState(type) && holdsOpaqueBorrows(type);
+  };
+  const bool throughParameters =
+      !function.explicitReturnBorrowOrigin && !function.isAsync &&
+      opaque(function.returnType) &&
+      containsOpenTypeParameter(declared.returnType) &&
+      !containsBorrowedState(declared.returnType) &&
+      !opaque(declared.returnType);
+  if (throughParameters &&
+      function.returnBorrowOrigin == BorrowOriginKind::Receiver) {
+    function.returnBorrowOrigin = BorrowOriginKind::None;
+    return;
+  }
   if (function.returnBorrowOrigin != BorrowOriginKind::Argument)
     return;
-  const auto suppliers = typeParameterResultSuppliers(function);
+  auto suppliers = typeParameterResultSuppliers(function);
+  if (!suppliers && throughParameters &&
+      std::none_of(declared.parameterTypes.begin(),
+                   declared.parameterTypes.end(),
+                   [](const SemanticType &parameter) {
+                     return parameter.kind == SemanticType::TypePack;
+                   })) {
+    const std::function<bool(const SemanticType &, const SemanticType &)>
+        shares = [&](const SemanticType &result, const SemanticType &input) {
+          return (result.kind == SemanticType::TypeParameter &&
+                  containsGenericParameter(input, result.genericParameterId,
+                                           false)) ||
+                 std::any_of(result.arguments.begin(), result.arguments.end(),
+                             [&](const SemanticType &argument) {
+                               return shares(argument, input);
+                             });
+        };
+    suppliers.emplace();
+    for (const SemanticType &parameter : declared.parameterTypes)
+      suppliers->push_back(shares(declared.returnType, parameter));
+  }
   if (!suppliers)
     return;
   std::vector<std::size_t> kept;

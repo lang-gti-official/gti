@@ -12,6 +12,7 @@
 namespace lang {
 
 class MirProgram;
+enum class MirBodyKind;
 class PackageInstanceKeys;
 class SemanticModel;
 class SourceGraph;
@@ -103,7 +104,23 @@ struct IndirectTargets {
 indirectTargets(const SourceGraph &, const HirProgram &, const MirProgram &,
                 const PersistentInstanceIdentities &);
 
+// Facts from the borrow-checked diagnostic program before executable trimming.
+struct DiagnosticPointerReceipt {
+  using BodyName = std::pair<unsigned, std::string>;
+  std::set<std::string> functions, lambdas;
+  IndirectTargets indirect;
+  std::map<BodyName, std::set<BodyName>> formations, adapterFormations;
+  // max(size_t) identifies a whole-file guard instead of an editable function.
+  std::map<BodyName, std::pair<std::string, std::size_t>> applicationOwners;
+  std::optional<std::set<BodyName>> storageFreeClosure;
+  std::set<BodyName> storageFreeBodies, visibleBodies, ambiguousBodies;
+};
+
 struct ApplicationBodies {
+  using Body = std::pair<MirBodyKind, std::size_t>;
+  // Producer dependencies and current proofs, respectively.
+  std::vector<Body> storageFreePointerClosure;
+  std::set<Body> storageFreeBodies;
   std::optional<ApplicationInventory> inventory;
   std::map<HirFunctionInstanceId, ApplicationFunction> functions;
   // The facts of those whose users need not see the body.

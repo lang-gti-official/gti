@@ -1072,6 +1072,9 @@ public:
     // formation. An invocation missing either has unknown effects.
     std::set<HirLambdaId> lambdas;
     bool missingLambda = false;
+    // Storage alone may use this whole-program proof for omitted lambdas.
+    // Other consumers still see an open invocation boundary.
+    bool pointerLambdasStorageFree = false;
     friend bool operator==(const AssumedPointerTargets &,
                            const AssumedPointerTargets &) = default;
     [[nodiscard]] bool empty() const {

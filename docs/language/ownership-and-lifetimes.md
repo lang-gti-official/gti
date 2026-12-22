@@ -4365,6 +4365,41 @@ relays what `v` holds. With several eligible inputs and no named region, the
 result is ambiguous (GTI-S2017) and must name its suppliers, as in
 `std::vector<Guard<a>> two<lifetime a>(int&<a> x, int&<a> y)`.
 
+The views may be of any part of what an input lends: a field, an element, the
+pointee of an owned `std::unique_ptr`, or what an accessor returned. The sole
+input may be a `mut` reference. The result then keeps the owner exclusively
+borrowed, so the owner cannot even be read until the result ends:
+
+```gti
+std::vector<Guard> all(Store& store) { return guards(store.items[0u64]); }
+std::vector<Guard> next(mut Store& store) { return guards(store.advance()); }
+```
+
+A method's elided result borrows the receiver when the receiver's class holds
+no borrows itself, and for every interface or virtual method:
+
+```gti
+class Store {
+  mut int value = 1;
+public:
+  std::vector<Guard> all() { return guards(this.value); }  // borrows the Store
+};
+```
+
+In a class that does hold borrows, and in a generic class, an elided result
+relays what the receiver holds, as described below. Write
+`std::vector<Guard<this>>` to return views of such an object's own storage. An
+override must take its result from the same inputs as its base (GTI-S2042). A
+lambda states no suppliers for such a result, so it cannot return one that
+borrows its parameters or captures (GTI-S2017).
+
+A result that holds borrows only through a type parameter elides no region:
+what it holds comes from the type argument. In
+`std::vector<T> passed<T>(std::vector<T> items, int& count)` only `items`,
+whose type mentions `T`, supplies the result, so `count` may change while the
+result is live. A method such as `std::vector<T> make<T>()` does not borrow its
+receiver either. Rust reads these signatures in the same way.
+
 A function with a parameter pack takes its suppliers from each call's
 concrete lanes. Such a function skips the ambiguity check, as a pack function
 returning a borrowing record does, so the result borrows every eligible input
@@ -4381,8 +4416,9 @@ relay the regions of `T` in the same way. A copy returned by `items.clone()`
 keeps the elements' referents borrowed, not `items`, so it may outlive `items`.
 After `Shelf old = std::exchange(left, Shelf());`, `left` may change while `old`
 is live. The caller takes what the result holds from the callee's body. When it
-cannot see the body, as for a virtual call, the result's owners are unknown and
-using it is rejected.
+cannot see the body, the result's owners are unknown and using it is rejected.
+A virtual call keeps the object borrowed instead, and with it what the object
+holds.
 
 Such contents are relayed only when the result's type cannot refer to the
 receiver's or referent's own storage. If it can, the body must name that input

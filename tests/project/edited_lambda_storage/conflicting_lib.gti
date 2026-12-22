@@ -1,0 +1,11 @@
+export module deplambda;
+import std.functional;
+export namespace dep {
+mut int dep_global = 0;
+std::function_ptr<int(int)> make_dep() {
+  return std::function_ptr<int(int)>([](int value) -> int {
+    dep_global = dep_global + 1;
+    return value;
+  });
+}
+}

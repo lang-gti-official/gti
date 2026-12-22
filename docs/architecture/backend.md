@@ -626,7 +626,11 @@ index survives the plan or observes mutable MIR. Structural hashes only choose
 buckets: complete `SemanticType` equality decides every lookup. Class matches
 retain all duplicates in original order so each consumer keeps its previous
 unique/first/any-match rule. Payload and integral enums retain their existing
-first-match lookup rule. Validation mode compares every indexed answer,
+first-match lookup rule. Mutex composition uses the same class and payload
+enum index throughout its recursive walk. It rejects duplicate class rows and
+checks an exact mutex capability against the unique row it already found. Each
+caller supplies its own leaf predicate, including its active pointee path.
+Validation mode compares every indexed answer,
 including absence, with the original linear scans and reports an internal
 compiler error naming the query and type on disagreement. Indexing changes
 neither containment-path checks nor coverage ordering or occurrence counts.

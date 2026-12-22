@@ -378,8 +378,10 @@ opaqueResultLendsReferentContents(const MirProgram &program,
 // owns that referent; the formal holds only a copy of the reference.
 [[nodiscard]] bool entryDesignatedReferent(const MirBody &body,
                                            MirPlaceId place);
-// RFC 0003 M6: the same proof for every path of a multi-path capability, each
-// at its own access. The opaque-return proof checks each path's supplier.
+// RFC 0003 M6: whether every path of a multi-path capability names storage the
+// caller owns, each at its own access: a place in a reference formal's referent
+// or the receiver, an entry-designated referent, or a reborrow of either. The
+// opaque-return proof checks each path's supplier.
 [[nodiscard]] bool callerOwnedOpaqueContents(const MirBody &body,
                                              const MirLoan &loan);
 // A by-value text formal's view storage ends at the return, while its checked

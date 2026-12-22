@@ -190,10 +190,13 @@ public:
   }
   using ValidateResult = std::function<void(const StagedInstanceKeyView &,
                                             SemanticInstanceAnalysis &)>;
-  StagedInstanceProvider(const SemanticInstanceProvider &facts,
-                         std::function<SemanticInstanceProvider &()> acquire,
+  using InstanceRequest =
+      std::function<SemanticInstanceAnalysis(SemanticInstanceProvider &)>;
+  using Analyze =
+      std::function<SemanticInstanceAnalysis(const InstanceRequest &)>;
+  StagedInstanceProvider(const SemanticInstanceProvider &facts, Analyze analyze,
                          ValidateResult validate)
-      : facts(facts), acquire(std::move(acquire)),
+      : facts(facts), analyze(std::move(analyze)),
         validate(std::move(validate)) {}
   std::size_t genericInstanceLimit() const override {
     return facts.genericInstanceLimit();
@@ -213,8 +216,10 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeFunctionInstance(id, ownerTypes, ownerValues,
-                                                    types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeFunctionInstance(id, ownerTypes, ownerValues, types,
+                                            values);
+    });
     validate({.kind = InstanceAnalysisKind::Function,
               .declaration = id,
               .ownerTypes = ownerTypes,
@@ -229,8 +234,10 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeConstructorInstance(
-        id, ownerTypes, ownerValues, types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeConstructorInstance(id, ownerTypes, ownerValues,
+                                               types, values);
+    });
     validate({.kind = InstanceAnalysisKind::Constructor,
               .declaration = id,
               .ownerTypes = ownerTypes,
@@ -243,7 +250,9 @@ public:
   SemanticInstanceAnalysis analyzeDestructorInstance(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeDestructorInstance(id, types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeDestructorInstance(id, types, values);
+    });
     validate({.kind = InstanceAnalysisKind::Destructor,
               .declaration = id,
               .ownerTypes = types,
@@ -254,7 +263,9 @@ public:
   SemanticInstanceAnalysis analyzeClassFieldInitializers(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = acquire().analyzeClassFieldInitializers(id, types, values);
+    auto result = analyze([&](SemanticInstanceProvider &worker) {
+      return worker.analyzeClassFieldInitializers(id, types, values);
+    });
     validate({.kind = InstanceAnalysisKind::ClassFieldInitializers,
               .declaration = id,
               .ownerTypes = types,
@@ -265,7 +276,7 @@ public:
 
 private:
   const SemanticInstanceProvider &facts;
-  std::function<SemanticInstanceProvider &()> acquire;
+  Analyze analyze;
   ValidateResult validate;
 };
 } // namespace
@@ -797,27 +808,9 @@ std::size_t tableBytes(const std::vector<T> &...tables) {
   return ((tables.capacity() * sizeof(T)) + ...);
 }
 
-std::size_t textBytes(const std::optional<ConstantValue> &value) {
-  const auto *text = value ? std::get_if<ConstantText>(&*value) : nullptr;
-  return text ? text->retainedBytes() : 0;
-}
-
 std::size_t textBytes(const std::optional<Literal> &value) {
   const auto *text = value ? std::get_if<std::string>(&*value) : nullptr;
   return text ? text->capacity() : 0;
-}
-
-std::size_t bodyBytes(const HirBody &body) {
-  std::size_t bytes = tableBytes(
-      body.bindings, body.fullExpressions, body.dropObligations, body.values,
-      body.statements, body.roots, body.directInitializations,
-      body.contextualConstructions, body.emptyReturnConstructions,
-      body.immediateVoidCompletions, body.sourceAliases);
-  for (const auto &value : body.values)
-    bytes += tableBytes(value.operands, value.defaultArguments,
-                        value.parameterTypes) +
-             textBytes(value.literal) + textBytes(value.constant);
-  return bytes;
 }
 
 std::size_t bodyBytes(const MirBody &body) {
@@ -837,7 +830,7 @@ std::size_t bodyBytes(const MirBody &body) {
   return bytes;
 }
 
-template <typename Program> std::size_t programBytes(const Program &program) {
+std::size_t programBytes(const MirProgram &program) {
   const auto bodies = [](const auto &instances) {
     std::size_t bytes = tableBytes(instances);
     for (const auto &instance : instances) {
@@ -861,8 +854,6 @@ template <typename Program> std::size_t programBytes(const Program &program) {
   for (const auto &instance : program.classInstances()) {
     bytes +=
         tableBytes(instance.fields, instance.bases, instance.virtualDispatch);
-    if constexpr (requires { instance.typeArguments; })
-      bytes += tableBytes(instance.typeArguments, instance.valueArguments);
   }
   for (const auto &storage : program.threadLocalStorage())
     bytes += bodyBytes(storage.initializer);
@@ -873,7 +864,70 @@ template <typename Program> std::size_t programBytes(const Program &program) {
 struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // The result key without arguments or receiver.
   Key key;
-  HirProgram hir;
+  // After verification only diagnostic locations still require HIR. Preserve
+  // the first matching ID (including sparse IDs) and the original expression
+  // pointers. The request owns source syntax; keep synthetic owners here.
+  struct Locations {
+    struct Value {
+      HirValueId id;
+      const Expr *source;
+    };
+    struct Statement {
+      HirStatementId id;
+      std::optional<HirValueId> condition, value;
+    };
+    std::vector<Value> values;
+    std::vector<Statement> statements;
+
+    explicit Locations(const HirBody &body,
+                       std::vector<std::shared_ptr<const Stmt>> &owners) {
+      values.reserve(body.values.size());
+      for (const auto &v : body.values)
+        values.push_back({v.id, v.source});
+      statements.reserve(body.statements.size());
+      for (const auto &s : body.statements) {
+        // The generated cursor calls have a separate syntax owner, outside
+        // the program's sourceStatementOwners, in each consuming range.
+        if (s.rangeIteration && s.rangeIteration->consumingLowering)
+          owners.push_back(s.rangeIteration->consumingLowering);
+        statements.push_back({s.id, s.condition, s.value});
+      }
+    }
+  };
+
+  std::vector<std::shared_ptr<const Stmt>> sourceOwners;
+  std::vector<Locations> functions, constructors, destructors;
+
+  explicit Closure(const HirProgram &hir)
+      : sourceOwners(hir.sourceStatementOwners()) {
+    const auto collect = [this](const auto &instances, auto &locations) {
+      locations.reserve(instances.size());
+      for (const auto &instance : instances)
+        locations.emplace_back(instance.body, sourceOwners);
+    };
+    collect(hir.functionInstances(), functions);
+    collect(hir.constructorInstances(), constructors);
+    collect(hir.destructorInstances(), destructors);
+  }
+
+  const Locations *locations(MirBodyAddress address) const {
+    const auto get = [&](const auto &bodies) -> const Locations * {
+      return address.owner && address.owner <= bodies.size()
+                 ? &bodies[address.owner - 1]
+                 : nullptr;
+    };
+    switch (address.kind) {
+    case MirBodyKind::Function:
+      return get(functions);
+    case MirBodyKind::Constructor:
+      return get(constructors);
+    case MirBodyKind::Destructor:
+      return get(destructors);
+    default:
+      return nullptr;
+    }
+  }
+
   std::unique_ptr<const StagedMirProgram> staged;
   MirBodyAddress root;
   bool requiresMir = false;
@@ -893,17 +947,16 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   void measureRetention(std::chrono::steady_clock::duration preparation) {
     const auto &mir = staged->program();
     estimatedBytes =
-        sizeof(*this) + sizeof(*staged) + programBytes(hir) +
-        programBytes(mir) +
-        tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
-                   hir.sourceStatementOwners(), mir.payloadEnums(),
-                   mir.integralEnums(), mir.failureMetadata().sites(),
-                   mir.failureMetadata().assignments(), pendingCallees,
-                   warnings, key.typeArguments, key.valueArguments,
-                   key.parameterTypes, key.defaultArguments,
-                   key.designatedArguments);
-    for (const auto &enumeration : hir.enumDeclarations())
-      estimatedBytes += tableBytes(enumeration.enumerators);
+        sizeof(*this) + sizeof(*staged) + programBytes(mir) +
+        tableBytes(
+            sourceOwners, functions, constructors, destructors,
+            mir.payloadEnums(), mir.integralEnums(),
+            mir.failureMetadata().sites(), mir.failureMetadata().assignments(),
+            pendingCallees, warnings, key.typeArguments, key.valueArguments,
+            key.parameterTypes, key.defaultArguments, key.designatedArguments);
+    for (const auto *bodies : {&functions, &constructors, &destructors})
+      for (const auto &body : *bodies)
+        estimatedBytes += tableBytes(body.values, body.statements);
     if (const auto *startup = mir.hostedStartup())
       estimatedBytes += bodyBytes(*startup);
     // Wall time is only a cache replacement hint. Logical work charged to
@@ -954,8 +1007,14 @@ auto SemanticVisitor::Impl::StagedConstantResults::reserveClosure(
   // Pending writes and published entries share both limits. Pending work is
   // invisible and non-evictable. A fresh implementation can displace cold
   // published work even when the cache was full before verification.
-  while (closures.size() > pendingClosures.remainingCount() ||
-         closureBytes > pendingClosures.remainingBytes()) {
+  const auto hasReused = [&](std::size_t excess) {
+    return std::ranges::any_of(closures, [excess](const auto &row) {
+      const auto &entry = row.second;
+      return entry.uses > 1 && entry.closure->estimatedBytes >= excess;
+    });
+  };
+  while (!pendingClosures.fitsPublished(closures.size(), closureBytes,
+                                        hasReused)) {
     const auto victim = std::min_element(
         closures.begin(), closures.end(), [](const auto &a, const auto &b) {
           return a.second.priority < b.second.priority;
@@ -1085,7 +1144,6 @@ auto SemanticVisitor::Impl::appendStagedWarnings(
 }
 
 auto SemanticVisitor::Impl::stagedWorkerFor(
-    const SemanticModel &stagingModel,
     const std::shared_ptr<ConstexprWorkBudget> &work) -> Impl & {
   std::size_t definitions = 0;
   for (const FunctionDecl *definition : constexprDefinitionsAnalyzed)
@@ -1110,15 +1168,9 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
                                          false, TrustedBodyAnalysis::Complete,
                                          sourceDebugProfile, compileLimits);
     worker.impl->catalog = catalog.snapshotForInstanceAnalysis();
-    worker.impl->semanticModel = stagingModel;
     worker.impl->macroLookup = macroLookup;
     worker.impl->macroLookupBase = macroLookupBase;
     worker.impl->nextExpansion = nextExpansion;
-    // The copy is a snapshot that outlives this evaluation. It must not keep
-    // the side channels (a late-demand probe's sink, a batch's call journal)
-    // an enclosing analysis lent the canonical model for its own duration.
-    worker.impl->semanticModel.setFunctionDemandSink(nullptr);
-    worker.impl->semanticModel.setCallJournal(nullptr);
     worker.impl->valueFlow = valueFlow;
     worker.impl->valueFlow.rebindCallables(worker.impl->catalog);
     for (const FunctionDecl *definition : constexprDefinitionsAnalyzed) {
@@ -1665,14 +1717,30 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   } else {
     const auto preparationStart = std::chrono::steady_clock::now();
     // Reanalysis may reset all body-local scopes and flow. Never run it on
-    // this in-progress visitor. A request-local snapshot reuses the ordinary
-    // semantic provider and exact declaration identities without lending it
-    // mutable caller state. It lives until HIR has consumed every concrete
-    // instance delta; the lowered HIR retains the synthetic syntax it uses.
+    // this in-progress visitor. The worker reads the canonical model and
+    // writes to its own instance delta. HIR consumes those deltas before
+    // returning and retains the synthesized syntax it uses.
+    std::unique_ptr<SemanticModel> stageBaseSnapshot;
     StagedInstanceProvider provider(
         *this,
-        [&]() -> SemanticInstanceProvider & {
-          return stagedWorkerFor(canonicalModel, context.work);
+        [&](const StagedInstanceProvider::InstanceRequest &analyze) {
+          auto &worker = stagedWorkerFor(context.work);
+          const SemanticModel *base = &canonicalModel;
+          // HIR can keep reading a delta after this callback returns. Give
+          // it a private base if those reads could affect an enclosing probe
+          // or instance-reuse journal.
+          if (canonicalModel.base || canonicalModel.reuseJournal ||
+              canonicalModel.functionDemandSink) {
+            if (!stageBaseSnapshot) {
+              stageBaseSnapshot =
+                  std::make_unique<SemanticModel>(canonicalModel);
+              stageBaseSnapshot->setFunctionDemandSink(nullptr);
+              stageBaseSnapshot->setCallJournal(nullptr);
+            }
+            base = stageBaseSnapshot.get();
+          }
+          const StagedBaseScope scope(worker, *base);
+          return analyze(worker);
         },
         [&](const StagedInstanceKeyView &request,
             SemanticInstanceAnalysis &analysis) {
@@ -1901,7 +1969,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         }
       }
     }
-    auto lowered = std::make_shared<StagedConstantResults::Closure>();
+    auto lowered =
+        std::make_shared<StagedConstantResults::Closure>(hir.program);
     lowered->root = root;
     lowered->requiresMir = stagedClosureRequiresMir(staged->program());
     lowered->steps = context.work->steps - stepsBefore;
@@ -1917,7 +1986,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     lowered->pendingCallees.erase(duplicates.begin(), duplicates.end());
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
-    lowered->hir = std::move(hir.program);
     lowered->staged = std::move(staged);
     // Like a result, a closure lowered while a layout query exhausted its
     // work is not a completed lowering.
@@ -1932,7 +2000,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     closure = std::move(lowered);
   }
-  const HirProgram &hirProgram = closure->hir;
   const MirProgram &mirProgram = closure->staged->program();
   const MirBodyAddress root = closure->root;
   MirConstantLimits limits{
@@ -1994,17 +2061,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     std::string executing;
     if (result.body.kind == MirBodyKind::Function) {
       if (const auto *instance =
-              hirProgram.findFunctionInstance(result.body.owner))
+              mirProgram.findFunctionInstance(result.body.owner))
         if (const auto *callee =
                 stagingModel.findFunction(instance->declaration))
           executing = callee->qualifiedName;
     } else if (result.body.kind == MirBodyKind::Constructor) {
       const auto *instance =
-          hirProgram.findConstructorInstance(result.body.owner);
+          mirProgram.findConstructorInstance(result.body.owner);
       if (instance != nullptr && instance->owner != 0 &&
-          instance->owner <= hirProgram.classInstances().size())
+          instance->owner <= mirProgram.classInstances().size())
         executing =
-            typeSpelling(hirProgram.classInstances()[instance->owner - 1].type);
+            typeSpelling(mirProgram.classInstances()[instance->owner - 1].type);
     }
     recordLimitExhaustion(context, result.exhaustedLimit, executing);
   }
@@ -2056,31 +2123,23 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       [&](MirBodyAddress address, MirBlockId blockId,
           MirInstructionId instructionId) -> std::optional<Token> {
     const auto *mirBody = findMirBody(mirProgram, address);
-    const HirBody *hirBody = nullptr;
-    if (address.kind == MirBodyKind::Function) {
-      if (const auto *function = hirProgram.findFunctionInstance(address.owner))
-        hirBody = &function->body;
-    } else if (address.kind == MirBodyKind::Constructor) {
-      if (const auto *constructor =
-              hirProgram.findConstructorInstance(address.owner))
-        hirBody = &constructor->body;
-    } else if (address.kind == MirBodyKind::Destructor) {
-      if (const auto *destructor =
-              hirProgram.findDestructorInstance(address.owner))
-        hirBody = &destructor->body;
-    }
-    if (mirBody != nullptr && hirBody != nullptr) {
+    const auto *locations = closure->locations(address);
+    if (mirBody != nullptr && locations != nullptr) {
       if (const auto *block = mirBody->findBlock(blockId)) {
         const auto located = [&](HirValueId id) -> std::optional<Token> {
-          const auto *value = hirBody->findValue(id);
-          if (value != nullptr && value->source != nullptr)
+          const auto value = std::ranges::find(
+              locations->values, id,
+              &StagedConstantResults::Closure::Locations::Value::id);
+          if (value != locations->values.end() && value->source != nullptr)
             return expressionToken(*value->source);
           return std::nullopt;
         };
         const auto statementLocated =
             [&](HirStatementId id) -> std::optional<Token> {
-          const auto *statement = hirBody->findStatement(id);
-          if (statement == nullptr)
+          const auto statement = std::ranges::find(
+              locations->statements, id,
+              &StagedConstantResults::Closure::Locations::Statement::id);
+          if (statement == locations->statements.end())
             return std::nullopt;
           if (statement->condition)
             if (auto token = located(*statement->condition))

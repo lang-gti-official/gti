@@ -8712,15 +8712,17 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       declarationOwnsBorrow ? declarationInfo->returnBorrowParameters
       : candidateOwnsBorrow ? function.returnBorrowParameters
                             : concreteBorrow.parameters;
-  // RFC 0004: a bare type-parameter result binds only the inputs written in
-  // that parameter, as the selected instance's own contract does.
+  // RFC 0004: a result borrowing only through type parameters binds only the
+  // inputs written in them, as the selected instance's own contract does.
   if (declarationInfo != nullptr && !genericContract &&
-      returnBorrowOrigin == BorrowOriginKind::Argument) {
+      (returnBorrowOrigin == BorrowOriginKind::Argument ||
+       returnBorrowOrigin == BorrowOriginKind::Receiver)) {
     FunctionInfo narrowed = *declarationInfo;
+    narrowed.returnType = function.returnType;
     narrowed.returnBorrowOrigin = returnBorrowOrigin;
     narrowed.returnBorrowParameter = returnBorrowParameter;
     narrowed.returnBorrowParameters = returnBorrowParameters;
-    narrowToTypeParameterSuppliers(narrowed);
+    narrowToTypeParameterSuppliers(narrowed, *declarationInfo);
     returnBorrowOrigin = narrowed.returnBorrowOrigin;
     returnBorrowParameter = narrowed.returnBorrowParameter;
     returnBorrowParameters = std::move(narrowed.returnBorrowParameters);

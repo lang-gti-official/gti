@@ -384,7 +384,7 @@ public:
   struct InstanceAnalysisScope {
     InstanceAnalysisScope(Impl &visitor, InstanceAnalysisKey instance)
         : visitor(visitor), detachedModel(std::move(visitor.semanticModel)),
-          baseModel(visitor.summaryBase ? *visitor.summaryBase : detachedModel),
+          baseModel(visitor.borrowedInstanceBase(detachedModel)),
           baseDiagnostics(std::move(visitor.diagnostics)),
           savedGenericParameterId(visitor.nextGenericParameterId),
           savedConstructorId(visitor.nextConstructorId),
@@ -471,7 +471,7 @@ public:
       visitor.requestSession.assertionsOwnedUpChain = false;
       if (!nested)
         openReanalyses->pop_back();
-      if (!visitor.summaryBase)
+      if (!visitor.summaryBase && !visitor.stagedBase)
         result.model.rebase(&visitor.semanticModel);
       return result;
     }
@@ -850,9 +850,8 @@ public:
   void publishInstanceAnalyses();
   void finishInstanceDiscovery() {
     publishInstanceAnalyses();
-    // Discovery has finished. Don't keep the staging copy of the model alive
-    // through MIR verification or in a retained editor context. A retry that
-    // evaluates another constant recreates it from the current model.
+    // Release the staging worker after discovery. A retry that evaluates
+    // another constant recreates it from the current catalog and flow state.
     stagedWorker = {};
   }
 
@@ -3363,6 +3362,9 @@ private:
   holdsOpaqueBorrows(const SemanticType &type,
                      std::vector<SemanticType> &visiting,
                      std::optional<AccessMode> access = std::nullopt) const;
+  // Whether an elided opaque result of a method of `owner` borrows the
+  // receiver, rather than relaying what the receiver holds.
+  [[nodiscard]] bool elidedOpaqueBorrowsReceiver(ClassId owner) const;
   // A by-value result whose borrows the result contract must name: one with
   // stored-reference paths, or one that holds opaque borrows.
   [[nodiscard]] bool isBorrowCarryingResult(const SemanticType &type) const;
@@ -3618,8 +3620,11 @@ private:
   // parameter: per declared parameter, whether its written type mentions it.
   [[nodiscard]] static std::optional<std::vector<bool>>
   typeParameterResultSuppliers(const FunctionInfo &function);
-  // Narrows an unannotated base result origin to those suppliers.
-  static void narrowToTypeParameterSuppliers(FunctionInfo &function);
+  // Narrows an unannotated base result origin to those suppliers, and one
+  // whose declared type holds borrows only through type parameters to the
+  // inputs `declared` writes in them.
+  void narrowToTypeParameterSuppliers(FunctionInfo &function,
+                                      const FunctionInfo &declared) const;
   // RFC 0004: whether an unannotated free or static function's carrier result
   // that no input can supply is implicitly `static`.
   [[nodiscard]] bool
@@ -9283,9 +9288,26 @@ private:
   CompileLimits compileLimits;
   // Only a synchronous result-summary worker has an external base. Its
   // caller is suspended until the worker and the instance delta have been
-  // destroyed. Longer-lived workers (in particular constexpr staging) must
-  // own their snapshots.
+  // destroyed.
   const SemanticModel *const summaryBase;
+
+  // Staging lends this base during a synchronous instance analysis. HIR
+  // consumes the resulting delta before the caller can mutate its model.
+  const SemanticModel *stagedBase = nullptr;
+  struct StagedBaseScope {
+    Impl &worker;
+    const SemanticModel *previous;
+    StagedBaseScope(Impl &worker, const SemanticModel &base)
+        : worker(worker), previous(std::exchange(worker.stagedBase, &base)) {}
+    ~StagedBaseScope() { worker.stagedBase = previous; }
+    StagedBaseScope(const StagedBaseScope &) = delete;
+    StagedBaseScope &operator=(const StagedBaseScope &) = delete;
+  };
+  const SemanticModel &borrowedInstanceBase(const SemanticModel &owned) const {
+    if (summaryBase)
+      return *summaryBase;
+    return stagedBase ? *stagedBase : owned;
+  }
 
   // ---- Staged constant evaluation worker --------------------------------
   // The model the constants required here stage against: this analyzer's
@@ -9296,12 +9318,9 @@ private:
     return reanalysisBase != nullptr ? *reanalysisBase : semanticModel;
   }
   // The analyzer a staged constexpr evaluation lowers its constant instance
-  // through. It copies the sealed catalog and the staging model, which is
-  // most of an evaluation's cost, so it is kept and reused while nothing it
-  // copied can have changed. The staging model is always the canonical model,
-  // but that model moves between this analyzer and each open reanalysis
-  // scope, so its address identifies nothing. The worker is keyed instead by
-  // what the model can have gained: the current declaration order, whether a
+  // through. It owns its catalog, flow state and visible definition sets,
+  // so it is kept while those inputs remain the same. The worker is keyed by
+  // the current declaration order, whether a
   // concrete reanalysis (which sees every analysed definition) is open, and
   // the constexpr definitions and constructors available. Completing the
   // primary analysis drops the worker. A late-demand batch does not: it
@@ -9321,8 +9340,7 @@ private:
   };
   StagedWorker stagedWorker;
   [[nodiscard]] Impl &
-  stagedWorkerFor(const SemanticModel &stagingModel,
-                  const std::shared_ptr<ConstexprWorkBudget> &work);
+  stagedWorkerFor(const std::shared_ptr<ConstexprWorkBudget> &work);
 };
 
 // The frozen analyzer of a trusted prefix (see semantic_preamble.h). It owns

@@ -6367,7 +6367,10 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                    (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
                     supplier != base.returnBorrowParameter);
           });
+      const bool opaqueResult = !containsBorrowedState(candidate.returnType) &&
+                                holdsOpaqueBorrows(candidate.returnType);
       if ((candidate.returnType.kind == SemanticType::Reference ||
+           opaqueResult ||
            (isAsyncTaskType(candidate.returnType) &&
             (hasExplicitBorrowContract(*candidate.declaration) ||
              hasExplicitBorrowContract(*base.declaration)))) &&
@@ -6376,11 +6379,14 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
             candidate.returnBorrowParameter != base.returnBorrowParameter) ||
            widensSuppliers)) {
-        Diagnostic diagnostic =
-            makeDiagnostic("GTI-S2042", DiagnosticPhase::Semantics,
-                           candidate.declaration->name(),
-                           "Override reference lifetime must use the same "
-                           "borrow origin as the base declaration.");
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2042", DiagnosticPhase::Semantics,
+            candidate.declaration->name(),
+            opaqueResult ? "Override result must borrow from the same "
+                           "inputs as the base declaration's result."
+                         : "Override reference lifetime must use the "
+                           "same borrow origin as the base "
+                           "declaration.");
         diagnostic.related.push_back(
             {tokenSpan(base.declaration->name()),
              "Base borrow-origin contract is declared here."});
@@ -10082,7 +10088,7 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
     updated.returnBorrowParameters = summary.parameters;
     updated.returnBorrowFields = summary.fields;
     updated.returnBorrowPlace = summary.place;
-    narrowToTypeParameterSuppliers(updated);
+    narrowToTypeParameterSuppliers(updated, updated);
     if (updated.returnBorrowOrigin == BorrowOriginKind::None &&
         implicitStaticCarrierResult(updated.returnType, updated.parameterTypes,
                                     updated.ownerClass, updated.staticMember,

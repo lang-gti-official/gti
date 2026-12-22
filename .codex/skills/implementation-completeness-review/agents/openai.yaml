@@ -1,0 +1,4 @@
+interface:
+  display_name: "GTI Implementation Completeness Review"
+  short_description: "Judge delivery against real user workflows"
+  default_prompt: "Use $implementation-completeness-review to review this change against the requested outcome and give an approval or rejection with evidence."

@@ -2825,6 +2825,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           FlowEffects wanted) {
   const auto *program = context.program;
   MirCarrierFlow result;
+  // The symbolic summary consumes effects and returned contents. Concrete
+  // verification additionally observes individual loan uses and reports
+  // where loans were read or already unavailable.
+  const bool observeLoanUses = !symbolicSummary;
   if (!body.findBlock(body.entry)) {
     result.complete = false;
     result.effectsComplete = false;
@@ -3473,12 +3477,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             }
           }
         }
-        join(expiredRead, knownExpired(operand));
-        join(read, knownRead(operand));
+        if (observeLoanUses) {
+          join(expiredRead, knownExpired(operand));
+          join(read, knownRead(operand));
+        }
       }
-      if (instruction.receiver)
+      if (observeLoanUses && instruction.receiver) {
         record(result.argumentReads, instruction.id, read);
-      if (instruction.receiver) {
         const auto receiverRead = knownRead(*instruction.receiver);
         const auto expiredReceiverRead = knownExpired(*instruction.receiver);
         record(result.receiverReads, instruction.id, receiverRead);
@@ -4400,42 +4405,44 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       }
       if (unmappedWrites && !assumedEffects)
         incompleteEffects();
-      if (instruction.destination &&
-          (instruction.kind == MirInstructionKind::Assign ||
-           instruction.kind == MirInstructionKind::Initialize)) {
-        const auto *destination = body.findPlace(*instruction.destination);
-        if (destination && (destination->root == MirPlaceRootKind::Loan ||
-                            std::any_of(destination->projections.begin(),
-                                        destination->projections.end(),
-                                        [](const auto &part) {
-                                          return part.kind ==
-                                                 MirProjectionKind::Dereference;
-                                        })))
-        // A write through an alias must keep the access loan alive too.
-        // Exact replacement of a direct local does not read its old value.
-        {
+      if (observeLoanUses) {
+        if (instruction.destination &&
+            (instruction.kind == MirInstructionKind::Assign ||
+             instruction.kind == MirInstructionKind::Initialize)) {
+          const auto *destination = body.findPlace(*instruction.destination);
+          if (destination &&
+              (destination->root == MirPlaceRootKind::Loan ||
+               std::any_of(destination->projections.begin(),
+                           destination->projections.end(),
+                           [](const auto &part) {
+                             return part.kind == MirProjectionKind::Dereference;
+                           })))
+          // A write through an alias must keep the access loan alive too.
+          // Exact replacement of a direct local does not read its old value.
+          {
+            const MirOperand access{.kind = MirOperandKind::Copy,
+                                    .place = *instruction.destination};
+            join(read, knownRead(access));
+            join(expiredRead, operandRead(body, state, access, true));
+          }
+        }
+        if (instruction.destination &&
+            (instruction.kind == MirInstructionKind::Drop ||
+             instruction.kind == MirInstructionKind::CleanupBeforeAssign)) {
           const MirOperand access{.kind = MirOperandKind::Copy,
                                   .place = *instruction.destination};
           join(read, knownRead(access));
           join(expiredRead, operandRead(body, state, access, true));
         }
+        if (instruction.loan &&
+            (instruction.kind == MirInstructionKind::ActivateBorrow ||
+             instruction.kind == MirInstructionKind::ParkRangeCursor ||
+             instruction.kind == MirInstructionKind::RestoreRangeCursor))
+          join(read, operandFact(body, state,
+                                 {.kind = MirOperandKind::Loan,
+                                  .loan = *instruction.loan}));
+        record(result.reads, instruction.id, read);
       }
-      if (instruction.destination &&
-          (instruction.kind == MirInstructionKind::Drop ||
-           instruction.kind == MirInstructionKind::CleanupBeforeAssign)) {
-        const MirOperand access{.kind = MirOperandKind::Copy,
-                                .place = *instruction.destination};
-        join(read, knownRead(access));
-        join(expiredRead, operandRead(body, state, access, true));
-      }
-      if (instruction.loan &&
-          (instruction.kind == MirInstructionKind::ActivateBorrow ||
-           instruction.kind == MirInstructionKind::ParkRangeCursor ||
-           instruction.kind == MirInstructionKind::RestoreRangeCursor))
-        join(read, operandFact(body, state,
-                               {.kind = MirOperandKind::Loan,
-                                .loan = *instruction.loan}));
-      record(result.reads, instruction.id, read);
       if (!read && !symbolicSummary &&
           std::any_of(body.loans.begin(), body.loans.end(),
                       [&](const MirLoan &loan) {
@@ -4558,21 +4565,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           result.unknownReadsAfterEnd.push_back(instruction.id);
         }
       }
-      if (instruction.kind == MirInstructionKind::CallInput &&
-          instruction.operands.size() == 1 &&
-          (instruction.operands.front().kind == MirOperandKind::BorrowRead ||
-           instruction.operands.front().kind == MirOperandKind::Loan)) {
-        const auto path = instruction.operands.front().place;
-        std::map<Root, Fact> passed;
-        if (referenceFieldContents(body, state, path, false, &passed) &&
-            referenceFieldContents(body, state, path, true) == empty())
-          result.referencePaths.insert_or_assign(instruction.id,
-                                                 std::move(passed));
-        else
-          result.referencePaths.erase(instruction.id);
+      if (observeLoanUses) {
+        if (instruction.kind == MirInstructionKind::CallInput &&
+            instruction.operands.size() == 1 &&
+            (instruction.operands.front().kind == MirOperandKind::BorrowRead ||
+             instruction.operands.front().kind == MirOperandKind::Loan)) {
+          const auto path = instruction.operands.front().place;
+          std::map<Root, Fact> passed;
+          if (referenceFieldContents(body, state, path, false, &passed) &&
+              referenceFieldContents(body, state, path, true) == empty())
+            result.referencePaths.insert_or_assign(instruction.id,
+                                                   std::move(passed));
+          else
+            result.referencePaths.erase(instruction.id);
+        }
+        record(result.unavailableReads, instruction.id, expiredRead);
+        result.complete = result.complete && ownLoans(read).has_value();
       }
-      record(result.unavailableReads, instruction.id, expiredRead);
-      result.complete = result.complete && ownLoans(read).has_value();
       Fact produced = producedInputs;
       Fact expiredProduced = expiredInputs;
       // Numerical bookkeeping can read/write memory without publishing a
@@ -5639,8 +5648,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // A call can relay or retain dependencies through receiver/arguments.
       // Until its checked store-effect summary participates in this flow,
       // do not use a caller's partial facts to shorten any loan.
-      if (instruction.kind == MirInstructionKind::Call && !checkedCallEffects &&
-          (!read || !read->empty()))
+      if (observeLoanUses && instruction.kind == MirInstructionKind::Call &&
+          !checkedCallEffects && (!read || !read->empty()))
         result.complete = false;
       // Reading a borrow to compute an integer/bool uses the loan but does
       // not make the independent scalar result carry that loan.
@@ -6074,28 +6083,30 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       result.complete = false;
       result.effectsComplete = false;
     }
-    Fact exitRead = empty();
-    Fact expiredExit = empty();
-    if (block->terminator.value) {
-      join(exitRead, operandRead(body, state, *block->terminator.value));
-      join(expiredExit,
-           operandRead(body, state, *block->terminator.value, true));
-    }
-    if (block->terminator.returnLoan) {
-      if (!body.findLoan(*block->terminator.returnLoan))
-        exitRead.reset();
-      else
-        join(exitRead,
-             Fact{std::vector<MirLoanId>{*block->terminator.returnLoan}});
-    }
     if (block->terminator.kind == MirTerminatorKind::Return)
       result.returned[id] =
           block->terminator.value
               ? operandFact(body, state, *block->terminator.value)
               : empty();
-    result.exits[id] = exitRead;
-    result.unavailableExits[id] = expiredExit;
-    result.complete = result.complete && ownLoans(exitRead).has_value();
+    if (observeLoanUses) {
+      Fact exitRead = empty();
+      Fact expiredExit = empty();
+      if (block->terminator.value) {
+        join(exitRead, operandRead(body, state, *block->terminator.value));
+        join(expiredExit,
+             operandRead(body, state, *block->terminator.value, true));
+      }
+      if (block->terminator.returnLoan) {
+        if (!body.findLoan(*block->terminator.returnLoan))
+          exitRead.reset();
+        else
+          join(exitRead,
+               Fact{std::vector<MirLoanId>{*block->terminator.returnLoan}});
+      }
+      result.exits[id] = exitRead;
+      result.unavailableExits[id] = expiredExit;
+      result.complete = result.complete && ownLoans(exitRead).has_value();
+    }
     std::vector<MirForwardDataflowEdge<State>> edges;
     const auto edge = [&](MirBlockId target, std::size_t ordinal,
                           const std::vector<MirOperand> &arguments) {
@@ -6145,12 +6156,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           if (const auto source = operandStorage(body, incoming, argument))
             aliases = source->roots;
         argumentAliases.push_back(std::move(aliases));
-        join(result.exits[id], operandRead(body, incoming, argument));
-        join(result.unavailableExits[id],
-             operandRead(body, incoming, argument, true));
+        if (observeLoanUses) {
+          join(result.exits[id], operandRead(body, incoming, argument));
+          join(result.unavailableExits[id],
+               operandRead(body, incoming, argument, true));
+        }
       }
-      result.complete =
-          result.complete && ownLoans(result.exits[id]).has_value();
+      if (observeLoanUses)
+        result.complete =
+            result.complete && ownLoans(result.exits[id]).has_value();
       pruneDeadValues(incoming, id, target);
       for (std::size_t index = 0; index < arguments.size(); ++index) {
         incoming.values[next->parameters[index].value] =
@@ -6410,6 +6424,8 @@ deriveSourceEffects(const MirBody &input,
   const auto &body = symbolic ? *symbolic : input;
   const auto flow = deriveFlow(body, context, true);
   bool completeEffects = flow.effectsComplete;
+  // Clear when a store's own source or destination stays unknown.
+  bool storesKnown = true;
   if (parameterBindings.size() != parameterTypes.size() &&
       !flow.storeInputsByTarget.empty()) {
     bool mapped = false;
@@ -6642,13 +6658,13 @@ deriveSourceEffects(const MirBody &input,
           continue;
       }
       if (!input) {
-        completeEffects = false;
+        completeEffects = storesKnown = false;
         continue;
       }
       for (const auto id : *input) {
         std::vector<Root> owners;
         if (!origins(origins, id, owners)) {
-          completeEffects = false;
+          completeEffects = storesKnown = false;
           continue;
         }
         for (const auto origin : owners) {
@@ -6671,6 +6687,9 @@ deriveSourceEffects(const MirBody &input,
   result.complete = completeEffects;
   if (!result.complete)
     result.returnedOrigins.reset();
+  result.unresolved = flow.incompleteEffectInstructions;
+  result.otherwiseComplete =
+      storesKnown && (flow.effectsComplete || !result.unresolved.empty());
   return result;
 }
 
@@ -7106,9 +7125,22 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     std::sort(next.effects.begin(), next.effects.end());
     next.effects.erase(std::unique(next.effects.begin(), next.effects.end()),
                        next.effects.end());
+    // So do the operations that keep a summary from being complete.
+    if (!current.complete) {
+      next.otherwiseComplete =
+          next.otherwiseComplete && current.otherwiseComplete;
+      next.unresolved.insert(next.unresolved.end(), current.unresolved.begin(),
+                             current.unresolved.end());
+    }
+    std::sort(next.unresolved.begin(), next.unresolved.end());
+    next.unresolved.erase(
+        std::unique(next.unresolved.begin(), next.unresolved.end()),
+        next.unresolved.end());
     if (current.complete == next.complete && current.effects == next.effects &&
         current.writeEffects == next.writeEffects &&
-        current.returnedOrigins == next.returnedOrigins)
+        current.returnedOrigins == next.returnedOrigins &&
+        current.unresolved == next.unresolved &&
+        current.otherwiseComplete == next.otherwiseComplete)
       continue;
     current = std::move(next);
     context.changed(id);

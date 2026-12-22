@@ -4633,22 +4633,23 @@ conditions, are still evaluated, so a genuine cycle still fails as above.
 
 Concrete reanalysis resets body scopes, so early HIR discovery uses a lazy,
 isolated semantic provider rather than reentering the unfinished caller. Its
-request-local snapshot copies the sealed catalog and the canonical semantic
-model, preserving declaration IDs and sharing the sealed callable registry. Ordinary
-instance analysis still produces each typed delta; there is no second generic
-resolver. The requesting analysis validates each returned delta against any
+request-local worker copies the sealed catalog and flow state, preserves
+declaration IDs, and shares the sealed callable registry. During synchronous
+instance analysis the worker reads the suspended caller's canonical semantic
+model and writes to its own delta. A derived base or one carrying an active
+demand probe or reuse journal uses a private snapshot. Ordinary instance analysis
+produces each typed delta. The requesting analysis validates each returned delta against any
 retained invalid effect query before staged HIR can execute it. The adapter uses
 non-owning argument views and materializes a lookup key only when such failures
 exist; this does not copy the caller's mutable effect graph into the worker.
-Non-generic closures do not allocate this snapshot. Instance deltas
-expire after the synchronous lowering operation. The snapshot is reused while
-the declaration order, whether a concrete reanalysis is open, and the
-available constexpr definitions and constructors are unchanged, and completing
-the primary analysis drops it. Its key never includes the model's address,
-which moves between the analyzer and each reanalysis scope. The copy drops the
-side channels an enclosing analysis lent the canonical model, a late-demand
-probe's demand sink and a batch's call journal, which do not outlive that
-analysis. Tests retain enclosing locals and live loans across this boundary.
+Non-generic closures do not allocate this worker. Instance deltas expire after
+the synchronous lowering operation. The worker retains its catalog and flow
+state while the declaration order, whether a concrete reanalysis is open, and
+the available constexpr definitions and constructors are unchanged. Its
+borrow of the current model ends when the instance analysis returns. HIR
+consumes its deltas before the caller resumes. A batch call journal stays on
+the caller's model. Tests retain enclosing locals and
+live loans across this boundary.
 Concrete semantic diagnostics are authoritative and cannot fall back to legacy
 execution.
 
@@ -4798,9 +4799,9 @@ Every constant request owns one `ConstexprWorkBudget`: the step count, the
 staging depth, the chain of staged evaluations being lowered and, after a
 failure, the exhausted limit with the function that was executing. The chain is
 bounded by the fixed `stagedNestingLimit` (64), separately from the configured
-call depth, because every staging level copies the semantic model into its
-worker; a target already on the chain is reported as a recursive or cyclic
-staged definition. Concrete reanalysis workers, nested staged evaluations and the
+call depth, because staging retains a separate analyzer, catalog and HIR
+preparation state at each level. A target already on the chain is reported as
+a recursive or cyclic staged definition. Concrete reanalysis workers, nested staged evaluations and the
 compatibility interpreter charge the same budget against the compilation's
 `CompileLimits` (`FrontendOptions::limits`), which every worker analyzer
 receives at construction. The MIR evaluator receives the remaining budget as
@@ -4814,8 +4815,8 @@ reset with it, so no reuse crosses a compilation or editor snapshot. It keys a
 staged evaluation by callee identity, generic substitution, constant arguments
 and receiver, and its environment: whether a concrete reanalysis is open and the
 constexpr definitions and constructors the worker may execute and HIR may lower.
-A successful value or void completion is replayed; the lowered call closure (HIR
-plus verified MIR, keyed without arguments and receiver) is executed again with
+A successful value or void completion is replayed; the lowered call closure
+(verified MIR and diagnostic locations, keyed without arguments and receiver) is executed again with
 new arguments instead of being lowered again, unless a pending constexpr callee
 it holds as a declaration has since been completed. A replay charges the steps the
 original evaluation, or the original lowering's nested work, consumed and
@@ -4824,16 +4825,26 @@ budget and the original staging depth is at least the current one; otherwise
 the request runs fresh and fails exactly as it would have. Failures and work
 done while a layout query exhausted its budget are never recorded.
 `FrontendOptions::reuseConstantEvaluations` disables both caches for tests that
-prove a program's diagnostics are identical either way. HIR retains the
-synthetic syntax it references, so a cached closure outlives its provider.
+prove a program's diagnostics are identical either way. The closure keeps
+the synthetic statement owners (including generated consuming ranges),
+expression pointers indexed by HIR value ID
+and condition and value IDs for statements in source functions, constructors
+and destructors. This preserves diagnostic lookup order after the request
+releases the full HIR. Resource-limit diagnostics obtain the callee and owner
+from the corresponding verified MIR instances.
 
-Pending and published closures share a request-local budget of 256 entries and
-256 MiB of estimated retained IR. A deferred write reserves its share until
-the body attempt commits or discards it. Admission and eviction account for preparation
-cost per estimated byte, recent use and reuse frequency. A closure larger than
-the byte budget still executes for its caller. Procedural macros can reuse
-portable expansions for identical written arguments. Across project builds
-this requires a fixed imported definition and dependency graph, the same
+Pending and published closures share a request-local limit of 256 entries.
+The ordinary budget is 256 MiB of estimated retained IR. To avoid repeated
+lowering when large implementations alternate, one published implementation
+that has already been reused can contribute up to 128 MiB of its own size
+outside that budget. The combined limit is 384 MiB. Eviction recalculates
+the allowance from the remaining entries. Pending writes always fit within
+the ordinary budget and reserve their share until commit or discard.
+Eviction considers preparation cost per estimated byte and reuse frequency
+and recency. A closure larger than 256 MiB still executes for its caller.
+
+Procedural macros can reuse portable expansions for identical written
+arguments. Across project builds this requires a fixed imported definition and dependency graph, the same
 limits, matching tokens and relative positions, and a top-level invocation.
 The result contains syntax and resource costs. The frontend parses it,
 relocates spans, assigns current hygiene contexts, charges the original work

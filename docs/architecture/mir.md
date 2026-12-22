@@ -3804,7 +3804,15 @@ from functions and moved into other storage.
   access. Suppliers are counted over a concrete pack's expanded lanes, as
   callers and MIR count them.
 - A method's elided result relays what the receiver holds and borrows no
-  supplier, as Rust's `fn clone(&self) -> Vec<T>` does. A result may likewise
+  supplier, as Rust's `fn clone(&self) -> Vec<T>` does. When the receiver's
+  class can hold no borrow it borrows the receiver instead, and so does every
+  virtual method and override, whose contracts must be equal
+  (`elidedOpaqueBorrowsReceiver`). What a generic class holds is unknown to its
+  declaration, so its methods relay. A read-only result may weaken a sole
+  `mut T&` input whose referent holds no borrows. When the declared result
+  holds borrows only through type parameters, `narrowToTypeParameterSuppliers`
+  leaves an instance only the inputs whose declared types mention them, and
+  never the receiver. A result may likewise
   relay what a reference parameter's referent holds, as `std::exchange` and
   Rust's `mem::replace` do. Callers take these contents from the callee's
   return relation, which covers `vector::clone`, `swap`, `exchange` and
@@ -3815,8 +3823,10 @@ from functions and moved into other storage.
   reference the result's type can hold may designate the formal's storage
   (`mayReferenceInto`; the formal's own entry loan only needs the result to be
   unable to reference the formal itself). Otherwise the return is rejected. The
-  body verifier admits a retired local group only when every path of it names a
-  caller-owned referent.
+  body verifier admits a retired local group only when every path of it names
+  storage the caller owns: a place in a reference formal's referent or in the
+  receiver, or one reborrowed from such a place (`callerOwnedOpaqueContents`).
+  Lambda bodies have no such proof and may not return these results.
 - Caller: the call's result loan is a Stored group over its suppliers. A result
   relayed from an input keeps that input's groups as well, unless its own loan
   covers them. A by-value supplier that holds nothing, such as an empty
@@ -3831,9 +3841,39 @@ from functions and moved into other storage.
   later one that can fail, and the result slot of a conditional, whose arms
   store their groups as an assignment on each path does. A callee that takes
   such a container by value destroys it: when the call completes to a built-in
-  scalar, or returns nothing, and has nowhere to store a borrow, the owners are
-  free for the next operand. The semantic check of later operands leaves these
-  results to loan flow.
+  scalar, or returns nothing, and no `mut` input or capture of it can hold a
+  borrow (`callKeepsNoBorrow`), the owners are free as soon as it returns, also
+  for a later argument of the same call. The semantic check of later operands
+  leaves these results to loan flow.
+- Cleanup: a local container whose elements observe their borrows keeps its
+  group until it is destroyed, and with it every loan the group was reborrowed
+  from (`observedAncestors`). A container made through `mut int& r` therefore
+  ends before the loan of `r`.
+  A group that several locals carry, as after
+  `outer.push_back(std::move(inner))`, lasts until the last carrier is
+  destroyed, unless its owner dies before that carrier (`heldByLaterDrop`). A
+  group made in a loop body and stored in a container declared before the loop
+  waits at the body's exit for that container (`pendingObserver`), unless a
+  local owner declared after the container is destroyed first. Such an owner
+  may have no destructor, as an `int` does not, so the walk reads the scopes'
+  bindings rather than their drops. A failure cleanup lowered before the store
+  that made a local carry the group may already end it, so
+  `reconcileRetainedFailureEndpoints` moves that end past the last drop of a
+  local that carries it. A cleanup-bound group has no conditional endpoint.
+  When one made in a branch or a loop reaches an outer local, its schedule does
+  not verify, and the body is lowered again with the group ending at its first
+  carrier, which rejects the outer local's cleanup. Should that lowering still
+  fail to verify, MIR rejects the program with GTI-S2017 at the group's
+  producer (`rejectUnverifiedBorrowingResult`), or else at the first call whose
+  container result borrows, instead of reporting an internal error. A by-value
+  argument that holds groups of several owners, such as a container of views of
+  two locals passed to `std::exchange`, names no single origin for the call's
+  result, so the call is rejected with GTI-S2017 until results can hold several
+  origins.
+- Unknown stores: a call that takes such a container, can write to storage and
+  has stores its summary cannot state is rejected. Stores that are unknown only
+  because the callee calls a virtual method are not (`unresolvedOnlyByDispatch`):
+  no override may keep what its base does not declare.
 - Transfer into storage: a value holding opaque borrows that is moved into a
   container (`push_back`, `insert`, `emplace_back`, assignment to an element,
   moving or swapping whole containers, any nesting depth) moves its groups into
@@ -4416,8 +4456,10 @@ carrier relation; a local or unavailable loan must not be replaced with a
 fabricated entry origin. Concrete flow keeps existing result loans authoritative. In the private
 symbolic summary, a proved by-value return relation can identify its formal
 contents even when the call also creates a fresh result loan with a direct
-binding origin. This does not replace the concrete loan, authorize reference
-access, or grant permission for a raw-storage operation.
+binding origin. Symbolic flow still computes the carrier state on each edge,
+the completeness of effects, the retaining stores and the returned contents.
+Individual reads, unavailable reads, reference paths at call inputs and exit
+loan observations belong to concrete flow verification.
 
 During lowering, a complete static source-call effect can attach the original
 shared groups to an owned destination binding. Source groups are captured before
