@@ -7417,7 +7417,8 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
     const std::vector<SemanticType> &parameterTypes, ClassId ownerClass,
     bool staticMember, IntrinsicKind intrinsic,
     std::optional<std::size_t> exactReturnParameter,
-    bool allowReadOnlyReferenceReborrow) const -> FunctionReturnBorrowSummary {
+    bool allowReadOnlyReferenceReborrow, const FunctionDecl *declaration) const
+    -> FunctionReturnBorrowSummary {
   FunctionReturnBorrowSummary summary;
   if (intrinsic != IntrinsicKind::None || !isBorrowCarryingResult(returnType)) {
     return summary;
@@ -7427,7 +7428,13 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
   if (ownerClass != 0 && !staticMember) {
     if (returnType.kind != SemanticType::Reference &&
         !containsBorrowedState(returnType) && holdsOpaqueBorrows(returnType)) {
-      if (elidedOpaqueBorrowsReceiver(ownerClass))
+      // A result naming a region the class binds, as `std::vector<View<a>>
+      // take() mut` in `Take<lifetime a>` does, holds what the receiver
+      // holds there and never borrows the receiver, dispatched or not.
+      if (elidedOpaqueBorrowsReceiver(ownerClass) &&
+          (declaration == nullptr ||
+           !explicitLifetimeResult(*declaration, parameterTypes, ownerClass)
+                .classBinder))
         summary.origin = BorrowOriginKind::Receiver;
       return summary;
     }
@@ -7496,9 +7503,9 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
         exactLane = lanes.size();
       SemanticType::appendExpandedArgument(lanes, parameterTypes[index]);
     }
-    return functionReturnBorrowSummary(returnType, lanes, ownerClass,
-                                       staticMember, intrinsic, exactLane,
-                                       allowReadOnlyReferenceReborrow);
+    return functionReturnBorrowSummary(
+        returnType, lanes, ownerClass, staticMember, intrinsic, exactLane,
+        allowReadOnlyReferenceReborrow, declaration);
   }
   // An open pack's lanes are unknown until a call names them, so the
   // declaration decides no supplier: each instance takes its contract from
@@ -7646,7 +7653,8 @@ auto SemanticVisitor::Impl::applyFunctionReturnBorrowSummary(
     CallableCandidate &function) const -> void {
   FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
       function.returnType, function.parameterTypes, function.ownerClass,
-      function.staticMember, function.record().intrinsic);
+      function.staticMember, function.record().intrinsic, std::nullopt, false,
+      function.declaration);
   const bool patternContract =
       function.declaration != nullptr &&
       patternResultContract(*function.declaration, function.returnType);
@@ -8163,7 +8171,7 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
     const FunctionDecl &function, const FunctionInfo &info) -> void {
   const FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
       info.returnType, info.parameterTypes, info.ownerClass, info.staticMember,
-      info.intrinsic);
+      info.intrinsic, std::nullopt, false, &function);
   const std::string code = info.returnType.kind == SemanticType::Reference
                                ? "GTI-S2017"
                                : "GTI-S2045";
