@@ -4669,6 +4669,13 @@ inline: integer arithmetic to 64 bits, fixed-size copies (all of them made
 `memcpy.inline`) and float conversions
 whose range check compares the value itself. `llvm.trunc`, `frem` and wide
 division are library calls on some target, so they are refused on every host.
+Before loading, the worker checks the image as the system loader will read
+it. A Mach-O image's chained fixups import nothing, and the older dyld-info
+form is refused. An ELF image's dynamic and relocation tables are read through
+its program headers. They may hold only the host's relative relocations, each
+writing an address inside the image to a writable, non-executable segment
+outside the dynamic table. There are no needed libraries, PLT, init or fini
+tags, flags or packed relocations.
 The loader checks the expected identity and version, resolves that one entry
 locally and removes the files after loading. Each invocation has fresh
 fixed-width storage. The caller validates status, result range, budget,

@@ -2,6 +2,7 @@
 #include "../compiler/staged_dependency_results.h"
 #include "../compiler/verified_macro_unit.h"
 #include "procedural_library.h"
+#include <cstdint>
 #include <source_location>
 
 namespace lang {
@@ -97,6 +98,10 @@ MirProceduralEvaluation validate(const ProceduralLowering &,
                                  MirProceduralRequest &, const Request &,
                                  const Response &);
 void verifyImage(std::string_view bytes, std::string_view symbol);
+// Parts of verifyImage, for images of either host format: what an ELF
+// image asks of the loader, and a Mach-O image's chained-fixups blob.
+void verifyElfLoad(std::string_view bytes, std::uint16_t machine);
+void verifyChainedFixups(std::string_view blob);
 // Whether the storage service checks its own invariants at the end of each
 // request: under GTI_COMPILER_VALIDATION, which a worker cannot read (it
 // starts with an empty environment), so its compiler passes it on in the

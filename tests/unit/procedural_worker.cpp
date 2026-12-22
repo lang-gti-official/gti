@@ -4,6 +4,7 @@
 #include "gti/lexer.h"
 #include "unit_test.h"
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <signal.h>
@@ -149,6 +150,35 @@ GTI_UNIT_TEST(procedural_worker) {
   require(digest(proof.library) == q.image);
   refuses([&] { verifyImage(proof.library, plan.symbol() + "_other"); });
   refuses([&] { verifyImage(proof.library.substr(0, 7), plan.symbol()); });
+  // The real link product, changed where the loader would read it.
+  const auto word = [&](const std::string &b, std::size_t at) {
+    std::uint32_t v;
+    std::memcpy(&v, b.data() + at, 4);
+    return v;
+  };
+  if (plan.host().os == "macos") {
+    bool fixups = false;
+    for (std::size_t at = 32, n = 0; n < word(proof.library, 16); ++n) {
+      if (word(proof.library, at) == 0x80000034) { // LC_DYLD_CHAINED_FIXUPS
+        auto imports = proof.library;
+        ++imports[word(imports, at + 8) + 16]; // imports_count
+        refuses([&] { verifyImage(imports, plan.symbol()); });
+        fixups = true;
+      }
+      at += word(proof.library, at + 4);
+    }
+    require(fixups);
+  } else {
+    std::uint64_t phoff, dynamic = 0;
+    std::memcpy(&phoff, proof.library.data() + 32, 8);
+    for (std::size_t i = 0; i < std::uint8_t(proof.library[56]); ++i)
+      if (word(proof.library, phoff + i * 56) == 2) // PT_DYNAMIC
+        std::memcpy(&dynamic, proof.library.data() + phoff + i * 56 + 8, 8);
+    require(dynamic != 0);
+    auto needed = proof.library;
+    needed[dynamic] = 1; // DT_NEEDED in place of the first tag
+    refuses([&] { verifyImage(needed, plan.symbol()); });
+  }
   for (auto i : {0u, 8u}) {
     auto bad = bytes;
     bad[i] ^= 1;
