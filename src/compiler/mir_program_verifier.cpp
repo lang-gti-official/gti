@@ -10675,7 +10675,8 @@ verifyMirAsyncReturn(const MirProgram &program,
 // owner is unknown, is rejected: unknown is never taken for none.
 [[nodiscard]] MirVerificationResult
 verifyMirOpaqueReturn(const MirProgram &program,
-                      const MirFunctionInstance &instance) {
+                      const MirFunctionInstance &instance,
+                      bool besideReference = false) {
   const MirBody &body = instance.body;
   const auto invalid = [&](std::string message) {
     return verificationFailure(body, instance.id, std::move(message));
@@ -10703,7 +10704,10 @@ verifyMirOpaqueReturn(const MirProgram &program,
     // below.
     break;
   }
-  if (!instance.returnBorrowFields.empty() || instance.completeReturnBorrow ||
+  // RFC 0003 M6: an object holding views beside a reference field also maps
+  // that field; the checks of an ordinary result prove the mapping.
+  if ((!besideReference && (!instance.returnBorrowFields.empty() ||
+                            instance.completeReturnBorrow)) ||
       instance.returnBorrowPlace ||
       std::any_of(suppliers.begin(), suppliers.end(), [&](std::size_t index) {
         return index >= instance.parameterTypes.size();
@@ -10859,6 +10863,14 @@ verifyMirOpaqueReturn(const MirProgram &program,
   if (instance.definitionKind == MirDefinitionKind::Source &&
       opaqueBorrowResult(program, instance.returnType))
     return verifyMirOpaqueReturn(program, instance);
+  // RFC 0003 M6: what an object holds beside its reference field leaves with
+  // it, so every group it returns must be of a supplier, as for a result
+  // holding only such borrows.
+  if (instance.definitionKind == MirDefinitionKind::Source &&
+      storedAndOpaqueBorrows(program, instance.returnType))
+    if (auto beside = verifyMirOpaqueReturn(program, instance, true);
+        !beside.valid())
+      return beside;
   if (instance.returnType.kind == SemanticType::Reference &&
       instance.returnBorrowOrigin != BorrowOriginKind::None &&
       instance.returnBorrowAccess != instance.returnType.referenceAccess) {
