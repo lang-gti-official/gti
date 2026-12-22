@@ -4274,6 +4274,18 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   const auto immutableDataLoan = [&](MirLoanId id) {
     return mir_detail::immutableStaticLoan(body, id, program);
   };
+  // The body loan a Return loan was published from, by the one Borrow that
+  // produces it.
+  const auto publishedReturnSource = [&](MirLoanId published) -> MirLoanId {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (!instruction.tombstone &&
+            instruction.kind == MirInstructionKind::Borrow &&
+            instruction.loan == published && instruction.operands.size() == 1 &&
+            instruction.operands.front().kind == MirOperandKind::Loan)
+          return instruction.operands.front().loan;
+    return 0;
+  };
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> conditionalViewDependencies;
   for (const auto &block : body.blocks)
@@ -9880,8 +9892,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             mir_detail::callerOwnedOpaqueContents(body, *body.findLoan(loan)) &&
             mir_detail::opaqueBorrowResult(*program, body.returnType))
           continue;
+        // RFC 0003 M6: so do those of views an object keeps beside its
+        // reference field, which publishes its own group as the return
+        // loan. Any other group such an object carries out escapes.
+        const bool viewsBesideReference =
+            block.terminator.kind == MirTerminatorKind::Return &&
+            block.terminator.returnLoan && program != nullptr &&
+            mir_detail::storedAndOpaqueBorrows(*program, body.returnType) &&
+            loan != publishedReturnSource(*block.terminator.returnLoan);
+        if (viewsBesideReference && body.findLoan(loan) &&
+            mir_detail::callerOwnedOpaqueContents(body, *body.findLoan(loan)))
+          continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
-            !block.terminator.returnLoan &&
+            (!block.terminator.returnLoan || viewsBesideReference) &&
             (plainStoredDependency(loan) ||
              mirBodyDependency(body, loan, true))) {
           auto rejected =

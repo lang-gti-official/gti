@@ -10005,6 +10005,35 @@ private:
                        });
   }
 
+  // RFC 0003 M6: the shared group a constructed object's reference field
+  // names, when the object also holds the shared groups of views kept beside
+  // that field, each a plain stored dependency. The object is carried by its
+  // own group, as one holding only the reference is; carrier flow keeps the
+  // views' groups on its value, and the body verifier lets a return carry
+  // them out only when the caller owns what they borrow.
+  [[nodiscard]] MirLoanId heldBesideViews(HirValueId id) const {
+    const HirValue *value = findValue(id);
+    const auto direct = valueLoans.find(id);
+    if (value == nullptr || direct == valueLoans.end() || direct->second == 0 ||
+        direct->second > output.loans.size() ||
+        !storedAndOpaqueBorrows(value->info.type))
+      return 0;
+    const MirLoan &own = output.loans[direct->second - 1];
+    if (own.kind != MirLoanKind::Stored || own.access != AccessMode::ReadOnly ||
+        own.exclusiveSource)
+      return 0;
+    const auto held = copiedValueContents.find(id);
+    if (held == copiedValueContents.end() ||
+        !held->second.contains(direct->second) ||
+        held->second.groups.size() < 2)
+      return 0;
+    for (const auto group : held->second.groups)
+      if (group != direct->second &&
+          !mirPlainSharedDependency(output.findLoan(group), false))
+        return 0;
+    return direct->second;
+  }
+
   // A stored group describes external referents, not every field of the
   // object carrying them. Only exclude it on an exact field divergence
   // from every path; a prefix or an opaque projection cannot prove that.
@@ -23036,6 +23065,9 @@ private:
                     });
     if (retainsSeveral)
       retainedLoan = 0; // Preserve every content group, not the accessor shell.
+    else if (retainedLoan == 0 && binding && statement.value &&
+             binding->info.type.kind != SemanticType::Reference)
+      retainedLoan = heldBesideViews(*statement.value);
     if (retainedLoan != 0) {
       // A reference binding's loan is the one MIR selected for it above. A
       // by-value carrier's is MIR's decision too (carrierBindingLoan).
@@ -25342,6 +25374,8 @@ private:
               retained = dependency;
             }
           }
+          if (retained == 0)
+            retained = heldBesideViews(*statement.value);
           if (retained == 0 || retained > output.loans.size()) {
             const auto contents = copiedContentsForValue(*statement.value);
             // A shared copy can carry several independent groups. Keep them

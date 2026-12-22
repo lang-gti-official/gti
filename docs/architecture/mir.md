@@ -3933,6 +3933,14 @@ from functions and moved into other storage.
   through a reference formal does (`opaqueCarrierField`). A store of it
   through the reference field therefore reaches the caller's storage with
   what the object holds.
+  A function returning such an object publishes its reference field's shared
+  group as the return loan, as for an object holding only the reference
+  (`heldBesideViews`); a local initialized by the construction is carried by
+  that group too. The views' groups stay on the returned value. The body
+  verifier lets them leave with it only when every path they borrow is
+  storage the caller owns (`callerOwnedOpaqueContents`), and the opaque-return
+  proof then checks each returned group against the result's suppliers, as for
+  a result holding only opaque borrows.
 - Reassignment: an assignment to a local that holds opaque borrows ends the
   groups of the old value and keeps those of the new one. At a join the local
   keeps the groups of every path (`provenJoin`). Lowering and carrier flow
