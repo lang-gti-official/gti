@@ -1,0 +1,34 @@
+// A holder whose owned field was taken by a consuming method can be assigned
+// again as a whole.
+//@ run-pass
+//@ opt: O3
+//@ reason: The constant values must not depend on the optimization level.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class I { public: mut int z = 7; constexpr I() {} constexpr I(int k) : z(k) {} ~I() { this.z = 0; } };
+class H { public: mut std::unique_ptr<I> p; mut int n = 0; constexpr H(int k) : p(std::make_unique<I>(k)), n(k) {} constexpr std::unique_ptr<I> take() && { return std::move(this.p); } constexpr void put(int k) mut { this.p = std::make_unique<I>(k); } constexpr void drop() mut { this.p.reset(); } };
+class W { public: mut H a = H(1); mut H b = H(2); constexpr W() {} constexpr std::unique_ptr<I> ta() && { return std::move(this.a.p); } constexpr int cycle(int k) mut { std::unique_ptr<I> t = std::move(this.a.p); this.a.p = std::make_unique<I>(k); return t->z; } };
+class S { public: mut std::string s{}; mut int n = 0; constexpr S(int k) : s("abc"), n(k) {} constexpr std::string take() && { return std::move(this.s); } };
+constexpr int once(int k) { H h = H(k); std::unique_ptr<I> t = std::move(h).take(); return t->z; }
+constexpr int full(int k) { H h = H(k); return h.p->z; }
+constexpr int part(int k) { H h = H(k); int n = h.n; { std::unique_ptr<I> t = std::move(h).take(); } return n; }
+constexpr int sonce(int k) { S s = S(k); int n = s.n; std::string t = std::move(s).take(); return int(t.size()) + n; }
+constexpr int sfull(int k) { S s = S(k); return int(s.s.size()) + s.n; }
+constexpr int c_take_then_put() { mut H h = H(3); { std::unique_ptr<I> t = std::move(h).take(); } h = H(8); return h.p->z; }
+constexpr int c_field_then_whole_assign() { mut H h = H(3); std::unique_ptr<I> t = std::move(h).take(); h = H(9); return h.p->z * 10 + t->z; }
+constexpr int c_field_then_whole_move() { mut H h = H(3); h.drop(); mut H g = std::move(h); g.put(6); return g.p->z; }
+constexpr int c_drop_put_drop() { mut H h = H(3); h.drop(); h.put(4); h.drop(); h.put(5); return h.p->z; }
+constexpr int c_take_then_put_value = c_take_then_put();
+constexpr int c_field_then_whole_assign_value = c_field_then_whole_assign();
+constexpr int c_field_then_whole_move_value = c_field_then_whole_move();
+constexpr int c_drop_put_drop_value = c_drop_put_drop();
+int main() {
+  if (c_take_then_put_value != c_take_then_put() || c_take_then_put_value != 8) return 1;
+  if (c_field_then_whole_assign_value != c_field_then_whole_assign() || c_field_then_whole_assign_value != 93) return 2;
+  if (c_field_then_whole_move_value != c_field_then_whole_move() || c_field_then_whole_move_value != 6) return 3;
+  if (c_drop_put_drop_value != c_drop_put_drop() || c_drop_put_drop_value != 5) return 4;
+  return 0;
+}

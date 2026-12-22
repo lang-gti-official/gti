@@ -1,0 +1,15 @@
+// Nested staging resolves independent specializations while preserving the enclosing local.
+consteval bool nonzero<uint64_t N>() { return N != 0; }
+
+constexpr int evaluate<uint64_t N>() {
+  int local = int(N);
+  if constexpr (nonzero<N>()) {
+    return local + 3;
+  }
+  return local + 1;
+}
+
+static_assert(evaluate<0>() == 1);
+static_assert(evaluate<4>() == 7);
+static_assert(evaluate<0>() == 1);
+int main() { return 0; }

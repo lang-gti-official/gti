@@ -1,0 +1,22 @@
+// After a consuming call on a field takes its value, reading that field
+// through another path is refused.
+import std.optional;
+import std.string;
+class Q {
+public:
+  mut std::optional<std::string> s = std::optional<std::string>(std::string("abc"));
+  constexpr Q() {}
+  constexpr int take() && {
+    unsafe {
+      auto q = &this.s;
+      std::string t = std::move(s).value();
+      return int(t.size()) + int((*q).value().size());  //~ ERROR GTI-S2057 The initializer for constexpr binding 'value' reads a binding that is not constexpr.
+    }
+  }
+};
+constexpr int taken() {
+  mut Q a = Q();
+  return std::move(a).take();
+}
+constexpr int value = taken();
+int main() { return value; }

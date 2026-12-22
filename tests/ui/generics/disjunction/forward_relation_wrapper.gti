@@ -1,0 +1,9 @@
+// Transparent wrappers preserve the resolved subjects and polarity of a relationship.
+import std.meta;
+constexpr bool different<T, U>() { return !std::meta::is_same<T, U>(); }
+constexpr bool other<U, T>() { return different<T, U>(); }
+int need<T>() requires different<T, int>() || std::meta::is_same<T, bool>() { return 0; }
+int relay<T>() requires std::meta::is_same<T, bool>() || other<int, T>() {
+    return need<T>();
+}
+int main() { return relay<bool>(); }

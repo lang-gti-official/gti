@@ -5352,7 +5352,8 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
                            function->parameters().back().pack.has_value(),
           .entryPoint = !classMember && scope.empty() &&
                         (function->name().lexeme == "main" ||
-                         function->asyncProgramEntry()) &&
+                         function->asyncProgramEntry() ||
+                         function->generatedTestEntry()) &&
                         (sourceGraph == nullptr ||
                          currentSourceUnit == sourceGraph->entryUnit()),
           .staticMember = classMember && function->isStatic(),

@@ -2137,7 +2137,7 @@ auto SemanticVisitor::Impl::activeRequirementsImply(
       proof.capability = predicateCapabilityFor(
           *item.syntax, item.arguments,
           item.lookupScope ? &*item.lookupScope : nullptr,
-          /*admitNegation=*/true);
+          /*forImplication=*/true);
     return append(std::move(proof));
   };
   const auto required = tree(requirements, expression, root, 0);
@@ -2167,6 +2167,13 @@ auto SemanticVisitor::Impl::activeRequirementsImply(
       return implies(provided, b.left) || implies(provided, b.right);
     if (a.kind == ConstraintExpressionKind::Conjunction)
       return false;
+    // Matching a relation proves just this leaf. Do not substitute one
+    // subject for the other or expose facts from a single alternative.
+    if (a.capability && b.capability && a.capability->relation &&
+        a.capability->relation == b.capability->relation &&
+        a.capability->negated == b.capability->negated &&
+        a.capability->arguments == b.capability->arguments)
+      return true;
     if (a.capability && b.capability &&
         a.capability->atomic != GenericConstraintKind::None &&
         b.capability->atomic != GenericConstraintKind::None &&

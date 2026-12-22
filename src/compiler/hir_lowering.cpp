@@ -42,6 +42,7 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph),
         packageConstructors(scope.packageConstructors),
+        recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
@@ -3213,6 +3214,9 @@ private:
                            });
           if (value != body.values.end()) {
             concrete.functionTarget = value->functionTarget;
+            if (value->writtenUse && concrete.functionTarget &&
+                lowered.callableType.kind == SemanticType::FunctionItem)
+              value->writtenUse->functionItemParameter = true;
             concrete.lambdaTarget = value->lambdaTarget;
             if (value->nativeCalleeType)
               concrete.nativeCalleeType = *value->nativeCalleeType;
@@ -8981,6 +8985,33 @@ private:
       }
     }
 
+    if (recordWrittenUses &&
+        (value.kind == HirValueKind::FunctionItem || value.functionTarget ||
+         value.sourceLocation || !value.defaultArguments.empty())) {
+      const auto *call = exprAs<Call>(raw);
+      const auto *use = call ? call->callee().get() : raw;
+      const Token *name = nullptr;
+      if (const auto *variable = exprAs<Variable>(use))
+        name = &variable->name();
+      else if (const auto *qualified = exprAs<QualifiedName>(use))
+        name = &qualified->name().last();
+      else if (const auto *member = exprAs<Get>(use))
+        name = &member->name();
+      if (name && !name->generated && !name->expansion &&
+          (call || value.kind == HirValueKind::FunctionItem)) {
+        HirWrittenUse written{name->lexeme, name->source, name->position};
+        if (call) {
+          const auto &paren =
+              call->leftParen() ? *call->leftParen() : call->paren();
+          if (!paren.generated && !paren.expansion &&
+              paren.source.text() == name->source.text()) {
+            written.callPosition = paren.position;
+            written.callLine = paren.line;
+          }
+        }
+        value.writtenUse = std::move(written);
+      }
+    }
     const HirValueId id = value.id;
     body.values.push_back(std::move(value));
     output.program.sourceValueIds[raw].push_back(id);
@@ -9008,6 +9039,7 @@ private:
   LoweringReuse *reuse = nullptr;
   const SourceGraph *packageGraph;
   bool packageConstructors = false;
+  bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
   std::optional<std::map<std::string, SymbolId>> packageRoots;

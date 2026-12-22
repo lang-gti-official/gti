@@ -1,0 +1,29 @@
+// A lambda that captures a reference reached through a carrier's stored
+// reference keeps it borrowed. Growing the owner while the lambda is live is
+// rejected at the growth, not where the reference is reached.
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+
+int main() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  auto f = [&e]() -> int32_t { return e; };
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return f() - 1;
+}

@@ -7,6 +7,8 @@
 
 namespace lang::native_llvm {
 
+class AdmissionTypeIndex;
+
 // Representation-only predicates over sealed capability identities. Public
 // admission additionally needs the native shell's lifecycle schedule.
 [[nodiscard]] std::optional<SemanticType>
@@ -22,7 +24,8 @@ struct MutexComposition final {
   bool closure = false;
 };
 [[nodiscard]] std::optional<MutexComposition>
-mutexComposition(const MirProgram &program, const SemanticType &type,
+mutexComposition(const MirProgram &program, const AdmissionTypeIndex &types,
+                 const SemanticType &type,
                  const std::function<bool(const SemanticType &)> &leaf);
 [[nodiscard]] std::optional<SemanticType>
 nativeMutexConstructor(const MirProgram &program,

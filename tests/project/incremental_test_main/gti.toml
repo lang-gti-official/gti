@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "incremental-test-main"
+version = "0.1.0"
+[targets.manual-suite]
+kind = "test"
+root = "main.gti"

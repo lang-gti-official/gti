@@ -1,0 +1,16 @@
+manifest-version = 1
+[package]
+name = "single-pass-test-suites"
+version = "0.1.0"
+
+[targets.bare]
+kind = "test"
+root = "bare.gti"
+
+[targets.legacy]
+kind = "test"
+root = "legacy.gti"
+
+[targets.rows]
+kind = "test"
+root = "rows.gti"

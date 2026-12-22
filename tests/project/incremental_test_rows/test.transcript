@@ -1,0 +1,28 @@
+// A named test can rebuild its body, while changed arguments and labels update dispatch.
+env GTI_EDIT_COMPARE=1
+$ gti test cases -O0 --list --verbose --progress never
+stdout: cases: drink/coffee
+stdout: cases: drink/tea
+!stderr: compiled only
+$ python3 -c "from pathlib import Path; p = Path('rows.gti'); p.write_text(p.read_text().replace(' before', ' after'))"
+$ gti test cases -O0 --filter drink/coffee --exact --format json --verbose --progress never
+stderr: compiled only 1 edited function
+stdout: "name":"drink/coffee","status":"passed"
+stdout: "name":"drink/tea","selected":false,"skip_reason":"filtered"
+stdout: "output":"row 7 after
+stdout: "discovered":2,"selected":1,"started":1,"completed":1,"passed":1
+!stdout: row 1 after
+!stdout: row 7 before
+$ python3 -c "from pathlib import Path; p = Path('rows.gti'); p.write_text(p.read_text().replace('coffee', 'zest'))"
+$ gti test cases -O0 --filter drink/zest --exact --format json --verbose --progress never
+!stderr: compiled only
+stdout: "name":"drink/zest","status":"passed"
+stdout: "output":"row 7 after
+stdout: "discovered":2,"selected":1,"started":1,"completed":1,"passed":1
+!stdout: drink/coffee
+// Change the argument without changing the label.
+$ python3 -c "from pathlib import Path; p = Path('rows.gti'); p.write_text(p.read_text().replace(', 7)', ', 1)'))"
+$ gti test cases -O0 --filter drink/zest --exact --format json --verbose --progress never
+stdout: "name":"drink/zest","status":"passed"
+stdout: "output":"row 1 after
+!stdout: row 7 after

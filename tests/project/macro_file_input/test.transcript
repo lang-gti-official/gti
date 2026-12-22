@@ -10,10 +10,17 @@ stderr: gti: cache miss
 $ gti run -v --progress=never
 ? 173
 stderr: gti: cache hit
+// A source edit outside the macro calls reuses the expansions and records their files again.
+$ sh -c "sed 's/version() - 1/version() - 2/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run -v --progress=never
+? 172
+stderr: reused 3 dependency macro expansions
+$ sh -c "sed 's/version() - 2/version() - 1/' src/main.gti > edit && mv edit src/main.gti"
 $ sh -c "sed 's/brand: 7/brand: 9/' theme.css > edit && mv edit theme.css"
 $ gti run -v --progress=never
 ? 193
 stderr: gti: cache miss
+!stderr: dependency macro expansion
 $ gti run -v --progress=never
 ? 193
 stderr: gti: cache hit
@@ -27,6 +34,7 @@ $ sh -c "echo 'x --shade-brand: 5;' > overrides.css"
 $ gti run -v --progress=never
 ? 154
 stderr: gti: cache miss
+!stderr: dependency macro expansion
 $ rm overrides.css
 $ gti run -v --progress=never
 ? 194

@@ -1,0 +1,38 @@
+// Interior mutability through a mutex or an atomic does not make a source
+// shareable while a result obtained through exclusive access to it is
+// live: locking the mutex or storing to the atomic through a shared path
+// is rejected until the result's last use.
+//@ execution-profile: concurrent
+import std.atomic;
+import std.mutex;
+import std.vector;
+
+struct Locked {
+  mut std::vector<int> data;
+  std::mutex<int> lock;
+  Locked() : data(std::vector<int>()), lock(std::mutex<int>(0)) {}
+  std::vector<int>& items() mut { return this.data; }
+  void poke() {
+    mut auto g = this.lock.lock();
+    g.get() = 3;
+  }
+};
+int mutex_shared_call(mut Locked& s) {
+  auto& r = s.items();
+  s.poke();  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+struct Counted {
+  mut std::vector<int> data;
+  std::atomic<int> count;
+  Counted() : data(std::vector<int>()), count(std::atomic<int>(0)) {}
+  std::vector<int>& items() mut { return this.data; }
+};
+int atomic_shared_store(mut Counted& s) {
+  auto& r = s.items();
+  s.count.store(4);  //~ ERROR GTI-S2017
+  return int(r.size());
+}
+
+int main() { return 0; }

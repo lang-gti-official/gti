@@ -1,0 +1,9 @@
+export module library;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr digit(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    if (std::syntax::adjacent(input, 0u64))
+        return std::syntax::parse(std::syntax::literal("5", at));
+    return std::syntax::parse(std::syntax::literal("7", at));
+}

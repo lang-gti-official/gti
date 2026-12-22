@@ -1,0 +1,10 @@
+// Two independently selected rows share a function body.
+[[test("tea", 1)]]
+[[test("coffee", 7)]]
+void drink(int value) {
+    if (value == 7) {
+        std::println("row 7 before");
+    } else {
+        std::println("row 1 before");
+    }
+}

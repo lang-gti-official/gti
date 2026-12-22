@@ -1662,6 +1662,10 @@ and class scopes. Cycles, ambiguity and opaque computations supply no implied
 type fact. This index never selects executable calls or interprets an arbitrary
 predicate; concrete predicate validation and constant execution remain the
 ordinary semantic/constexpr path.
+For implication, a trusted `meta_type_relation` leaf retains the selector,
+both substituted subjects in order and its polarity. An exact match proves
+that leaf across distinct source expressions. It adds no operation or
+substitution to the open body's environment.
 Unary fact sets are closed over semantic implications before disjunctions are
 intersected, both while registering concepts and while checking active
 requirements. This retains common guarantees of distinct primitive categories
@@ -2598,8 +2602,8 @@ diagnostics under complete analysis.
 
 ### Application return reuse
 
-[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) admits
-a subset of the scalar queries in the stage 3 experiment. The shared
+The [application return cache](https://github.com/lang-gti-official/rfcs/pull/18)
+replays specific checked expressions. The shared
 `analyzeFunctionBody` path asks `analyzeApplicationReturn` after registration,
 signature checks and parameter binding. A hit replaces statement checking
 for a single return. Enclosing flow checks, function contracts, HIR, MIR
@@ -2619,7 +2623,10 @@ answer. Larger requests fall back to normal checking. A missing result,
 eviction or `FrontendOptions::reuseApplicationBodies = false` leaves all
 semantic work on the ordinary path. The semantic body census counts fresh
 statement checks. The two application hit counters count restored returns
-separately from whole instance reuse.
+separately from whole instance reuse. To judge usefulness, compare ordinary
+multi-file edits with fresh checks. Include calls, generic functions and
+borrowed values where relevant. Count misses and invalidations alongside
+hits and measure the remaining analysis time.
 
 ### Instance Reuse Across Snapshots
 
@@ -3787,7 +3794,7 @@ generic static identity.
 
 M-OWN-01 adopted one value-owned `PlaceKey` and an exhaustive equal,
 directional-prefix, disjoint, or may-alias relation in
-[`place-and-ownership-state.md`](../plans/place-and-ownership-state.md).
+[`place-and-ownership-state.md`](../plans/archive/place-and-ownership-state.md).
 Semantics owns source place formation, call-origin substitution, ownership
 events, source control-flow state, and diagnostics. This preserves ADR 001 and
 keeps ownership diagnostics available before concrete-instance lowering. HIR
@@ -4045,7 +4052,7 @@ re-establishes its exact dependency in the caller rather than inventing a new
 root. Uses, endpoints and suspension are MIR's.
 
 A value whose class type has no borrowed state can still carry one owner
-dependency at a direct text field (`L-OWN-02`, phase 1). Constructor and
+dependency at a direct text field. Constructor and
 designated-construction selection mark the call `dependentTextPublication`
 and record a `BorrowedFieldOrigin` from the dynamic argument to the field.
 They do not record a complete dependency set: like a dynamic view, the value
@@ -4069,7 +4076,7 @@ text fields of its formals and receiver for relays. Such a scope is a
 non-generic, non-virtual GTI function or method body, including a method of
 a generic class, outside lambdas, constructors and destructors. The ownerless
 obligations it used to infer for callers (`FunctionInfo::ownerlessTextFields`
-and `ownerlessTextParameters`) are retired (L-OWN-02 phase 4):
+and `ownerlessTextParameters`) are retired:
 `requireOwnerlessTextParameter` and `requireOwnerlessTextField` record
 nothing, and a store of a formal's text is checked as a borrow by MIR, whose
 store summary tells callers what the function keeps. The bookkeeping below
@@ -4105,7 +4112,7 @@ Inside the scope:
   result is a reference to text, and it lets `recordTextFieldCall` relay a
   dependent receiver before the concrete callee exists.
 - `finalizeTextFieldContracts` visits each unconsumed use; it records no
-  requirement since phase 4.
+  requirement.
 
 A return of one such field publishes a field-sourced result in the shared
 summary instead of a requirement: `returnBorrowOrigin` is Argument or
@@ -4165,7 +4172,7 @@ set is recorded for it.
   records it as its retained loan, as a local initialized from a published
   field read does, and an `auto&` binding is `GTI-S2045`.
 
-Phase 2b publishes through payload-enum fields at a path `[field, payload]`:
+Publication flows through payload-enum fields at a path `[field, payload]`:
 - `ownerlessTextConstructorInputs` also recognizes, from declarations, an
   initializer `field(E::v(formal))` or `field(E<T>::v(std::move(formal)))`
   whose enum, resolved in the class's namespace, is the field's type. Each
@@ -4218,7 +4225,7 @@ Phase 2b publishes through payload-enum fields at a path `[field, payload]`:
   publishable argument type there, and a call relays and forwards nothing
   into it, so a container cannot store a dependent value.
 
-Phase 2c publishes through conversions, constructor field relays and
+Publication flows through conversions, constructor field relays and
 returns:
 - A contextual construction's one expression node is both the argument and
   the converted value. `recordContextualConstruction` notes a dependent
@@ -4245,10 +4252,9 @@ returns:
   or receiver's payload-enum field at any read other than the switch subject
   being analyzed (`observedSwitchSubject`). An instance analysis reads its
   receiver at the instance type, so a type-parameter field that is a payload
-  enum there is covered. Before 0.468.0, copying, borrowing or storing such
-  a field let a dependent value's payload escape.
+  enum there is covered. Check copies, borrows and stores for escaping payloads.
 
-Phase 3 nests dependent values in fields and payloads:
+Publication nests dependent values in fields and payloads:
 - `ConstructorTextInput::wholeValue` records an initializer storing a
   by-value formal of a nested text class (`nestedTextClass`: a publishable
   class with a text path under it) whole in a field or payload of its type,
@@ -4304,7 +4310,7 @@ region for a carrier reference (GTI-S2127 unless it outlives the result),
 and, for a by-value parameter, storage that MIR reports escaping.
 
 A function may return a fresh value that holds one of its by-value text
-formals in a direct text field (phase 2a). Its `publishedTextFields` lists
+formals in a direct text field. Its `publishedTextFields` lists
 each such (formal, field) relay; it is a callee fact, not a return-borrow
 summary, so an ownerless call keeps no result borrow.
 - `relayReturnedTextFormal` runs at a construction of the function's own
@@ -4341,7 +4347,7 @@ A dependent argument or receiver records a `TextDependentRelay` with its
 designated fields, while its scope is live. The request's own finalization
 consumes it once every body that feeds the relays is analyzed. A callee that
 keeps the text is checked by MIR through its store summary; the semantic
-`GTI-S2045` for a relay into such a callee is retired (L-OWN-02 phase 4). A callee that returns a
+`GTI-S2045` for a relay into such a callee is retired. A callee that returns a
 reference to text records a relay only as a receiver relay: its
 `returnedTextReference` names the receiver's direct text field that each of
 its returns designates. `textReferenceReturnSummary` computes it before
@@ -4379,7 +4385,7 @@ ownerless. The tracking is flow-insensitive, as MIR, which sees every write of
 a local, is: a local view that is ever given such text holds it for its whole
 scope. `finalizeCapturedText` decides the escapes when the body completes. A
 function return reports `GTI-S2045` with a captured-text hint; a store is
-checked as a borrow by MIR (L-OWN-02 phase 4); an argument's call use is
+checked as a borrow by MIR; an argument's call use is
 marked as not ownerless; and a lambda return sets the lambda's
 `capturedTextResult`, which makes each call of
 it captured text again. Forming a GTI invocation pointer from such a lambda is
@@ -4627,22 +4633,23 @@ conditions, are still evaluated, so a genuine cycle still fails as above.
 
 Concrete reanalysis resets body scopes, so early HIR discovery uses a lazy,
 isolated semantic provider rather than reentering the unfinished caller. Its
-request-local snapshot copies the sealed catalog and the canonical semantic
-model, preserving declaration IDs and sharing the sealed callable registry. Ordinary
-instance analysis still produces each typed delta; there is no second generic
-resolver. The requesting analysis validates each returned delta against any
+request-local worker copies the sealed catalog and flow state, preserves
+declaration IDs, and shares the sealed callable registry. During synchronous
+instance analysis the worker reads the suspended caller's canonical semantic
+model and writes to its own delta. A derived base or one carrying an active
+demand probe or reuse journal uses a private snapshot. Ordinary instance analysis
+produces each typed delta. The requesting analysis validates each returned delta against any
 retained invalid effect query before staged HIR can execute it. The adapter uses
 non-owning argument views and materializes a lookup key only when such failures
 exist; this does not copy the caller's mutable effect graph into the worker.
-Non-generic closures do not allocate this snapshot. Instance deltas
-expire after the synchronous lowering operation. The snapshot is reused while
-the declaration order, whether a concrete reanalysis is open, and the
-available constexpr definitions and constructors are unchanged, and completing
-the primary analysis drops it. Its key never includes the model's address,
-which moves between the analyzer and each reanalysis scope. The copy drops the
-side channels an enclosing analysis lent the canonical model, a late-demand
-probe's demand sink and a batch's call journal, which do not outlive that
-analysis. Tests retain enclosing locals and live loans across this boundary.
+Non-generic closures do not allocate this worker. Instance deltas expire after
+the synchronous lowering operation. The worker retains its catalog and flow
+state while the declaration order, whether a concrete reanalysis is open, and
+the available constexpr definitions and constructors are unchanged. Its
+borrow of the current model ends when the instance analysis returns. HIR
+consumes its deltas before the caller resumes. A batch call journal stays on
+the caller's model. Tests retain enclosing locals and
+live loans across this boundary.
 Concrete semantic diagnostics are authoritative and cannot fall back to legacy
 execution.
 
@@ -4792,9 +4799,9 @@ Every constant request owns one `ConstexprWorkBudget`: the step count, the
 staging depth, the chain of staged evaluations being lowered and, after a
 failure, the exhausted limit with the function that was executing. The chain is
 bounded by the fixed `stagedNestingLimit` (64), separately from the configured
-call depth, because every staging level copies the semantic model into its
-worker; a target already on the chain is reported as a recursive or cyclic
-staged definition. Concrete reanalysis workers, nested staged evaluations and the
+call depth, because staging retains a separate analyzer, catalog and HIR
+preparation state at each level. A target already on the chain is reported as
+a recursive or cyclic staged definition. Concrete reanalysis workers, nested staged evaluations and the
 compatibility interpreter charge the same budget against the compilation's
 `CompileLimits` (`FrontendOptions::limits`), which every worker analyzer
 receives at construction. The MIR evaluator receives the remaining budget as
@@ -4808,8 +4815,8 @@ reset with it, so no reuse crosses a compilation or editor snapshot. It keys a
 staged evaluation by callee identity, generic substitution, constant arguments
 and receiver, and its environment: whether a concrete reanalysis is open and the
 constexpr definitions and constructors the worker may execute and HIR may lower.
-A successful value or void completion is replayed; the lowered call closure (HIR
-plus verified MIR, keyed without arguments and receiver) is executed again with
+A successful value or void completion is replayed; the lowered call closure
+(verified MIR and diagnostic locations, keyed without arguments and receiver) is executed again with
 new arguments instead of being lowered again, unless a pending constexpr callee
 it holds as a declaration has since been completed. A replay charges the steps the
 original evaluation, or the original lowering's nested work, consumed and
@@ -4818,16 +4825,26 @@ budget and the original staging depth is at least the current one; otherwise
 the request runs fresh and fails exactly as it would have. Failures and work
 done while a layout query exhausted its budget are never recorded.
 `FrontendOptions::reuseConstantEvaluations` disables both caches for tests that
-prove a program's diagnostics are identical either way. HIR retains the
-synthetic syntax it references, so a cached closure outlives its provider.
+prove a program's diagnostics are identical either way. The closure keeps
+the synthetic statement owners (including generated consuming ranges),
+expression pointers indexed by HIR value ID
+and condition and value IDs for statements in source functions, constructors
+and destructors. This preserves diagnostic lookup order after the request
+releases the full HIR. Resource-limit diagnostics obtain the callee and owner
+from the corresponding verified MIR instances.
 
-Pending and published closures share a request-local budget of 256 entries and
-256 MiB of estimated retained IR. A deferred write reserves its share until
-the body attempt commits or discards it. Admission and eviction account for preparation
-cost per estimated byte, recent use and reuse frequency. A closure larger than
-the byte budget still executes for its caller. Procedural macros can reuse
-portable expansions for identical written arguments. Across project builds
-this requires a fixed imported definition and dependency graph, the same
+Pending and published closures share a request-local limit of 256 entries.
+The ordinary budget is 256 MiB of estimated retained IR. To avoid repeated
+lowering when large implementations alternate, one published implementation
+that has already been reused can contribute up to 128 MiB of its own size
+outside that budget. The combined limit is 384 MiB. Eviction recalculates
+the allowance from the remaining entries. Pending writes always fit within
+the ordinary budget and reserve their share until commit or discard.
+Eviction considers preparation cost per estimated byte and reuse frequency
+and recency. A closure larger than 256 MiB still executes for its caller.
+
+Procedural macros can reuse portable expansions for identical written
+arguments. Across project builds this requires a fixed imported definition and dependency graph, the same
 limits, matching tokens and relative positions, and a top-level invocation.
 The result contains syntax and resource costs. The frontend parses it,
 relocates spans, assigns current hygiene contexts, charges the original work
@@ -5025,35 +5042,28 @@ publishing a declaration. Borrowed type references alone are not borrow summarie
 This adds no AST/HIR/MIR parallel type system and no normal compilation path.
 
 
-### Imported scalar declarations (bounded separate compilation)
+### Imported typed declarations
 
-The executable artifact profile projects primitive parameter and primitive or
-`void` result metadata into ordinary exported declarations on a virtual source
-unit. The driver marks
-the loaded unit with `compiledScalarInterface`; source syntax cannot create this
-provenance and the marker grants no compiler-private capabilities. The semantic
-source seal and cache context retain it.
+The compiler projects compiled interfaces into exported declarations on a
+virtual source unit. The driver marks the unit with `compiledScalarInterface`.
+The name survives from the [earlier scalar profile](archive/engineering-history.md#scalar-imports).
+Source syntax cannot mint that provenance or gain compiler-private access.
 
-Definition closure permits a declaration on that unit only for the bounded
-nongeneric, safe scalar signature with no defaults or ownership/callable
-summaries. Ordinary unresolved source calls continue to emit the existing
-missing-definition diagnostic. Imported calls remain opaque and conservatively
-fallible. After lowering, the compiler validates an explicit binding for each
-remaining GTI declaration before LLVM can emit it. The producer separately
-checks explicit export and the exact signature and preserves checked failure
-propagation through the verified linkage plan; object code does not
-supply semantic authority. For project targets, compiler-owned export selection
-resolves each manifest-selected name against the root unit's lowered declaration
-records before constructing keys. The manifest supplies logical package/target
-identity; the source graph supplies the root module identity. A selected name
-exports its explicitly exported overloads. Missing, entirely private and
-imported-unit selections cannot become exports by manifest fiat.
+For a bodyless function on that unit, definition closure checks the exported,
+safe, non-member signature. It excludes generic parameters, packs, defaults,
+constexpr functions and private capabilities. Despite their historical names,
+`isCompiledScalarValueType` and `isCompiledScalarResultType` also admit concrete
+class and enum identities and a single reference layer with read-only or
+mutable access. Only results can be `void`. Type eligibility alone cannot
+establish a valid import. The [typed driver profile](build-and-driver.md#executable-typed-separate-compilation-profile)
+describes metadata, borrowing, eligibility, compatibility and dependency checks.
 
-This is not a general semantic metadata importer. Nominal types, borrowed
-contracts, generics and semantic-shaping constants still require the F1/F3
-schemas and staged query work in [ADR 032](../decisions/032-compiled-library-bundles.md).
-See the [scalar driver profile](build-and-driver.md#executable-scalar-separate-compilation-profile)
-for linkage, compatibility and the runnable source-absent example.
+Ordinary unresolved calls still require a definition. Imported calls retain
+conservative failure handling. The compiler verifies bindings before LLVM
+emission. A manifest selects exported overloads from the root module and
+supplies package and target identity. It cannot publish private declarations
+or turn an imported unit's declarations into local exports.
+See [ADR 032](../decisions/032-compiled-library-bundles.md) for design rationale.
 
 ### Implicit call argument construction
 

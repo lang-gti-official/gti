@@ -14,8 +14,7 @@ export module filesystem;
 //   2. `begin()`/`end()` are absent. In C++ a path iterator walks *elements*
 //      (root-name, root-directory, then each component), not characters.
 //      Exposing character iteration under those names would be a silently
-//      wrong API, so element iteration waits for the generic iterator work
-//      tracked in docs/plans/iterators-and-ranges.md.
+//      wrong API. An iterator here must preserve component boundaries.
 //
 // Member type aliases (`value_type`, `string_type`) are not declared: GTI
 // currently limits `using` to namespace scope. `operator+=` has not yet been

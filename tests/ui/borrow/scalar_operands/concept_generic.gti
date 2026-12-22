@@ -1,0 +1,35 @@
+// A concrete generic instance whose concept member returns a view with no
+// cleanup ends that view's loan with the scalar left operand.
+//@ run-pass
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  mut int n = 0;
+  Owner() : text("d") {}
+};
+class View {
+  Owner& owner;
+public:
+  View(Owner& owner) : owner(owner) {}
+  int read() { return this.owner.n; }
+};
+bool clear(mut Owner& o) {
+  o.text.clear();
+  o.text.shrink_to_fit();
+  return true;
+}
+concept Make<T> {
+  T make(Owner& o);
+};
+for concept Make<View> {
+  View make(Owner& o) { return View(o); }
+};
+bool probe<C>(mut Owner& o) requires Make<C> {
+  return (Make<C>::make(o), 0) == 0 && clear(o);
+}
+int main() {
+  mut Owner o{};
+  return probe<View>(o) && o.text.empty() ? 0 : 1;
+}

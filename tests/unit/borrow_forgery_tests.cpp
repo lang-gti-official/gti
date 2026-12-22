@@ -1071,6 +1071,90 @@ int main() { return read(1) - 3; }
          "a dynamic index should may-alias an unavailable constant element");
 }
 
+// A read-only result produced through a `mut` receiver records
+// `exclusiveSource`; one produced through a shared receiver does not. The
+// verifier recomputes the fact for every producer, so clearing or setting it
+// is rejected.
+void testExclusiveSourceLoans() {
+  const std::string source = R"(
+struct Item {
+  mut int n = 7;
+  Item() = default;
+};
+struct Shelf {
+  mut Item item{};
+  Shelf() = default;
+  Item& peek() { return this.item; }
+  Item& peek_mut() mut { return this.item; }
+};
+int exclusive_result(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  return p.n;
+}
+int shared_result(mut Shelf& s) {
+  auto& p = s.peek();
+  return p.n + s.item.n;
+}
+int main() {
+  mut Shelf s{};
+  return exclusive_result(s) + shared_result(s) - 14;
+}
+)";
+  const lang::FrontendResult valid =
+      lang::Frontend().analyze("exclusive-source-loans.gti", source);
+  expect(valid.canGenerateCode() && valid.mir.valid() &&
+             lang::verifyMirProgram(valid.mir).valid(),
+         "exclusive-source fixture should verify");
+  const auto resultLoan = [&](const std::string &name)
+      -> std::pair<lang::HirFunctionInstanceId, const lang::MirLoan *> {
+    const lang::FunctionDecl *declaration =
+        findTopLevelFunction(valid.program, name);
+    const lang::FunctionInfo *info =
+        declaration == nullptr ? nullptr
+                               : valid.semantics.findFunction(*declaration);
+    for (const lang::HirFunctionInstance &instance :
+         valid.hir.functionInstances()) {
+      if (info == nullptr || instance.declaration != info->id)
+        continue;
+      const lang::MirFunctionInstance *function =
+          valid.mir.findFunctionInstance(instance.id);
+      if (function == nullptr)
+        break;
+      for (const lang::MirLoan &loan : function->body.loans)
+        if (loan.kind == lang::MirLoanKind::CallResult &&
+            !loan.carriers.empty())
+          return {instance.id, &loan};
+    }
+    return {0, nullptr};
+  };
+  const auto [exclusiveFunction, exclusiveLoan] =
+      resultLoan("exclusive_result");
+  const auto [sharedFunction, sharedLoan] = resultLoan("shared_result");
+  expect(exclusiveLoan != nullptr && exclusiveLoan->exclusiveSource &&
+             exclusiveLoan->access == lang::AccessMode::ReadOnly &&
+             exclusiveLoan->excludesOtherAccess(),
+         "a read-only result of a mut method should record exclusive access "
+         "and stay read-only");
+  expect(sharedLoan != nullptr && !sharedLoan->exclusiveSource &&
+             !sharedLoan->excludesOtherAccess() &&
+             lang::mirLoanAdmitsSharedAccess(*sharedLoan),
+         "a shared method's result should admit shared access");
+  const auto forged = [&](lang::HirFunctionInstanceId function,
+                          lang::MirLoanId loan, bool flag) {
+    lang::MirProgram changed = valid.mir;
+    auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+        changed.functionInstances());
+    functions.at(function - 1).body.loans.at(loan - 1).exclusiveSource = flag;
+    return lang::verifyMirProgram(changed).valid();
+  };
+  if (exclusiveLoan != nullptr)
+    expect(!forged(exclusiveFunction, exclusiveLoan->id, false),
+           "the verifier should reject a cleared exclusive-source fact");
+  if (sharedLoan != nullptr)
+    expect(!forged(sharedFunction, sharedLoan->id, true),
+           "the verifier should reject a forged exclusive-source fact");
+}
+
 void testExclusiveReborrowLoanGraph() {
   const std::string exclusiveSource = R"(
 struct Pair {
@@ -7275,6 +7359,11 @@ GTI_UNIT_TEST(ownership_global_borrow_returns) {
 
 GTI_UNIT_TEST(ownership_exclusive_reborrow_loan_graph) {
   ownership::testExclusiveReborrowLoanGraph();
+  return ::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(ownership_exclusive_source_loans) {
+  ownership::testExclusiveSourceLoans();
   return ::failures == 0 ? 0 : 1;
 }
 

@@ -1172,7 +1172,7 @@ auto SemanticVisitor::Impl::constraintPredicateSatisfiedOnce(
 auto SemanticVisitor::Impl::predicateCapabilityFor(
     const ConceptApplication &application,
     const std::vector<SemanticType> &arguments,
-    const std::vector<std::string> *lookupScope, bool admitNegation) const
+    const std::vector<std::string> *lookupScope, bool forImplication) const
     -> std::optional<PredicateCapability> {
   const auto *call = exprAs<Call>(application.predicate.get());
   if (!call)
@@ -1193,7 +1193,7 @@ auto SemanticVisitor::Impl::predicateCapabilityFor(
   context.typeParameterScopes.push_back(std::move(bindings));
   context.typePackScopes.emplace_back();
   auto capability =
-      context.constraintPredicateCapability(*call, arguments, admitNegation);
+      context.constraintPredicateCapability(*call, arguments, forImplication);
   context.typePackScopes.pop_back();
   context.typeParameterScopes.pop_back();
   context.currentSourceUnit = enclosingUnit;

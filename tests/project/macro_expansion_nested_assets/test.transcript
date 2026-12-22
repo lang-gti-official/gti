@@ -1,0 +1,10 @@
+// An outer expansion sees changed input read by its compile-time helper and by an earlier initializer.
+$ gti run --verbose
+? 56
+$ gti run --verbose
+? 56
+$ sh -c "printf 4 > second.txt"
+$ gti run --verbose
+? 78
+$ gti run --no-cache
+? 78

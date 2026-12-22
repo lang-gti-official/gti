@@ -1,0 +1,110 @@
+// A result obtained through a `mut` receiver keeps the receiver exclusively
+// borrowed while the result, or anything derived from it, is live: every
+// other access to the receiver is rejected, reads included, even when the
+// result itself is read-only. Each function is one such access.
+import std.utility;
+
+struct Item {
+  mut int n = 7;
+  Item() = default;
+  int get() { return this.n; }
+  int& slot() { return this.n; }
+};
+class Span {
+  Item& item;
+public:
+  Span(Item& i) : item(i) {}
+  int get() { return this.item.n; }
+};
+struct Shelf {
+  mut Item item{};
+  mut int count = 1;
+  Shelf() = default;
+  Item& peek() { return this.item; }
+  Item& peek_mut() mut { return this.item; }
+  Span span() { return Span(this.item); }
+  Span span_mut() mut { return Span(this.item); }
+  int size() { return this.count; }
+  int bump() mut {
+    this.count += 1;
+    return this.count;
+  }
+};
+Item& look(Shelf& s) { return s.item; }
+int read_shelf(Shelf& s) { return s.count; }
+
+int r01(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int c = s.count;  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+int r02(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int c = s.size();  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+int r03(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int c = read_shelf(s);  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+int r04(mut Shelf& s) {
+  Span v = s.span_mut();
+  int c = s.size();  //~ ERROR GTI-S2017
+  return v.get() + c;
+}
+int r05(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int& n = p.n;
+  int c = s.size();  //~ ERROR GTI-S2017
+  return n + c;
+}
+int r06() {
+  mut Shelf s{};
+  auto& p = s.peek_mut();
+  int c = s.count;  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+int r07(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  auto read = [&s]() { return s.count; };  //~ ERROR GTI-S2017
+  int c = read();
+  return p.n + c;
+}
+int r08(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  Shelf& q = s;  //~ ERROR GTI-S2017
+  return p.n + q.count;
+}
+int r09(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  auto& q = s.peek();  //~ ERROR GTI-S2017
+  return p.n + q.n;
+}
+int r10(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  int& n = p.slot();
+  int c = s.size();  //~ ERROR GTI-S2017
+  return n + c;
+}
+int r11(mut Shelf& s) {
+  Span v = s.span_mut();
+  Span w = s.span();  //~ ERROR GTI-S2017
+  return v.get() + w.get();
+}
+int r12(mut Shelf& s) {
+  Span v = s.span_mut();
+  Span w = std::move(v);
+  int c = s.size();  //~ ERROR GTI-S2017
+  return w.get() + c;
+}
+int r13(mut Shelf& s) {
+  auto& p = s.peek_mut();
+  auto use = [&p]() { return p.n; };
+  int c = s.size();  //~ ERROR GTI-S2017
+  return use() + c;
+}
+int main() {
+  mut Shelf s{};
+  return r01(s) + r02(s) + r03(s) + r04(s) + r05(s) + r06() + r07(s) + r08(s) + r09(s) + r10(s) + r11(s) + r12(s) + r13(s) > 0 ? 0 : 1;
+}

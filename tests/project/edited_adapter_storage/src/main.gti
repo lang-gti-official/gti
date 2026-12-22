@@ -1,0 +1,31 @@
+import std.functional;
+import std.string;
+import std.vector;
+
+interface Slot { int kind(); };
+struct Names : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+
+struct Pair {
+  mut int left = 5;
+  mut int right = 1;
+  Pair() {}
+};
+mut Pair slots{};
+int render() {
+  Names names{};
+  auto fn = [](int value) -> int {
+    slots.right = value;
+    return value + 1;
+  };
+  std::function_ref<int(int)> call{fn};
+  return call(names.kind()) + 1;
+}
+int main() {
+  int& live = slots.left;
+  int now = render();
+  return live + now;
+}

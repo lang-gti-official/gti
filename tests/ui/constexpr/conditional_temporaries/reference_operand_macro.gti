@@ -1,0 +1,36 @@
+// A temporary passed by reference in one operand of && or ||, or in one arm of
+// a conditional, holds its value when that operand runs. Procedural macro form.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return choose!({0}); }
+// --- library.gti
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+export class T { public: mut int v = 0; constexpr T(int k) : v(k) {} };
+export constexpr bool pos(int& x) { return x > 0; }
+export constexpr bool posv(T& t) { return t.v > 0; }
+export constexpr int len(std::string& s) { return int(s.size()); }
+constexpr int c_and_ref_temp() { int x = 3; return pos(x) && pos(x + 1) ? 1 : 2; }
+constexpr int c_or_ref_temp() { int x = -3; return pos(x) || pos(x + 1) ? 1 : 2; }
+constexpr int c_ternary_ref_temp() { int x = 3; return x > 1 ? (pos(x - 5) ? 7 : 8) : (pos(x + 1) ? 9 : 10); }
+constexpr int c_loop_cond() { mut int n = 0; mut int i = 0; while (i < 5 && pos(i + 1)) { n = n + i; i = i + 1; } return n; }
+constexpr int c_and_short() { int x = -3; return pos(x) && pos(x + 1) ? 1 : 2; }
+constexpr int c_and_class_temp() { int x = 3; return posv(T(x)) && posv(T(x - 1)) ? 1 : 2; }
+constexpr int c_and_string_temp() { int x = 3; return x > 0 && len(std::string("abc")) == 3 ? 1 : 2; }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (c_and_ref_temp() != 1 ||
+      c_or_ref_temp() != 2 ||
+      c_ternary_ref_temp() != 8 ||
+      c_loop_cond() != 10 ||
+      c_and_short() != 2 ||
+      c_and_class_temp() != 1 ||
+      c_and_string_temp() != 1)
+    return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

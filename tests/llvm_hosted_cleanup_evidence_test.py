@@ -19,6 +19,7 @@ import tempfile
 
 import llvm_coverage_evidence_test as audit
 import llvm_readiness_collect as collector
+from sanitizer_support import scaled_timeout
 
 
 SCHEMA = "gti.llvm.hosted-cleanup-source-contract/v1"
@@ -260,6 +261,7 @@ def main() -> None:
                   "source/MIR fixture check needs the matching optimized compiler")
     original = inventory(root / "stdlib")
     anchor_controls(root)
+    probe_timeout = min(scaled_timeout(120), collector.MAX_PROBE_TIMEOUT_SECONDS)
     fixtures = root / "tests/fixtures"
     source = fixtures / "llvm_hosted_cleanup_entry.gti"
     trace_source = fixtures / "llvm_hosted_cleanup_trace.gti"
@@ -328,7 +330,7 @@ def main() -> None:
             saved = os.environ.get("GTI_STDLIB_PATH")
             os.environ["GTI_STDLIB_PATH"] = str(library)
             try:
-                observed = collector.run_probe(command, root, work, timeout=120)
+                observed = collector.run_probe(command, root, work, timeout=probe_timeout)
             finally:
                 if saved is None:
                     os.environ.pop("GTI_STDLIB_PATH", None)

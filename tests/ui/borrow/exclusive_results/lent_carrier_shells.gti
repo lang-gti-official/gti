@@ -1,0 +1,67 @@
+// A `mut` method reached through a reference field of a receiver field
+// (`this.o.v.items_mut()`) returns a reference obtained through exclusive
+// access to the field's referent. Lending the receiver, or a field that
+// contains the reference, hands that referent to the borrower through the
+// reference, so a shared method on `this`, a helper taking `this` and a
+// named shared alias of `this` passed on are rejected while the result is
+// live.
+import std.ref_cell;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> items{};
+  mut std::ref_cell<std::vector<int>> cell =
+      std::ref_cell<std::vector<int>>(std::vector<int>());
+  mut int n = 0;
+  Holder() = default;
+  void grow() {
+    mut auto g = this.cell.borrow_mut();
+    for (mut int i = 0; i < 64; i += 1) {
+      g->push_back(i);
+    }
+  }
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  std::vector<int>& items_mut() mut { return this.h.cell.get_mut(); }
+  void bump() { this.h.grow(); }
+};
+struct Inner {
+  mut View& v;
+  mut int tag = 0;
+  Inner(mut View& v) : v(v) {}
+  int read_via() { return this.v.h.n; }
+};
+struct Wrap {
+  mut Inner o;
+  mut int tally = 0;
+  Wrap(mut View& v) : o(Inner(v)) {}
+  void poke() { this.o.v.bump(); }
+  int shared_method() mut {
+    auto& e = this.o.v.items_mut()[0];
+    this.poke();  //~ ERROR GTI-S2017
+    return e;
+  }
+  int helper() mut {
+    auto& e = this.o.v.items_mut()[0];
+    poke_wrap(this);  //~ ERROR GTI-S2017
+    return e;
+  }
+  int alias_helper() mut {
+    auto& e = this.o.v.items_mut()[0];
+    Wrap& s = this;  //~ ERROR GTI-S2017
+    poke_wrap(s);
+    return e;
+  }
+  int inner_helper() mut {
+    auto& e = this.o.v.items_mut()[0];
+    poke_inner(this.o);  //~ ERROR GTI-S2017
+    return e;
+  }
+};
+void poke_wrap(Wrap& w) { w.o.v.bump(); }
+void poke_inner(Inner& o) { o.v.bump(); }
+
+int main() { return 0; }

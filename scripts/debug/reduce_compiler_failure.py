@@ -3,7 +3,7 @@
 """Reduce a replayable GTI compiler failure bundle.
 
 This is the Q-FUZZ-01C reducer described by
-docs/plans/compiler-bug-finding-and-triage.md. It deliberately does not parse
+docs/plans/archive/compiler-bug-finding-and-triage.md. It deliberately does not parse
 GTI or infer language semantics. Every candidate is checked through the same
 bounded probe ladder used by capture_compiler_failure.py, and the default
 predicate is the bundle's exact normalized failure signature.

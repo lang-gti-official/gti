@@ -1,0 +1,13 @@
+import std.functional;
+import deplambda;
+
+mut int slot = 0;
+
+int invoke(std::function_ptr<int(int)> callback) {
+  mut int& held = slot;
+  int result = 8;
+  held = held + result;
+  return held;
+}
+
+int main() { return invoke(dep::live_callback()); }
