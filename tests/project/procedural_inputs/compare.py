@@ -83,7 +83,7 @@ for engine in ("interpreter", "aot"):
 # The checked optional carries a borrowed file handle through two helpers.
 # A rejected path copy costs nothing. Once admitted, projections cost one
 # step each. The observation must survive a same-length edit of the input.
-for mode, expected, cost in ((None, 7, 135), ("green", 42, 226), ("black", 7, 226)):
+for mode, expected, cost in ((None, 7, 135), ("green", 42, 222), ("black", 7, 222)):
     if mode:
         Path("mode.txt").write_text(mode)
     for engine in ("interpreter", "aot"):

@@ -380,6 +380,13 @@ inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
 // A use through a reference, loan or dereference re-validates the
 // designator it reads (Storage::CheckPath). The worker may report a stale
 // designator only at an instruction for which this holds.
+// A borrow with no result whose loan operand has no place takes only that
+// loan's provenance: the evaluator reads nothing for the operand and takes
+// the parent loan's access.
+inline bool provenanceOnly(const MirInstruction &row, const MirOperand &arg) {
+  return row.kind == MirInstructionKind::Borrow && !row.result &&
+         arg.kind == MirOperandKind::Loan && arg.place == 0;
+}
 inline bool readsDesignator(const MirBody &body, const MirOperand &arg) {
   if (arg.kind == MirOperandKind::Loan ||
       arg.type.kind == SemanticType::Reference)

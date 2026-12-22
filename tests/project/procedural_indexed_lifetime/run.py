@@ -11,8 +11,8 @@ template = Path("library.gti").read_text()
 marker = "constexpr int helper() {\n  return 42;\n}"
 assert template.count(marker) == 1
 cases = {
-    "read_index": ("mut int[2] a={1,42}; int o=9; unsafe {return std::assume_ref(&a[1],o);}", 73, False),
-    "write_index": ("mut int[2] a={1,41}; mut int o=9; unsafe {std::assume_mut(&a[1],o)=42;} return a[1];", 82, False),
+    "read_index": ("mut int[2] a={1,42}; int o=9; unsafe {return std::assume_ref(&a[1],o);}", 71, False),
+    "write_index": ("mut int[2] a={1,41}; mut int o=9; unsafe {std::assume_mut(&a[1],o)=42;} return a[1];", 80, False),
     "sibling": ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); return a[0]+n-1;}", 19, True),
     "vacant": ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); return a[1];}", 19, True),
     "reinit": ("mut int[2] a={1,42}; unsafe {auto n=std::take_at(&a[1]); std::construct_at(&a[1],n); return a[1];}", 19, True),

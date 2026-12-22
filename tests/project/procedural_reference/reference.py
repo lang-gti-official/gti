@@ -40,7 +40,7 @@ for case in [(61, 41, "15:44"), (94, 73, "16:46"), (None, 119, None)]:
 # Both a copied field and a forwarded erased reference must keep the
 # original selection after the caller changes the index.
 source = Path("erased.gti").read_text()
-for wrong, expected in [(False, 252), (True, 197)]:
+for wrong, expected in [(False, 240), (True, 187)]:
     text = source.replace("std::restore_ref<int>(hidden)",
                           "int(std::restore_ref<uint32_t>(hidden))") if wrong else source
     Path("library.gti").write_text(text)

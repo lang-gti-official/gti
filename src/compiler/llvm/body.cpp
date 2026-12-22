@@ -3895,7 +3895,8 @@ private:
       break;
     case MirInstructionKind::Borrow: {
       // The evaluator reads the borrowed place whole as it evaluates the
-      // operand (operand()), before forming the loan.
+      // operand (operand()), before forming the loan. A provenance-only
+      // borrow (procedural::provenanceOnly) reads nothing.
       // Only when it charges is the place's address formed here: forming
       // it resolves its pointers, which the loan below does again.
       if (const auto &borrowed = instruction.operands.at(0);
@@ -3913,6 +3914,7 @@ private:
                          ? borrowed.type.arguments.front()
                          : borrowed.type;
                  bodyWork && borrowed.kind == MirOperandKind::Loan &&
+                 !procedural::provenanceOnly(instruction, borrowed) &&
                  bodyWork->chargesReads(referent))
         bodyWork->chargeIndirectRead(memory.selected(borrowed), referent);
       const auto &loan = *input.findLoan(*instruction.loan);

@@ -2062,8 +2062,14 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
     if (!row.replacementCleanup->requiresActiveCleanup)
       budget.debit(block, op, length, ValueBudget);
   }
-  for (auto &arg : row.operands)
+  for (auto &arg : row.operands) {
+    // A borrow with no result whose loan operand has no place takes only
+    // that loan's provenance: the evaluator reads and charges nothing for
+    // it, so the loan's place may already have been moved out.
+    if (procedural::provenanceOnly(row, arg))
+      continue;
     read(arg);
+  }
   if (row.kind == MirInstructionKind::Assign && row.destination &&
       !plan.localAccess(row)) {
     MirOperand dest{};

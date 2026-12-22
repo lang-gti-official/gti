@@ -34,8 +34,8 @@ def compare(tag, cost, expected, observations, limit=None):
 
 compare("absent", 3353, 7, 1)
 Path("mode.txt").write_text("green")
-compare("green", 6631, 42, 1)
+compare("green", 6627, 42, 1)
 Path("mode.txt").write_text("black")
-compare("edited", 6631, 7, 1)
+compare("edited", 6627, 7, 1)
 compare("path-budget", 2894, None, 0, 2938)
-compare("literal-budget", 5931, None, 1, 5975)
+compare("literal-budget", 5927, None, 1, 5975)
