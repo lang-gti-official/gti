@@ -26,11 +26,18 @@ export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
   return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong value");
 }
 '''
-# name, helper, the value it must return (None: both engines must fail)
+# name, helper, the value it must return (None: both engines must fail).
+# arr_step_*: an address of a destructured array element steps through the
+# whole array, up to and past its end.
 cases = [
     ("loop_ptr", "constexpr int helper() { mut int s = 0; mut const int* p = nullptr; for (mut int i = 0; i < 2; i += 1) { auto [t, n] = std::pair<int, int>(i + 5, 1); if (i == 1) { unsafe { s = *p; } } unsafe { p = &t; } } return s; }", None),
     ("seq_ptr", "constexpr int helper() { mut const int* p = nullptr; { auto [t, n] = std::pair<int, int>(5, 1); unsafe { p = &t; } } { auto [u, m] = std::pair<int, int>(7, 1); unsafe { return *p; } } }", None),
     ("arr_ptr_once", "constexpr int helper() { int[2] v = {1, 2}; auto [l, r] = v; mut const int* p = nullptr; unsafe { p = &r; return *p; } }", 2),
+    ("arr_step_0", "constexpr int helper() { int[4] v = {1, 2, 3, 4}; auto [a, b, d, e] = v; unsafe { const int* p = &b; return *(p + 0); } }", 2),
+    ("arr_step_1", "constexpr int helper() { int[4] v = {1, 2, 3, 4}; auto [a, b, d, e] = v; unsafe { const int* p = &b; return *(p + 1); } }", 3),
+    ("arr_step_2", "constexpr int helper() { int[4] v = {1, 2, 3, 4}; auto [a, b, d, e] = v; unsafe { const int* p = &b; return *(p + 2); } }", 4),
+    ("arr_step_3", "constexpr int helper() { int[4] v = {1, 2, 3, 4}; auto [a, b, d, e] = v; unsafe { const int* p = &b; return *(p + 3); } }", None),
+    ("arr_step_4", "constexpr int helper() { int[4] v = {1, 2, 3, 4}; auto [a, b, d, e] = v; unsafe { const int* p = &b; return *(p + 4); } }", None),
     ("loop_ref", "constexpr int helper() { mut int s = 0; for (mut int i = 0; i < 3; i += 1) { auto [t, n] = std::pair<int, int>(i + 5, 1); mut const int* p = nullptr; unsafe { p = &t; s += *p + n; } } return s; }", 21),
 ]
 row = re.compile(r"^macro-execution engine=\S+ (steps=.*)$", re.M)

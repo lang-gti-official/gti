@@ -175,6 +175,17 @@ inline bool directInvocation(const MirInstruction &op) {
          op.kind == MirInstructionKind::Call && op.functionTarget &&
          op.dispatch == CallDispatch::Static;
 }
+// Whether `prefix` names the same root as `place`, as the place an earlier
+// part of `place` selects from. A name a destructuring declaration
+// introduces is a part of its binding: the binding's own place, which carries
+// no name, is its prefix (as Places::root finds its storage).
+inline bool samePrefixRoot(const MirPlace &prefix, const MirPlace &place) {
+  return prefix.root == place.root && prefix.binding == place.binding &&
+         (prefix.symbol == place.symbol ||
+          (place.root == MirPlaceRootKind::Binding && prefix.symbol == 0)) &&
+         prefix.loan == place.loan && prefix.value == place.value &&
+         prefix.temporary == place.temporary;
+}
 // Admission and lowering must agree on the exact array that an element
 // address designates: the place without its final index, wherever that
 // array is (a local, a field, an element, an owner's object or a loan's
@@ -189,10 +200,7 @@ inline const MirPlace *addressedArray(const MirBody &body,
     return nullptr;
   const auto length = place.projections.size() - 1;
   auto base = std::ranges::find_if(body.places, [&](const auto &p) {
-    return p.root == place.root && p.binding == place.binding &&
-           p.symbol == place.symbol && p.loan == place.loan &&
-           p.value == place.value && p.temporary == place.temporary &&
-           p.projections.size() == length &&
+    return samePrefixRoot(p, place) && p.projections.size() == length &&
            std::equal(p.projections.begin(), p.projections.end(),
                       place.projections.begin()) &&
            p.type.kind == SemanticType::Array && p.type.arguments.size() == 1 &&

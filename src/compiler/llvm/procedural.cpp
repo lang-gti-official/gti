@@ -672,18 +672,8 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
                place->root != MirPlaceRootKind::Symbol) {
         // A write through the resulting loan will rebuild this exact
         // array instance. A field symbol alone may be shared across sizes.
-        // A name a destructuring introduces is a part of its binding: the
-        // array its index selects from is the binding's own place, which
-        // carries no name (as Places::root finds its storage).
         auto prefix = std::ranges::find_if(body.places, [&](auto &candidate) {
-          return candidate.root == place->root &&
-                 candidate.binding == place->binding &&
-                 candidate.loan == place->loan &&
-                 candidate.value == place->value &&
-                 candidate.temporary == place->temporary &&
-                 (candidate.symbol == place->symbol ||
-                  (place->root == MirPlaceRootKind::Binding &&
-                   candidate.symbol == 0)) &&
+          return procedural::samePrefixRoot(candidate, *place) &&
                  std::equal(candidate.projections.begin(),
                             candidate.projections.end(),
                             place->projections.data(), &p);
