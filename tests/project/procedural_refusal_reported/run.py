@@ -69,11 +69,12 @@ CASES = {
 }
 
 
-def build(gti, directory, engine):
+def build(gti, directory, engine, **settings):
     run = subprocess.run([gti, "main.gti", "--emit-mir", "-o", os.devnull, "--color=never"],
                          cwd=directory, capture_output=True, text=True, timeout=300,
-                         env=dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_MACRO_DISABLE_CACHE="1"))
-    return run.returncode, re.findall(r": error(\[.*)", run.stderr)
+                         env=dict(os.environ, GTI_MACRO_ENGINE=engine, GTI_MACRO_DISABLE_CACHE="1",
+                                  **settings))
+    return run.returncode, re.findall(r": error(\[.*)", run.stderr), run.stderr
 
 
 def main():
@@ -86,10 +87,19 @@ def main():
         (directory / "main.gti").write_text(caller)
         for engine, expected in (("interpreter", interpreted),
                                  ("aot", native[0] if native else interpreted)):
-            code, errors = build(gti, directory, engine)
+            code, errors, _ = build(gti, directory, engine)
             if errors != expected or (code == 0) != (not expected):
                 failed = True
                 print(f"{name}, {engine}: exit {code}\n  expected {expected}\n  got      {errors}")
+    # A refusal comes before any resident work (RFC 0020 Phase 5, R5-4): with
+    # resident libraries on or compared, no worker starts and nothing loads.
+    for resident in ("on", "compare"):
+        code, errors, log = build(gti, Path("case0"), "aot", GTI_MACRO_RESIDENT=resident,
+                                  GTI_TRACE_MACRO_UNITS="1")
+        started = re.findall(r"^macro-(?:resident|worker) .*$", log, re.M)
+        if errors != [REFUSAL] or code == 0 or started:
+            failed = True
+            print(f"refusal, resident {resident}: exit {code}, {errors}, {started}")
     sys.exit(failed)
 
 
