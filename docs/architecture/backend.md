@@ -5165,8 +5165,11 @@ cover all code and constants. An unload must leave the loader without the
 image (`RTLD_NOLOAD`); otherwise the worker is retired.
 
 `GTI_MACRO_RESIDENT_LIBRARIES` (default 64) and `GTI_MACRO_RESIDENT_BYTES`
-(default 256 MiB) bound the table. After each request the least recently used
-images no request holds are evicted; a worker drops images the table no
+(default 256 MiB) bound the table. These settings are read only when
+`GTI_MACRO_ENGINE=aot` installs the worker engine; a bad value stops that
+compilation with a diagnostic. A request holds its table entry from its lookup
+until it finishes, counted under the table's lock. After each request the
+least recently used images no request holds are evicted; a worker drops images the table no
 longer holds when it is next idle, never while it executes.
 
 All request state is built per request (`execute`): budgets, storage,
@@ -5182,8 +5185,11 @@ entry before each request.
 
 `GTI_TRACE_MACRO_UNITS` adds to `macro-library` (after `published=`)
 `resident_hits`, `evictions`, `resident_retries`, `worker`, `worker_serial`,
-`generation`, `waited` and `mode`, and prints `macro-resident worker`,
-`macro-resident evict` (`active=0` always), `macro-resident retry` and, after
+`generation`, `waited`, `mode` and `resident_key` (the table key, printed
+even when no library key was computed), and prints `macro-resident worker`,
+`macro-resident evict` (the table key, the library key or `unavailable`, and
+`active=0` always), `macro-resident retry`, `macro-resident compare` (compare
+mode's one-shot run) and, after
 each eviction and at exit, `macro-resident summary`. With
 `GTI_MACRO_RESIDENT=off` every line is as before.
 

@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <random>
+#include <signal.h>
 #include <thread>
 #include <unistd.h>
 
@@ -341,6 +343,139 @@ GTI_UNIT_TEST(procedural_resident) {
     require(swapped.size() == 3 && same(swapped[0], first[0]) &&
             same(swapped[1], alone[0]) && same(swapped[2], first[0]));
   }
+  return 0;
+}
+
+// R5-3: an image evicted while another request executes on a worker that
+// holds it is unloaded only after that request's reply; a worker killed
+// during a request is replaced, and the request reruns once from its start.
+GTI_UNIT_TEST(procedural_resident_in_flight) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto inspectMacro = macroOf(root, "main.gti");
+  const auto probeMacro = macroOf(root, "use.gti");
+  configureResidentForTest(0, 1, 64);
+  const auto inspected = run(inspectMacro, "{a}");
+  const auto first = run(probeMacro, "{a}"), second = run(probeMacro, "{b}");
+
+  // Two workers, a table of one library. The first worker loads the probe.
+  configureResidentForTest(1, 2, 1);
+  require(run(probeMacro, "{a}") == first);
+  auto base = residentCounters();
+  std::promise<void> entered, released;
+  auto resume = released.get_future().share();
+  holdResidentForTest([&](int) {
+    entered.set_value();
+    resume.wait();
+    return false;
+  });
+  // B: the inspection macro, on the first worker (which still holds the
+  // probe), held after its request is sent.
+  Outcome held;
+  std::thread b([&] { held = run(inspectMacro, "{a}"); });
+  entered.get_future().wait();
+  // A: the probe on a second worker. After it the table evicts the probe;
+  // only the idle second worker unloads it.
+  require(run(probeMacro, "{b}") == second);
+  auto during = residentCounters();
+  require(during.evictions - base.evictions == 1 &&
+          during.unloads - base.unloads == 1 &&
+          during.starts - base.starts == 1 &&
+          during.retirements == base.retirements);
+  released.set_value();
+  b.join();
+  require(held == inspected);
+  // B's worker unloads the evicted probe after B's reply, and is kept.
+  auto after = residentCounters();
+  require(after.unloads - base.unloads == 2 &&
+          after.retirements == base.retirements &&
+          after.retries == base.retries);
+  require(run(inspectMacro, "{a}") == inspected);
+
+  // A worker killed while it executes: the request reruns on a fresh
+  // one-shot worker with the same outcome; the image stays in the table.
+  configureResidentForTest(1, 1, 64);
+  require(run(inspectMacro, "{a}") == inspected);
+  base = residentCounters();
+  holdResidentForTest([](int pid) {
+    require(pid > 0 && !::kill(pid, SIGKILL));
+    return true;
+  });
+  require(run(inspectMacro, "{a}") == inspected);
+  after = residentCounters();
+  require(after.retries - base.retries == 1 &&
+          after.retirements - base.retirements == 1 &&
+          after.produced == base.produced);
+  require(run(inspectMacro, "{a}") == inspected);
+  const auto last = residentCounters();
+  require(last.starts - after.starts == 1 && last.loads - after.loads == 1 &&
+          last.produced == base.produced && last.retries == after.retries);
+  configureResidentForTest(1, 1, 64);
+  return 0;
+}
+} // namespace
+
+namespace {
+// F-2: a request that has looked up a ready image holds it from the lookup
+// on, so a concurrent trim never evicts it; concurrent first requests for a
+// key wait for one compilation (the compile-delay hook widens the window).
+GTI_UNIT_TEST(procedural_resident_holders) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto inspectMacro = macroOf(root, "main.gti");
+  const auto probeMacro = macroOf(root, "use.gti");
+  configureResidentForTest(0, 1, 64);
+  const auto inspected = run(inspectMacro, "{a}");
+  const auto probed = run(probeMacro, "{a}");
+
+  configureResidentForTest(1, 2, 1);
+  require(run(inspectMacro, "{a}") == inspected);
+  const auto base = residentCounters();
+  std::promise<void> entered, released;
+  auto resume = released.get_future().share();
+  holdResidentLookupForTest([&] {
+    entered.set_value();
+    resume.wait();
+  });
+  // B has found the inspection image and not yet taken it.
+  Outcome held;
+  std::thread b([&] { held = run(inspectMacro, "{a}"); });
+  entered.get_future().wait();
+  // A new probe image goes over the bound of one: the trim after it must
+  // evict the probe, the one image nobody holds, not B's (the older one).
+  require(run(probeMacro, "{a}") == probed);
+  const auto during = residentCounters();
+  require(during.produced - base.produced == 1 &&
+          during.evictions - base.evictions == 1);
+  released.set_value();
+  b.join();
+  require(held == inspected);
+  // The inspection image was never evicted: no compilation for it; the
+  // probe was, and is compiled again.
+  require(run(inspectMacro, "{a}") == inspected);
+  require(residentCounters().produced - base.produced == 1);
+  require(run(probeMacro, "{a}") == probed);
+  require(residentCounters().produced - base.produced == 2);
+
+  // Four first requests for one key while its compilation is held: one
+  // compilation, every outcome the reference.
+  configureResidentForTest(1, 2, 64);
+  delayResidentCompilationForTest(300);
+  const auto start = residentCounters();
+  {
+    std::vector<std::thread> threads;
+    std::atomic<unsigned> wrong{0};
+    for (unsigned t = 0; t < 4; ++t)
+      threads.emplace_back([&] {
+        if (run(inspectMacro, "{a}") != inspected)
+          ++wrong;
+      });
+    for (auto &t : threads)
+      t.join();
+    require(!wrong);
+  }
+  require(residentCounters().produced - start.produced == 1);
+  configureResidentForTest(1, 1, 64);
   return 0;
 }
 } // namespace

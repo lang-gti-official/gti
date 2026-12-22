@@ -273,11 +273,13 @@ struct Actions {
 // receives each image's path in a Load frame.
 void launch(Child &child, int socket, int image, bool resident = false) {
   // Move sources above both reserved destinations before adding dup actions.
-  FD library(resident ? fcntl(socket, F_DUPFD_CLOEXEC, 5)
-                      : fcntl(image, F_DUPFD_CLOEXEC, 5)),
-      transport(fcntl(socket, F_DUPFD_CLOEXEC, 5));
+  // A resident worker has no image descriptor.
+  std::optional<FD> library;
+  if (!resident)
+    library.emplace(fcntl(image, F_DUPFD_CLOEXEC, 5));
+  FD transport(fcntl(socket, F_DUPFD_CLOEXEC, 5));
   Actions a;
-  require((resident || !posix_spawn_file_actions_adddup2(&a.files, library.fd,
+  require((resident || !posix_spawn_file_actions_adddup2(&a.files, library->fd,
                                                          imageFile)) &&
           !posix_spawn_file_actions_adddup2(&a.files, transport.fd, channel));
   for (int fd = 0; fd < 3; ++fd)
@@ -432,7 +434,7 @@ void serveResident() {
   struct Loaded {
     void *handle;
     macro_abi::Entry entry;
-    std::string path;
+    std::string path, symbol;
   };
   std::map<std::string, Loaded> loaded;
   // Every name this worker ever loaded from. A load never reuses a name,
@@ -495,12 +497,13 @@ void serveResident() {
       require(same);
       // By content: the mapped image is the one just verified.
       verifyMapped(where.dli_fbase, bytes);
-      loaded.emplace(image, Loaded{handle, entry, path});
+      loaded.emplace(image, Loaded{handle, entry, path, symbol});
       io.write(std::to_string(micros(start)));
     } else if (frame[0] == 'E') {
       const auto q = Request::decode(body);
       const auto it = loaded.find(q.image);
-      require(it != loaded.end());
+      // The request's own entry, as a one-shot worker looks it up.
+      require(it != loaded.end() && it->second.symbol == q.symbol);
       if (validatingServices())
         scribbleStack();
       const auto start = Clock::now();
@@ -591,7 +594,9 @@ void residentSummary() {
 // One verified image, shared by every request for its library key in this
 // process. Its bytes never change.
 struct ResidentImage {
-  std::string bytes, digest, key;
+  // key: the resident table's key (residentIdentity); library: the
+  // library key when the request computed one, else "unavailable".
+  std::string bytes, digest, key, library = "unavailable";
   // The table's serial for this image, never reused in the process.
   std::uint64_t generation = 0;
   bool saved = false;
@@ -653,13 +658,15 @@ struct ResidentWorker {
   int fd = -1;
   // A serial never reused in the process, beside the pid.
   std::uint64_t serial = 0;
+  // The pid it was started with, for traces after it is reaped.
+  int pid = -1;
   bool busy = false, dead = false;
   Clock::time_point idle = Clock::now();
   // Loaded images by digest, with their files and generations.
   struct Loaded {
     ImageFile file;
     std::uint64_t generation;
-    std::string key;
+    std::string key, library;
   };
   std::map<std::string, Loaded> loaded;
   // Kills and reaps the worker, then removes its files: no image file
@@ -681,10 +688,21 @@ struct ResidentWorker {
 // The compiler process's resident state: the image table (one compilation in
 // flight per key) and its own workers. Nothing is shared with another
 // process; it starts empty in every process and its workers end with it.
+// Tests: run once by the next request that finds its key's image ready,
+// after its lookup and before it takes the image.
+std::mutex residentLookupMutex;
+std::function<void()> residentLookupHold;
+std::function<void()> takeLookupHold() {
+  const std::lock_guard lock(residentLookupMutex);
+  return std::exchange(residentLookupHold, nullptr);
+}
 class ResidentHost {
   struct Entry {
     std::shared_future<std::shared_ptr<const ResidentImage>> image;
-    std::uint64_t used = 0;
+    std::uint64_t used = 0, serial = 0;
+    // Requests that looked this entry up and have not let it go, counted
+    // under the mutex from the lookup on: an entry with holders is active.
+    unsigned holders = 0;
     Word size = 0;
     bool ready = false;
   };
@@ -692,7 +710,7 @@ class ResidentHost {
   std::condition_variable freed;
   std::map<std::string, Entry> table;
   Word tableBytes = 0;
-  std::uint64_t clock = 0, generations = 0, serials = 0;
+  std::uint64_t clock = 0, generations = 0, serials = 0, entries = 0;
   unsigned executions = 0;
   std::vector<std::unique_ptr<ResidentWorker>> workers;
 
@@ -702,21 +720,22 @@ class ResidentHost {
       std::fprintf(stderr,
                    "macro-resident worker request=%llu event=%s reason=%s "
                    "pid=%d serial=%llu\n",
-                   static_cast<unsigned long long>(id), event, reason,
-                   w.proc.pid, static_cast<unsigned long long>(w.serial));
+                   static_cast<unsigned long long>(id), event, reason, w.pid,
+                   static_cast<unsigned long long>(w.serial));
   }
   static void evict(bool trace, Word id, std::string_view key,
-                    std::uint64_t generation, const char *where,
-                    const char *reason, const ResidentWorker *w,
-                    const char *result) {
+                    std::string_view library, std::uint64_t generation,
+                    const char *where, const char *reason,
+                    const ResidentWorker *w, const char *result) {
     if (trace)
       std::fprintf(stderr,
-                   "macro-resident evict request=%llu key=%.*s "
+                   "macro-resident evict request=%llu key=%.*s library=%.*s "
                    "generation=%llu where=%s reason=%s active=0 pid=%d "
                    "serial=%llu result=%s\n",
                    static_cast<unsigned long long>(id), int(key.size()),
-                   key.data(), static_cast<unsigned long long>(generation),
-                   where, reason, w ? w->proc.pid : -1,
+                   key.data(), int(library.size()), library.data(),
+                   static_cast<unsigned long long>(generation), where, reason,
+                   w ? w->pid : -1,
                    static_cast<unsigned long long>(w ? w->serial : 0), result);
   }
   std::unique_ptr<ResidentWorker> start() {
@@ -734,6 +753,7 @@ class ResidentHost {
 #endif
     launch(worker->proc, child.fd, -1, true);
     worker->serial = ++serials;
+    worker->pid = worker->proc.pid;
     return worker;
   }
   // Digests no table entry holds: a worker unloads them when next idle.
@@ -750,6 +770,17 @@ class ResidentHost {
   }
   // Unloads from a worker this thread holds busy. False when the worker
   // must be retired: it did not unload (the loader kept the image) or failed.
+  // Whether the worker has ended (and is reaped). Under the lock or with
+  // the worker held busy.
+  static bool ended(ResidentWorker &worker) {
+    if (worker.proc.pid <= 0)
+      return true;
+    int status = 0;
+    if (waitpid(worker.proc.pid, &status, WNOHANG) != worker.proc.pid)
+      return false;
+    worker.proc.pid = -1;
+    return true;
+  }
   bool unload(ResidentWorker &worker, const std::vector<std::string> &images,
               Word id, bool trace) {
     try {
@@ -767,8 +798,8 @@ class ResidentHost {
           if (answer == "unloaded")
             worker.loaded.erase(it);
         }
-        evict(trace, id, load.key, load.generation, "worker", "bound", &worker,
-              answer.c_str());
+        evict(trace, id, load.key, load.library, load.generation, "worker",
+              "bound", &worker, answer.c_str());
         if (answer != "unloaded")
           return false;
         ++residentTotals.unloads;
@@ -788,7 +819,7 @@ class ResidentHost {
     require(it != workers.end());
     ResidentHost::worker(trace, id, "retire", reason, *worker);
     for (const auto &[image, load] : worker->loaded)
-      evict(trace, id, load.key, load.generation, "worker",
+      evict(trace, id, load.key, load.library, load.generation, "worker",
             death ? "death" : "retired", worker, "dropped");
     if (death)
       ++residentTotals.deaths;
@@ -800,26 +831,35 @@ public:
   std::shared_ptr<const ResidentImage>
   image(const std::string &key,
         const std::function<std::shared_ptr<ResidentImage>()> &produce,
-        const std::function<bool()> &cancelled, bool &produced, bool &waited) {
+        const std::function<bool()> &cancelled, bool &produced, bool &waited,
+        std::uint64_t &holding) {
     for (;;) {
       std::promise<std::shared_ptr<const ResidentImage>> promise;
       std::shared_future<std::shared_ptr<const ResidentImage>> future;
-      bool mine = false;
+      bool mine = false, ready = false;
       {
         const std::lock_guard lock(mutex);
         auto [it, inserted] = table.try_emplace(key);
         if (inserted) {
           it->second.image = promise.get_future().share();
+          it->second.serial = ++entries;
           mine = true;
         } else if (!it->second.ready)
           waited = true;
+        ready = it->second.ready;
         future = it->second.image;
         it->second.used = ++clock;
+        ++it->second.holders;
+        holding = it->second.serial;
       }
+      if (!mine && ready)
+        if (auto hold = takeLookupHold())
+          hold();
       if (mine) {
         std::shared_ptr<ResidentImage> image;
         try {
-          if (residentLimits.compileDelay && validatingServices())
+          // Set only under validation (configureResident) or by a test.
+          if (residentLimits.compileDelay)
             std::this_thread::sleep_for(
                 std::chrono::milliseconds(residentLimits.compileDelay));
           image = produce();
@@ -854,6 +894,15 @@ public:
       }
     }
   }
+  // The request that looked up `serial` lets its entry go.
+  void let(const std::string &key, std::uint64_t serial) {
+    const std::lock_guard lock(mutex);
+    auto it = table.find(key);
+    if (it != table.end() && it->second.serial == serial) {
+      require(it->second.holders > 0);
+      --it->second.holders;
+    }
+  }
   // Drops a key's image when it is the one given (a saved image that failed).
   void forget(const std::string &key,
               const std::shared_ptr<const ResidentImage> &image, Word id,
@@ -862,8 +911,8 @@ public:
     auto it = table.find(key);
     if (it != table.end() && it->second.ready &&
         it->second.image.get() == image) {
-      evict(trace, id, key, image->generation, "table", "retired", nullptr,
-            "dropped");
+      evict(trace, id, key, image->library, image->generation, "table",
+            "retired", nullptr, "dropped");
       tableBytes -= it->second.size;
       table.erase(it);
     }
@@ -938,11 +987,12 @@ public:
   void loading(ResidentWorker &worker, const ResidentImage &image,
                ImageFile file) {
     const std::lock_guard lock(mutex);
-    require(worker.loaded
-                .emplace(image.digest,
-                         ResidentWorker::Loaded{std::move(file),
-                                                image.generation, image.key})
-                .second);
+    require(
+        worker.loaded
+            .emplace(image.digest,
+                     ResidentWorker::Loaded{std::move(file), image.generation,
+                                            image.key, image.library})
+            .second);
   }
   // Counts this resident execution; whether the kill hook stops it at
   // `point`. Only under validation.
@@ -957,7 +1007,6 @@ public:
   }
   void release(ResidentWorker *worker, bool keep, const char *reason, Word id,
                bool trace) {
-    bool death = !keep;
     if (keep) {
       // Unload what the table no longer holds before anyone else uses it.
       std::vector<std::string> images;
@@ -966,8 +1015,16 @@ public:
         images = stale(*worker);
       }
       keep = unload(*worker, images, id, trace);
-      reason = "retained";
+      if (!keep)
+        reason = "unload-failed";
     }
+    // A death only when the worker process ended; a worker retired for a
+    // request's outcome or a kept image is alive until killed here.
+    const bool death = !keep && ended(*worker);
+    if (!keep && death && std::string_view(reason) == "unload-failed")
+      reason = "died";
+    else if (!keep && !death && std::string_view(reason) == "unload-failed")
+      reason = "retained";
     const std::lock_guard lock(mutex);
     if (keep) {
       worker->busy = false;
@@ -989,13 +1046,14 @@ public:
              tableBytes > residentLimits.bytes) {
         auto victim = table.end();
         for (auto it = table.begin(); it != table.end(); ++it)
-          if (it->second.ready && it->second.image.get().use_count() == 1 &&
+          if (it->second.ready && it->second.holders == 0 &&
               (victim == table.end() || it->second.used < victim->second.used))
             victim = it;
         if (victim == table.end())
           break;
-        evict(trace, id, victim->first, victim->second.image.get()->generation,
-              "table", "bound", nullptr, "evicted");
+        evict(trace, id, victim->first, victim->second.image.get()->library,
+              victim->second.image.get()->generation, "table", "bound", nullptr,
+              "evicted");
         tableBytes -= victim->second.size;
         table.erase(victim);
         ++evicted;
@@ -1054,6 +1112,14 @@ public:
     std::erase_if(workers, [](const auto &w) { return !w->busy; });
   }
 };
+// Tests: run once, on the next resident request after its request is sent,
+// with the worker's pid; true when it killed the worker.
+std::mutex residentHoldMutex;
+std::function<bool(int)> residentHold;
+std::function<bool(int)> takeResidentHold() {
+  const std::lock_guard lock(residentHoldMutex);
+  return std::exchange(residentHold, nullptr);
+}
 ResidentHost &residentHost() {
   static ResidentHost *host = [] {
     auto *made = new ResidentHost;
@@ -1211,8 +1277,10 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   };
   // A fresh worker for this one request: it loads the image from `image`,
   // serves the request and exits.
+  // `shadow`: compare mode's second run of a request, traced as its own
+  // record so a request still has one macro-worker line.
   const auto oneShot = [&](int image, std::string_view bytes, Timing &t,
-                           std::string &binding) {
+                           std::string &binding, bool shadow = false) {
     q.image = digest(bytes);
     auto raw = q.encode();
     binding = digest(raw);
@@ -1235,8 +1303,9 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     t.ready = micros(startup);
     if (trace)
       std::fprintf(stderr,
-                   "macro-worker request=%llu pid=%d parent=%d entry=%s "
+                   "%s request=%llu pid=%d parent=%d entry=%s "
                    "image=%s binding=%s\n",
+                   shadow ? "macro-resident compare" : "macro-worker",
                    static_cast<unsigned long long>(q.id), proc.pid, getpid(),
                    q.symbol.c_str(), q.image.c_str(), binding.c_str());
     auto s = converse(pipe);
@@ -1266,6 +1335,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
       if (r.cancelled && r.cancelled())
         throw SyntaxError("Syntax request cancelled.");
       auto image = std::make_shared<ResidentImage>();
+      if (key)
+        image->library = *key;
       state = enabled ? "unavailable" : "disabled";
       if (store && store->available()) {
         std::string savedBytes;
@@ -1313,8 +1384,22 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     };
     const auto residentKey = residentIdentity(plan);
     bool produced = false, waited = false;
-    std::shared_ptr<const ResidentImage> image =
-        host.image(residentKey, produce, r.cancelled, produced, waited);
+    std::uint64_t holding = 0;
+    std::shared_ptr<const ResidentImage> image = host.image(
+        residentKey, produce, r.cancelled, produced, waited, holding);
+    // This request holds its entry (active, never evicted) until it lets it
+    // go, also when it throws.
+    struct Holding {
+      ResidentHost &host;
+      const std::string &key;
+      std::uint64_t serial;
+      bool held = true;
+      void let() {
+        if (std::exchange(held, false))
+          host.let(key, serial);
+      }
+      ~Holding() { let(); }
+    } held{host, residentKey, holding};
     if (!produced)
       state = "resident";
     else if (image->saved)
@@ -1338,7 +1423,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
             FD file(open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
             Timing t;
             std::string freshBinding;
-            auto s = oneShot(file.fd, bytes, t, freshBinding);
+            auto s = oneShot(file.fd, bytes, t, freshBinding, true);
             require(freshBinding == binding);
             freshReply = std::move(s.reply);
           });
@@ -1371,6 +1456,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
       pipe.write("E\n" + raw);
       t.sent = micros(startup);
       t.sentBytes = raw.size() + 2;
+      if (auto hold = takeResidentHold())
+        injected = hold(worker->proc.pid);
       if (ResidentHost::stopAt(execution, KillPoint::Reply)) {
         injected = true;
         kill(worker->proc.pid, SIGKILL);
@@ -1464,6 +1551,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
       published = store->publish(image->bytes, r.cancelled);
     const auto generation = image->generation;
     image.reset();
+    held.let();
     evicted = host.trim(q.id, trace);
     residentTotals.compilations += compiled;
     residentTotals.loads += loads;
@@ -1471,19 +1559,19 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     residentTotals.retries += retries;
     ++residentTotals.executions;
     if (trace)
-      std::fprintf(stderr,
-                   "macro-library request=%llu key=%s state=%s compilations=%u "
-                   "links=%u loads=%u executions=1 published=%u "
-                   "resident_hits=%u evictions=%u resident_retries=%u "
-                   "worker=%d worker_serial=%llu generation=%llu waited=%u "
-                   "mode=%s\n",
-                   static_cast<unsigned long long>(q.id),
-                   key ? key->c_str() : "unavailable", state, compiled,
-                   compiled, loads, unsigned(published), hits, evicted, retries,
-                   int(servedBy),
-                   static_cast<unsigned long long>(retries ? 0 : workerSerial),
-                   static_cast<unsigned long long>(generation),
-                   unsigned(waited), comparing ? "compare" : "on");
+      std::fprintf(
+          stderr,
+          "macro-library request=%llu key=%s state=%s compilations=%u "
+          "links=%u loads=%u executions=1 published=%u "
+          "resident_hits=%u evictions=%u resident_retries=%u "
+          "worker=%d worker_serial=%llu generation=%llu waited=%u "
+          "mode=%s resident_key=%s\n",
+          static_cast<unsigned long long>(q.id),
+          key ? key->c_str() : "unavailable", state, compiled, compiled, loads,
+          unsigned(published), hits, evicted, retries, int(servedBy),
+          static_cast<unsigned long long>(retries ? 0 : workerSerial),
+          static_cast<unsigned long long>(generation), unsigned(waited),
+          comparing ? "compare" : "on", residentKey.c_str());
     return result;
   }
   const char *state = enabled ? "unavailable" : "disabled";
@@ -1669,10 +1757,10 @@ residentProbe(const std::vector<std::pair<std::string, std::string>> &images,
     q.symbol = symbol;
     auto file = writeImageFile(bytes);
     const auto path = file.path;
-    require(
-        worker.loaded
-            .emplace(q.image, ResidentWorker::Loaded{std::move(file), 0, {}})
-            .second);
+    require(worker.loaded
+                .emplace(q.image,
+                         ResidentWorker::Loaded{std::move(file), 0, {}, {}})
+                .second);
     pipe.write("L\n" + q.image + "\n" + symbol + "\n" + path);
     (void)duration(pipe.read());
     const auto raw = q.encode();
@@ -1699,6 +1787,14 @@ ResidentCounters residentCounters() {
   return {t.produced,  t.compilations, t.loads,  t.hits,        t.executions,
           t.evictions, t.retries,      t.starts, t.retirements, t.unloads};
 }
+void holdResidentLookupForTest(std::function<void()> hold) {
+  const std::lock_guard lock(residentLookupMutex);
+  residentLookupHold = std::move(hold);
+}
+void holdResidentForTest(std::function<bool(int)> hold) {
+  const std::lock_guard lock(residentHoldMutex);
+  residentHold = std::move(hold);
+}
 void configureResidentForTest(int mode, unsigned workers, unsigned libraries,
                               std::uint64_t bytes) {
   require(mode >= 0 && mode <= 2 && workers >= 1 && workers <= 8 &&
@@ -1711,6 +1807,10 @@ void configureResidentForTest(int mode, unsigned workers, unsigned libraries,
   residentLimits.libraries = libraries;
   residentLimits.bytes = bytes;
   residentLimits.idleSeconds = 0;
+  residentLimits.compileDelay = 0;
+}
+void delayResidentCompilationForTest(unsigned milliseconds) {
+  residentLimits.compileDelay = milliseconds;
 }
 #endif
 void disableLibraryCache() { cacheEnabled = false; }
@@ -1728,7 +1828,10 @@ std::optional<int> configureResident() {
     const auto [last, error] = std::from_chars(text, end, value);
     if (error != std::errc{} || last != end || !*text || value < low ||
         value > high) {
-      std::fprintf(stderr, "gti: invalid %s\n", name);
+      std::fprintf(stderr,
+                   "gti: %s must be a whole number from %u to %llu, not "
+                   "'%s'\n",
+                   name, low, high, text);
       return false;
     }
     slot = static_cast<std::remove_reference_t<decltype(slot)>>(value);
@@ -1743,7 +1846,10 @@ std::optional<int> configureResident() {
     else if (m == "compare")
       residentMode = Resident::Compare;
     else {
-      std::fprintf(stderr, "gti: invalid GTI_MACRO_RESIDENT\n");
+      std::fprintf(stderr,
+                   "gti: GTI_MACRO_RESIDENT must be on, off or compare, not "
+                   "'%s'\n",
+                   mode);
       return 1;
     }
   }
@@ -1751,8 +1857,12 @@ std::optional<int> configureResident() {
   if (!number("GTI_MACRO_RESIDENT_WORKERS", 1, 8, l.workers) ||
       !number("GTI_MACRO_RESIDENT_LIBRARIES", 1, 1u << 20, l.libraries) ||
       !number("GTI_MACRO_RESIDENT_BYTES", 1, ~0ull, l.bytes) ||
-      !number("GTI_MACRO_RESIDENT_IDLE", 0, 86400, l.idleSeconds) ||
-      !number("GTI_TEST_PROCEDURAL_COMPILE_DELAY_MS", 0, 60000,
+      !number("GTI_MACRO_RESIDENT_IDLE", 0, 86400, l.idleSeconds))
+    return 1;
+  // The test hooks exist only under validation; elsewhere they are not read.
+  if (!validatingServices())
+    return std::nullopt;
+  if (!number("GTI_TEST_PROCEDURAL_COMPILE_DELAY_MS", 0, 60000,
               l.compileDelay) ||
       !number("GTI_TEST_PROCEDURAL_QUERY_DELAY_MS", 0, 60000, l.queryDelay))
     return 1;
@@ -1768,7 +1878,10 @@ std::optional<int> configureResident() {
         std::from_chars(spec.data(), spec.data() + spec.size(), value);
     if (error != std::errc{} || last != spec.data() + spec.size() || !value ||
         (point != "reply" && point != "query" && point != "between")) {
-      std::fprintf(stderr, "gti: invalid GTI_TEST_PROCEDURAL_RESIDENT_KILL\n");
+      std::fprintf(stderr,
+                   "gti: GTI_TEST_PROCEDURAL_RESIDENT_KILL must be "
+                   "<n>[:reply|query|between] with n from 1, not '%s'\n",
+                   text);
       return 1;
     }
     l.killAt = value;
@@ -1814,8 +1927,6 @@ std::optional<int> configure(int argc, char **argv) {
     validateServices();
     return workerMain(true);
   }
-  if (auto status = configureResident())
-    return status;
   if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
     if (std::string_view(engine) == "aot") {
       // The worker engine and the in-process engine (GTI_NATIVE_MACROS) are
@@ -1830,6 +1941,9 @@ std::optional<int> configure(int argc, char **argv) {
                      inProcess);
         return 1;
       }
+      // Resident settings are read only by the worker engine.
+      if (auto status = configureResident())
+        return status;
 #if defined(__APPLE__) || defined(__linux__)
       installProceduralExecutor(forced, &proofAccess);
 #else

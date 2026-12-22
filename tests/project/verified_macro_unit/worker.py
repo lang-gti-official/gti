@@ -1,7 +1,8 @@
 """Force complete worker executions and compare to independent interpretation.
 
-Everything runs with resident libraries off (one fresh worker per request) and
-on (the aot default: requests share a worker that keeps the image loaded)."""
+GTI_TEST_RESIDENT selects resident libraries off (one fresh worker per
+request, the default) or on (the aot default: requests share a worker that
+keeps the image loaded); the expectations of each are stated for it."""
 
 import os
 from pathlib import Path
@@ -114,7 +115,7 @@ def compare(case, steps, *flags, expected=None, error=None, grammar="tokens"):
     # Off: a fresh worker for each request. On: one worker, the image loaded once.
     assert len({call[1] for call in attempts}) == (count if RESIDENT == "off" else 1), native
     libraries = re.findall(r"^macro-library .* loads=(\d) executions=1 published=\d"
-                           r"(?: resident_hits=(\d) .* mode=(\w+))?$", native, re.M)
+                           r"(?: resident_hits=(\d) .* mode=(\w+) resident_key=[0-9a-f]{64})?$", native, re.M)
     assert len(libraries) == count, native
     if RESIDENT == "off":
         assert all(row == ("1", "", "") for row in libraries), native
@@ -231,7 +232,9 @@ export #macro(proc) std::syntax::expr halt(std::syntax::tokens input) {
 
 
 try:
-    for RESIDENT in ("off", "on"):
+    # Resident libraries off here, on in verified_macro_unit_resident.
+    for RESIDENT in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
+        assert RESIDENT in ("off", "on"), RESIDENT
         main.write_text(source)
         library.write_text(producer)
         scenario()

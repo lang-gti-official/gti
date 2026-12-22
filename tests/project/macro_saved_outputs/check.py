@@ -1,6 +1,6 @@
 """Compare every file and message of a build with saving off, cold and warm.
 
-Every case runs with resident libraries off and on (the aot default)."""
+GTI_TEST_RESIDENT selects resident libraries off (the default) or on."""
 import os
 from pathlib import Path
 import pwd
@@ -127,7 +127,7 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
               if not re.match(r"macro-|project-replay|gti: work:", line)]
     states = set(re.findall(r"^macro-proof .* state=(\w+)", log, re.M)) - {"memory"}
     images.clear()
-    found = re.findall(r"^macro-library request=\d+ key=(\w+) state=(\w+) .*?(?: mode=(\w+))?$",
+    found = re.findall(r"^macro-library request=\d+ key=(\w+) state=(\w+) .*?(?: mode=(\w+) resident_key=[0-9a-f]{64})?$",
                        log, re.M)
     assert len(found) == log.count("\nmacro-library ") + log.startswith("macro-library "), log
     first = set()
@@ -518,6 +518,8 @@ def run(case):
             shutil.rmtree(store / namespace, ignore_errors=True)
 
 
-for RESIDENT in ("off", "on"):
+# Resident libraries off here, on in macro_saved_outputs_resident.
+for RESIDENT in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
+    assert RESIDENT in ("off", "on"), RESIDENT
     for case in sys.argv[2:]:
         run(case)

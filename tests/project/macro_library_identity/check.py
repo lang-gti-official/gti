@@ -1,8 +1,9 @@
 """Observe the same admitted producer across processes and invocation edits.
 
-Run with resident libraries off (a fresh worker per request) and on (the
-default: a key's first request in a process reads the store or compiles, later
-requests in that process reuse the resident image), each in its own namespace.
+GTI_TEST_RESIDENT selects resident libraries off (a fresh worker per request,
+the default) or on (the aot default: a key's first request in a process reads
+the store or compiles, later requests in that process reuse the resident
+image).
 """
 import os
 import pwd
@@ -61,7 +62,7 @@ def keys(expected, *flags):
             r"^macro-library request=(\d+) key=(\w+) state=(\w+) compilations=(\d) "
             r"links=(\d) loads=(\d) executions=1 published=(\d) resident_hits=(\d) "
             r"evictions=0 resident_retries=0 worker=\d+ worker_serial=1 generation=\d+ "
-            r"waited=0 mode=on$", log, re.M
+            r"waited=0 mode=on resident_key=[0-9a-f]{64}$", log, re.M
         )
         expected_loads, here = [], set()
         for request, _, key in records:
@@ -93,7 +94,9 @@ def scenario():
     assert edited[0] == edited[1] != first[0] and edited[2] == first[2], edited
 
 
-for mode in ("off", "on"):
+# Resident libraries off here, on in macro_library_identity_resident.
+for mode in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
+    assert mode in ("off", "on"), mode
     namespace = secrets.token_hex(32)
     root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".gti-macro-libraries-v1" / namespace
     proofs = root.parent.parent / ".gti-macro-producers-v1" / namespace

@@ -94,6 +94,15 @@ struct ResidentCounters {
 ResidentCounters residentCounters();
 // Tests: the resident memory of each live resident worker, in bytes.
 std::vector<std::uint64_t> residentWorkerMemory();
+// Tests: called once, in the next resident request after its request frame
+// is sent, with the worker's pid. It may block (that worker stays busy) or
+// kill the worker, and returns whether it killed it.
+void holdResidentForTest(std::function<bool(int)> hold);
+// Tests: called once by the next request that finds its image ready, between
+// its lookup and taking the image.
+void holdResidentLookupForTest(std::function<void()> hold);
+// Tests: hold every resident compilation (after configureResidentForTest).
+void delayResidentCompilationForTest(unsigned milliseconds);
 // Tests: empty the resident host (no request may be running) and select a
 // mode (0 off, 1 on, 2 compare) and limits; idle expiry off.
 void configureResidentForTest(int mode, unsigned workers, unsigned libraries,

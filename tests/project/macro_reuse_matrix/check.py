@@ -1,7 +1,8 @@
 """Check the fixture outcomes and prove that dropped or extra events fail.
 
-Every check runs with resident libraries off and on (the aot default)."""
+GTI_TEST_RESIDENT selects resident libraries off (the default) or on."""
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -16,7 +17,8 @@ def rejects(check, *args):
     raise AssertionError("inconsistent reuse evidence accepted")
 
 
-for resident in ("off", "on"):
+# Resident libraries off here, on in macro_reuse_matrix_resident.
+for resident in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
     out = (Path("results") / resident).resolve()
     audit(Path(sys.argv[1]).resolve(), [Path(p).resolve() for p in ("main.gti", "rejected.gti")],
           out, expected=2, resident=resident)
