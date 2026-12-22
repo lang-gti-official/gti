@@ -3927,8 +3927,14 @@ from functions and moved into other storage.
   out` field beside `std::vector<View<a>> held` does, keeps both. Its
   construction's loan names the reference field's referent, and the object
   also holds the groups of each by-value input its constructor keeps
-  (`constructedFrom`). Lowering and carrier flow (`storedAndOpaqueBorrows`)
-  derive the same set. In its methods an element read from such a field
+  (`constructedFrom`). A reference input it keeps may have its referent's
+  contents copied into the object (`held(src.clone())`,
+  `held.push_back(src[0u64])`), so the object also holds what that referent
+  holds; a referent no local designates is rejected unless the object keeps
+  the input as its reference. A call returning such an object holds the same
+  from the inputs the callee's return relation names, or from every input
+  when the relation is incomplete. Lowering and carrier flow
+  (`storedAndOpaqueBorrows`) derive the same set. In its methods an element read from such a field
   (`this.held[0u64]`) depends on the receiver's stored entry, as the same read
   through a reference formal does (`opaqueCarrierField`). A store of it
   through the reference field therefore reaches the caller's storage with

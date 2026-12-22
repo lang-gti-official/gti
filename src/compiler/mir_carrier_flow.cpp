@@ -3955,6 +3955,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // known. They are obligations and never prove there are no others.
       const bool declaredOnly = declared && !declared->declaredStores.empty();
       bool unmappedWrites = false;
+      // RFC 0003 M6: what a call's result that stores a reference and keeps
+      // other borrows beside it holds from its inputs, as lowering records.
+      Fact mixedCallKept;
+      Fact expiredMixedCallKept;
       if (instruction.kind == MirInstructionKind::Call && program &&
           (instruction.dispatch == CallDispatch::Static || declaredOnly) &&
           instruction.functionTarget) {
@@ -3995,6 +3999,59 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                        ? &instruction.operands[*index]
                        : nullptr;
           };
+          if (instruction.loan && instruction.dispatch == CallDispatch::Static &&
+              instruction.borrowOrigin != BorrowOriginKind::None &&
+              instruction.info.category == ValueCategory::Value &&
+              callee->returnType.kind != SemanticType::Reference &&
+              mir_detail::storedAndOpaqueBorrows(*program,
+                                                 instruction.info.type)) {
+            mixedCallKept = empty();
+            expiredMixedCallKept = empty();
+            // The inputs the result is built from, or every input where the
+            // summary does not name them, as lowering takes them.
+            std::vector<std::size_t> inputs;
+            if (effects.complete && effects.returnedOrigins) {
+              for (const auto origin : *effects.returnedOrigins)
+                if (origin.kind == MirPlaceRootKind::Binding)
+                  if (const auto index = mirRetainingParameterIndex(
+                          callee->body, callee->parameterTypes,
+                          callee->parameterBindings, origin))
+                    inputs.push_back(*index);
+            } else {
+              for (std::size_t index = 0; index < instruction.operands.size();
+                   ++index)
+                inputs.push_back(index);
+            }
+            for (const auto index : inputs) {
+              if (index >= instruction.operands.size() ||
+                  index >= callee->parameterTypes.size())
+                continue;
+              const auto *input = &instruction.operands[index];
+              const SemanticType &formal = callee->parameterTypes[index];
+              if (formal.kind != SemanticType::Reference) {
+                join(mixedCallKept, operandFact(body, state, *input));
+                join(expiredMixedCallKept,
+                     operandFact(body, state, *input, true));
+                continue;
+              }
+              if (formal.arguments.size() != 1 ||
+                  !mirTypeMayHoldDependencies(formal.arguments.front(),
+                                              SemanticTypeTraits{}))
+                continue;
+              const auto referent = operandStorage(body, state, *input);
+              if (!referent)
+                continue;
+              for (const auto &root : referent->roots) {
+                const auto found = state.roots.find(root);
+                const auto invalid = state.expiredRoots.find(root);
+                join(mixedCallKept,
+                     found == state.roots.end() ? Fact{} : found->second);
+                join(expiredMixedCallKept, invalid == state.expiredRoots.end()
+                                               ? Fact{}
+                                               : invalid->second);
+              }
+            }
+          }
           // RFC 0003 M6: a method's result that holds borrows only in its
           // elements and names no input relays what the receiver holds. With
           // no other input, nothing else can supply it, so a body that does
@@ -5191,10 +5248,33 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               const auto index = mirRetainingParameterIndex(
                   constructor->body, constructor->parameterTypes,
                   constructor->parameterBindings, effect.source);
-              if (!index || *index >= instruction.operands.size() ||
-                  constructor->parameterTypes[*index].kind ==
-                      SemanticType::Reference)
+              if (!index || *index >= instruction.operands.size())
                 continue;
+              // A reference input's referent may have its contents copied
+              // into the object (`held(src.clone())`): the object holds what
+              // that referent holds, as lowering records.
+              if (const SemanticType &formal =
+                      constructor->parameterTypes[*index];
+                  formal.kind == SemanticType::Reference) {
+                if (formal.arguments.size() != 1 ||
+                    !mirTypeMayHoldDependencies(formal.arguments.front(),
+                                                SemanticTypeTraits{}))
+                  continue;
+                const auto referent =
+                    operandStorage(body, state, instruction.operands[*index]);
+                if (!referent)
+                  continue;
+                for (const auto &root : referent->roots) {
+                  const auto found = state.roots.find(root);
+                  const auto invalid = state.expiredRoots.find(root);
+                  join(kept,
+                       found == state.roots.end() ? Fact{} : found->second);
+                  join(expiredKept, invalid == state.expiredRoots.end()
+                                        ? Fact{}
+                                        : invalid->second);
+                }
+                continue;
+              }
               join(kept,
                    operandFact(body, state, instruction.operands[*index]));
               join(
@@ -5212,6 +5292,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               join(expiredProduced, expiredKept);
             }
           }
+        if (instruction.kind == MirInstructionKind::Call && produced &&
+            body.findLoan(*instruction.loan)->kind == MirLoanKind::Stored &&
+            mixedCallKept && expiredMixedCallKept &&
+            std::all_of(mixedCallKept->begin(), mixedCallKept->end(),
+                        [&](MirLoanId id) {
+                          const auto *held = body.findLoan(id);
+                          return held && held->kind == MirLoanKind::Stored &&
+                                 !held->lifecycleBound;
+                        })) {
+          join(produced, mixedCallKept);
+          join(expiredProduced, expiredMixedCallKept);
+        }
         // A constructor taking a shared carrier by value can relay that
         // argument's stored reference. Its fresh loan names the parameter
         // slot, but the referent belongs to the caller. Preserve the exact
