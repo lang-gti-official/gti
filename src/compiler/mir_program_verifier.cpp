@@ -21291,8 +21291,10 @@ public:
           return nullptr;
         }
       // Without that evidence a caller could rely on a part's owner that the
-      // body never proved.
-      if (narrowed && !(observed && claimCovers(*observed))) {
+      // body never proved. A pure virtual method has no body: its claim is
+      // the contract each override's own body is checked against.
+      if (narrowed && !function->pureVirtual &&
+          !(observed && claimCovers(*observed))) {
         MirBlockId anchor = 0;
         for (const auto &block : function->body.blocks)
           if (block.reachable &&

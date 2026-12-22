@@ -892,7 +892,9 @@ accepts are still rejected, never the reverse:
 - A result naming several regions is rejected when it is relayed through a
   recursive call or a virtual call (`return m.make(x, y);`, GTI-S2127): MIR
   has no summary of the self-call or of the dispatched call to check the
-  result's parts against. The virtual method itself is accepted. Relaying
+  result's parts against. The virtual method itself is accepted, as is a
+  pure virtual one in an interface; each override's body is checked against
+  its own result regions. Relaying
   it through a generic by-value function (`return id(Pair<a, b>(x, y));`)
   or wrapping it in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`) is
   accepted: MIR follows each part through the callee's own shown flow. A method result naming its class's region
