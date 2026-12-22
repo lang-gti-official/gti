@@ -2712,6 +2712,9 @@ void emitEntry(Session &session) {
   auto *invoke = block("invoke");
   auto *success = block("success");
   auto *failed = block("failed");
+  const bool hosted =
+      plan.isMacro() && plan.scratchSize() > macro_abi::stackScratchWords;
+  auto *scratchGiven = hosted ? block("scratch") : nullptr;
   Request req{ir, entry->getArg(0)};
   ir.CreateCondBr(
       ir.CreateAnd(
@@ -2739,11 +2742,23 @@ void emitEntry(Session &session) {
     arg = req.at(Input);
   }
   ir.CreateCondBr(
-      ir.CreateAnd(canonical,
-                   ir.CreateICmpEQ(
-                       req.read(Version),
-                       ir.getInt64(plan.isMacro() ? syntaxVersion : version))),
-      invoke, invalid);
+      ir.CreateAnd(
+          canonical,
+          ir.CreateICmpEQ(
+              req.read(Version),
+              ir.getInt64(plan.isMacro() ? entryVersion(hosted) : version))),
+      hosted ? scratchGiven : invoke, invalid);
+  if (hosted) {
+    // The host's block: present, and at least this entry's scratch words.
+    ir.SetInsertPoint(scratchGiven);
+    auto *counted = block("scratch.count");
+    ir.CreateCondBr(ir.CreateIsNotNull(req.read(Scratch)), counted, invalid);
+    ir.SetInsertPoint(counted);
+    auto *words = ir.CreateLoad(
+        ir.getInt64Ty(), ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()));
+    ir.CreateCondBr(ir.CreateICmpUGE(words, ir.getInt64(plan.scratchSize())),
+                    invoke, invalid);
+  }
   ir.SetInsertPoint(invalid);
   ir.CreateRet(ir.getInt32(Invalid));
   ir.SetInsertPoint(invoke);
@@ -2754,11 +2769,19 @@ void emitEntry(Session &session) {
   auto *storage = plan.isMacro() ? ir.getInt64Ty() : ir.getInt32Ty();
   auto *result = ir.CreateAlloca(storage);
   if (plan.isMacro()) {
-    auto *slots =
-        ir.CreateAlloca(ir.getInt64Ty(), ir.getInt64(plan.scratchSize()));
-    for (size_t i = 0; i < plan.scratchSize(); ++i)
-      ir.CreateStore(ir.getInt64(0),
-                     ir.CreateConstGEP1_64(ir.getInt64Ty(), slots, i));
+    // Small scratch is a zeroed stack array; larger scratch is the host's
+    // zeroed block, after its count word.
+    llvm::Value *slots = nullptr;
+    if (hosted) {
+      slots = ir.CreateConstGEP1_64(
+          ir.getInt64Ty(), ir.CreateIntToPtr(req.read(Scratch), ir.getPtrTy()),
+          1);
+    } else {
+      slots = ir.CreateAlloca(ir.getInt64Ty(), ir.getInt64(plan.scratchSize()));
+      for (size_t i = 0; i < plan.scratchSize(); ++i)
+        ir.CreateStore(ir.getInt64(0),
+                       ir.CreateConstGEP1_64(ir.getInt64Ty(), slots, i));
+    }
     req.set(NativeLayout, 0);
     req.write(Scratch, ir.CreatePtrToInt(slots, ir.getInt64Ty()));
   }

@@ -5183,6 +5183,18 @@ completed request the worker is retired. Under validation the worker's
 allocator fills new and freed memory and the worker fills stack below the
 entry before each request.
 
+An entry's scratch (`scratchSize()` words: entry state, call arguments,
+addressed constants and two words per filled constant) is a zeroed array on
+its own stack up to `macro_abi::stackScratchWords` (1024 words). Above that
+the request carries the word count, the host passes a zeroed block of that
+many words, preceded by the count, in the `Scratch` word, and frees it when the
+request ends whatever its outcome. Such an entry compares `Version` with
+`hostedScratchVersion` and checks the block's count before it runs, so a host
+that supplies no block gets `Invalid`; entries at or below the bound keep
+`syntaxVersion` and are unchanged. Hosted scratch is not charged to any
+budget. The largest scratch in the macro, procedural and native-macro
+project tests is 13 words, and in Agency 12.
+
 `GTI_TRACE_MACRO_UNITS` adds to `macro-library` (after `published=`)
 `resident_hits`, `evictions`, `resident_retries`, `worker`, `worker_serial`,
 `generation`, `waited`, `mode` and `resident_key` (the table key, printed

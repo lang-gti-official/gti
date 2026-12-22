@@ -1168,6 +1168,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   q.grammar = unit->grammar();
   q.literals = plan.literals();
   q.sites.assign(plan.services().begin(), plan.services().end());
+  if (plan.scratchSize() > macro_abi::stackScratchWords)
+    q.scratch = plan.scratchSize();
   MirProceduralEvaluation result;
   if (traceKeys)
     std::fprintf(stderr, "macro-library-key request=%llu producer=%s key=%s\n",

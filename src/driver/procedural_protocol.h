@@ -17,7 +17,7 @@ struct ProceduralTransport {
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
-inline constexpr Word protocol = 5, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 6, maxBytes = 32 * 1024 * 1024,
                       maxEdges = 131072;
 using Packet = std::vector<Word>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
@@ -36,6 +36,9 @@ struct Request {
   SyntaxCategory grammar = SyntaxCategory::Tokens;
   std::vector<std::string> literals;
   std::vector<ServiceDescriptor> sites;
+  // Words of request-owned scratch the entry takes from the host: zero
+  // when its scratch is on its own stack (macro_abi::stackScratchWords).
+  Word scratch = 0;
   std::string encode() const;
   static Request decode(std::string_view);
 };

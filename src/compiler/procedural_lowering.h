@@ -281,6 +281,20 @@ inline constexpr std::uint64_t rootBorrowed = std::uint64_t{1} << 63;
 // gets an anonymous root; the second publish designates the receiver.
 inline constexpr std::uint64_t rootReceiver = rootBorrowed | rootSymbol;
 inline constexpr unsigned maxFrames = 64;
+// Entry scratch of at most this many words is a stack array of the entry.
+// Larger scratch is request-owned host memory: the request names its size,
+// and the worker passes a zeroed block of that many words, preceded by its
+// word count, in the Scratch word. It charges nothing and is freed when the
+// request ends.
+inline constexpr std::size_t stackScratchWords = 1024;
+inline constexpr std::size_t maxScratchWords = std::size_t(1) << 24;
+// The Version word an entry with host scratch compares, so a host that does
+// not supply the block is refused (Invalid). Entries with stack scratch keep
+// syntaxVersion and are unchanged.
+inline constexpr std::uint64_t hostedScratchVersion = syntaxVersion + 1;
+inline constexpr std::uint64_t entryVersion(bool hostedScratch) {
+  return hostedScratch ? hostedScratchVersion : syntaxVersion;
+}
 enum Word : unsigned {
   Version,
   Input,
