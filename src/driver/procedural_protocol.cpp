@@ -1496,6 +1496,13 @@ struct RequestStorage {
         return fail(F::InvalidOperands);
       else if (value >= stride)
         p[Answer] = offset(value) - offset(type);
+      else if (const auto left = cells.find(value), right = cells.find(type);
+               left != cells.end() && right != cells.end() &&
+               (left->second.immutable || right->second.immutable) &&
+               left->second.root != right->second.root)
+        // A constant is its own allocation in the evaluator: subtracting
+        // pointers into two of them, or into a constant and a frame, fails.
+        return fail(F::InvalidOperands);
       // Scalar frame locations both have logical offset zero.
       return Success;
     }
