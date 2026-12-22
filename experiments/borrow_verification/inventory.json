@@ -63,7 +63,7 @@
     },
     {
       "id": "control_flow",
-      "contract": "docs/plans/place-and-ownership-state.md",
+      "contract": "docs/architecture/semantic-analysis.md",
       "owner": "src/compiler/semantic_ownership_analysis.cpp",
       "positive": "branch_join_valid",
       "negative": "branch_move_join",

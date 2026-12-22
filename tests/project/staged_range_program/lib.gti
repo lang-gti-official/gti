@@ -1,0 +1,8 @@
+export module choose;
+import std.syntax;
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  int counts[2] = {1, 0};
+  mut int index = 0;
+  for (auto& count : counts) { index += count; }
+  return std::syntax::parse(std::syntax::slice(input, uint64_t(index), uint64_t(index + 1)));
+}

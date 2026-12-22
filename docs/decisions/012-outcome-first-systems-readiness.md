@@ -9,7 +9,7 @@ tooling foundations. Its dependency plans also became increasingly effective
 at explaining why a feature was unsafe or incomplete. That work prevented the
 transitional C++ backend from becoming the language definition.
 
-The planning vocabulary nevertheless turned `1.0` into a hard scheduling
+The former planning model turned `1.0` into a hard scheduling
 boundary. Important systems capabilities such as native records and callbacks,
 public allocation, payload sums, error propagation, domain operators,
 associative containers, and a bounded concurrency API were placed in a
@@ -19,10 +19,9 @@ advanced without demonstrating what new program a GTI user could write.
 
 ## Decision
 
-GTI is an independent language pursuing full systems-programming usability,
-excellent safety, strong C++ syntax familiarity, and sound architecture. It is
-not a C++ wrapper. The reference compiler's current C++ backend implements GTI's
-language rules; neither C++ source behavior nor native helper choices define them.
+GTI is an independent systems language with C++ syntax familiarity, explicit
+ownership and deterministic cleanup. The language defines behavior. LLVM
+implements it. The C++ backend is frozen under [ADR 031](031-native-llvm-backend-foundation.md).
 
 Public library policy should be written in ordinary GTI over general facilities
 wherever the language can express its invariants. Compiler/runtime support is
@@ -38,19 +37,35 @@ supersede decisions that no longer fit. C++ familiarity, safety and phase
 authority guide those revisions; former wrapper goals and implementation limits
 are not permanent semantic constraints.
 
-GTI will schedule compiler work around coherent, user-facing outcomes. A
-substantial language or compiler change must name the program, library API, or
-workflow it unlocks and should deliver the smallest useful vertical slice
-through the applicable frontend, semantic, IR, backend, library, tooling, and
-test layers.
+### Engineering ownership (2026-12-21)
 
-Safety and architecture remain constraints on that work, not competing goals.
+This revision supersedes the smallest-slice delivery preference and the
+readiness categories used in the archived plans. Start with realistic programs,
+edits, and workflows that expose what the user needs to accomplish. Use those
+examples to find the affected families of operations before choosing scope.
+Trace current behavior and cost through the owning layers. Choose and own the
+engineering decisions needed to deliver within the authorized product scope,
+including major internal redesign when the evidence supports it. An existing
+limit in parsing, semantics, HIR, MIR, lowering, runtime, caching, or tooling
+can identify a prerequisite. If MIR cannot represent an operation, extend the
+representation, verifier, and production lowering together.
+
+Keep checkpoints reviewable. Assess ordinary hard cases, including interactions
+with other facilities, failure and recovery, and paths that fall back when an
+optimization or cache entry is unavailable. Test realistic users of the whole
+operation. For example, a reuse experiment on single integer returns can
+establish a mechanism. General reuse needs evidence across representative
+edits, including changes to dependencies, and equivalent results from fresh
+compilation. Check that users actually get the intended benefit. Passing
+correctness tests can coexist with pervasive cache fallback or an editor that
+misses the result a user needs. Explain what each checkpoint establishes and
+which prerequisites remain.
+
 Exact semantic authority, explicit ownership, deterministic cleanup, defined
-failure, phase boundaries, and rejection before backend entry remain accepted
-rules. Infrastructure-only work is also justified by the optimization
-architecture needed for efficient systems programs, without a pre-existing
-benchmark regression. Proof machinery must serve a specified correctness or
-execution-efficiency contract rather than be an outcome by itself.
+failure, and rejection before backend entry remain required. Infrastructure
+work can serve the optimization architecture needed for efficient systems
+programs. Connect each proof mechanism to a specified correctness or
+execution-efficiency contract.
 
 `1.0` is a soft, revisable readiness goal rather than a feature cutoff, scope
 freeze, or scheduling horizon. Work may move into or out of the path as real
@@ -60,23 +75,6 @@ arbitrary earlier feature list has been completed. ADR 011's Edition 1
 compatibility policy is a separate release concern: it activates when 1.0 is
 published and must not be used to defer a capability essential to systems
 readiness.
-
-The planning vocabulary is therefore:
-
-Remaining work is expressed as goals with current status, named prerequisites
-and acceptance evidence. A missing capability is work to implement or schedule,
-not a reason to abandon the supported systems outcome. Use `planned`, `ready`,
-`active` and `done` to distinguish progress, and record unmet prerequisites
-explicitly. Do not replace dependency information with a claim that everything
-is ready, or deliver a feature before its safety and verification criteria pass.
-
-| Role | Meaning |
-| --- | --- |
-| **durable-rule** | An intentional long-term safety or simplicity choice; no implementation gap is implied. |
-| **systems-ready** | A capability needed before GTI can credibly declare full systems-language readiness. |
-| **bounded-first** | Deliver the smallest coherent client-driven form now; expand only when another outcome requires it. |
-| **design-first** | Settle a cross-cutting contract before its first executable client, then implement it with that client. |
-| **later-breadth** | Useful breadth that is not currently required by the systems-readiness workloads. It can move earlier when evidence changes. |
 
 The readiness claim is tested by representative programs, not feature counts.
 Before 1.0, public GTI should be able to:
@@ -145,43 +143,58 @@ sequence need not inherit arbitrary-slot occupancy bookkeeping merely to reuse
 an allocation abstraction. Any such migration must preserve failure cleanup,
 resource lifetimes and the actual supported element contracts.
 
+## Compiler, Build, and Tooling Performance
+
+Apply the same engineering responsibility to the cost of using GTI. For
+affected paths, consider compiler latency and peak memory, semantic analysis
+and repeated queries, clean and incremental builds, precompiled reuse, and
+tooling behavior. Identify where work occurs, what scales with source size or
+dependency fan-out, and what users experience. An architectural explanation
+of redundant analysis or invalidation can justify work before a timing
+regression is measured.
+
+Use evidence proportional to the claim and the affected workflow. For an
+incremental-build change, use representative edits and report rebuild work,
+cache reuse, and the fallback when inputs change. Check results against a
+fresh build. For a language-server change, check request latency and result
+completeness on representative projects, including incomplete edits and
+cross-file results when relevant. A fast response with missing symbols,
+diagnostics, or navigation targets can still fail the workflow. When timing
+claims matter, use comparable baselines and record conditions such as cache
+state and project size. Use the existing risk-based validation and integration
+gates.
+
+## Engineering Checks
+
+State general rules independently of any public library client, and prove
+them with unrelated user-defined types. Explain the split between source policy
+and compiler mechanism per operation.
+
+Keep ownership origins, access, escape boundaries, loan endpoints, transfer,
+and drop explicit through the affected phases. Justify any new or widened
+trusted exception next to its implementation and test its limits. For
+borrow-proof changes, exercise owners that can be freed, moved, or changed
+while the borrow is live. Cover applicable calls, interfaces, lambdas, globals,
+moves, and packages.
+
+For constant evaluation, preserve early availability for semantic decisions
+through staging or queries. Reuse typed identities and operations, preserve
+deterministic limits and source diagnostics, and compare compile-time and
+runtime results where both exist. Explain any interim AST-evaluator work and
+identify the required MIR support.
+
+For applicable changes, confirm that checked bodies, per-function facts, and
+machine code remain precompiled across package boundaries. Use
+`build-release/gti-test --package` and check for source fallback.
+
 ## Consequences
 
-- Existing architecture documents, safety decisions, tests, and dependency
-  evidence remain valid. This decision changes prioritization, not current
-  language semantics.
-- Plans classify work by readiness role and concrete client rather than
-  `pre-1.0`/`post-1.0` buckets.
-- A vertical capability slice can outrank more general restriction or analysis
-  machinery when the slice is sound and leaves an explicit extension seam.
-- Native records/callbacks, a public allocator path, payload sums and matching,
-  cleanup-correct error propagation, exact domain operators, mutable
-  iteration/views, owned callables, one associative container, and a minimal
-  public concurrency profile are systems-readiness work.
-- Advanced lookup/ranking, unrestricted manual lifetime, general borrow graphs,
-  weak memory-order breadth, varargs, packing/bit-fields, a stable GTI ABI,
-  freestanding profiles, reflection, and coroutines remain later breadth until
-  a concrete outcome changes that assessment.
-- The 1.0 scope and ordering may change. Any release bearing that label must
-  still publish explicit compatibility, platform, quality, and support
-  commitments.
-
-## Capability Disposition Revision (2026-10-11)
-
-The initial later-breadth examples above are not a current absence list.
-General raw-pointer/conversion/manual-lifetime and source allocation facilities
-have delivered bounded contracts; named modules and source registry workflows
-also exist. Compile-time reflection now has an accepted concrete client campaign:
-phases 1 and 2 are delivered, and phase 3's construction/decoding work is next in
-the [reflection plan](../plans/reflection.md). Reflection is no longer excluded
-from scheduling by its original later-breadth classification. Unrestricted
-runtime reflection, unsafe obligations, unsupported constexpr profiles and
-ordinary GTI binary ABI remain separate questions.
-
-The [current roadmap](../plans/roadmap-to-1.0.md) reconciles these capabilities;
-the operation ledger separates delivered source policy from remaining migration
-candidates. This disposition revision changes planning assertions, not language
-semantics, and does not claim every related profile or acceptance gate complete.
+The former implementation sequence, roadmap, and classifications such as
+`bounded-first` are historical evidence. They neither limit a current request
+nor determine its order of work. Reassess restrictions against present
+capabilities, safety proofs, and workload evidence. Record deliberate changes
+to accepted contracts in the owning decision. This revision changes no
+language semantics or release guarantees.
 
 ## Alternatives
 
@@ -192,8 +205,8 @@ semantics, and does not claim every related profile or acceptance gate complete.
   backend-dependent or unproved features would repeat the C++ problems GTI is
   intended to improve.
 - **Wait for complete general machinery before shipping any client.** Rejected
-  because bounded vertical slices provide earlier utility and stronger design
-  evidence.
+  because working clients expose design problems early and help validate
+  the general solution.
 - **Call a small stable subset 1.0 and add systems capabilities later.**
   Rejected for GTI: its stated 1.0 goal is a full-featured systems language,
   not merely a stable teaching subset.

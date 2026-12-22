@@ -2091,8 +2091,16 @@ void addressTakenTargets(const MirProgram &program,
     } else {
       addressTakenTargets(program, result.addresses);
     }
-    if (result.addresses.empty())
-      result.boundary = true;
+    // Omitted lambdas have no bodyless declaration carrying their effects.
+    // Keep known edges, but never infer a closed set from the partial MIR.
+    const auto &assumed = program.assumedPointerTargets();
+    result.boundary =
+        result.addresses.empty() || assumed.missingLambda ||
+        std::ranges::any_of(assumed.lambdas, [&](auto id) {
+          return std::ranges::find(result.addresses,
+                                   MirBodyAddress{MirBodyKind::Lambda, id}) ==
+                 result.addresses.end();
+        });
   } else if (instruction.kind == MirInstructionKind::Call &&
              (instruction.intrinsic != IntrinsicKind::None ||
               instruction.synchronization.kind !=

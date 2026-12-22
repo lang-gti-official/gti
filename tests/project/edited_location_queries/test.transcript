@@ -1,0 +1,22 @@
+// Only the edited body and the function that embeds the moved line are rebuilt.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 5
+$ python3 edit.py
+$ gti run --verbose
+? 7
+stderr: compiled only 2 edited functions
+$ gti run --no-cache
+? 7
+// A lambda has no independently replaceable observer declaration.
+// Start a new full baseline with the location inside the lambda.
+$ rm -rf build/gti/cache/records-v1
+$ cp lambda.gti src/main.gti
+$ gti run
+? 6
+$ python3 edit.py
+$ gti run --verbose
+? 8
+stderr: compiled every function, because code that reads its own line number moved
+$ gti run --no-cache
+? 8

@@ -248,7 +248,7 @@ costs one string.
 
 Note the client-support caveat: clients that do not request semantic tokens get
 no greying and must not be broken by its absence. The
-[LSP evolution plan](../lsp-evolution.md) acceptance checks apply.
+[LSP evolution plan](lsp-evolution.md) acceptance checks apply.
 
 ### Delivered work
 
@@ -324,10 +324,10 @@ Deferred, not rejected:
 ## Registration
 
 This plan owns no work queue of its own.
-[`docs/plans/implementation-sequence.md`](../implementation-sequence.md) is the
+[`docs/plans/implementation-sequence.md`](implementation-sequence.md) is the
 single queue, where **`S-CFG-01`** is recorded complete.
 
-[`docs/plans/language-alignment.md`](../language-alignment.md) carries the
+[`docs/plans/language-alignment.md`](language-alignment.md) carries the
 matching restriction row **`R-BUILD-CONFIG`** as closed. Implemented behaviour
 is specified in `docs/language/programs-and-targets.md` and
 `docs/language/grammar.ebnf`; this plan is rationale and historical evidence.

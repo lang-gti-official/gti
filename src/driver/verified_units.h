@@ -2,6 +2,7 @@
 
 #include "build_source_identity.h"
 #include <memory>
+#include <optional>
 
 namespace lang {
 struct FrontendResult;
@@ -14,20 +15,25 @@ namespace lang::driver::detail {
 // path can only name a unit already in this input set.
 struct EditableInputs {
   std::string key;
+  std::string recordKey;
   BuildSourceMaterialProjection materials;
   std::vector<std::string> pathsById;
   std::vector<bool> localById;
 };
 
-// Compared after parsing, when declaration and body extents are known, and
-// before the frontend selects the roots for whole-application diagnostics.
+// Schedules staged dependency reuse after parsing, when declaration and body
+// extents are known.
 struct VerifiedUnitQueries {
   const EditableInputs &inputs;
-  std::string previous;
-  std::string current;
   std::string previousEvaluations;
+  std::optional<std::string> previousObservedExpansions;
   std::shared_ptr<StagedDependencyCache> evaluations;
-  std::size_t reused = 0;
+  // A prior need for exact storage summaries can change the order of
+  // analysis, never the proofs required of a subsequent build.
+  std::string previousSourceRetry;
+  std::string sourceOutline;
+  bool preferredSources = false;
+  bool retriedSources = false;
   void schedule(FrontendResult &parsed);
 };
 

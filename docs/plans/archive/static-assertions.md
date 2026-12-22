@@ -7,7 +7,7 @@ This is the completed first proposal, not today's constexpr support inventory.
 Its scalar evaluator baseline, staged dependent-assertion restrictions and
 implementation verbs are historical. Both assertion slices landed; subsequent
 constant-execution and reflection work follows `L-CONST-01` in the
-[implementation sequence](../implementation-sequence.md), with semantic timing
+[implementation sequence](implementation-sequence.md), with semantic timing
 and deterministic resource limits preserved.
 
 ## Summary

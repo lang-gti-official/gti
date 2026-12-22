@@ -1,0 +1,4 @@
+interface:
+  display_name: "GTI Compiler Performance Engineering"
+  short_description: "Measure and improve real compiler and editor workloads"
+  default_prompt: "Use $compiler-performance-engineering to find the dominant cost of a typical edit and measure the improvement."

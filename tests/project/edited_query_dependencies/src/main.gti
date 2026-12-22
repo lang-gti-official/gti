@@ -1,0 +1,5 @@
+import query.leaf;
+
+int render(int x) { return compute(x); }
+int panel(int x) { return render(x); }
+int main() { return panel(0) + 1; }

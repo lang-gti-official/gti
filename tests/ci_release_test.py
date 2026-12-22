@@ -903,7 +903,7 @@ def auto_revert_contract(root):
 
 
 def gti_test_tiers_contract(root):
-    """The gti-test tiers run where docs/plans/test-suite-redesign.md section 7
+    """The gti-test tiers run where docs/plans/archive/test-suite-redesign.md section 7
     puts them: a pull request runs gti_test_ui, every tests/ui shard,
     gti_test_examples and gti_unit_tests on Linux, and gti_test_ui,
     gti_unit_tests and one tests/ui shard chosen from the commit on macOS; a

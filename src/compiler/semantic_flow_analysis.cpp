@@ -9788,8 +9788,13 @@ auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
       !field.variableDeclaration->type().arrayExtents.empty() &&
       !semanticModel.findBinding(*field.variableDeclaration)) {
     const auto open = openClassType(field.ownerClass);
-    auto &worker =
-        stagedWorkerFor(constexprStagingModel(), requestSession.constexprWork);
+    auto &worker = stagedWorkerFor(requestSession.constexprWork);
+    // This probe publishes the field binding before its worker scope closes.
+    // Keep its read model independent from that write.
+    SemanticModel base = constexprStagingModel();
+    base.setFunctionDemandSink(nullptr);
+    base.setCallJournal(nullptr);
+    const StagedBaseScope stagingBase(worker, base);
     InstanceAnalysisScope scope(
         worker, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
                  .declaration = field.ownerClass,

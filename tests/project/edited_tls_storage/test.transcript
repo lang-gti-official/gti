@@ -1,0 +1,18 @@
+// A direct write to a global cannot hide behind a ready TLS initializer.
+$ gti run --verbose
+? 11
+$ sh -c "sed 's@return slot / divisor;@global = 7; return slot / divisor;@' main.gti > edit && mv edit main.gti"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2045]
+// A TLS initializer with no persistent effects permits reuse.
+$ cp inert.gti main.gti
+$ gti run
+? 4
+$ sh -c "sed 's/slot + 1/slot + 2/' main.gti > edit && mv edit main.gti"
+$ gti run --verbose
+? 5
+stderr: compiled only 1 edited function

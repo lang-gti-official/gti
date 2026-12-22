@@ -4,8 +4,8 @@ Status: Working Draft describing the current language, with explicit gaps.
 
 This directory is GTI's backend-independent language record. It states what GTI
 constructs mean; compiler implementation details belong in
-[`docs/architecture/`](../architecture/overview.md), and unimplemented designs
-belong in [`docs/plans/`](../plans/roadmap-to-1.0.md).
+[`docs/architecture/`](../architecture/overview.md), and proposals
+belong in [GTI RFCs](https://github.com/lang-gti-official/rfcs).
 
 The source code and tests are the authority for the current compiler when this
 draft disagrees with implementation. Such disagreements are documentation or
@@ -77,8 +77,4 @@ release may make draft-breaking changes; a patch release does not intentionally
 do so. The 1.0 scope is a soft systems-readiness goal until publication; GTI
 1.0 then freezes Edition 1 under
 [Scope Section 1.6](scope-and-conformance.md#16-compatibility) and
-[ADR 011](../decisions/011-language-compatibility-and-editions.md). Current
-restrictions, their reasons, readiness roles, user-facing clients, and owning
-plan rows are tracked in the maintained
-[language restriction ledger](../plans/language-alignment.md), not inside this
-specification index.
+[ADR 011](../decisions/011-language-compatibility-and-editions.md).

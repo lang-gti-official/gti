@@ -6,6 +6,7 @@
 #include "../../src/compiler/mir_declared_stores.h"
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/mir_loan_liveness.h"
+#include "../../src/compiler/mir_storage_effects.h"
 #include "../../src/compiler/mir_verification_queries.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
@@ -16,6 +17,10 @@
 
 namespace lang {
 struct MirProgramTestAccess {
+  static void assumed(MirProgram &program,
+                      HirProgram::AssumedPointerTargets targets) {
+    program.assumedPointerTargets_ = std::move(targets);
+  }
   static void classes(MirProgram &program,
                       std::vector<MirClassInstance> classes) {
     program.classes = std::move(classes);
@@ -98,6 +103,54 @@ void intrinsicRetentionEffects() {
   expect(
       !deriveMirCarrierFlow(mir).effectsComplete,
       "raw writes override a normally non-retaining intrinsic classification");
+}
+
+// A known target must not hide the possible effects of an omitted lambda.
+void incompleteInvocationEffects() {
+  MirProgram program;
+  MirFunctionInstance target;
+  target.id = 1;
+  target.definitionKind = MirDefinitionKind::Source;
+  target.body = body();
+  target.body.kind = MirBodyKind::Function;
+  target.body.blocks.front().reachable = true;
+  auto caller = target;
+  caller.id = 2;
+  MirInstruction invoke{.id = 1, .kind = MirInstructionKind::Call};
+  invoke.intrinsic = IntrinsicKind::FunctionPointerInvoke;
+  caller.body.blocks.front().instructions.push_back(invoke);
+  MirProgramTestAccess::functions(program, {target, caller});
+  HirProgram::AssumedPointerTargets assumed;
+  assumed.functions.insert(1);
+  auto check = [&](bool incomplete, bool storageProven = false) {
+    MirProgramTestAccess::assumed(program, assumed);
+    const auto edges = mirInvocationTargets(program, caller.body, invoke);
+    expect(edges.addresses.size() == 1 && edges.boundary == incomplete,
+           "pointer calls retain known edges and expose missing targets");
+    // Closed library exports reject all intrinsics. Application records
+    // use the named-storage query, which can follow a known pointer target.
+    const auto closed = functionStorageSummaries(program);
+    expect(closed.size() == 2 && !closed[0].unknown && closed[1].unknown,
+           "an indirect call is never a closed library export");
+    const auto rows = packageStorageSummaries(program).functions;
+    expect(rows.size() == 2 && !rows[0].unknown &&
+               rows[1].unknown == (incomplete && !storageProven),
+           "a hidden callback makes only the caller's storage effects unknown");
+  };
+  check(false);
+  assumed.missingLambda = true;
+  check(true);
+  // The certificate proves only the missing lambdas' storage. The shared
+  // call boundary stays open, and a missing named target defeats the proof.
+  assumed.pointerLambdasStorageFree = true;
+  check(true, true);
+  assumed.incomplete = true;
+  check(true);
+  assumed.incomplete = false;
+  assumed.pointerLambdasStorageFree = false;
+  assumed.missingLambda = false;
+  assumed.lambdas.insert(1); // The pointer conversion was omitted.
+  check(true);
 }
 
 void constantStorageRetentionEffects() {
@@ -1901,6 +1954,7 @@ void reusedBodyStorageIsReindexed() {
 }
 void run() {
   intrinsicRetentionEffects();
+  incompleteInvocationEffects();
   constantStorageRetentionEffects();
   unsafeMarkedCheckedCopyEffects();
   unsafeReferenceStagingEffects();
