@@ -257,7 +257,11 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       const auto *recipe = plan.cleanup(result.body, *origin);
       if (!recipe || !activePayloadEnum(*recipe))
         invalid();
-      result.failure = ConstantEvaluationFailure::InvalidOperands;
+      // A payload enum's cleanup selecting its active variant ran out, as
+      // the evaluator's projection does: since main's ff8fe0f1e destroy()
+      // forwards that failure, so it is the step limit, not invalid
+      // operands.
+      result.exhaustedLimit = &CompileLimits::constexprSteps;
     } else if (storage && req[Detail] == HeapBudget &&
                (allocate || cast ||
                 (plan.hasOwners() &&
