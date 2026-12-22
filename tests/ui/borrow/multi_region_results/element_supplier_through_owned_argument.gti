@@ -1,7 +1,6 @@
 // A reference an owned argument's elements supply (`deep(v)` returns
-// `v[0u64].plain[0u64].ref()`) borrows the locals those elements hold, not
-// the argument: the vector may be cleared or moved while the reference is
-// live. Rust accepts the call too, though its signature keeps `v` borrowed.
+// `v[0u64].plain[0u64].ref()`) may be read, and the vector changed once the
+// reference is no longer used. Rust accepts the same.
 //@ run-pass
 //@ exit-code: 0
 import std.vector;
@@ -40,25 +39,27 @@ int read() {
   return r - 1;
 }
 
-int cleared() {
+int cleared_after_use() {
   int x = 1;
   int y = 2;
   mut std::vector<Both<_, _>> v{};
   v.push_back(both(x, y));
   int& r = deep(v);
+  int seen = r;
   v.clear();
   v.shrink_to_fit();
-  return r - 1;
+  return seen - 1;
 }
 
-int moved() {
+int moved_after_use() {
   int x = 1;
   int y = 2;
   mut std::vector<Both<_, _>> v{};
   v.push_back(both(x, y));
   int& r = deep(v);
+  int seen = r;
   std::vector<Both<_, _>> w = std::move(v);
-  return r - 1;
+  return seen - 1 + int(w.size()) - 1;
 }
 
-int main() { return read() + cleared() + moved(); }
+int main() { return read() + cleared_after_use() + moved_after_use(); }

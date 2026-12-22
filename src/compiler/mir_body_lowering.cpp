@@ -11815,6 +11815,29 @@ private:
         }
         if (borrowsOwningArgument(value))
           return canonicalBorrowSource(selectedArgument);
+        // RFC 0003 M6: a reference result through a reference formal given
+        // an owned local lies in that local's storage, as `pickown(v)`
+        // returning `v[0u64].own` does. What the local holds (its own stored
+        // group) borrows other owners and is not the formal's referent. No
+        // region tells here whether the result lies in what those owners
+        // lend instead, so the result keeps the local borrowed, as Rust keeps
+        // the borrow of `&v` for an elided result.
+        if (value.info.category == ValueCategory::Place &&
+            value.borrowArgument < value.parameterTypes.size() &&
+            value.parameterTypes[value.borrowArgument].kind ==
+                SemanticType::Reference)
+          if (const MirPlace *selected = output.findPlace(selectedArgument);
+              selected != nullptr &&
+              selected->root == MirPlaceRootKind::Binding &&
+              selected->type.kind != SemanticType::Reference &&
+              std::none_of(selected->projections.begin(),
+                           selected->projections.end(),
+                           [](const MirPlaceProjection &part) {
+                             return part.kind == MirProjectionKind::Dereference;
+                           }) &&
+              output.findLoan(loanForValue(arguments[value.borrowArgument])) !=
+                  nullptr)
+            return canonicalBorrowSource(selectedArgument);
         // A text view relayed from a reference formal's text field holds the
         // text of that field, which the function's field contract tracks
         // (L-OWN-02), as a receiver's text field's does: keep the field
@@ -14468,6 +14491,26 @@ private:
         // Caller-owned contents and ownerless or multiply owned local storage
         // have no single dependency to attach. Program verification proves
         // what the result may hold from its exact source and carrier flow.
+      } else if (kind == MirLoanKind::CallResult &&
+                 value.borrowOrigin == BorrowOriginKind::Argument &&
+                 value.info.category == ValueCategory::Place &&
+                 value.functionTarget &&
+                 value.dispatch == CallDispatch::Static &&
+                 value.borrowArgument < arguments.size() &&
+                 canonicalBorrowSource(placeForValue(
+                     arguments[value.borrowArgument])) == origin &&
+                 [&] {
+                   const auto *callee = summaryFor(*value.functionTarget);
+                   return callee &&
+                          std::ranges::find(callee->ownedContents.parameters,
+                                            value.borrowArgument) !=
+                              callee->ownedContents.parameters.end();
+                 }()) {
+        // RFC 0003 M6: a reference into the owned local a formal names,
+        // from a callee that reads that formal's owned contents, keeps what
+        // the local holds there, as a receiver accessor's result does.
+        output.loans[loan - 1].storedDependency =
+            storedDependencyForPlace(origin);
       } else if (parent != 0) {
         // A referent returned through an existing carrier reference remains
         // a child of that physical reference. Preserve its already-verified
