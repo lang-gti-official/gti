@@ -145,7 +145,6 @@ def shared(namespace):
 # analyses the program.
 RECORDS = {"parsed bodies": "parsed-bodies-v1/*",
            "evaluations": "verified-units-v1/*.evaluations",
-           "checked units": "verified-units-v1/*.units",
            "constant programs": "staged-macros-v1/*.constexpr",
            "macro programs": "staged-macros-v1/*",
            "receipts and HIR": "frontend-v3/*",
