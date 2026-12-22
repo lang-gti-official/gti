@@ -22028,7 +22028,12 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
     }
 
     const std::vector<InstructionLocation> &ends = listed(loanEnds, loan.id);
-    if (ends.empty()) {
+    const auto reachableEnd = [&](const InstructionLocation &end) {
+      return dominance->isReachable(end.block->id);
+    };
+    if (ends.empty() ||
+        ((!producer || dominance->isReachable(producer->block->id)) &&
+         std::none_of(ends.begin(), ends.end(), reachableEnd))) {
       return verificationFailure(
           body, owner,
           "local lifecycle-bound borrowed carrier loan has no explicit end",
@@ -22036,6 +22041,11 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
           producer ? producer->instruction->id : 0);
     }
     for (const InstructionLocation &end : ends) {
+      // A loop that always exits can still have a structural increment
+      // and its failure cleanup. An unreachable endpoint has no execution
+      // order and cannot witness the end of a live carrier above.
+      if (!reachableEnd(end))
+        continue;
       const auto activeRecords =
           failureRecordsById.find(end.block->activeFailure);
       const bool producerFailure =
@@ -22229,7 +22239,8 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
                 body.blocks.begin(), body.blocks.end(),
                 [&](const MirBlock &exit) {
                   const auto &term = exit.terminator;
-                  if (term.kind != MirTerminatorKind::Return ||
+                  if (!dominance->isReachable(exit.id) ||
+                      term.kind != MirTerminatorKind::Return ||
                       term.returnLoan != transferred->id || !term.value ||
                       term.value->kind != MirOperandKind::Value ||
                       term.value->type != carrierType)

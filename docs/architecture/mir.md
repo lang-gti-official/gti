@@ -2548,6 +2548,15 @@ semantic parent: none for a local owner, the entry loan of a reference
 parameter such as `std::unique_ptr<Dir>&`. A Local loan on the projected
 place would leave the call's owner unborrowed, and one on the semantic origin
 could not name the address; `referenceAddressRetainsLoan` rejects both.
+When the projection already carries a stored dependency through a guard,
+the fresh accessor chain can supply the address only if its root retains
+that exact dependency. The binding keeps the accessor loan, so the guard
+remains borrowed while the projected range is live.
+
+A range whose body always exits still has a structural increment and may
+have failure cleanup there. Lifecycle ordering checks use reachable loan
+ends. An unreachable end cannot witness the end of a live carrier, and an
+unreachable return cannot establish its transfer.
 
 A carrier construction that stores such a returned reference also retains
 the exact call-result loan as its parent, whether its input is the direct

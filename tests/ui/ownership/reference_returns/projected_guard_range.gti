@@ -1,0 +1,22 @@
+// A projected range keeps the guard accessor's loan and stored owner in a closure.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.vector;
+
+struct State {
+  mut std::vector<int> items{};
+  State() { this.items.push_back(42); }
+};
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<State>>(State());
+  auto read = [owner = cell.clone()]() -> int {
+    mut auto view = owner->borrow_mut();
+    for (auto& item : view->items) {
+      return item;
+    }
+    return 0;
+  };
+  return read() - 42;
+}
