@@ -765,11 +765,24 @@ What the list then holds stays tied to that owner. Moving the list, or an
 element of it, into a global, a capture, the caller's storage or the receiver is
 refused (`GTI-S2045`) unless the caller's own lifetimes declare that store.
 
-A constructor may set its object's fields from what its reference parameters
-refer to, or from what a by-value parameter it leaves unchanged carries,
-because its caller sees those borrows. A field cannot keep a borrow of the
-constructor's own local or of a by-value parameter itself (`GTI-S2045`): that
-storage ends when the constructor returns. Using such a borrow only while the
+A constructor may set its object's fields from what its caller lends the
+object: what a reference parameter refers to, or what a by-value parameter
+carries, when the construction ties the object to that parameter. A change
+to the parameter that stores no new borrow in it, such as bumping a counter
+field, leaves what it carries the caller's. So does a change made after the
+read. A field may also copy a reference another field already holds, or refer
+to immutable static data.
+
+A field cannot keep a borrow of the constructor's own local or of a by-value
+parameter itself (`GTI-S2045`): that storage ends when the constructor
+returns. Neither can it keep a call's result that may borrow such a parameter.
+`int& own_of(Pair<a>& p)` may return a reference into `p`, so
+`this.held = Pair<a>(own_of(p))` is refused. `int&<a> pick(Pair<a>& p)`
+returns only what `p` stores, so `this.held = Pair<a>(pick(p))` is allowed. A
+field also cannot keep what a parameter the object is not tied to refers to
+or carries (`GTI-S2045`). An example is `other` in
+`K(int&<a> x, int& other)`, whose referent may not live as long as the object.
+Rust reports the same store as E0621. Using such a borrow only while the
 constructor runs is allowed.
 
 An override may keep what it is passed, or a borrow of what a reference

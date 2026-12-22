@@ -1,0 +1,128 @@
+// A constructor's caller keeps only the borrows it ties the object to. A
+// constructor cannot store what another parameter refers to, since that
+// parameter's referent may not live as long as the object (Rust's E0621).
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut View<a> item;
+  Holder(View<a> item) : item(item) {}
+};
+
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+};
+
+T& relay_ref<T>(T& x) { return x; }
+
+class Reference<lifetime a> {
+public:
+  mut View<a> item;
+  Reference(int&<a> x, int& other) : item(View<a>(x)) {
+    this.item = View<a>(other);  //~ ERROR GTI-S2045
+  }
+};
+
+class ThroughLocal<lifetime a> {
+public:
+  mut View<a> item;
+  ThroughLocal(int&<a> x, int& other) : item(View<a>(x)) {
+    int& r = other;
+    this.item = View<a>(r);  //~ ERROR GTI-S2045
+  }
+};
+
+class Relayed<lifetime a> {
+public:
+  mut View<a> item;
+  Relayed(int&<a> x, int& other) : item(View<a>(x)) {
+    this.item = View<a>(relay_ref(other));  //~ ERROR GTI-S2045
+  }
+};
+
+class ViewValue<lifetime a> {
+public:
+  mut View<a> item;
+  ViewValue(View<a> first, View<_> second) : item(first) {
+    this.item = View<a>(second.value);  //~ ERROR GTI-S2045
+  }
+};
+
+class WholeView<lifetime a> {
+public:
+  mut View<a> item;
+  WholeView(View<a> first, View<_> second) : item(first) {
+    this.item = second;  //~ ERROR GTI-S2045
+  }
+};
+
+class HolderItem<lifetime a> {
+public:
+  mut View<a> item;
+  HolderItem(View<a> first, Holder<_> h) : item(first) {
+    this.item = h.item;  //~ ERROR GTI-S2045
+  }
+};
+
+class Getter<lifetime a> {
+public:
+  mut View<a> item;
+  Getter(View<a> first, Pair<_> p) : item(first) {
+    this.item = View<a>(p.ref());  //~ ERROR GTI-S2045
+  }
+};
+
+class Generic<T, lifetime a> {
+public:
+  mut View<a> item;
+  T extra;
+  Generic(View<a> first, View<_> second, T extra)
+      : item(first), extra(extra) {
+    this.item = View<a>(second.value);  //~ ERROR GTI-S2045
+  }
+};
+
+// With every region elided, the object still borrows only what its member
+// initializers tie it to.
+class Implicit {
+public:
+  mut View<_> item;
+  Implicit(int& a, int& b) : item(View<_>(a)) {
+    this.item = View<_>(b);  //~ ERROR GTI-S2045
+  }
+};
+
+struct Plain<lifetime a> {
+  mut View<a> item;
+  Plain(int&<a> x, int& other) : item(View<a>(x)) {
+    this.item = View<a>(other);  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  int x = 1;
+  int y = 2;
+  Reference<_> reference{x, y};
+  ThroughLocal<_> local{x, y};
+  Relayed<_> relayed{x, y};
+  ViewValue<_> value{View<_>(x), View<_>(y)};
+  WholeView<_> whole{View<_>(x), View<_>(y)};
+  HolderItem<_> holder{View<_>(x), Holder<_>(View<_>(y))};
+  Getter<_> getter{View<_>(x), Pair<_>(y)};
+  Generic<int, _> generic{View<_>(x), View<_>(y), 3};
+  Implicit implicit{x, y};
+  Plain<_> plain{x, y};
+  return reference.item.get() + local.item.get() + relayed.item.get() +
+         value.item.get() + whole.item.get() + holder.item.get() +
+         getter.item.get() + generic.item.get() + implicit.item.get() +
+         plain.item.get();
+}

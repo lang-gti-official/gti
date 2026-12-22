@@ -3440,6 +3440,10 @@ private:
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
+  // Reference parameters whose referent a written result region never names
+  // (FunctionInfo::storedOnlyResultParameters).
+  [[nodiscard]] std::vector<std::size_t>
+  storedOnlyResultParameters(const FunctionDecl &syntax) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;

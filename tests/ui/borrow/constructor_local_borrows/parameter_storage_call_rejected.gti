@@ -1,0 +1,74 @@
+// A call that borrows a by-value parameter can return a reference into the
+// parameter's own storage. Unless its signature says the result comes only
+// from what the parameter stores, a constructor cannot keep that result.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 0;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+};
+
+// The result's region is elided, so it may be the parameter's own.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+T& relay_ref<T>(T& x) { return x; }
+
+class Direct<lifetime a> {
+public:
+  mut Pair<a> held;
+  Direct(Pair<a> p) : held(p) {
+    this.held = Pair<a>(own_of(p));  //~ ERROR GTI-S2045
+  }
+};
+
+class Relayed<lifetime a> {
+public:
+  mut Pair<a> held;
+  Relayed(Pair<a> p) : held(p) {
+    this.held = Pair<a>(relay_ref(own_of(p)));  //~ ERROR GTI-S2045
+  }
+};
+
+class ThroughLocal<lifetime a> {
+public:
+  mut Pair<a> held;
+  ThroughLocal(Pair<a> p) : held(p) {
+    int& r = own_of(p);
+    this.held = Pair<a>(r);  //~ ERROR GTI-S2045
+  }
+};
+
+class LocalPair<lifetime a> {
+public:
+  mut Pair<a> held;
+  LocalPair(Pair<a> p) : held(p) {
+    Pair<a> n = Pair<a>(own_of(p));
+    this.held = n;  //~ ERROR GTI-S2045
+  }
+};
+
+class FieldSet<lifetime a> {
+public:
+  mut Pair<a> held;
+  FieldSet(Pair<a> p) : held(p) {
+    this.held.v = View<a>(own_of(p));  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  int x = 1;
+  Direct<_> direct{Pair<_>(x)};
+  Relayed<_> relayed{Pair<_>(x)};
+  ThroughLocal<_> local{Pair<_>(x)};
+  LocalPair<_> pair{Pair<_>(x)};
+  FieldSet<_> field{Pair<_>(x)};
+  return direct.held.v.get() + relayed.held.v.get() + local.held.v.get() +
+         pair.held.v.get() + field.held.v.get();
+}

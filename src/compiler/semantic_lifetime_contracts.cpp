@@ -421,6 +421,50 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
   return stores;
 }
 
+auto SemanticVisitor::Impl::storedOnlyResultParameters(
+    const FunctionDecl &syntax) const -> std::vector<std::size_t> {
+  const auto &parameters = syntax.parameters();
+  const TypeRef &result = syntax.returnType();
+  // Only a reference result written in a named region states its suppliers;
+  // an elided one is bounded by every input, its referents included.
+  if (!result.reference || !result.referenceLifetime ||
+      result.referenceLifetime->name.kind != TokenKind::IDENTIFIER ||
+      std::any_of(parameters.begin(), parameters.end(),
+                  [](const Parameter &parameter) { return parameter.pack; }))
+    return {};
+  std::vector<std::string> regions;
+  collectRegionNames(result, regions);
+  // A named concept may state relations this does not read.
+  if (contains(regions, "_") ||
+      (syntax.requiresClause() &&
+       !syntax.requiresClause()->expression.applications.empty()))
+    return {};
+  const auto alternatives =
+      declaredOutlivesAlternatives(syntax.requiresClause());
+  std::vector<std::size_t> stored;
+  for (std::size_t index = 0; index < parameters.size(); ++index) {
+    const TypeRef &type = parameters[index].type;
+    if (!type.reference)
+      continue;
+    // The referent lives only as long as the reference's own region. When
+    // that region is elided, or written and not declared to outlive one the
+    // result names, only references the referent stores can supply it.
+    const auto own = writtenReferenceRegion(type.referenceLifetime);
+    if (own && std::any_of(regions.begin(), regions.end(),
+                           [&](const std::string &region) {
+                             return std::any_of(
+                                 alternatives.begin(), alternatives.end(),
+                                 [&](const Relations &relations) {
+                                   return outlivesUnder(relations, *own,
+                                                        region);
+                                 });
+                           }))
+      continue;
+    stored.push_back(index);
+  }
+  return stored;
+}
+
 auto SemanticVisitor::Impl::resultBorrowsOnlyStoredRegions(
     const FunctionDecl &syntax, ClassId ownerClass, bool elidedPositions) const
     -> bool {

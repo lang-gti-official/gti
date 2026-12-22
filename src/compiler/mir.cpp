@@ -4375,68 +4375,278 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         kept.push_back(loan.id);
     return kept;
   };
-  // Whether this body assigns a parameter or lends it out for a change.
-  const auto formalWritten = [&](HirBindingId binding) {
-    const auto rooted = [&](MirPlaceId id) {
-      const auto *place = body.findPlace(id);
-      return place && place->root == MirPlaceRootKind::Binding &&
-             place->binding == binding;
+  // The parameters every construction ties the object to: the borrows its
+  // caller keeps for as long as the object lives. A store into `this` that
+  // keeps another parameter's borrow outlives what the caller protects, as a
+  // Rust constructor storing a `&'b T` in a `View<'a>` field must declare
+  // `'b: 'a` (E0621). Absent when this verification has no constructor
+  // inventory, as standalone body verification may not, or when no
+  // construction states which arguments the object borrows.
+  std::optional<std::vector<HirBindingId>> tiedFormals;
+  if (body.kind == MirBodyKind::Constructor && program != nullptr)
+    if (const MirConstructorInstance *instance =
+            program->findConstructorInstance(owner)) {
+      if (instance->borrowOrigin == BorrowOriginKind::Argument) {
+        auto &tied = tiedFormals.emplace();
+        const auto tie = [&](std::size_t index) {
+          if (index < instance->parameterBindings.size())
+            tied.push_back(instance->parameterBindings[index]);
+        };
+        if (instance->borrowParameters.empty())
+          tie(instance->borrowParameter);
+        for (const auto index : instance->borrowParameters)
+          tie(index);
+      }
+    }
+  const auto tiedFormal = [&](HirBindingId binding) {
+    return !tiedFormals || std::find(tiedFormals->begin(), tiedFormals->end(),
+                                     binding) != tiedFormals->end();
+  };
+  // Whether a loan is, or derives from, what a parameter the construction
+  // does not tie the object to held on entry.
+  const auto untiedEntry = [&](const auto &self, MirLoanId id,
+                               std::size_t depth) -> bool {
+    const auto *loan = body.findLoan(id);
+    if (!tiedFormals || loan == nullptr || depth == 0)
+      return false;
+    if (loan->kind == MirLoanKind::Stored && loan->entry) {
+      const auto *source = body.findPlace(loan->source);
+      return source != nullptr && source->root == MirPlaceRootKind::Binding &&
+             !tiedFormal(source->binding);
+    }
+    const auto derived = [&](MirLoanId parent) {
+      return parent != 0 && parent < loan->id && self(self, parent, depth - 1);
+    };
+    return derived(loan->parent) || derived(loan->storedDependency) ||
+           std::any_of(loan->additionalDependencies.begin(),
+                       loan->additionalDependencies.end(),
+                       [&](const MirLoanDependency &dependency) {
+                         return derived(dependency.parent);
+                       });
+  };
+  // Where each instruction stands, for the order of a write and a read.
+  std::unordered_map<MirInstructionId, std::pair<MirBlockId, std::size_t>>
+      positions;
+  if (body.kind == MirBodyKind::Constructor)
+    for (const auto &block : body.blocks)
+      for (std::size_t index = 0; index < block.instructions.size(); ++index)
+        positions.emplace(block.instructions[index].id,
+                          std::pair{block.id, index});
+  // Whether `earlier` can run before `later` on some path.
+  const auto runsBefore = [&](MirInstructionId earlier,
+                              MirInstructionId later) {
+    const auto first = positions.find(earlier);
+    const auto second = positions.find(later);
+    if (first == positions.end() || second == positions.end())
+      return true;
+    if (first->second.first == second->second.first &&
+        first->second.second < second->second.second)
+      return true;
+    std::vector<MirBlockId> pending;
+    std::unordered_set<MirBlockId> seen;
+    if (const auto *block = body.findBlock(first->second.first))
+      pending = successors(block->terminator);
+    while (!pending.empty()) {
+      const MirBlockId next = pending.back();
+      pending.pop_back();
+      if (next == second->second.first)
+        return true;
+      if (!seen.insert(next).second)
+        continue;
+      if (const auto *block = body.findBlock(next))
+        for (const auto successor : successors(block->terminator))
+          pending.push_back(successor);
+    }
+    return false;
+  };
+  const auto definitionOf = [&](MirValueId id) -> const MirInstruction * {
+    const auto *value = body.findValue(id);
+    const auto *block =
+        value ? body.findBlock(value->definitionBlock) : nullptr;
+    if (!block)
+      return nullptr;
+    for (const auto &candidate : block->instructions)
+      if (candidate.id == value->definition && !candidate.tombstone)
+        return &candidate;
+    return nullptr;
+  };
+  const auto consumerOf = [&](MirValueId id) -> const MirInstruction * {
+    const auto uses = [&](const MirOperand &operand) {
+      return operand.kind == MirOperandKind::Value && operand.value == id;
+    };
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (!instruction.tombstone &&
+            ((instruction.receiver && uses(*instruction.receiver)) ||
+             std::any_of(instruction.operands.begin(),
+                         instruction.operands.end(), uses)))
+          return &instruction;
+    return nullptr;
+  };
+  // The instruction that takes loan `id`.
+  const auto producerOf = [&](MirLoanId id) -> const MirInstruction * {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (!instruction.tombstone && instruction.loan == id &&
+            instruction.kind != MirInstructionKind::EndBorrow)
+          return &instruction;
+    return nullptr;
+  };
+  const auto rootedAt = [&](MirPlaceId id, HirBindingId binding) {
+    const auto *place = body.findPlace(id);
+    return place && !place->capture &&
+           place->root == MirPlaceRootKind::Binding &&
+           place->binding == binding;
+  };
+  const auto incompleteEffect = [&](MirInstructionId id) {
+    return std::find(carried.incompleteEffectInstructions.begin(),
+                     carried.incompleteEffectInstructions.end(),
+                     id) != carried.incompleteEffectInstructions.end();
+  };
+  // Whether this body may replace a borrow a by-value parameter holds before
+  // `use`: by assigning what holds it, by a call that keeps another input in
+  // it, or by lending it out where no call's modeled effects say what is
+  // kept. A write to a field that holds no borrow, or a call that at most
+  // rearranges what the parameter already holds, leaves its borrows the
+  // caller's.
+  const auto formalReplaced = [&](HirBindingId binding,
+                                  const MirInstruction *use) {
+    if (use == nullptr)
+      return true;
+    const MirCarrierRoot root{MirPlaceRootKind::Binding, binding};
+    const auto lends = [&](const MirOperand &operand) {
+      return operand.kind == MirOperandKind::BorrowWrite &&
+             rootedAt(operand.place, binding);
     };
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone)
+        if (instruction.tombstone || !runsBefore(instruction.id, use->id))
           continue;
+        if (const auto stored =
+                carried.storeInputsByTarget.find(instruction.id);
+            stored != carried.storeInputsByTarget.end())
+          if (const auto held = stored->second.find(root);
+              held != stored->second.end() &&
+              (!held->second || !held->second->empty()))
+            return true;
         // Dropping it at the end of its scope leaves what it held in place.
         if (instruction.kind != MirInstructionKind::Drop &&
-            instruction.destination && rooted(*instruction.destination))
-          return true;
-        if (instruction.receiver &&
-            instruction.receiver->kind == MirOperandKind::BorrowWrite &&
-            rooted(instruction.receiver->place))
-          return true;
-        for (const auto &operand : instruction.operands)
-          if (operand.kind == MirOperandKind::BorrowWrite &&
-              rooted(operand.place))
+            instruction.destination &&
+            rootedAt(*instruction.destination, binding)) {
+          const auto *place = body.findPlace(*instruction.destination);
+          if (place->traits.containsBorrowedState ||
+              place->type.kind == SemanticType::Reference ||
+              place->type.kind == SemanticType::StringView ||
+              place->type.kind == SemanticType::CString ||
+              incompleteEffect(instruction.id))
             return true;
+        }
+        if (!(instruction.receiver && lends(*instruction.receiver)) &&
+            std::none_of(instruction.operands.begin(),
+                         instruction.operands.end(), lends))
+          continue;
+        // Lent to a call, or captured by a closure, whose effects are
+        // modeled: what the call, or a later call of the closure, keeps in
+        // the parameter is a store above.
+        const MirInstruction *call =
+            instruction.kind == MirInstructionKind::CallInput &&
+                    instruction.result
+                ? consumerOf(*instruction.result)
+                : &instruction;
+        if (call == nullptr ||
+            (call->kind != MirInstructionKind::Call &&
+             (call->kind != MirInstructionKind::Compute ||
+              call->closureCaptureModes.empty())) ||
+            incompleteEffect(call->id) || !carried.effectsComplete)
+          return true;
       }
     return false;
   };
-  // An object made from a by-value parameter passed to it by value, holding
-  // what the parameter carried rather than a borrow of the parameter itself.
-  const auto carriedInto = [&](MirLoanId id, HirBindingId binding) {
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone || instruction.loan != id ||
-            instruction.kind == MirInstructionKind::EndBorrow)
-          continue;
-        const auto borrows = [&](const MirOperand &operand) {
-          const auto *place = body.findPlace(operand.place);
-          return (operand.kind == MirOperandKind::Loan && operand.loan == id) ||
-                 ((operand.kind == MirOperandKind::BorrowRead ||
-                   operand.kind == MirOperandKind::BorrowWrite ||
-                   operand.kind == MirOperandKind::Address) &&
-                  place && place->root == MirPlaceRootKind::Binding &&
-                  place->binding == binding);
-        };
-        return (instruction.kind == MirInstructionKind::Construct ||
-                instruction.kind == MirInstructionKind::Call) &&
-               !(instruction.receiver && borrows(*instruction.receiver)) &&
-               std::none_of(instruction.operands.begin(),
-                            instruction.operands.end(), borrows);
+  // What a call input reads once its staging, move or load is looked
+  // through, with the staging that names its parameter. Null for a value
+  // some other computation made, whose own loans say what it borrows.
+  const auto inputOf = [&](const MirOperand &operand)
+      -> std::pair<const MirOperand *, const MirInstruction *> {
+    const MirOperand *taken = &operand;
+    const MirInstruction *staged = nullptr;
+    for (std::size_t step = 0; taken->kind == MirOperandKind::Value; ++step) {
+      const MirInstruction *defined = definitionOf(taken->value);
+      if (step == 8 || defined == nullptr || defined->operands.size() != 1 ||
+          (defined->kind != MirInstructionKind::CallInput &&
+           defined->kind != MirInstructionKind::Move &&
+           defined->kind != MirInstructionKind::Load &&
+           defined->kind != MirInstructionKind::Borrow))
+        return {nullptr, staged};
+      if (defined->kind == MirInstructionKind::CallInput && staged == nullptr)
+        staged = defined;
+      taken = &defined->operands.front();
+    }
+    return {taken, staged};
+  };
+  // Whether `call` makes its result from what `binding` holds rather than
+  // from a borrow of its storage: it takes no input that borrows the
+  // binding, once staging is looked through, except as an argument whose
+  // referent its callee's result never names itself, such as `pick(formal)`
+  // for `int&<a> pick(Pair<a>& p)`, or through a loan this check follows.
+  const auto carriedInto = [&](const auto &follow, const MirInstruction &call,
+                               HirBindingId binding, std::size_t depth) {
+    if (call.kind != MirInstructionKind::Construct &&
+        call.kind != MirInstructionKind::Call)
+      return false;
+    const auto *callee =
+        call.kind == MirInstructionKind::Call && call.functionTarget &&
+                program != nullptr
+            ? program->findFunctionInstance(*call.functionTarget)
+            : nullptr;
+    const auto input = [&](const MirOperand &operand) {
+      const auto [taken, staged] = inputOf(operand);
+      if (taken == nullptr)
+        return true;
+      switch (taken->kind) {
+      case MirOperandKind::Loan: {
+        const auto *through = body.findLoan(taken->loan);
+        return through == nullptr || !rootedAt(through->source, binding) ||
+               follow(follow, taken->loan, depth - 1);
       }
-    return false;
+      case MirOperandKind::BorrowRead:
+      case MirOperandKind::BorrowWrite:
+      case MirOperandKind::Address: {
+        if (!rootedAt(taken->place, binding))
+          return true;
+        const bool argument =
+            staged && staged->callInputRole &&
+            *staged->callInputRole == MirCallInputRole::Argument;
+        return argument && callee != nullptr &&
+               std::find(callee->storedOnlyResultParameters.begin(),
+                         callee->storedOnlyResultParameters.end(),
+                         staged->callInputIndex) !=
+                   callee->storedOnlyResultParameters.end();
+      }
+      default:
+        return true;
+      }
+    };
+    return (!call.receiver || input(*call.receiver)) &&
+           std::all_of(call.operands.begin(), call.operands.end(), input);
   };
   // A borrow of what the caller owns: a referent reached through a reference
-  // parameter, or what a by-value parameter this body leaves unchanged
-  // carries, directly or through a local copy. The storage of a local or of a
-  // by-value parameter, and any borrow this cannot trace, are not.
+  // parameter the construction ties the object to, or what such a by-value
+  // parameter carries where this body has not replaced it, directly or
+  // through a local copy; a reference the object already holds; or
+  // immutable static data. The storage of a local or of a by-value
+  // parameter, and any borrow this cannot trace, are not.
   const auto callerReferent = [&](const auto &self, MirLoanId id,
                                   std::size_t depth) -> bool {
     const auto *loan = body.findLoan(id);
     if (!loan || depth == 0)
       return false;
-    if (loan->kind == MirLoanKind::Stored && loan->entry)
-      return true;
+    // What a parameter held on entry, when the construction ties the object
+    // to that parameter.
+    if (loan->kind == MirLoanKind::Stored && loan->entry) {
+      const auto *source = body.findPlace(loan->source);
+      return source == nullptr || source->root != MirPlaceRootKind::Binding ||
+             tiedFormal(source->binding);
+    }
     const auto reached = [&](MirPlaceId source) {
       const auto *place = body.findPlace(source);
       if (!place || place->capture ||
@@ -4448,6 +4658,57 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         return false;
       if (place->root == MirPlaceRootKind::Loan)
         return place->loan < loan->id && self(self, place->loan, depth - 1);
+      const auto dereference =
+          std::find_if(place->projections.begin(), place->projections.end(),
+                       [](const auto &part) {
+                         return part.kind == MirProjectionKind::Dereference;
+                       });
+      const bool fieldPath = std::all_of(
+          place->projections.begin(), dereference, [](const auto &part) {
+            return part.kind == MirProjectionKind::Field;
+          });
+      // Static storage no one can change outlives every object. A thread's
+      // own storage ends with the thread.
+      if (place->root == MirPlaceRootKind::Symbol)
+        return dereference == place->projections.end() && fieldPath &&
+               place->access == AccessMode::ReadOnly &&
+               !place->foreignStorage && !place->traits.containsBorrowedState &&
+               program != nullptr &&
+               !program->findThreadLocalStorage(place->symbol);
+      // A reference the object already holds, or what one of its fields
+      // carries passed on by value: every store into `this` is checked as
+      // this one is, so the caller sees what it reaches.
+      if (place->root == MirPlaceRootKind::This) {
+        if (!fieldPath)
+          return false;
+        if (dereference != place->projections.end())
+          return true;
+        const auto *producer = producerOf(loan->id);
+        if (producer == nullptr ||
+            (producer->kind != MirInstructionKind::Construct &&
+             producer->kind != MirInstructionKind::Call))
+          return false;
+        bool copied = false;
+        const auto input = [&](const MirOperand &operand) {
+          const MirOperand *taken = inputOf(operand).first;
+          if (taken == nullptr)
+            return true;
+          const auto *read = body.findPlace(taken->place);
+          if (taken->kind == MirOperandKind::Loan ||
+              taken->kind == MirOperandKind::Constant || !read ||
+              read->root != MirPlaceRootKind::This)
+            return true;
+          if (taken->kind != MirOperandKind::Copy &&
+              taken->kind != MirOperandKind::Move)
+            return false;
+          copied = true;
+          return true;
+        };
+        return (!producer->receiver || input(*producer->receiver)) &&
+               std::all_of(producer->operands.begin(), producer->operands.end(),
+                           input) &&
+               copied;
+      }
       if (place->root != MirPlaceRootKind::Binding)
         return false;
       const auto formal =
@@ -4462,16 +4723,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       // A reference parameter names its caller's referent.
       if (formal != body.places.end() &&
           formal->type.kind == SemanticType::Reference)
-        return true;
-      const auto dereference =
-          std::find_if(place->projections.begin(), place->projections.end(),
-                       [](const auto &part) {
-                         return part.kind == MirProjectionKind::Dereference;
-                       });
-      if (!std::all_of(place->projections.begin(), dereference,
-                       [](const auto &part) {
-                         return part.kind == MirProjectionKind::Field;
-                       }))
+        return tiedFormal(place->binding);
+      if (!fieldPath)
         return false;
       // Through a reference a local holds: what each borrow it carries
       // reaches, such as a copy of a by-value parameter.
@@ -4489,14 +4742,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           }
         return carried;
       }
+      if (!tiedFormal(place->binding))
+        return false;
       // Through a reference the parameter holds, or what it carries passed
-      // to the object by value: what its caller passed in, unless this body
-      // replaced it first.
+      // on: what its caller passed in, unless this body replaced it first.
+      const auto *producer = producerOf(loan->id);
       if (dereference != place->projections.end())
-        return !formalWritten(place->binding);
-      return place->traits.containsBorrowedState &&
-             carriedInto(loan->id, place->binding) &&
-             !formalWritten(place->binding);
+        return !formalReplaced(place->binding, producer);
+      return place->traits.containsBorrowedState && producer != nullptr &&
+             carriedInto(self, *producer, place->binding, depth) &&
+             !formalReplaced(place->binding, producer);
     };
     return reached(loan->source) &&
            (!loan->parent ||
@@ -7057,11 +7312,18 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                     // A whole text value's loans are its text's owners.
                     (readField == 0 && !instruction.operands.empty() &&
                      mirTextOnlyType(instruction.operands.front().type))));
-              if (textOnly ? !(text || (global && ownerBorrow))
-                           : ((!text && !global &&
-                               !bodyReference(instruction, target, loan) &&
-                               !keptReferent(loan)) ||
-                              mirDeclaredReferentStore(body, target, loan)))
+              // What an untied parameter held on entry outlives only what
+              // its own caller protects, not the object.
+              const bool untied =
+                  body.kind == MirBodyKind::Constructor &&
+                  target == MirCarrierRoot{MirPlaceRootKind::This, 0} &&
+                  untiedEntry(untiedEntry, loan, 8);
+              if (!untied &&
+                  (textOnly ? !(text || (global && ownerBorrow))
+                            : ((!text && !global &&
+                                !bodyReference(instruction, target, loan) &&
+                                !keptReferent(loan)) ||
+                               mirDeclaredReferentStore(body, target, loan))))
                 continue;
               auto rejected =
                   failure(body, owner,
