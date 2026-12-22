@@ -3344,8 +3344,10 @@ private:
         if (std::find(owners.begin(), owners.end(), binding) != owners.end())
           held = false;
         pending = pending && binding != dropped;
-        if (!pending || std::find(loan.carriers.begin(), loan.carriers.end(),
-                                  binding) == loan.carriers.end())
+        if (!pending ||
+            std::find(loan.carriers.begin(), loan.carriers.end(), binding) ==
+                loan.carriers.end() ||
+            !destroysBinding(scope, binding))
           continue;
         const auto root = bindingPlaces.find(binding);
         const auto *place = root == bindingPlaces.end()
@@ -3626,6 +3628,20 @@ private:
            carrierTypes.opaqueBorrows(value.info.type);
   }
 
+  // Whether the cleanup of `scope` destroys `binding`. A by-value formal or
+  // local with nothing to destroy, such as a lambda capturing by reference,
+  // reads nothing when its scope ends.
+  [[nodiscard]] bool destroysBinding(const Scope &scope,
+                                     HirBindingId binding) const {
+    return std::any_of(scope.drops.begin(), scope.drops.end(),
+                       [&](MirPlaceId dropped) {
+                         const auto *place = output.findPlace(dropped);
+                         return place != nullptr &&
+                                place->root == MirPlaceRootKind::Binding &&
+                                place->binding == binding;
+                       });
+  }
+
   // A stored group can be shared by several carriers. Its last observing
   // drop may need it, but no cleanup can extend the local owner's lifetime.
   // The locals of `scope` and then of each scope around it are destroyed
@@ -3651,9 +3667,10 @@ private:
     for (std::size_t index = 0; !position && index < stack.size(); ++index)
       if (&stack[index] == &scope)
         at = index;
-    const auto observes = [&](HirBindingId binding) {
+    const auto observes = [&](const Scope &current, HirBindingId binding) {
       if (std::find(loan->carriers.begin(), loan->carriers.end(), binding) ==
-          loan->carriers.end())
+              loan->carriers.end() ||
+          !destroysBinding(current, binding))
         return false;
       const auto root = bindingPlaces.find(binding);
       const auto *place = root == bindingPlaces.end()
@@ -3671,7 +3688,7 @@ private:
            ++it) {
         if (std::find(owners.begin(), owners.end(), *it) != owners.end())
           return false;
-        if (observes(*it))
+        if (observes(current, *it))
           return true;
       }
       return std::nullopt;
