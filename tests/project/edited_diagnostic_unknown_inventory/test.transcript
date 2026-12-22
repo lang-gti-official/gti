@@ -1,0 +1,17 @@
+// An unavailable diagnostic inventory must force a full retry of a cached edit.
+env GTI_EDIT_COMPARE=1
+env GTI_TRACE_HIR_DEMANDS=1
+$ python3 prime.py
+$ gti run
+? 4
+$ python3 edit.py
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
+stderr: gti diagnostic demand proof: old=0 observed=
+stderr: known=0 suffix=1
+stderr: compiled every function, because the diagnostic demand closure changed or lacks provenance
+!stderr: gti edit compare:
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2017]

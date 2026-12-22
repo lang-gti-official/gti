@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "edited_diagnostic_no_suffix"
+version = "1.0.0"

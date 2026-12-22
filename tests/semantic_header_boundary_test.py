@@ -81,6 +81,9 @@ def main() -> None:
         # Injects an unresolved requirement into a concrete instance provider;
         # Frontend cannot expose or substitute that semantic-to-HIR boundary.
         "tests/unit/provisional_call_boundary.cpp",
+        # Compares direct HIR demand phases for one semantic model; the
+        # Frontend facade does not expose the raw demand trace.
+        "tests/unit/hir_demand_trace.cpp",
         # Analyzes one parsed tree with and without source-debug collection to
         # prove collection preserves symbol identities and diagnostics;
         # separate Frontend snapshots would reparse into different trees.

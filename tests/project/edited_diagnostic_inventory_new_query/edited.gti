@@ -1,0 +1,57 @@
+import std.memory;
+import std.string;
+import std.vector;
+
+interface Slot { int kind(); };
+interface Inner { int kind(); };
+struct Pure : public Inner {
+  Pure() = default;
+  int kind() override { return 1; }
+};
+struct BorrowingInner<T> : public Inner {
+  mut std::vector<std::string_view> views{};
+  BorrowingInner() = default;
+  int kind() override { return 2; }
+};
+struct Plain : public Slot {
+  mut std::shared_ptr<Inner> nested{};
+  Plain() = default;
+  int kind() override { return 3; }
+};
+struct Slots {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Slots() = default;
+};
+struct Pass {
+  mut Slots& stored;
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass(mut Slots& slots) : stored(slots) {}
+  ~Pass() {}
+  void commit() mut { this.stored.items.swap(this.items); }
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+int make_pure() {
+  auto inner = std::upcast_unique<Inner, Pure>(std::make_unique<Pure>());
+  return inner->kind();
+}
+int make_borrowing() {
+  auto inner = std::upcast_unique<Inner, BorrowingInner<int>>(std::make_unique<BorrowingInner<int>>());
+  return inner->kind();
+}
+int use(mut Slot& slot) { return slot.kind(); }
+int helper(int value) {
+  mut Slots slots{};
+  mut Pass pass{slots};
+  bool empty = pass.check();
+  pass.commit();
+  return value + 1;
+}
+int main() {
+  mut Plain plain{};
+  return use(plain) + helper(0);
+}
