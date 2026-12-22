@@ -3363,6 +3363,9 @@ private:
   holdsOpaqueBorrows(const SemanticType &type,
                      std::vector<SemanticType> &visiting,
                      std::optional<AccessMode> access = std::nullopt) const;
+  // Whether an elided opaque result of a method of `owner` borrows the
+  // receiver, rather than relaying what the receiver holds.
+  [[nodiscard]] bool elidedOpaqueBorrowsReceiver(ClassId owner) const;
   // A by-value result whose borrows the result contract must name: one with
   // stored-reference paths, or one that holds opaque borrows.
   [[nodiscard]] bool isBorrowCarryingResult(const SemanticType &type) const;
@@ -3524,8 +3527,11 @@ private:
   // parameter: per declared parameter, whether its written type mentions it.
   [[nodiscard]] static std::optional<std::vector<bool>>
   typeParameterResultSuppliers(const FunctionInfo &function);
-  // Narrows an unannotated base result origin to those suppliers.
-  static void narrowToTypeParameterSuppliers(FunctionInfo &function);
+  // Narrows an unannotated base result origin to those suppliers, and one
+  // whose declared type holds borrows only through type parameters to the
+  // inputs `declared` writes in them.
+  void narrowToTypeParameterSuppliers(FunctionInfo &function,
+                                      const FunctionInfo &declared) const;
   // RFC 0004: whether an unannotated free or static function's carrier result
   // that no input can supply is implicitly `static`.
   [[nodiscard]] bool

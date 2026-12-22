@@ -220,6 +220,11 @@ struct MirRetainingStoreEffects {
   // an ownerless or escape contract); it is not source storage permission.
   std::map<MirInstructionId, std::vector<MirRetainingStoreEffect>> writeEffects;
   bool complete = false;
+  // The operations of a source body whose own effects are unknown. When
+  // `otherwiseComplete` holds they are the only reason the summary is not
+  // complete: every other store is in `effects`.
+  std::vector<MirInstructionId> unresolved;
+  bool otherwiseComplete = false;
 };
 
 // What a caller needs to know of a callee that a package supplies without its

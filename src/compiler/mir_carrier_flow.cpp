@@ -6410,6 +6410,8 @@ deriveSourceEffects(const MirBody &input,
   const auto &body = symbolic ? *symbolic : input;
   const auto flow = deriveFlow(body, context, true);
   bool completeEffects = flow.effectsComplete;
+  // Clear when a store's own source or destination stays unknown.
+  bool storesKnown = true;
   if (parameterBindings.size() != parameterTypes.size() &&
       !flow.storeInputsByTarget.empty()) {
     bool mapped = false;
@@ -6642,13 +6644,13 @@ deriveSourceEffects(const MirBody &input,
           continue;
       }
       if (!input) {
-        completeEffects = false;
+        completeEffects = storesKnown = false;
         continue;
       }
       for (const auto id : *input) {
         std::vector<Root> owners;
         if (!origins(origins, id, owners)) {
-          completeEffects = false;
+          completeEffects = storesKnown = false;
           continue;
         }
         for (const auto origin : owners) {
@@ -6671,6 +6673,9 @@ deriveSourceEffects(const MirBody &input,
   result.complete = completeEffects;
   if (!result.complete)
     result.returnedOrigins.reset();
+  result.unresolved = flow.incompleteEffectInstructions;
+  result.otherwiseComplete =
+      storesKnown && (flow.effectsComplete || !result.unresolved.empty());
   return result;
 }
 
@@ -7106,9 +7111,22 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     std::sort(next.effects.begin(), next.effects.end());
     next.effects.erase(std::unique(next.effects.begin(), next.effects.end()),
                        next.effects.end());
+    // So do the operations that keep a summary from being complete.
+    if (!current.complete) {
+      next.otherwiseComplete =
+          next.otherwiseComplete && current.otherwiseComplete;
+      next.unresolved.insert(next.unresolved.end(), current.unresolved.begin(),
+                             current.unresolved.end());
+    }
+    std::sort(next.unresolved.begin(), next.unresolved.end());
+    next.unresolved.erase(
+        std::unique(next.unresolved.begin(), next.unresolved.end()),
+        next.unresolved.end());
     if (current.complete == next.complete && current.effects == next.effects &&
         current.writeEffects == next.writeEffects &&
-        current.returnedOrigins == next.returnedOrigins)
+        current.returnedOrigins == next.returnedOrigins &&
+        current.unresolved == next.unresolved &&
+        current.otherwiseComplete == next.otherwiseComplete)
       continue;
     current = std::move(next);
     context.changed(id);

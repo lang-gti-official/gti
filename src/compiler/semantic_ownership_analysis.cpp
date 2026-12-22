@@ -7370,6 +7370,48 @@ auto SemanticVisitor::Impl::resultBorrowAccess(const SemanticType &type) const
   return borrowAccess(type);
 }
 
+// RFC 0003 M6: an elided result holding borrows only opaquely relays what the
+// receiver holds, as Rust's `fn clone(&self) -> Vec<T>` relays T's regions
+// without borrowing `self`. It then never borrows the receiver's own storage,
+// which the program verifier rejects. Callers take its contents from the
+// callee's return relation; without one, they are unknown. A receiver whose
+// type holds no borrow has none to relay: the result borrows the receiver, as
+// Rust's `fn all(&self) -> Vec<View<'_>>` does. What a generic class holds is
+// unknown here. A virtual method and its overrides share one contract whatever
+// each class holds, so theirs borrows the receiver, which covers its contents.
+auto SemanticVisitor::Impl::elidedOpaqueBorrowsReceiver(ClassId owner) const
+    -> bool {
+  bool dispatched = false;
+  std::vector<ClassId> pending{owner};
+  std::unordered_set<ClassId> seen;
+  while (!pending.empty()) {
+    const ClassId id = pending.back();
+    pending.pop_back();
+    if (id == 0 || id > classes.size() || !seen.insert(id).second)
+      continue;
+    const ClassInfo &current = classInfo(id);
+    const bool declaresVirtual =
+        current.kind == ClassKind::Interface ||
+        (current.declaration != nullptr &&
+         std::any_of(current.declaration->members().begin(),
+                     current.declaration->members().end(),
+                     [](const StmtPtr &member) {
+                       const auto *method = stmtAs<FunctionDecl>(member.get());
+                       return method != nullptr && method->isVirtual();
+                     }));
+    if (declaresVirtual && !current.genericParameters.empty())
+      return false;
+    dispatched = dispatched || declaresVirtual;
+    for (const ClassBaseTypeInfo &base : current.bases)
+      pending.push_back(base.type.classId);
+  }
+  if (dispatched)
+    return true;
+  const SemanticType receiver = SemanticType::classType(owner);
+  return classInfo(owner).genericParameters.empty() &&
+         !containsBorrowedState(receiver) && !holdsOpaqueBorrows(receiver);
+}
+
 auto SemanticVisitor::Impl::functionReturnBorrowSummary(
     const SemanticType &returnType,
     const std::vector<SemanticType> &parameterTypes, ClassId ownerClass,
@@ -7383,15 +7425,12 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
 
   summary.access = resultBorrowAccess(returnType);
   if (ownerClass != 0 && !staticMember) {
-    // RFC 0003 M6: an elided result holding borrows only opaquely relays
-    // what the receiver holds, as Rust's `fn clone(&self) -> Vec<T>` relays
-    // T's regions without borrowing `self`. It never borrows the receiver's
-    // own storage, which the program verifier rejects. Callers take its
-    // contents from the callee's return relation; without one, they are
-    // unknown.
     if (returnType.kind != SemanticType::Reference &&
-        !containsBorrowedState(returnType) && holdsOpaqueBorrows(returnType))
-      return FunctionReturnBorrowSummary{};
+        !containsBorrowedState(returnType) && holdsOpaqueBorrows(returnType)) {
+      if (elidedOpaqueBorrowsReceiver(ownerClass))
+        summary.origin = BorrowOriginKind::Receiver;
+      return summary;
+    }
     summary.origin = BorrowOriginKind::Receiver;
     // RFC 0004: an elided carrier result borrows the whole receiver, so any
     // mutable stored reference in it borrows the receiver exclusively.
@@ -7476,11 +7515,21 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
                   }))
     return FunctionReturnBorrowSummary{.access =
                                            resultBorrowAccess(returnType)};
+  // RFC 0003 M6: an opaque read-only result may weaken an exclusive input the
+  // same way, as an explicit region on it does; callers keep it exclusively
+  // borrowed. A referent that holds borrows itself leaves the region
+  // ambiguous between the reference and those borrows.
+  const auto weakenedReference = [&](const SemanticType &parameter) {
+    return opaqueResult && summary.access == AccessMode::ReadOnly &&
+           parameter.arguments.size() == 1 &&
+           !containsBorrowedState(parameter.arguments.front()) &&
+           !holdsOpaqueBorrows(parameter.arguments.front());
+  };
   const auto readOnlyDependency = [&](const SemanticType &parameter) {
     const bool readOnlyReference =
         parameter.kind == SemanticType::Reference &&
         (parameter.referenceAccess == AccessMode::ReadOnly ||
-         (readOnlyReferenceReborrow &&
+         ((readOnlyReferenceReborrow || weakenedReference(parameter)) &&
           parameter.referenceAccess == AccessMode::Mutable)) &&
         (!typedCandidate || !erasedReferent(parameter)) &&
         (parameter.arguments.empty() ||

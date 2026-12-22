@@ -926,7 +926,10 @@ private:
           continue;
         if (target && (retainedBy(*target).complete ||
                        carrierAnalysis.functionTargets(target->id) ||
-                       keepsEveryOpaqueInput(instruction, *target)))
+                       keepsEveryOpaqueInput(instruction, *target) || [&] {
+                         std::set<HirFunctionInstanceId> visited;
+                         return unresolvedOnlyByDispatch(*target, visited);
+                       }()))
           continue;
         result.errors.push_back(
             {.bodyKind = body.kind,
@@ -978,6 +981,43 @@ private:
                        });
                  });
            });
+  }
+
+  // Whether the only calls with unknown stores that `function` reaches are
+  // virtual ones, as in `int feed(mut Sink& s, std::vector<Guard> g)` that
+  // calls `s.put(std::move(g))`. No override may keep what its base does not
+  // declare, so nothing keeps such an argument beyond the known stores.
+  bool unresolvedOnlyByDispatch(const MirFunctionInstance &function,
+                                std::set<HirFunctionInstanceId> &visited) {
+    if (!visited.insert(function.id).second)
+      return true; // A recursive path adds no store of its own.
+    const auto &retained = retainedBy(function);
+    if (retained.complete)
+      return true;
+    if (!retained.otherwiseComplete)
+      return false;
+    // Recursion below may add summaries, so keep this one's list.
+    const auto unresolved = retained.unresolved;
+    std::size_t found = 0;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (std::find(unresolved.begin(), unresolved.end(), instruction.id) ==
+            unresolved.end())
+          continue;
+        ++found;
+        const auto *target =
+            instruction.kind == MirInstructionKind::Call &&
+                    instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (!target)
+          return false;
+        if (instruction.dispatch == CallDispatch::Virtual
+                ? !target->declaredStores.empty()
+                : !unresolvedOnlyByDispatch(*target, visited))
+          return false;
+      }
+    return found == unresolved.size();
   }
 
   // Whether a by-value operand of this type holds borrows no field path of

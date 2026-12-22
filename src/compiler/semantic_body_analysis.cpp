@@ -792,7 +792,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     concreteFunction.returnBorrowParameters = borrow.parameters;
     concreteFunction.returnBorrowPlace = borrow.place;
   }
-  narrowToTypeParameterSuppliers(concreteFunction);
+  narrowToTypeParameterSuppliers(concreteFunction, *function);
   if (!concreteFunction.explicitReturnBorrowOrigin &&
       concreteFunction.returnBorrowOrigin == BorrowOriginKind::None &&
       implicitStaticCarrierResult(
