@@ -1,0 +1,2 @@
+// T() for a type parameter gives every kind of default value in native macro code as in the interpreter.
+$ python3 run.py "$GTI"

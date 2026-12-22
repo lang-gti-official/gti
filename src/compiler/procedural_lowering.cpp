@@ -211,6 +211,44 @@ Site service(HirFunctionInstanceId owner, MirBlockId block, MirInstructionId id,
   return {id, op.intrinsic, sig.arity(), owner, block, op.id};
 }
 
+// Whether a place names a part of a constant's storage: fields and elements,
+// to any depth, each a selection the storage's own type has. Such storage is
+// only ever read, so a part reached with write access is refused. The bounds
+// of a runtime index are checked where the part is addressed.
+bool constantSelection(const MirProgram &mir, const SemanticType &storage,
+                       const MirPlace &place) {
+  if (place.projections.empty())
+    return true;
+  if (place.access != AccessMode::ReadOnly)
+    return false;
+  const auto *selected = &storage;
+  for (const auto &part : place.projections) {
+    if (part.kind == MirProjectionKind::Index) {
+      if (selected->kind != SemanticType::Array ||
+          selected->arguments.size() != 1 ||
+          (!part.index && !part.constantIndex))
+        return false;
+      selected = &selected->arguments.front();
+      continue;
+    }
+    const auto *owner = part.kind == MirProjectionKind::Field
+                            ? record(mir, *selected)
+                            : nullptr;
+    if (!owner)
+      return false;
+    const auto field =
+        std::ranges::find_if(owner->declaredFields, [&](const auto &item) {
+          return item.symbol == part.field;
+        });
+    // A stored reference names an object outside this storage.
+    if (field == owner->declaredFields.end() ||
+        field->type.kind == SemanticType::Reference)
+      return false;
+    selected = &field->type;
+  }
+  return *selected == place.type;
+}
+
 bool localScalar(const SemanticType &type) {
   return constantIntegerDomain(type).has_value() ||
          type == SemanticType::Bool || type == SemanticType::Char;
@@ -376,6 +414,12 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
           return part.kind == MirProjectionKind::RawDereference ||
                  part.kind == MirProjectionKind::RawIndex;
         }));
+  // T() for a type parameter that became a type without a constructor.
+  const bool defaulted =
+      plan.isMacro() && op.kind == MirInstructionKind::Call &&
+      op.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction &&
+      !op.receiver && !op.functionTarget && op.operands.empty() && op.result &&
+      supported(op.info.type, plan);
   const bool storage = plan.isMacro() && plan.storageCall(op);
   if (storage &&
       (op.intrinsic == IntrinsicKind::RawBorrow ||
@@ -449,7 +493,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
        op.unsafeOperation != UnsafeOperationKind::None) ||
       (!syntax && !size && !layout && !move && !narrow && !bounds &&
        !arithmetic && !query && !storage && !checked && !numeric && !unique &&
-       !text && !erased && op.intrinsic != IntrinsicKind::None) ||
+       !text && !erased && !defaulted && op.intrinsic != IntrinsicKind::None) ||
       op.bodyTarget ||
       (op.constructorTarget &&
        (!plan.isMacro() ||
@@ -469,7 +513,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       (op.kind == MirInstructionKind::Call) !=
           (op.functionTarget.has_value() || syntax || size || layout ||
            narrow || bounds || arithmetic || query || storage || checked ||
-           numeric || unique || erased || text) ||
+           numeric || unique || erased || text || defaulted) ||
       (syntax && op.functionTarget))
     reject(("unsupported operation or non-static dependency at instruction " +
             std::to_string(op.id) + " (intrinsic " +
@@ -510,9 +554,16 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       if (op.info.type.arguments[0] != SemanticType::Void)
         (void)plan.layout(op.info.type.arguments[0]);
     }
+    // No operation computes text: its bytes belong to the request, and a view
+    // of them is written as a literal, copied, or read out of the storage that
+    // holds it. A selected payload field is such a read, and its enum's
+    // lifetime, active variant and budget are checked whatever the field's
+    // type is (ProceduralWork::before).
     if (op.info.type == SemanticType::StringView &&
         !(plan.isMacro() && op.operation == MirOperation::Identity &&
           op.operands.size() == 1 && op.operands[0].type == op.info.type) &&
+        !(plan.isMacro() && op.operation == MirOperation::PayloadExtract &&
+          op.operands.size() == 1 && op.enumVariant && op.payloadIndex) &&
         (op.operation != MirOperation::Literal || !op.literal ||
          !std::holds_alternative<std::string>(*op.literal)))
       reject("unsupported text producer");
@@ -818,11 +869,7 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
             (storage->type.kind == SemanticType::Array &&
              storage->type.arguments.size() == 1 &&
              constantIntegerDomain(storage->type.arguments.front()))) ||
-          (!place.projections.empty() &&
-           (place.projections.size() != 1 ||
-            place.projections.front().kind != MirProjectionKind::Index ||
-            storage->type.kind != SemanticType::Array ||
-            place.type != storage->type.arguments.front())) ||
+          !constantSelection(plan.mir(), storage->type, place) ||
           !constantAddressDependencies(*step->dataConstant).empty())
         reject("requires verified constant storage");
       continue;
@@ -1390,6 +1437,16 @@ ProceduralLowering::refusal(const MirInstruction &op) const {
               op.info.type.arguments.size() != 1 || op.operands.size() > 1 ||
               op.info.type.arguments.front().kind == SemanticType::Class)))
     return ConstantEvaluationFailure::UnsupportedExpression;
+  // The evaluator makes a default value of every type but a class, whose
+  // constructor it runs only when called: an array of them fails.
+  if (isMacro() &&
+      op.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction) {
+    const auto *element = &op.info.type;
+    while (element->kind == SemanticType::Array && element->arrayLength)
+      element = &element->arguments.front();
+    if (element->kind == SemanticType::Class)
+      return ConstantEvaluationFailure::UnsupportedType;
+  }
   // The evaluator constructs only through a selected constructor with no
   // receiver; any other construction fails where it is reached.
   if (isMacro() && op.kind == MirInstructionKind::Construct &&
@@ -1873,7 +1930,8 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
       result.bulk = fieldCount(loan->storedField);
     }
   }
-  if (op->operation == MirOperation::Aggregate) {
+  if (op->operation == MirOperation::Aggregate ||
+      op->intrinsic == IntrinsicKind::DefaultTypeParameterConstruction) {
     for (auto *t = &op->info.type; t->kind == SemanticType::Array;
          t = &t->arguments.front())
       result.bulk = std::max<size_t>(result.bulk, t->arrayLength);
@@ -1891,6 +1949,17 @@ ProceduralLowering::work(MirBodyAddress id, MirBlockId block,
                            owner->declaredFields.size());
   }
   return result;
+}
+bool ProceduralLowering::endsWithCleanup(const SemanticType &type) const {
+  if (type.kind == SemanticType::Array)
+    return endsWithCleanup(type.arguments.at(0));
+  if (type.kind == SemanticType::UniqueOwner)
+    return true;
+  if (const auto *payload = mir().findPayloadEnum(type))
+    return payload->requiresActiveCleanup;
+  const auto *item =
+      type.kind == SemanticType::Class ? record(mir(), type) : nullptr;
+  return item && item->requiresActiveCleanup;
 }
 const MirDropType *ProceduralLowering::cleanup(MirBodyAddress address,
                                                const MirInstruction &op) const {

@@ -344,6 +344,10 @@ public:
                            const ProgramRequest &request);
 
   [[nodiscard]] bool hadError() const;
+  // Ends an analysis: whatever became of the errors that explained omitted
+  // refusals (Diagnostic::omittedRefusal), a list without an error reports
+  // them. An unexpanded macro can therefore never pass.
+  void settleOmittedRefusals();
 
   [[nodiscard]] const std::vector<SemanticDiagnostic> &errors() const;
 
@@ -452,6 +456,7 @@ public:
           visitor.nextConstructorId != savedConstructorId ||
           visitor.nextFunctionId != savedFunctionId ||
           visitor.nextLambdaId != savedLambdaId;
+      visitor.settleOmittedRefusals();
       SemanticInstanceAnalysis result{.model = std::move(visitor.semanticModel),
                                       .diagnostics =
                                           std::move(visitor.diagnostics)};
@@ -2447,6 +2452,9 @@ private:
     bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
+    // The native host refused a unit whose own source already has a reported
+    // error, which explains the refusal.
+    bool refusalExplained = false;
     // Why the latest staged evaluation could not prepare its closure, when
     // staging knows. Staging still returns no result, so a context with a
     // compatibility evaluator keeps falling back to it; a context without
@@ -2527,6 +2535,9 @@ private:
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
+  // Whether an error already reported lies in a declaration the unit uses: one
+  // of its functions, its classes and their fields, or its constants.
+  [[nodiscard]] bool errorReportedIn(const VerifiedMacroUnit &unit) const;
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
 

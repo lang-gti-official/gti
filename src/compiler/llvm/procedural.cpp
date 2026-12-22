@@ -1852,8 +1852,19 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
                      row.operands.front().place))
       values[*row.result] = designate(row.operands.front());
   }
-  if (plan.refusal(row))
+  if (plan.refusal(row)) {
+    // The evaluator makes the array's elements up to the first class.
+    if (row.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction) {
+      const auto *type = &row.info.type;
+      budget.debit(block, op, 1, ValueBudget);
+      for (; type->kind == SemanticType::Array;
+           type = &type->arguments.front()) {
+        budget.debit(block, op, type->arrayLength, FieldBudget);
+        budget.debit(block, op, 1, ValueBudget);
+      }
+    }
     return;
+  }
   if (row.intrinsic == IntrinsicKind::AllocateUniqueOwner &&
       !row.objectAllocation && row.operands.empty())
     budget.debit(block, op, 1, ValueBudget);
@@ -1934,7 +1945,12 @@ void ProceduralWork::after(MirBlockId id, const MirInstruction &row,
         ir.CreatePtrToInt(result, ir.getInt64Ty()), amount};
     budget.service(0, args, nodes, nullptr, id, row.id);
   }
-  if (row.operation == MirOperation::Aggregate) {
+  const bool defaulted =
+      row.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction;
+  if (defaulted)
+    budget.debit(id, row.id, 1, ValueBudget);
+  if (row.operation == MirOperation::Aggregate ||
+      (defaulted && row.info.type.kind == SemanticType::Array)) {
     auto chargeArray = [&](auto &visit, const SemanticType &type,
                            size_t supplied) -> void {
       budget.debit(id, row.id, type.arrayLength, FieldBudget);
@@ -2252,8 +2268,10 @@ std::pair<llvm::Value *, llvm::Value *> rootWords(Session &session,
   else if (place.root == MirPlaceRootKind::Symbol)
     id = place.symbol;
   // A parameter pack element is its own object, registered by address as
-  // before; so is a root this body has no exact storage for.
-  if (!id || id > UINT32_MAX || !memory.rootStorage(place) ||
+  // before; so is a root this body has no exact storage for. A name a
+  // destructuring introduces is its binding's: found by address, a later
+  // object of the frame at that address would inherit its root.
+  if (!id || id > UINT32_MAX || !memory.heldStorage(place) ||
       (!place.projections.empty() &&
        place.projections.front().kind == MirProjectionKind::PackElement))
     return {};

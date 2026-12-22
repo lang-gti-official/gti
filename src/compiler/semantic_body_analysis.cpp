@@ -366,6 +366,7 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
   // concrete requests that follow stage against the completed model.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleOmittedRefusals();
   return !hadError();
 }
 
@@ -563,7 +564,18 @@ auto SemanticVisitor::Impl::check(const Expr &expr) -> bool {
   analyze(expr);
   endScope();
   semanticModel.finalizeOccurrences();
+  settleOmittedRefusals();
   return !hadError();
+}
+
+auto SemanticVisitor::Impl::settleOmittedRefusals() -> void {
+  if (hadError()) {
+    std::erase_if(diagnostics, std::mem_fn(&Diagnostic::omittedRefusal));
+    return;
+  }
+  for (auto &diagnostic : diagnostics)
+    if (std::exchange(diagnostic.omittedRefusal, false))
+      diagnostic.severity = DiagnosticSeverity::Error;
 }
 
 auto SemanticVisitor::Impl::hadError() const -> bool {
@@ -5684,7 +5696,14 @@ auto SemanticVisitor::Impl::processLexicalLeaf(const StmtPtr &statement,
   if (entryDiagnosticObserver && heldDiagnostics.empty() && sourceGraph &&
       leafUnit == sourceGraph->entryUnit() &&
       diagnostics.size() > firstDiagnostic && unmetBodyDemandList().empty()) {
-    (*entryDiagnosticObserver)(std::span(diagnostics).subspan(firstDiagnostic));
+    // The analysis goes on, so its omitted refusals stay undecided.
+    std::vector<Diagnostic> reported;
+    std::copy_if(diagnostics.begin() +
+                     static_cast<std::ptrdiff_t>(firstDiagnostic),
+                 diagnostics.end(), std::back_inserter(reported),
+                 std::not_fn(std::mem_fn(&Diagnostic::omittedRefusal)));
+    if (!reported.empty())
+      (*entryDiagnosticObserver)(reported);
   }
   measureTopLevelStatements = measure;
   if (measure && workMetrics != nullptr) {
@@ -6173,6 +6192,7 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
       equivalent = false;
   }
   finalizeLateDemand(scope);
+  settleOmittedRefusals();
   if (hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart)))
     equivalent = false;
   lateDemandedBodies.insert(lateDemandedBodies.end(), analyzed.begin(),

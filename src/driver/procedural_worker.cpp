@@ -625,6 +625,8 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     return result;
   } catch (const std::exception &e) {
     MirProceduralEvaluation result;
+    result.unsupportedProgram =
+        dynamic_cast<const BackendUnsupportedError *>(&e) != nullptr;
     result.execution.failure = ConstantEvaluationFailure::UnsupportedExpression;
     result.execution.detail =
         std::string("Forced AOT macro execution failed: ") + e.what();

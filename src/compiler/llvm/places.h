@@ -57,6 +57,9 @@ public:
   // the slot holding a loan's published address, or null when this body
   // allocated none. Neither emits code.
   [[nodiscard]] llvm::Value *rootStorage(const MirPlace &place) const;
+  // The storage root() finds, if this body holds it: rootStorage, or for a
+  // name a destructuring introduces, its binding's own storage.
+  [[nodiscard]] llvm::Value *heldStorage(const MirPlace &place) const;
   // The storage and declared type of the root that a place projects from.
   [[nodiscard]] std::pair<llvm::Value *, SemanticType>
   rootOf(const MirPlace &place);

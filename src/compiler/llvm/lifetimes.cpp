@@ -1726,6 +1726,84 @@ void Lifetimes::moved(llvm::IRBuilder<> &ir, llvm::Value *address,
     ir.CreateCall(moveHelper(type), {address});
 }
 
+llvm::Value *Lifetimes::holdsCleanup(llvm::IRBuilder<> &ir,
+                                     llvm::Value *address,
+                                     const SemanticType &type) {
+  if (type.kind == SemanticType::Enum && session.mir().findPayloadEnum(type))
+    return ir.CreateICmpNE(
+        ir.CreateLoad(
+            ir.getInt32Ty(),
+            payloadTagAddress(ir, session.layouts().payload(type), address)),
+        ir.getInt32(PayloadLayout::inactive));
+  if (!needsMoveState(type))
+    return ir.getFalse();
+  if (type.kind == SemanticType::UniqueOwner)
+    return ir.CreateIsNotNull(
+        ir.CreateLoad(session.layouts().pointer(), address));
+  auto *storage = session.layouts().get(type).storage;
+  if (type.kind == SemanticType::Array && type.arrayLength) {
+    auto *function = ir.GetInsertBlock()->getParent();
+    auto *entry = ir.GetInsertBlock();
+    auto *loop =
+        llvm::BasicBlock::Create(session.context(), "holds.element", function);
+    auto *done =
+        llvm::BasicBlock::Create(session.context(), "holds.done", function);
+    ir.CreateBr(loop);
+    ir.SetInsertPoint(loop);
+    auto *index = ir.CreatePHI(ir.getInt64Ty(), 2);
+    auto *found = ir.CreatePHI(ir.getInt1Ty(), 2);
+    index->addIncoming(ir.getInt64(0), entry);
+    found->addIncoming(ir.getFalse(), entry);
+    auto *held = ir.CreateOr(
+        found, holdsCleanup(
+                   ir, ir.CreateGEP(storage, address, {ir.getInt64(0), index}),
+                   type.arguments.at(0)));
+    auto *next = ir.CreateAdd(index, ir.getInt64(1));
+    index->addIncoming(next, ir.GetInsertBlock());
+    found->addIncoming(held, ir.GetInsertBlock());
+    ir.CreateCondBr(ir.CreateICmpULT(next, ir.getInt64(type.arrayLength)), loop,
+                    done);
+    ir.SetInsertPoint(done);
+    return held;
+  }
+  const auto *owner = type.kind == SemanticType::Class
+                          ? &session.layouts().instance(type)
+                          : nullptr;
+  // These carry no state this reads: refuse them rather than guess.
+  if (!owner ||
+      owner->compilerCapability == CompilerCapabilityTypeKind::MutexLockToken ||
+      owner->compilerCapability == CompilerCapabilityTypeKind::MutexStorage ||
+      owner->compilerCapability == CompilerCapabilityTypeKind::ThreadHandle ||
+      sharedOwnerRepresentation(session.mir(), *owner))
+    throw BackendUnsupportedError(
+        "a cleanup without a state that shows its object was moved out");
+  llvm::Value *held = ir.getFalse();
+  if (const auto pointer = session.layouts().inactivePointerIndex(type))
+    held = ir.CreateIsNotNull(
+        ir.CreateLoad(session.layouts().pointer(),
+                      ir.CreateStructGEP(storage, address, *pointer)));
+  else if (const auto index = session.layouts().activeIndex(type))
+    held = ir.CreateICmpNE(
+        ir.CreateLoad(ir.getInt8Ty(),
+                      ir.CreateStructGEP(storage, address, *index)),
+        ir.getInt8(0));
+  for (const auto &base : owner->bases)
+    held = ir.CreateOr(
+        held, holdsCleanup(ir,
+                           ir.CreateStructGEP(storage, address,
+                                              session.layouts().baseIndex(
+                                                  type, base.instance)),
+                           base.type));
+  for (const auto &field : owner->declaredFields)
+    held = ir.CreateOr(
+        held, holdsCleanup(ir,
+                           ir.CreateStructGEP(storage, address,
+                                              session.layouts().fieldIndex(
+                                                  type, field.symbol)),
+                           field.type));
+  return held;
+}
+
 llvm::Function *Lifetimes::cleanup(const MirDropType &recipe,
                                    bool replacement) {
   struct CleanupProof {
