@@ -101,6 +101,19 @@ int exchanged_into_field_then_pushed() {
   x = 2;  //~ ERROR GTI-S2017
   return hs[0].i.first();
 }
+Idx<a> take<lifetime a>(mut std::vector<Idx<a>>& v) {
+  return std::exchange(v[0], Idx<a>());
+}
+int taken_by_helper_then_pushed() {
+  mut int x = 1;
+  mut std::vector<Idx<_>> v{};
+  v.push_back(Idx<_>());
+  v[0] = Idx<_>(x);  //~ ERROR GTI-S2045
+  mut std::vector<Idx<_>> w{};
+  w.push_back(take(v));
+  x = 2;  //~ ERROR GTI-S2017
+  return w[0].first();
+}
 int exchanged_out_of_scope() {
   mut std::vector<Idx<_>> w{};
   {
@@ -116,5 +129,6 @@ int main() {
   return exchanged_then_pushed() + exchanged_into_local_then_pushed() +
          swapped_out_then_pushed() + swapped_in() +
          swapped_elements_then_pushed() + optional_value_exchanged() +
-         exchanged_into_field_then_pushed() + exchanged_out_of_scope();
+         exchanged_into_field_then_pushed() + taken_by_helper_then_pushed() +
+         exchanged_out_of_scope();
 }
