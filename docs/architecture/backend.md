@@ -5142,8 +5142,11 @@ Each compiler process owns an image table and up to
 `GTI_MACRO_RESIDENT_WORKERS` (1 to 8, default 1) long-lived workers, started as
 `--internal-procedural-worker-resident` with the same parent and peer checks
 as a one-shot worker. Nothing is shared between compiler processes. A worker
-exits when its parent closes the channel or exits (and on Linux through the
-parent-death signal); the compiler kills and reaps idle workers at exit and
+exits on EOF from its channel, whose compiler end is close-on-exec so no other
+child holds it, or when its parent changes, checked at least once a second
+while idle; in the middle of a request it exits at its next read or write.
+There is no parent-death signal: Linux sends it when the starting thread
+exits, not the compiler. The compiler kills and reaps idle workers at exit and
 after `GTI_MACRO_RESIDENT_IDLE` seconds idle (default 60, 0 never). The table
 is keyed by the plan's own inputs (`residentIdentity`): every other library
 key input is fixed for a process. The first request for a key reads the

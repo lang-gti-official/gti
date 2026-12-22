@@ -6,11 +6,14 @@
 #include "gti/lexer.h"
 #include "unit_test.h"
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <future>
 #include <random>
 #include <signal.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
@@ -475,6 +478,109 @@ GTI_UNIT_TEST(procedural_resident_holders) {
     require(!wrong);
   }
   require(residentCounters().produced - start.produced == 1);
+  configureResidentForTest(1, 1, 64);
+  return 0;
+}
+} // namespace
+
+namespace {
+using namespace std::chrono_literals;
+// Whether a process has ended: gone, or (Linux) a zombie its new parent has
+// not reaped yet.
+bool ended(pid_t pid) {
+  if (::kill(pid, 0) != 0)
+    return errno == ESRCH;
+#ifdef __linux__
+  std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+  std::string line;
+  std::getline(stat, line);
+  const auto close = line.rfind(')');
+  return close != std::string::npos && close + 2 < line.size() &&
+         line[close + 2] == 'Z';
+#else
+  return false;
+#endif
+}
+
+// A compiler that starts a resident worker and is then killed: its worker
+// ends too, within the idle parent check. With `midRequest`, the compiler is
+// killed while its worker executes a request (F-7): the worker ends at its
+// next read or write.
+void orphanCheck(const std::filesystem::path &root, bool midRequest) {
+  int report[2];
+  require(!::pipe(report));
+  const pid_t compiler = ::fork();
+  require(compiler >= 0);
+  if (compiler == 0) {
+    ::close(report[0]);
+    const auto unit = macroOf(root, "main.gti");
+    configureResidentForTest(1, 1, 64);
+    holdResidentForTest([&](int pid) {
+      const int worker = pid;
+      if (::write(report[1], &worker, sizeof(worker)) != sizeof(worker))
+        ::_exit(3);
+      if (midRequest)
+        for (;;)
+          ::pause();
+      return false;
+    });
+    run(unit, "{a}");
+    const int done = 0;
+    if (::write(report[1], &done, sizeof(done)) != sizeof(done))
+      ::_exit(3);
+    for (;;)
+      ::pause();
+  }
+  ::close(report[1]);
+  int worker = 0, done = -1;
+  require(::read(report[0], &worker, sizeof(worker)) == sizeof(worker) &&
+          worker > 0);
+  if (!midRequest)
+    require(::read(report[0], &done, sizeof(done)) == sizeof(done) &&
+            done == 0);
+  ::close(report[0]);
+  require(!ended(worker));
+  require(!::kill(compiler, SIGKILL));
+  int status = 0;
+  require(::waitpid(compiler, &status, 0) == compiler);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!ended(worker)) {
+    require(std::chrono::steady_clock::now() < deadline);
+    std::this_thread::sleep_for(20ms);
+  }
+}
+
+// A worker belongs to the compiler, not to the thread that started it: a
+// worker started by a request on a thread that has since exited keeps
+// serving, with no retry and no second start. A killed compiler leaves no
+// worker behind, idle or in the middle of a request.
+GTI_UNIT_TEST(procedural_resident_lifetime) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  // Before anything here starts a thread: the forked compilers below must
+  // not inherit locks held by other threads.
+  orphanCheck(root, false);
+  orphanCheck(root, true);
+
+  const auto inspectMacro = macroOf(root, "main.gti");
+  configureResidentForTest(0, 1, 64);
+  const auto expected = run(inspectMacro, "{a}");
+  configureResidentForTest(1, 1, 64);
+  const auto base = residentCounters();
+  std::thread starter([&] { require(run(inspectMacro, "{a}") == expected); });
+  starter.join();
+  std::this_thread::sleep_for(200ms);
+  for (unsigned i = 0; i < 5; ++i)
+    require(run(inspectMacro, "{a}") == expected);
+  std::thread other([&] {
+    for (unsigned i = 0; i < 5; ++i)
+      require(run(inspectMacro, "{a}") == expected);
+  });
+  other.join();
+  const auto after = residentCounters();
+  require(after.starts - base.starts == 1 && after.retries == base.retries &&
+          after.retirements == base.retirements &&
+          after.executions - base.executions == 11);
   configureResidentForTest(1, 1, 64);
   return 0;
 }

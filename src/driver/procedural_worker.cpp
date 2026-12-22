@@ -28,9 +28,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/un.h>
@@ -269,6 +266,20 @@ struct Actions {
     posix_spawnattr_destroy(&attr);
   }
 };
+// A connected pair for one worker's channel. Both ends are close-on-exec
+// from creation on Linux, so a process the compiler forks on another thread
+// (a linker, a tool) never inherits the compiler's end: a worker sees EOF as
+// soon as the compiler dies. macOS has no SOCK_CLOEXEC; there the flag is set
+// right after, and a worker still notices a dead compiler by its parent check.
+void channelPair(int pair[2]) {
+#ifdef __linux__
+  require(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+#else
+  require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  require(!fcntl(pair[0], F_SETFD, FD_CLOEXEC) &&
+          !fcntl(pair[1], F_SETFD, FD_CLOEXEC));
+#endif
+}
 // A one-shot worker gets its image on fd 4; a resident worker (no image)
 // receives each image's path in a Load frame.
 void launch(Child &child, int socket, int image, bool resident = false) {
@@ -420,11 +431,15 @@ void serve() {
 //   U <digest>                  unload; answers "unloaded" or "retained"
 // Each frame keeps the checks of a one-shot worker. Any failed check or
 // unexpected frame ends the worker, and the compiler treats it as dead.
+//
+// No parent-death signal: on Linux it is sent when the thread that started
+// the worker exits, not the compiler, and the compiler starts workers from
+// short-lived threads. A worker ends on EOF from the channel (only the
+// compiler holds the other end) or when its parent changes, checked at least
+// once a second while idle. In the middle of a request it ends at its next
+// read or write.
 void serveResident() {
   const auto parent = checkParent();
-#ifdef __linux__
-  require(!prctl(PR_SET_PDEATHSIG, SIGKILL) && getppid() == parent);
-#endif
 #ifdef __APPLE__
   {
     int yes = 1;
@@ -740,12 +755,10 @@ class ResidentHost {
   }
   std::unique_ptr<ResidentWorker> start() {
     int pair[2];
-    require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    channelPair(pair);
     FD child(pair[1]);
     auto worker = std::make_unique<ResidentWorker>();
     worker->fd = pair[0];
-    require(!fcntl(worker->fd, F_SETFD, FD_CLOEXEC) &&
-            !fcntl(child.fd, F_SETFD, FD_CLOEXEC));
 #ifdef __APPLE__
     int yes = 1;
     require(
@@ -1287,7 +1300,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     auto raw = q.encode();
     binding = digest(raw);
     int pair[2];
-    require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    channelPair(pair);
     FD parent(pair[0]), child(pair[1]);
     Pipe pipe(parent.fd, r.cancelled,
               inspection ? inspection->deadline
@@ -1734,7 +1747,7 @@ residentProbe(const std::vector<std::pair<std::string, std::string>> &images,
   ResidentWorker worker;
   {
     int pair[2];
-    require(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    channelPair(pair);
     FD child(pair[1]);
     worker.fd = pair[0];
 #ifdef __APPLE__
