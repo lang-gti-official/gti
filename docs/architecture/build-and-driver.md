@@ -4557,6 +4557,13 @@ covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
 the package's sources instead, which say which part of the storage is used.
+An artifact build can first lower those source bodies from its current semantic
+analysis. Concrete instance discovery must complete every body it needs
+through ordinary late demand, and the source MIR must pass the full verifier.
+If demand cannot be completed or the source retry reports a diagnostic, the
+frontend repeats semantic analysis with complete body coverage. Builds using
+partial application records go directly to that complete retry.
+
 After a clean source retry, an incremental build can remember to try that
 route first on the next complete build. The hint only selects the order of
 analysis. It still checks the current source, and a failure or diagnostic

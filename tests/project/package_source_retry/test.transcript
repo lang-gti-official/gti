@@ -1,0 +1,15 @@
+// A package's whole-object storage summary can require source lowering. A clean retry reuses semantics, while an overlap keeps the complete source diagnostic.
+$ gti check
+$ gti run --verbose
+stderr: loaded checked body contracts for 1 package functions
+stderr: demandFallbacks=0
+$ python3 -c "from pathlib import Path; p = Path('src/main.gti'); p.write_text(p.read_text().replace('state.left', 'state.right'))"
+$ gti check
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+stderr: The conflicting transitive storage access occurs here.
+$ gti build --no-cache --verbose
+? 65
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+stderr: The conflicting transitive storage access occurs here.
+stderr: demandFallbacks=1

@@ -1,0 +1,15 @@
+export module meter;
+
+export namespace meter {
+    struct Counters {
+        mut int left = 40;
+        mut int right = 1;
+        Counters() = default;
+    };
+    mut Counters state{};
+
+    int bump_right() {
+        state.right = 2;
+        return state.right;
+    }
+}
