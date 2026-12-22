@@ -1,0 +1,6 @@
+// The two invocations observe different package files.
+import "asset.gti";
+
+int main() {
+    return number!({"first.txt"}) * 10 + number!({"second.txt"});
+}

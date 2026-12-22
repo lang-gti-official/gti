@@ -1,0 +1,15 @@
+// A fresh macro input reuses the range-loop program. Changing the owner invalidates it.
+$ gti run --verbose
+? 2
+!stderr: compiled procedural macro programs
+$ sh -c "sed 's/{2, 7}/{3, 7}/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 3
+stderr: compiled procedural macro programs
+!stderr: dependency macro expansion
+$ sh -c "sed 's/{1, 0}/{1, 2}/' lib.gti > next && mv next lib.gti"
+$ gti run --verbose
+? 7
+!stderr: compiled procedural macro programs
+$ gti run --no-cache
+? 7

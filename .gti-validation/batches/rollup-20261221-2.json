@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "base": "3fca16714f790e99b2fecac1711f6b82c7391331",
+  "members": [
+    {
+      "pr": 1215,
+      "head": "7e3282dbb870c0af1ec088aa2f6a0efb01c36046",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1215: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "procedural_html_semantics",
+          "procedural_html_lsp"
+        ],
+        "owning": [
+          "gti_test_ui",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "procedural_html_semantics",
+          "procedural_html_lsp"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1215; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_test_ui",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "procedural_html_semantics",
+          "procedural_html_lsp"
+        ]
+      }
+    },
+    {
+      "pr": 1222,
+      "head": "e44d8d7a008075c756eaba4a1924995d93a65954",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #1222: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "procedural_html_semantics",
+          "procedural_html_lsp"
+        ],
+        "owning": [
+          "gti_test_ui",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "procedural_html_semantics",
+          "procedural_html_lsp"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #1222; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_test_ui",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "procedural_html_semantics",
+          "procedural_html_lsp"
+        ]
+      }
+    }
+  ]
+}

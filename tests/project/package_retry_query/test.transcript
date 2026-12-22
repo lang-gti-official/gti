@@ -1,0 +1,18 @@
+// A clean package source retry guides the next full build. A later overlapping borrow still fails.
+$ gti run --incremental --verbose
+? 7
+!stderr: preferred previously required package sources
+// The package-source hint has its own lifetime. Simulate eviction of the application records.
+$ rm -rf build/gti/cache/records-v1
+$ sh -c "sed 's/? 7 :/? 8 :/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --incremental --verbose
+? 8
+stderr: preferred previously required package sources
+$ rm -rf build/gti/cache/records-v1
+$ sh -c "sed 's/slots.left/slots.right/' src/main.gti > edit && mv edit src/main.gti"
+$ gti build --incremental --verbose
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045

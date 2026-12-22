@@ -4798,7 +4798,8 @@ private:
                             .path = path,
                             .kind = found ? MacroObservation::Kind::File
                                           : MacroObservation::Kind::Absent,
-                            .digest = found ? read.digest : 0}))
+                            .digest = found ? read.digest : 0,
+                            .contentSha256 = read.contentSha256}))
         throw SyntaxError("A procedural invocation may observe at most " +
                           std::to_string(MacroInputAccess::observationLimit) +
                           " files.");

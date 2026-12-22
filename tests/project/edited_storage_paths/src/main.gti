@@ -1,0 +1,12 @@
+struct Pair {
+    mut int left = 5;
+    mut int right = 1;
+    Pair() {}
+};
+mut Pair slots{};
+void replace() { slots.right = 12; }
+int main() {
+    int& live = slots.left;
+    replace();
+    return live;
+}

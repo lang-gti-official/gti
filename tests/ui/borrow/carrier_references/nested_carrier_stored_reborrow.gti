@@ -1,0 +1,208 @@
+// A reference reached through a carrier's stored `mut` reference (`o.v.get()`
+// with `o` holding `mut View& v`) reborrows that stored reference, so it can
+// be used while `o`'s loan of `view` is live, as Rust accepts.
+//@ run-pass
+import std.ref_cell;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 0;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  mut int32_t tag = 0;
+  Outer(mut View& v) : v(v) {}
+};
+struct Outer2 {
+  mut Outer& o;
+  Outer2(mut Outer& o) : o(o) {}
+};
+struct Cleared {
+  mut View& v;
+  Cleared(mut View& v) : v(v) {}
+  ~Cleared() { this.v.get().items.clear(); }
+};
+struct Cells {
+  mut std::ref_cell<std::vector<int32_t>> cell;
+  Cells() : cell(std::ref_cell<std::vector<int32_t>>(std::vector<int32_t>())) {}
+  std::vector<int32_t>& items() mut { return this.cell.get_mut(); }
+  void add(int32_t value) { this.cell.borrow_mut()->push_back(value); }
+  void reset() { std::vector<int32_t> old = this.cell.replace(std::vector<int32_t>()); }
+};
+struct CellView {
+  mut Cells& c;
+  CellView(mut Cells& c) : c(c) {}
+  std::vector<int32_t>& items() mut { return this.c.items(); }
+  void reset() { this.c.reset(); }
+};
+struct CellOuter {
+  mut CellView& v;
+  CellOuter(mut CellView& v) : v(v) {}
+};
+
+// The reduced reproducer: an element reference through the nested carrier.
+int32_t element() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  return e;
+}
+int32_t element_write() {
+  mut Holder holder{};
+  holder.items.push_back(0);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t& e = o.v.get().items[0];
+  e = 1;
+  return e;
+}
+int32_t holder_write() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut Outer o{view};
+  mut Holder& h = o.v.get();
+  h.n = 1;
+  return h.n;
+}
+int32_t sequential() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut Outer o{view};
+  o.v.get().n = 2;
+  return o.v.peek().n;
+}
+int32_t value_then_push() {
+  mut Holder holder{};
+  holder.items.push_back(2);
+  mut View view{holder};
+  mut Outer o{view};
+  int32_t e = o.v.get().items[0];
+  o.v.get().items.push_back(e);
+  return o.v.get().items[1];
+}
+// `view` and `holder` are usable again once the reached reference is dead.
+int32_t direct_after_last_use() {
+  mut Holder holder{};
+  holder.items.push_back(2);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t x = 0;
+  {
+    auto& e = o.v.get().items[0];
+    x = e;
+  }
+  view.h.n = 1;
+  return x + holder.n;
+}
+int32_t loop_sum() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  holder.items.push_back(2);
+  holder.items.push_back(4);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t total = 0;
+  for (mut std::size_t i = 0; i < 3; ++i) {
+    auto& e = o.v.get().items[i];
+    total = total + e;
+  }
+  return total;
+}
+int32_t branch(bool reach) {
+  mut Holder holder{};
+  holder.items.push_back(2);
+  holder.n = 5;
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t t = 0;
+  if (reach) {
+    auto& e = o.v.get().items[0];
+    t = e;
+  } else {
+    t = o.v.peek().n;
+  }
+  return t;
+}
+// A disjoint field of the carrier stays usable.
+int32_t carrier_tag() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  o.tag = 4;
+  return e + o.tag;
+}
+// Two levels of carriers.
+int32_t two_levels() {
+  mut Holder holder{};
+  holder.items.push_back(9);
+  mut View view{holder};
+  mut Outer o{view};
+  mut Outer2 o2{o};
+  auto& e = o2.o.v.get().items[0];
+  return e;
+}
+// The carrier's destructor runs after the last use of the reached reference.
+int32_t destructor_after_use() {
+  mut Holder holder{};
+  holder.items.push_back(4);
+  mut int32_t seen = 0;
+  {
+    mut View view{holder};
+    mut Cleared c{view};
+    auto& e = c.v.get().items[0];
+    seen = e;
+  }
+  return seen + int32_t(holder.items.size());
+}
+// Interior mutability: the reached vector is last read before a shared
+// method replaces it.
+int32_t cell_read_then_reset() {
+  mut Cells cells{};
+  cells.add(6);
+  cells.add(7);
+  mut CellView view{cells};
+  mut CellOuter o{view};
+  auto& items = o.v.items();
+  int32_t count = int32_t(items.size());
+  o.v.reset();
+  return count + int32_t(o.v.items().size());
+}
+int32_t through_reference(mut Outer& o) {
+  auto& e = o.v.get().items[0];
+  return e;
+}
+
+int main() {
+  mut Holder holder{};
+  holder.items.push_back(3);
+  mut View view{holder};
+  mut Outer o{view};
+  if (element() != 1 || element_write() != 1 || holder_write() != 1)
+    return 1;
+  if (sequential() != 2 || value_then_push() != 2)
+    return 2;
+  if (direct_after_last_use() != 3 || loop_sum() != 7)
+    return 3;
+  if (branch(true) != 2 || branch(false) != 5)
+    return 4;
+  if (carrier_tag() != 5 || two_levels() != 9)
+    return 5;
+  // The destructor cleared the vector after `e` was read.
+  if (destructor_after_use() != 4)
+    return 6;
+  if (cell_read_then_reset() != 2 || through_reference(o) != 3)
+    return 7;
+  return 0;
+}

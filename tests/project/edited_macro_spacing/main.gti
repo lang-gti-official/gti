@@ -1,0 +1,4 @@
+import "library.gti";
+int take(int x = digit!({42})) { return x; }
+int add() { return 1; }
+int main() { return take() + add(); }

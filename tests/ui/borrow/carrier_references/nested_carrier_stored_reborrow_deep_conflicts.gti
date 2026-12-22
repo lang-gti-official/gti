@@ -1,0 +1,99 @@
+// A reference reached through stored references keeps every carrier on the
+// way, and the final referent's owner, borrowed while it is live: through
+// three levels of carriers, through generic carriers, and through a
+// reference parameter's carrier.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 0;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+struct Outer2 {
+  mut Outer& o;
+  Outer2(mut Outer& o) : o(o) {}
+};
+struct GOuter<T> {
+  mut T& v;
+  GOuter(mut T& v) : v(v) {}
+};
+void touch(mut Outer& o) {}
+
+int32_t three_level_owner_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut Outer2 w{o};
+  auto& e = w.o.v.get().items[0];
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t three_level_middle_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut Outer2 w{o};
+  auto& e = w.o.v.get().items[0];
+  o.v.get().items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+// `e` came from exclusive access to `view`; Rust also rejects this read.
+int32_t three_level_middle_read() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut Outer2 w{o};
+  auto& e = w.o.v.get().items[0];
+  int32_t k = o.v.h.n;  //~ ERROR GTI-S2017
+  return e + k;
+}
+
+int32_t generic_owner_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut GOuter<View> g{view};
+  auto& e = g.v.get().items[0];
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t generic_of_generic_inner_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut GOuter<View> g{view};
+  mut GOuter<GOuter<View>> gg{g};
+  auto& e = gg.v.v.get().items[0];
+  g.v.get().items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t parameter_carrier_push(mut Outer& o) {
+  auto& e = o.v.get().items[0];
+  o.v.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t parameter_carrier_pass(mut Outer& o) {
+  auto& e = o.v.get().items[0];
+  touch(o);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int main() { return 0; }

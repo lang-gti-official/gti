@@ -94,7 +94,7 @@ class NamedShards(unittest.TestCase):
         self.assertNotIn('compiler_pipeline', full)
         self.assertIn('--regex "${pattern}"', build)
         # The C++ emitter suites and their sanitizer job were removed with the
-        # C++ backend's tests (docs/plans/test-suite-redesign.md).
+        # C++ backend's tests (docs/plans/archive/test-suite-redesign.md).
         self.assertNotIn('cpp_mir_body_emitter_lifecycle', full)
         self.assertFalse((ROOT / '.github/workflows/cpp-backend.yml').exists())
 

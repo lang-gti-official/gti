@@ -115,8 +115,14 @@ $ gti run
 $ python3 edit.py "int via_global() { return lib::global_fn(0); }" "int via_global() {@@  state::Fn kept = state::Fn(lib::glue_plain);@@  mut int& held = state::fourth;@@  int result = lib::long_fn()(int64_t(0));@@  held = held + result;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because the indirect call targets could not be proved unchanged
+// An omitted lambda now makes the invocation an unknown write before
+// the driver compares indirect targets. The complete build confirms it.
+stderr: compiled every function, because an edited function has errors or other warnings
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+// With no persistent loan the missing named target still forces a rebuild.
+$ python3 edit.py "mut int& held = state::fourth;" "mut int held = 0;"
+$ gti build --verbose
+stderr: compiled every function, because the indirect call targets could not be proved unchanged
 // The same call with the target present: only omitted code takes its address,
 // so the edited program must assume it.
 $ cp base.gti src/main.gti

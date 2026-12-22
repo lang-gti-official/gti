@@ -269,7 +269,7 @@ endforeach()
 # commit. Each pattern below labels its matches `slow`; per-commit full
 # validation excludes the label and .github/workflows/slow.yml runs it daily
 # on the nightly commit, whose verdict the release train requires before a
-# beta cut or stable promotion (docs/plans/test-suite-redesign.md, phase 0).
+# beta cut or stable promotion (docs/plans/archive/test-suite-redesign.md, phase 0).
 # Labels change only the tier; no case, assertion or timeout changes. A
 # pattern that matches no registered test is an error, so the list cannot rot.
 set(gti_slow_test_patterns

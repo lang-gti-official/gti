@@ -1,0 +1,18 @@
+// An editable macro reuses its expansion only while its exact import closure and arguments match.
+$ gti run --verbose
+? 25
+!stderr: dependency macro expansion
+$ sh -c "sed 's/+ 2/+ 3/' main.gti > changed && mv changed main.gti"
+$ gti run --verbose
+? 26
+stderr: reused 1 dependency macro expansion
+$ sh -c "sed 's/select!({local})/select!({local + 5})/' main.gti > changed && mv changed main.gti"
+$ gti run --verbose
+? 26
+!stderr: dependency macro expansion
+$ sh -c "sed 's/uint64_t(2)/uint64_t(4)/' helper.gti > changed && mv changed helper.gti"
+$ gti run --verbose
+? 31
+!stderr: dependency macro expansion
+$ gti run --no-cache
+? 31

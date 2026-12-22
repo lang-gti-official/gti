@@ -1,0 +1,24 @@
+// A callee's direct write cannot be skipped just because its TLS is ready.
+mut int32_t global = 1;
+
+int32_t initialize() {
+    global = 7;
+    return 2;
+}
+
+thread_local int32_t slot = initialize();
+
+int32_t read_slot(int32_t divisor) {
+    return slot / divisor;
+}
+
+int32_t caller() {
+    int32_t& ready = slot;
+    int32_t& held = global;
+    int32_t result = read_slot(1);
+    return ready + held + result;
+}
+
+int main() {
+    return caller();
+}

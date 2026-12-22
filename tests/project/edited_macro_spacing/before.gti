@@ -1,0 +1,4 @@
+import "library.gti";
+int old_fn(int x = digit!({42})) { return x; }
+int take(int x = digit!({ 42})) { return x; }
+int main() { return take(); }
