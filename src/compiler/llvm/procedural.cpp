@@ -2238,14 +2238,7 @@ void ProceduralWork::before(MirBlockId id, const MirInstruction &row) {
   if (row.result && (row.kind == MirInstructionKind::Load ||
                      row.kind == MirInstructionKind::Move ||
                      row.kind == MirInstructionKind::CallInput)) {
-    bool borrowed =
-        row.kind == MirInstructionKind::CallInput &&
-        (row.callInputKind == HirCallInputKind::ReadBorrow ||
-         row.callInputKind == HirCallInputKind::MutableBorrow ||
-         row.callInputKind == HirCallInputKind::ReadTemporaryBorrow ||
-         row.callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
-         (row.callInputRole == MirCallInputRole::Receiver &&
-          row.callInputKind == HirCallInputKind::MoveValue));
+    const bool borrowed = procedural::forwardsPlace(row);
     if (borrowed || (row.info.type.kind == SemanticType::Reference &&
                      row.operands.front().place))
       values[*row.result] = designate(row.operands.front());

@@ -3079,15 +3079,7 @@ private:
     if (bodyWork && instruction.result && instruction.operands.size() == 1 &&
         instruction.operands.front().place) {
       const auto &place = *input.findPlace(instruction.operands.front().place);
-      const bool borrows =
-          instruction.kind == MirInstructionKind::CallInput &&
-          (instruction.callInputKind == HirCallInputKind::ReadBorrow ||
-           instruction.callInputKind == HirCallInputKind::MutableBorrow ||
-           instruction.callInputKind == HirCallInputKind::ReadTemporaryBorrow ||
-           instruction.callInputKind ==
-               HirCallInputKind::MutableTemporaryBorrow ||
-           (instruction.callInputRole == MirCallInputRole::Receiver &&
-            instruction.callInputKind == HirCallInputKind::MoveValue));
+      const bool borrows = procedural::forwardsPlace(instruction);
       const bool loaded =
           (instruction.kind == MirInstructionKind::Load ||
            instruction.kind == MirInstructionKind::Move ||

@@ -377,9 +377,6 @@ inline bool rawMember(const MirPlace &place) {
 inline bool registersStorage(const MirBody &body, const MirInstruction &op) {
   return op.operation == MirOperation::AddressOf && !indexGuard(body, op);
 }
-// A use through a reference, loan or dereference re-validates the
-// designator it reads (Storage::CheckPath). The worker may report a stale
-// designator only at an instruction for which this holds.
 // A borrow with no result whose loan operand has no place takes only that
 // loan's provenance: the evaluator reads nothing for the operand and takes
 // the parent loan's access.
@@ -387,6 +384,23 @@ inline bool provenanceOnly(const MirInstruction &row, const MirOperand &arg) {
   return row.kind == MirInstructionKind::Borrow && !row.result &&
          arg.kind == MirOperandKind::Loan && arg.place == 0;
 }
+// A call input whose result designates its operand's place rather than a
+// copy of it: a borrow, or a receiver the call takes in place (a moved one,
+// or a retained one such as `std::move(this.f).m()`, which is the owner's
+// place itself, so what the call moves out of it is retired there).
+inline bool forwardsPlace(const MirInstruction &row) {
+  return row.kind == MirInstructionKind::CallInput &&
+         (row.callInputKind == HirCallInputKind::ReadBorrow ||
+          row.callInputKind == HirCallInputKind::MutableBorrow ||
+          row.callInputKind == HirCallInputKind::ReadTemporaryBorrow ||
+          row.callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
+          (row.callInputRole == MirCallInputRole::Receiver &&
+           (row.callInputKind == HirCallInputKind::MoveValue ||
+            row.callInputKind == HirCallInputKind::RetainedReceiver)));
+}
+// A use through a reference, loan or dereference re-validates the
+// designator it reads (Storage::CheckPath). The worker may report a stale
+// designator only at an instruction for which this holds.
 inline bool readsDesignator(const MirBody &body, const MirOperand &arg) {
   if (arg.kind == MirOperandKind::Loan ||
       arg.type.kind == SemanticType::Reference)
