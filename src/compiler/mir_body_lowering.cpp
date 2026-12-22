@@ -13867,13 +13867,42 @@ private:
         mirTypeMayHoldDependencies(value.info.type, value.info.traits) &&
         hasRetainedCallInput()) {
       BindingLoanSet contents;
+      bool unrepresentedReferent = false;
       for (const auto index :
-           retainingAnalysis->constructedFrom(*value.constructorTarget))
-        if (index < arguments.size() && index < value.parameterTypes.size() &&
-            (value.borrowOrigin == BorrowOriginKind::None ||
-             value.parameterTypes[index].kind != SemanticType::Reference))
+           retainingAnalysis->constructedFrom(*value.constructorTarget)) {
+        if (index >= arguments.size() || index >= value.parameterTypes.size())
+          continue;
+        const SemanticType &formal = value.parameterTypes[index];
+        if (value.borrowOrigin == BorrowOriginKind::None ||
+            formal.kind != SemanticType::Reference) {
           contents.groups.merge(loansForValue(arguments[index]).groups);
-      if (!contents.groups.empty() &&
+          continue;
+        }
+        // RFC 0003 M6: the constructor may copy what a reference input's
+        // referent holds into the object (`held(src.clone())`,
+        // `held.push_back(src[0])`), so the object holds what that referent
+        // holds as well as the group its reference field names. A referent
+        // no local designates cannot be represented unless the object keeps
+        // the input itself as a reference.
+        if (formal.arguments.size() != 1 ||
+            !mirTypeMayHoldDependencies(formal.arguments.front(),
+                                        SemanticTypeTraits{}))
+          continue;
+        if (const auto referent = referentLocalContents(arguments[index])) {
+          contents.groups.insert(referent->groups.begin(),
+                                 referent->groups.end());
+          continue;
+        }
+        const bool keptAsReference =
+            std::find(value.borrowArguments.begin(),
+                      value.borrowArguments.end(),
+                      index) != value.borrowArguments.end() ||
+            (value.borrowArguments.empty() && value.borrowArgument == index);
+        unrepresentedReferent |= !keptAsReference;
+      }
+      if (unrepresentedReferent && value.borrowOrigin != BorrowOriginKind::None)
+        rejectSource(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
+      else if (!contents.groups.empty() &&
           std::all_of(contents.groups.begin(), contents.groups.end(),
                       [&](auto id) {
                         const auto *held = output.findLoan(id);
@@ -13886,6 +13915,57 @@ private:
           opaqueConstruction = std::move(contents);
       }
     }
+    // RFC 0003 M6: a call returning such an object keeps what the inputs its
+    // result is built from hold, beside the group its reference field names:
+    // a by-value input's groups, and what a reference input's referent
+    // holds. Where the callee's summary does not name those inputs, every
+    // input may be one. Carrier flow takes the same inputs.
+    if (!construction && retainingProgram && value.functionTarget &&
+        value.dispatch == CallDispatch::Static &&
+        value.borrowOrigin != BorrowOriginKind::None &&
+        storedAndOpaqueBorrows(value.info.type) &&
+        value.info.category == ValueCategory::Value &&
+        hasRetainedCallInput())
+      if (const auto *target =
+              retainingProgram->findFunctionInstance(*value.functionTarget);
+          target && target->returnType.kind != SemanticType::Reference &&
+          arguments.size() == value.parameterTypes.size()) {
+        const auto &effects = callRetention(*target);
+        std::vector<std::size_t> inputs;
+        if (effects.complete && effects.returnedOrigins) {
+          for (const auto root : *effects.returnedOrigins)
+            if (root.kind == MirPlaceRootKind::Binding)
+              if (const auto index = effects.parameter(root))
+                inputs.push_back(*index);
+        } else {
+          for (std::size_t index = 0; index < arguments.size(); ++index)
+            inputs.push_back(index);
+        }
+        BindingLoanSet contents;
+        for (const auto index : inputs) {
+          if (index >= arguments.size())
+            continue;
+          const SemanticType &formal = value.parameterTypes[index];
+          if (formal.kind != SemanticType::Reference) {
+            contents.groups.merge(loansForValue(arguments[index]).groups);
+            continue;
+          }
+          if (formal.arguments.size() == 1 &&
+              mirTypeMayHoldDependencies(formal.arguments.front(),
+                                         SemanticTypeTraits{}))
+            if (const auto referent = referentLocalContents(arguments[index]))
+              contents.groups.insert(referent->groups.begin(),
+                                     referent->groups.end());
+        }
+        if (!contents.groups.empty() &&
+            std::all_of(contents.groups.begin(), contents.groups.end(),
+                        [&](auto id) {
+                          const auto *held = output.findLoan(id);
+                          return held && held->kind == MirLoanKind::Stored &&
+                                 !held->lifecycleBound;
+                        }))
+          opaqueConstruction = std::move(contents);
+      }
     if (!copiesReferenceContents &&
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
         (!textFieldResult || heldTextField)) {
