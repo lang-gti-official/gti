@@ -432,7 +432,10 @@ engine ran, set `GTI_NATIVE_MACRO_TRACE=1`. Each completed evaluation reports
 the engine, compiled body count, native entries, charged steps, native
 arithmetic count and separate compilation and execution times in microseconds.
 Those timings exclude staging, result sealing, caller checking and image
-teardown. Ordinary constant requests stay on their existing path.
+teardown. Under `GTI_TRACE_MACRO_UNITS` the `macro-execution` record names
+this engine `engine=jit` when its image entered any body of the request
+(`interpreter` and `aot` are the other two). Ordinary constant requests stay
+on their existing path.
 
 The native profile consumes the same verified, unoptimized MIR as the
 interpreter. A restored program needs current failure metadata and verification.

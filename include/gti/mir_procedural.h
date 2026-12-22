@@ -43,6 +43,9 @@ struct MirProceduralEvaluation {
   // Native code was never made for the unit: its lowering has no form for
   // something in the program. Nothing ran.
   bool unsupportedProgram = false;
+  // The in-process native engine (GTI_NATIVE_MACROS) ran at least one body
+  // of this request; the trace then names it engine=jit.
+  bool inProcessNative = false;
 };
 
 } // namespace lang
