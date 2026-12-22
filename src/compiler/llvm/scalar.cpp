@@ -219,7 +219,9 @@ llvm::Constant *Scalars::constant(const ConstantValue &value,
   auto *storage = session.layouts().get(type).storage;
   if (const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
       aggregate && aggregate->value && aggregate->value->staticAddress)
-    return constantAddress(*aggregate->value->staticAddress, type);
+    return zeroAddresses
+               ? llvm::ConstantPointerNull::get(session.layouts().pointer())
+               : constantAddress(*aggregate->value->staticAddress, type);
   if (std::holds_alternative<NullConstant>(value))
     return llvm::ConstantPointerNull::get(session.layouts().pointer());
   if (const auto *text = constantText(value))

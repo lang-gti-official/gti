@@ -100,6 +100,8 @@ public:
   // and charged, in the evaluator's order (read()). Consumes the mark.
   // An index guard reads the element as a value would.
   bool guardRead = false;
+  // The native storage of every constant the plan holds (body.cpp).
+  const std::map<SymbolId, llvm::GlobalVariable *> *constants = nullptr;
   // While before() reads a compound write's destination through a pointer:
   // the raw access is a read (Storage::Resolve), not the write.
   bool readsDestination = false;
@@ -152,6 +154,39 @@ private:
   MirBlockId block = 0;
   MirInstructionId op = 0;
   llvm::Value *slot(size_t);
+  // Fill in, once per request, the addresses the constants in `holders`
+  // hold (ProceduralLowering::addressHolders), before any read of them.
+  void fillAddresses(const std::vector<SymbolId> &holders);
+
+  // A holder's read table (macro_abi::holderHeader), made once.
+  llvm::GlobalVariable *holderTable(SymbolId holder);
+  std::map<SymbolId, llvm::GlobalVariable *> holderTables;
+
+public:
+  // Where this request holds a constant: its own copy for a constant whose
+  // value holds addresses (until the fill, the read-only image, which holds
+  // zero at every address), else the image's read-only storage.
+  llvm::Value *constantStorage(SymbolId symbol);
+  // A value read from `address`: inside the request's copy of a constant
+  // whose value holds addresses, the read charges what the evaluator's
+  // import does (Storage::ChargeRead). `place` is what is read.
+  void chargeRead(const MirPlace &place, llvm::Value *address,
+                  const SemanticType &type);
+  // A read at an address that may lie in a constant's copy, whatever the
+  // place (a referent, read through a reference).
+  void chargeIndirectRead(llvm::Value *address, const SemanticType &type);
+  // Whether a read of this type can be inside a constant's copy.
+  bool chargesReads(const SemanticType &type) const {
+    return plan.isMacro() && !plan.addressHoldingConstants().empty() &&
+           plan.costKey(type);
+  }
+  // Whether chargeRead charges a read of `place`, before its address is
+  // formed (forming one again resolves its pointers again).
+  bool chargesRead(const MirPlace &place, const SemanticType &type) const;
+  // The type of a place's first `length` projections, if the body names it.
+  const SemanticType *prefixType(const MirPlace &place, size_t length) const;
+
+private:
   llvm::Value *exact(const SemanticType &, llvm::Value *, bool heap = false);
   // Whether exact counts nodes as the evaluator measures an allocation's
   // contents (mir_constant_evaluator.cpp measureValue, called only from

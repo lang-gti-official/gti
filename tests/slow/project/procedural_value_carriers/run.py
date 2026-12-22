@@ -11,9 +11,8 @@ Both engines must agree on the result, the exact steps, the failure and where it
 stopped, and every diagnostic. A cell whose own source has an error is NOTCODE:
 both engines report that error and nothing about native code. A cell the
 interpreter cannot run is BOTHFAIL when native code fails the same way. Every
-other cell must run, unless NOTCODE or BOTHFAIL below names it. KNOWN cells hold
-an address in a constant, which native code still refuses: they are counted apart
-and fail the test once they stop being refused. --sweep N repeats each cell at
+other cell must run, unless NOTCODE or BOTHFAIL below names it, including the
+ADDRESS cells, which read a constant that holds an address. --sweep N repeats each cell at
 every Nth step limit below its cost and at every limit from there to the first
 that lets it finish; both engines must stop at the same instruction.
 """
@@ -206,10 +205,10 @@ CONSTANTS = {
     "constant_write_pointer": (KEPT, "unsafe { mut T* p = &one.v; *p = B; } return use(one.v);", b),
     "constant_write_element_pointer": (KEPT, "unsafe { mut T* p = &one.row[0]; p[k] = B; } return use(one.row[1]);", b),
 }
-# Constants that hold addresses. Native code refuses to read them.
+# Constants that hold addresses (ADDRESS cells), held to the same rule.
 ONE = "constexpr T one = A;\nconstexpr const T* where = &one;\n"
 HAS = "constexpr T one = A;\nclass Has { public: const T* p = &one; T t = B; constexpr Has() {} };\nconstexpr Has has = Has();\n"
-KNOWN = {
+ADDRESSES = {
     "address_pointer": (ONE, "unsafe { return use(*where); }", a),
     "address_null_test": (ONE, "return where == nullptr ? 0 : 3;", lambda x, y: 3),
     "address_untaken": (ONE, "if (k == 2) { unsafe { return use(*where); } } return 8;", lambda x, y: 8),
@@ -386,12 +385,11 @@ text_from_released: *
 text_from_dead_scope: *
 text_from_moved: *
 text_index_past: *
+address_element_past: int
 """)
 
 
 def expectation(carrier, kind):
-    if carrier in KNOWN:
-        return "KNOWN"
     return next((name for name, cells in (("NOTCODE", NOTCODE), ("BOTHFAIL", BOTHFAIL))
                  if (carrier, kind) in cells or (carrier, "*") in cells), "SAME")
 
@@ -402,7 +400,7 @@ def cells():
             yield carrier, kind, item
     for carrier, item in TEXT_ONLY.items():
         yield carrier, "text_static", item
-    for carrier, item in KNOWN.items():
+    for carrier, item in ADDRESSES.items():
         yield carrier, "int", item
 
 
@@ -519,10 +517,7 @@ def cell(gti, root, item, every=0):
     left = engine(gti, directory, "interpreter", 1000000)
     right = engine(gti, directory, "aot", 1000000)
     text = "\n".join(left[2] + right[2])
-    refused = [line for line in errors(right[2]) if line.endswith(REFUSAL)]
-    if carrier in KNOWN:
-        verdict = "KNOWN" if refused and refused == errors(right[2]) else "UNREFUSED"
-    elif ill_formed(left[2]):
+    if ill_formed(left[2]):
         verdict = "NOTCODE" if agree(left, right) else "DIFFERENT"
     elif "wrong value" in text:
         verdict = "VALUE"

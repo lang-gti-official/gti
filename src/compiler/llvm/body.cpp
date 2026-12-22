@@ -201,29 +201,47 @@ public:
           throw std::logic_error("procedural static datum requires a check");
         },
         globals);
+    // A macro's image holds zero where a constant holds an address; the
+    // request fills its own copy in (ProceduralWork::fillAddresses). Other
+    // procedural units refuse such constants (procedural_lowering.cpp).
+    scalars.zeroAddresses = session.procedural()->isMacro();
     const auto &mir = session.mir();
-    for (auto address : bodies)
-      for (auto &place : findMirBody(mir, address)->places) {
-        if (place.root != MirPlaceRootKind::Symbol ||
-            globals.contains(place.symbol))
-          continue;
-        auto *storage = findMirConstantStorage(mir, place.symbol);
-        auto *step =
-            mir.programInitializationPlan().findStepForSymbol(place.symbol);
-        if (!storage || !step || !step->dataConstant)
-          throw std::logic_error("missing verified procedural constant");
-        auto layout = session.layouts().get(storage->type);
-        auto *value = scalars.constant(*step->dataConstant, storage->type);
-        if (session.dataLayout().getTypeAllocSize(value->getType()) !=
-            layout.size)
-          throw std::logic_error("invalid procedural storage extent");
-        auto *global = new llvm::GlobalVariable(
-            session.module(), value->getType(), true,
-            llvm::GlobalValue::PrivateLinkage, value,
-            "gti.constant." + std::to_string(place.symbol));
-        global->setAlignment(llvm::Align(layout.alignment));
-        globals.emplace(place.symbol, global);
+    auto declare = [&](SymbolId symbol) {
+      if (globals.contains(symbol))
+        return;
+      auto *storage = findMirConstantStorage(mir, symbol);
+      auto *step = mir.programInitializationPlan().findStepForSymbol(symbol);
+      if (!storage || !step || !step->dataConstant)
+        throw std::logic_error("missing verified procedural constant");
+      auto layout = session.layouts().get(storage->type);
+      auto *value = scalars.constant(*step->dataConstant, storage->type);
+      if (session.dataLayout().getTypeAllocSize(value->getType()) !=
+          layout.size)
+        throw std::logic_error("invalid procedural storage extent");
+      // A constant whose value holds addresses is copied and filled in by
+      // the request that first uses it (ProceduralWork::fillAddresses): the
+      // copy's pointer positions hold the request's designators. The image
+      // holds zero there (Scalars::zeroAddresses), so no address of any kind
+      // is in the image or in a copy before its fill.
+      auto *global =
+          new llvm::GlobalVariable(session.module(), value->getType(), true,
+                                   llvm::GlobalValue::PrivateLinkage, value,
+                                   "gti.constant." + std::to_string(symbol));
+      global->setAlignment(llvm::Align(layout.alignment));
+      globals.emplace(symbol, global);
+    };
+    if (auto *plan = session.procedural()) {
+      // Each constant after the constants its value addresses.
+      for (const auto &[symbol, slot] : plan->constantStorage()) {
+        for (auto addressed : procedural::addressedConstants(mir, symbol))
+          declare(addressed);
+        declare(symbol);
       }
+    }
+    for (auto address : bodies)
+      for (auto &place : findMirBody(mir, address)->places)
+        if (place.root == MirPlaceRootKind::Symbol)
+          declare(place.symbol);
     for (auto address : bodies)
       (void)function(address);
     for (auto address : bodies)
@@ -373,6 +391,19 @@ private:
   // The procedural work of the instruction being lowered, for an intrinsic
   // that writes a place as an assignment does.
   ProceduralWork *currentWork = nullptr;
+  // The body's procedural work, for every operand it reads (chargeRead).
+  ProceduralWork *bodyWork = nullptr;
+  // Values that designate a place (the evaluator's valueReferences), with
+  // the type each use reads there.
+  std::map<MirValueId, SemanticType> referenceValues;
+  void chargeReferenceValue(const MirOperand &operand) {
+    if (!bodyWork || operand.kind != MirOperandKind::Value || !operand.value)
+      return;
+    if (auto found = referenceValues.find(operand.value);
+        found != referenceValues.end())
+      if (auto *value = values.at(operand.value))
+        bodyWork->chargeIndirectRead(value, found->second);
+  }
   Places memory;
   Memory objectMemory;
   PolymorphicStorage polymorphicStorage;
@@ -988,6 +1019,16 @@ private:
         operand.kind == MirOperandKind::BorrowWrite ||
         operand.kind == MirOperandKind::Loan) {
       auto *selected = memory.selected(operand);
+      // The evaluator reads a borrowed or loaned place whole (operand()).
+      if (bodyWork && operand.place && operand.kind != MirOperandKind::Address)
+        bodyWork->chargeRead(*input.findPlace(operand.place), selected,
+                             input.findPlace(operand.place)->type);
+      else if (bodyWork && operand.kind == MirOperandKind::Loan)
+        bodyWork->chargeIndirectRead(
+            selected, operand.type.kind == SemanticType::Reference &&
+                              operand.type.arguments.size() == 1
+                          ? operand.type.arguments.front()
+                          : operand.type);
       if (auto *plan = session.procedural();
           plan && plan->isMacro() && stage && operand.place &&
           (operand.kind == MirOperandKind::BorrowRead ||
@@ -1014,6 +1055,8 @@ private:
       if (!value)
         throw std::logic_error("LLVM operand has no dominating value " +
                                std::to_string(operand.value));
+      // A value that designates a place is read there at each use.
+      chargeReferenceValue(operand);
       return value;
     }
     if (operand.place && (operand.kind == MirOperandKind::Copy ||
@@ -1030,6 +1073,9 @@ private:
                 rootWords(session, ir, memory, *input.findPlace(operand.place)))
             .storage(macro_abi::Storage::CheckValue, current->id, stage->id,
                      source, plan->elementKey(operand.type));
+      if (bodyWork)
+        bodyWork->chargeRead(*input.findPlace(operand.place), source,
+                             operand.type);
       auto *value = load(source, operand.type);
       if (operand.kind == MirOperandKind::Move)
         if (auto *debug = session.debugInfo())
@@ -2387,10 +2433,21 @@ private:
     FunctionAbi signature;
     llvm::Value *callee = nullptr;
     llvm::Value *receiver = nullptr;
+    // The evaluator reads the receiver whole: a value that designates a
+    // place there, a place where it is.
+    if (instruction.receiver)
+      chargeReferenceValue(*instruction.receiver);
+    const auto selectedReceiver = [&] {
+      auto *selected = memory.selected(*instruction.receiver);
+      if (const auto &named = *instruction.receiver; bodyWork && named.place)
+        bodyWork->chargeRead(*input.findPlace(named.place), selected,
+                             input.findPlace(named.place)->type);
+      return selected;
+    };
     if (target && instruction.dispatch == CallDispatch::Virtual) {
       const auto plan = dispatch.planCall(instruction);
-      const auto selected = dispatch.loadCall(
-          ir, instruction, plan, memory.selected(*instruction.receiver));
+      const auto selected =
+          dispatch.loadCall(ir, instruction, plan, selectedReceiver());
       signature = plan.abi.call;
       callee = selected.callee;
       receiver = selected.receiver;
@@ -2405,8 +2462,7 @@ private:
                                   target->tracksCaller);
       callee = session.abi().declareFunction(target->id);
       if (target->owner && !target->staticMember && instruction.receiver)
-        receiver = dispatch.directReceiver(
-            ir, instruction, memory.selected(*instruction.receiver));
+        receiver = dispatch.directReceiver(ir, instruction, selectedReceiver());
     } else {
       const auto address =
           constructor ? MirBodyAddress{MirBodyKind::Constructor, *constructor}
@@ -2466,11 +2522,10 @@ private:
         break;
       }
       case AbiChannel::Receiver:
-        arguments.push_back(
-            constructed ? constructed
-            : instruction.receiver
-                ? receiver ? receiver : memory.selected(*instruction.receiver)
-                : thisAddress);
+        arguments.push_back(constructed ? constructed
+                            : instruction.receiver
+                                ? receiver ? receiver : selectedReceiver()
+                                : thisAddress);
         if (!arguments.back())
           throw std::logic_error("LLVM call lost its sealed receiver");
         break;
@@ -3021,6 +3076,30 @@ private:
   void instruction(const MirInstruction &instruction, ProceduralWork *work) {
     currentWork = work;
     stage = &instruction;
+    if (bodyWork && instruction.result && instruction.operands.size() == 1 &&
+        instruction.operands.front().place) {
+      const auto &place = *input.findPlace(instruction.operands.front().place);
+      const bool borrows =
+          instruction.kind == MirInstructionKind::CallInput &&
+          (instruction.callInputKind == HirCallInputKind::ReadBorrow ||
+           instruction.callInputKind == HirCallInputKind::MutableBorrow ||
+           instruction.callInputKind == HirCallInputKind::ReadTemporaryBorrow ||
+           instruction.callInputKind ==
+               HirCallInputKind::MutableTemporaryBorrow ||
+           (instruction.callInputRole == MirCallInputRole::Receiver &&
+            instruction.callInputKind == HirCallInputKind::MoveValue));
+      const bool loaded =
+          (instruction.kind == MirInstructionKind::Load ||
+           instruction.kind == MirInstructionKind::Move ||
+           instruction.kind == MirInstructionKind::CallInput) &&
+          instruction.info.type.kind == SemanticType::Reference &&
+          instruction.info.type.arguments.size() == 1;
+      if (borrows)
+        referenceValues.insert_or_assign(*instruction.result, place.type);
+      else if (loaded)
+        referenceValues.insert_or_assign(*instruction.result,
+                                         instruction.info.type.arguments[0]);
+    }
     if (instruction.tombstone)
       return;
     // An instruction holding a type constant execution cannot store fails
@@ -3159,6 +3238,13 @@ private:
         auto *field = payloadFieldAddress(ir, layout, enumAddress,
                                           instruction.enumVariant.value(),
                                           instruction.payloadIndex.value());
+        // The evaluator reads the whole enum, then the extracted field.
+        if (work) {
+          if (source.place)
+            work->chargeRead(*input.findPlace(source.place), enumAddress,
+                             input.findPlace(source.place)->type);
+          work->chargeIndirectRead(field, fieldType);
+        }
         const auto kind = instruction.payloadExtractionKind.value();
         if (work && kind == PayloadExtractionKind::BorrowValue)
           work->borrowPayload(enumAddress, session.layouts().get(type).size);
@@ -3261,8 +3347,8 @@ private:
                            memory.address(array.id),
                            plan->elementKey(source->type));
           const auto width = session.layouts().get(source->type).size;
-          if (array.type.arrayLength > UINT32_MAX || width > UINT16_MAX ||
-              !width)
+          if (array.type.arrayLength > UINT32_MAX ||
+              width > macro_abi::maxElementWidth || !width)
             throw BackendUnsupportedError(
                 "unsupported procedural fixed array extent");
           llvm::Value *args[] = {
@@ -3270,8 +3356,8 @@ private:
                   static_cast<uint64_t>(macro_abi::Storage::ArrayElement)),
               ir.CreatePtrToInt(base, ir.getInt64Ty()),
               ir.CreateIntCast(offset, ir.getInt64Ty(), isSigned)};
-          auto shape = uint64_t(array.type.arrayLength) |
-                       uint64_t(width) << 32 | uint64_t(isSigned) << 48;
+          auto shape =
+              macro_abi::arrayShape(array.type.arrayLength, width, isSigned);
           auto *token = frame.service(0, args, ir.getInt64(shape), nullptr,
                                       current->id, instruction.id);
           frame.debit(current->id, instruction.id, 1, macro_abi::AddressBudget);
@@ -3497,6 +3583,12 @@ private:
         // A place observation preserves identity; only value materialization
         // may copy/transfer its representation into another storage slot.
         result = memory.selected(instruction.operands.at(0));
+        // The evaluator reads the place here (readPlace), importing what a
+        // constant's copy holds.
+        if (bodyWork && instruction.operands.at(0).place)
+          bodyWork->chargeRead(
+              *input.findPlace(instruction.operands.at(0).place), result,
+              instruction.info.type);
         break;
       }
       [[fallthrough]];
@@ -3645,6 +3737,16 @@ private:
         auto presentation = instruction.operands.at(0);
         presentation.type = place.type;
         result = memory.selected(presentation);
+        // The evaluator reads the bound object whole (operand()).
+        if (const auto &bound = instruction.operands.at(0); bodyWork) {
+          if (bound.place && bound.kind != MirOperandKind::Address)
+            bodyWork->chargeRead(*input.findPlace(bound.place), result,
+                                 input.findPlace(bound.place)->type);
+          else if (bound.kind == MirOperandKind::Loan)
+            bodyWork->chargeIndirectRead(result, place.type.arguments.at(0));
+          else
+            chargeReferenceValue(bound);
+        }
       } else {
         result = operand(instruction.operands.at(0));
       }
@@ -3792,6 +3894,27 @@ private:
       result = call(instruction);
       break;
     case MirInstructionKind::Borrow: {
+      // The evaluator reads the borrowed place whole as it evaluates the
+      // operand (operand()), before forming the loan.
+      // Only when it charges is the place's address formed here: forming
+      // it resolves its pointers, which the loan below does again.
+      if (const auto &borrowed = instruction.operands.at(0);
+          bodyWork && borrowed.place &&
+          (borrowed.kind == MirOperandKind::BorrowRead ||
+           borrowed.kind == MirOperandKind::BorrowWrite ||
+           borrowed.kind == MirOperandKind::Loan)) {
+        if (const auto &read = *input.findPlace(borrowed.place);
+            bodyWork->chargesRead(read, read.type))
+          bodyWork->chargeIndirectRead(memory.address(borrowed.place),
+                                       read.type);
+      } else if (const auto &referent =
+                     borrowed.type.kind == SemanticType::Reference &&
+                             borrowed.type.arguments.size() == 1
+                         ? borrowed.type.arguments.front()
+                         : borrowed.type;
+                 bodyWork && borrowed.kind == MirOperandKind::Loan &&
+                 bodyWork->chargesReads(referent))
+        bodyWork->chargeIndirectRead(memory.selected(borrowed), referent);
       const auto &loan = *input.findLoan(*instruction.loan);
       const auto publication = fieldPublication(loan);
       if (publication.matched() &&
@@ -5175,6 +5298,16 @@ private:
       };
       work.emplace(session, ir, failureDestination, address, input, memory,
                    thisAddress, values);
+      work->constants = &globals;
+      bodyWork = &*work;
+      if (session.procedural()->isMacro())
+        for (const auto &place : input.places)
+          if (place.root == MirPlaceRootKind::Symbol &&
+              session.procedural()->addressHoldingConstants().contains(
+                  place.symbol))
+            memory.rebaseConstant(place.symbol, [&work, symbol = place.symbol] {
+              return work->constantStorage(symbol);
+            });
       work->enter(abi, parameters, receiverType ? &*receiverType : nullptr);
     }
     if (asyncFrame) {

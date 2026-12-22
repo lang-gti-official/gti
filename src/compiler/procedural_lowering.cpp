@@ -222,7 +222,18 @@ bool constantSelection(const MirProgram &mir, const SemanticType &storage,
   if (place.access != AccessMode::ReadOnly)
     return false;
   const auto *selected = &storage;
+  bool stored = false;
   for (const auto &part : place.projections) {
+    // A stored reference's referent: constant storage too, since every
+    // address a constant holds names a constant (fillableAddresses).
+    if (std::exchange(stored, false)) {
+      if (part.kind != MirProjectionKind::Dereference ||
+          selected->kind != SemanticType::Reference ||
+          selected->arguments.size() != 1)
+        return false;
+      selected = &selected->arguments.front();
+      continue;
+    }
     if (part.kind == MirProjectionKind::Index) {
       if (selected->kind != SemanticType::Array ||
           selected->arguments.size() != 1 ||
@@ -240,13 +251,63 @@ bool constantSelection(const MirProgram &mir, const SemanticType &storage,
         std::ranges::find_if(owner->declaredFields, [&](const auto &item) {
           return item.symbol == part.field;
         });
-    // A stored reference names an object outside this storage.
-    if (field == owner->declaredFields.end() ||
-        field->type.kind == SemanticType::Reference)
+    if (field == owner->declaredFields.end())
       return false;
+    stored = field->type.kind == SemanticType::Reference;
     selected = &field->type;
   }
   return *selected == place.type;
+}
+
+// Whether every address a constant's value holds is one native code fills
+// in: a read-only pointer or reference to verified constant storage, held in
+// a field, an element or the active payload of an enum.
+bool fillableAddresses(const MirProgram &mir, const ConstantValue &value,
+                       const SemanticType &type) {
+  const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
+  if (!aggregate || !aggregate->value)
+    return true;
+  const auto &node = *aggregate->value;
+  if (node.staticAddress) {
+    const auto resolved =
+        resolveMirConstantAddress(mir, *node.staticAddress, type);
+    return isStaticAddressConstant(node, type) && resolved && !resolved->erased;
+  }
+  if (node.kind == ConstantAggregateKind::PayloadEnum) {
+    const auto *payload = mir.findPayloadEnum(type);
+    if (!payload || node.variant >= payload->variants.size() ||
+        node.elements.size() !=
+            payload->variants[node.variant].payloadTypes.size())
+      return false;
+    for (size_t i = 0; i < node.elements.size(); ++i)
+      if (!fillableAddresses(mir, node.elements[i],
+                             payload->variants[node.variant].payloadTypes[i]))
+        return false;
+    return true;
+  }
+  if (node.kind == ConstantAggregateKind::Array) {
+    if (type.kind != SemanticType::Array || type.arguments.size() != 1)
+      return false;
+    for (const auto &element : node.elements)
+      if (!fillableAddresses(mir, element, type.arguments.front()))
+        return false;
+    return true;
+  }
+  if (node.kind != ConstantAggregateKind::Object)
+    return constantAddressDependencies(value).empty();
+  const auto *owner = record(mir, type);
+  if (!owner)
+    return constantAddressDependencies(value).empty();
+  for (const auto &field : node.fields) {
+    const auto declared =
+        std::ranges::find_if(owner->declaredFields, [&](const auto &item) {
+          return item.symbol == field.symbol;
+        });
+    if (declared == owner->declaredFields.end() ||
+        !fillableAddresses(mir, field.value, declared->type))
+      return false;
+  }
+  return true;
 }
 
 bool localScalar(const SemanticType &type) {
@@ -860,17 +921,40 @@ void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
       }
     }
     if (plan.isMacro() && place.root == MirPlaceRootKind::Symbol) {
+      // Constant storage native code holds: the constant's own type, and,
+      // for a constant whose value holds addresses, every constant those
+      // address (native code fills the addresses in on first use).
+      auto stored = [&](SymbolId symbol) {
+        auto *storage = findMirConstantStorage(plan.mir(), symbol);
+        return storage && procedural::dataConstant(plan.mir(), symbol) &&
+               !plan.isHandle(storage->type) &&
+               (local(storage->type) ||
+                (storage->type.kind == SemanticType::Array &&
+                 storage->type.arguments.size() == 1 &&
+                 constantIntegerDomain(storage->type.arguments.front())));
+      };
       auto *storage = findMirConstantStorage(plan.mir(), place.symbol);
-      auto *step = plan.mir().programInitializationPlan().findStepForSymbol(
-          place.symbol);
-      if (!storage || !step || !step->dataConstant || place.foreignStorage ||
-          place.capture || plan.isHandle(storage->type) ||
-          !(local(storage->type) ||
-            (storage->type.kind == SemanticType::Array &&
-             storage->type.arguments.size() == 1 &&
-             constantIntegerDomain(storage->type.arguments.front()))) ||
+      // Only a macro fills addresses in (its image holds zero there): any
+      // other procedural unit refuses a constant that holds one.
+      if (!storage || !stored(place.symbol) || place.foreignStorage ||
+          place.capture ||
+          (!plan.isMacro() &&
+           !constantAddressDependencies(
+                *procedural::dataConstant(plan.mir(), place.symbol))
+                .empty()) ||
           !constantSelection(plan.mir(), storage->type, place) ||
-          !constantAddressDependencies(*step->dataConstant).empty())
+          !std::ranges::all_of(
+              procedural::addressedConstants(plan.mir(), place.symbol),
+              [&](SymbolId addressed) {
+                return addressed != place.symbol && stored(addressed);
+              }) ||
+          !std::ranges::all_of(
+              procedural::addressHolders(plan.mir(), place.symbol),
+              [&](SymbolId holder) {
+                return fillableAddresses(
+                    plan.mir(), *procedural::dataConstant(plan.mir(), holder),
+                    findMirConstantStorage(plan.mir(), holder)->type);
+              }))
         reject("requires verified constant storage");
       continue;
     }
@@ -1811,11 +1895,25 @@ ProceduralLowering::ProceduralLowering(
     };
     height(height, root, 0);
   }
+  // A constant another constant addresses is native storage too.
+  for (auto address : bodies_)
+    for (const auto &place : findMirBody(mir(), address)->places)
+      if (macro && place.root == MirPlaceRootKind::Symbol)
+        for (auto addressed :
+             procedural::addressedConstants(mir(), place.symbol))
+          storage_.try_emplace(addressed, storage_.size());
   for (auto address : bodies_) {
     const auto &body = *findMirBody(mir(), address);
     for (const auto &place : body.places)
-      if (place.root == MirPlaceRootKind::Symbol)
+      if (place.root == MirPlaceRootKind::Symbol) {
         storage_.try_emplace(place.symbol, storage_.size());
+        if (macro && !addressHolders_.contains(place.symbol)) {
+          addressHolders_[place.symbol] =
+              procedural::addressHolders(mir(), place.symbol);
+          for (auto holder : addressHolders_[place.symbol])
+            fills_.try_emplace(holder, fills_.size());
+        }
+      }
     for (const auto &block : body.blocks)
       for (const auto &op : block.instructions) {
         arguments_ = std::max(arguments_, op.operands.size());
@@ -1825,6 +1923,40 @@ ProceduralLowering::ProceduralLowering(
               body.findPlace(op.operands.front().place)->type.kind);
       }
   }
+  // The types of the parts of a holder's value whose reads charge: each
+  // read of one asks the host what it charges (Storage::ChargeRead).
+  auto costs = [&](auto &self, const ConstantValue &value,
+                   const SemanticType &type) -> void {
+    if (!procedural::importCost(value))
+      return;
+    if (std::ranges::find(costTypes_, type) == costTypes_.end())
+      costTypes_.push_back(type);
+    const auto &node = *std::get<ConstantAggregateValue>(value).value;
+    if (node.kind == ConstantAggregateKind::Array &&
+        type.kind == SemanticType::Array && type.arguments.size() == 1)
+      for (const auto &element : node.elements)
+        self(self, element, type.arguments.front());
+    if (node.kind == ConstantAggregateKind::Object)
+      if (const auto *owner = record(mir(), type))
+        for (const auto &field : node.fields)
+          if (auto declared = std::ranges::find_if(
+                  owner->declaredFields,
+                  [&](auto &item) { return item.symbol == field.symbol; });
+              declared != owner->declaredFields.end())
+            self(self, field.value, declared->type);
+    if (node.kind == ConstantAggregateKind::PayloadEnum)
+      if (const auto *payload = mir().findPayloadEnum(type);
+          payload && node.variant < payload->variants.size())
+        for (size_t i = 0;
+             i < node.elements.size() &&
+             i < payload->variants[node.variant].payloadTypes.size();
+             ++i)
+          self(self, node.elements[i],
+               payload->variants[node.variant].payloadTypes[i]);
+  };
+  for (const auto &[holder, index] : fills_)
+    costs(costs, *procedural::dataConstant(mir(), holder),
+          findMirConstantStorage(mir(), holder)->type);
   std::set<std::string> seenLiterals;
   for (auto address : bodies_)
     for (const auto &block : findMirBody(mir(), address)->blocks)

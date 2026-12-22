@@ -2,10 +2,12 @@
 #include "gti/compile_limits.h"
 #include "gti/mir.h"
 #include "gti/object_layout.h"
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 
 namespace lang {
 class VerifiedMacroUnit;
@@ -133,11 +135,40 @@ enum class Storage : uint64_t {
   // Charges the count first, then ends each live character's lifetime from
   // the last to the first.
   DestroyChars = 49,
+  // The request's own copy of a constant whose value holds addresses
+  // (value: the constant's image; type: its read table, holderTable
+  // below). The host allocates the copy, copies the image into it, keeps it
+  // until the request ends and answers its address; native code fills the
+  // addresses in (ProceduralWork::fillAddresses).
+  HolderCopy = 50,
+  // A read of a value at a native address (value) with a type (type: its
+  // ProceduralLowering::costKey). Inside a constant's copy it charges what
+  // the evaluator's import charges for that part of the constant's value
+  // (transferConstant): its nodes, each address's path, and the first use
+  // of each constant an address names that the request has not used yet.
+  // Anywhere else it charges nothing.
+  ChargeRead = 51,
   // The first use of a constant in a request (the evaluator's
   // storageLocation): one step, an allocation, a step for each of its
   // value's nodes (type), then its heap units (value).
   ConstantUse = 52
 };
+// A holder's read table, in words: its byte size and alignment, the entry
+// and target counts, then the entries sorted by (offset, key), each
+// {offset, key, cost, first target, end of targets}, then the targets, each
+// {storage slot, value nodes, heap units}.
+inline constexpr size_t holderHeader = 4, holderEntry = 5, holderTarget = 3;
+// An array shape word (ArrayElement, ArrayShape): the length in the low 32
+// bits, the element width in the next 31, and for ArrayElement whether the
+// index is signed in the top bit.
+inline constexpr uint64_t maxElementWidth = (uint64_t(1) << 31) - 1;
+inline constexpr uint64_t arrayShape(uint64_t length, uint64_t width,
+                                     bool signedIndex = false) {
+  return length | width << 32 | uint64_t(signedIndex) << 63;
+}
+inline constexpr uint64_t shapeWidth(uint64_t shape) {
+  return (shape >> 32) & maxElementWidth;
+}
 static_assert(static_cast<uint64_t>(Storage::Unpublished) + 1 ==
               static_cast<uint64_t>(Storage::Derive));
 // Written into every stored reference carrier's path word as its
@@ -478,7 +509,20 @@ public:
     size_t bulk = 0;
   };
   Work work(MirBodyAddress, MirBlockId, const MirInstruction *) const;
-  size_t scratchSize() const { return 2 + arguments_ + storage_.size(); }
+  size_t scratchSize() const {
+    return 2 + arguments_ + storage_.size() + 2 * fills_.size();
+  }
+  // The slot that records that a constant's addresses were filled in. It is
+  // separate from the constant's first-use charge (storageSlot).
+  size_t fillSlot(SymbolId symbol) const {
+    return 2 + arguments_ + storage_.size() + 2 * fills_.at(symbol);
+  }
+  // The slot holding the address of the request's own copy of a constant
+  // whose value holds addresses (the entry allocates it).
+  size_t copySlot(SymbolId symbol) const { return fillSlot(symbol) + 1; }
+  const std::map<SymbolId, size_t> &addressHoldingConstants() const {
+    return fills_;
+  }
   size_t storageSlot(SymbolId symbol) const {
     return 2 + arguments_ + storage_.at(symbol);
   }
@@ -491,12 +535,35 @@ public:
   HirFunctionInstanceId root() const { return root_; }
   std::span<const MirBodyAddress> bodies() const { return bodies_; }
   std::string symbol() const;
+  // The constants whose values hold addresses that a constant's value
+  // addresses, transitively, with the constant itself last if it holds any;
+  // each comes after every constant it addresses. Empty for a constant that
+  // holds no address. Native code fills their addresses in on first use.
+  const std::vector<SymbolId> &addressHolders(SymbolId symbol) const {
+    static const std::vector<SymbolId> none;
+    auto found = addressHolders_.find(symbol);
+    return found == addressHolders_.end() ? none : found->second;
+  }
+  // Every constant native storage holds: those the bodies name and those
+  // their values address.
+  const std::map<SymbolId, size_t> &constantStorage() const { return storage_; }
+  // A type's key in the read tables of the constants whose values hold
+  // addresses, zero for a type no read of such a constant charges
+  // (Storage::ChargeRead).
+  uint64_t costKey(const SemanticType &type) const {
+    auto found = std::ranges::find(costTypes_, type);
+    return found == costTypes_.end() ? 0
+                                     : uint64_t(found - costTypes_.begin()) + 1;
+  }
 
 private:
   ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
                      HirFunctionInstanceId, bool);
   size_t arguments_ = 0;
   std::map<SymbolId, size_t> storage_;
+  std::map<SymbolId, std::vector<SymbolId>> addressHolders_;
+  std::map<SymbolId, size_t> fills_;
+  std::vector<SemanticType> costTypes_;
   std::set<SymbolId> referenceFields_;
   bool macro_;
   bool owners_ = false;
@@ -520,6 +587,12 @@ private:
 
 [[nodiscard]] ConstantEvaluationFailure
 proceduralFailure(const MirInstruction &, DefinedFailureCode);
+
+// A macro image that breaks an invariant of its own emission: a compiler
+// defect, reported as an internal compiler error, never as a refusal.
+struct ProceduralImageDefect : std::logic_error {
+  using std::logic_error::logic_error;
+};
 
 class ProceduralObject final {
 public:

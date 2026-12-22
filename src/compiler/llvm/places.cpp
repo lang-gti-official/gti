@@ -206,7 +206,9 @@ void Places::store(llvm::Value *value, llvm::Value *address,
 }
 llvm::Value *Places::rootStorage(const MirPlace &place) const {
   const auto found = roots.find(key(place));
-  return found == roots.end() ? nullptr : found->second.address;
+  return found == roots.end()   ? nullptr
+         : found->second.formed ? found->second.formed()
+                                : found->second.address;
 }
 llvm::Value *Places::heldStorage(const MirPlace &place) const {
   if (auto *storage = rootStorage(place))
@@ -216,6 +218,13 @@ llvm::Value *Places::heldStorage(const MirPlace &place) const {
   MirPlace binding = place;
   binding.symbol = 0;
   return rootStorage(binding);
+}
+void Places::rebaseConstant(SymbolId symbol,
+                            std::function<llvm::Value *()> copy) {
+  for (auto &[key, root] : roots)
+    if (std::get<0>(key) == MirPlaceRootKind::Symbol &&
+        std::get<1>(key) == symbol && std::get<2>(key) == 0)
+      root.formed = copy;
 }
 std::pair<llvm::Value *, SemanticType> Places::rootOf(const MirPlace &place) {
   auto selected = root(place);
@@ -334,8 +343,11 @@ void Places::parameter(const ParameterLane &lane, llvm::Value *argument,
       publish(entry.id, argument);
 }
 Places::Root Places::root(const MirPlace &place) {
-  if (auto found = roots.find(key(place)); found != roots.end())
+  if (auto found = roots.find(key(place)); found != roots.end()) {
+    if (found->second.formed)
+      return {found->second.formed(), found->second.type};
     return found->second;
+  }
   // A destructuring declaration's element place carries the introduced name in
   // `symbol` while the binding's own storage root carries none. For a
   // binding-rooted place the binding is the storage identity, so fall back to
@@ -443,7 +455,8 @@ llvm::Value *Places::addressPrefix(MirPlaceId id, size_t count) {
     throw std::logic_error("missing LLVM place prefix");
   const Root selected =
       element ? packElements.at({place.binding, *element}) : root(place);
-  auto [address, type] = selected;
+  auto address = selected.address;
+  auto type = selected.type;
   const auto projections =
       std::span(place.projections).first(count).subspan(element ? 1 : 0);
   for (const auto &projection : projections) {

@@ -605,6 +605,7 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
                                MirProceduralRequest &r, size_t steps,
                                size_t depth, uint64_t requestId,
                                bool *replayed) {
+  const std::string macro(unit->functionName(unit->entry()));
   try {
 #if defined(__APPLE__) || defined(__linux__)
     return run(std::move(unit), r, steps, depth, nullptr, requestId, replayed);
@@ -625,6 +626,12 @@ MirProceduralEvaluation forced(std::shared_ptr<const VerifiedMacroUnit> unit,
     result.execution.detail =
         std::string("native macro host unavailable: ") + e.what();
     return result;
+  } catch (const ProceduralImageDefect &e) {
+    std::fprintf(stderr,
+                 "internal compiler error: native code for the procedural "
+                 "macro '%s' is defective: %s\n",
+                 macro.c_str(), e.what());
+    std::abort();
   } catch (const std::exception &e) {
     MirProceduralEvaluation result;
     result.unsupportedProgram =

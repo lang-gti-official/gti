@@ -417,6 +417,71 @@ inline bool checksDesignator(const MirBody &body, const MirInstruction &op) {
   return (op.receiver && checks(*op.receiver)) ||
          std::ranges::any_of(op.operands, checks);
 }
+// The data constant a program storage symbol holds, if it has one.
+inline const ConstantValue *dataConstant(const MirProgram &program,
+                                         SymbolId symbol) {
+  const auto *step =
+      program.programInitializationPlan().findStepForSymbol(symbol);
+  return step && step->dataConstant ? &*step->dataConstant : nullptr;
+}
+// The constants a constant's value addresses, transitively (the constant
+// itself only through a cycle), in depth-first post order: each after the
+// constants it addresses.
+inline std::vector<SymbolId> addressedConstants(const MirProgram &program,
+                                                SymbolId symbol) {
+  std::vector<SymbolId> order;
+  std::vector<SymbolId> seen{symbol};
+  auto visit = [&](auto &self, SymbolId from) -> void {
+    const auto *value = dataConstant(program, from);
+    if (!value)
+      return;
+    for (const auto target : constantAddressDependencies(*value)) {
+      if (std::ranges::find(seen, target) != seen.end())
+        continue;
+      seen.push_back(target);
+      self(self, target);
+      order.push_back(target);
+    }
+  };
+  visit(visit, symbol);
+  return order;
+}
+// What the evaluator charges to import a part of a constant's value as it
+// reads it (transferConstant): one step for each aggregate node, and the
+// path length plus one for each address (importAddress), before the first
+// use of the constant the address names.
+inline std::uint64_t importCost(const ConstantValue &value) {
+  const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
+  if (!aggregate || !aggregate->value)
+    return 0;
+  const auto &node = *aggregate->value;
+  // A reference is formed with one more step (formReference).
+  if (node.kind == ConstantAggregateKind::StaticAddress)
+    return 2 + (node.staticAddress ? node.staticAddress->path.size() : 0) +
+           (node.exactType && node.exactType->kind == SemanticType::Reference);
+  std::uint64_t cost = 1;
+  for (const auto &element : node.elements)
+    cost += importCost(element);
+  for (const auto &field : node.fields)
+    cost += importCost(field.value);
+  return cost;
+}
+// What the first use of a constant charges in a request (the evaluator's
+// storageLocation, as path() charges it): one step and its value's nodes.
+inline std::uint64_t valueNodes(const ConstantValue &value) {
+  std::uint64_t units = 1;
+  if (const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
+      aggregate && aggregate->value) {
+    for (const auto &element : aggregate->value->elements)
+      units += valueNodes(element);
+    for (const auto &field : aggregate->value->fields)
+      units += valueNodes(field.value);
+  }
+  return units;
+}
+inline std::uint64_t firstUseCost(const ConstantValue &value) {
+  return 1 + valueNodes(value);
+}
 // The heap units a constant's value occupies once used (the evaluator's
 // measureValue): a unit for each node and one for each byte of its text.
 inline std::uint64_t valueUnits(const ConstantValue &value) {
@@ -431,5 +496,19 @@ inline std::uint64_t valueUnits(const ConstantValue &value) {
       units += valueUnits(field.value);
   }
   return units;
+}
+// Of a constant and the constants it addresses, those whose values hold an
+// address, each after every one it addresses (the constant itself last).
+inline std::vector<SymbolId> addressHolders(const MirProgram &program,
+                                            SymbolId symbol) {
+  std::vector<SymbolId> holders;
+  auto order = addressedConstants(program, symbol);
+  order.push_back(symbol);
+  for (const auto candidate : order)
+    if (const auto *value = dataConstant(program, candidate);
+        value && !constantAddressDependencies(*value).empty() &&
+        std::ranges::find(holders, candidate) == holders.end())
+      holders.push_back(candidate);
+  return holders;
 }
 } // namespace lang::procedural

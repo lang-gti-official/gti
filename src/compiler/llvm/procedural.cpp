@@ -194,7 +194,8 @@ void ProceduralWork::recordShape(const MirPlace &place, size_t prefix,
   const auto &element = array.arguments.front();
   const auto key = plan.elementKey(element);
   const auto width = session.layouts().get(element).size;
-  if (!key || array.arrayLength > UINT32_MAX || !width || width > UINT16_MAX)
+  if (!key || array.arrayLength > UINT32_MAX || !width ||
+      width > macro_abi::maxElementWidth)
     return;
   auto *held = ir.CreateLoad(ir.getInt64Ty(), slot(1));
   ir.CreateStore(path, slot(1));
@@ -229,10 +230,363 @@ void ProceduralWork::recordShape(const MirPlace &place, size_t prefix,
   llvm::Value *shape[] = {
       ir.getInt64(static_cast<uint64_t>(Storage::ArrayShape)),
       ir.CreatePtrToInt(cell, ir.getInt64Ty()), ir.getInt64(0)};
-  budget.service(
-      0, shape,
-      ir.getInt64(uint64_t(array.arrayLength) | uint64_t(width) << 32), nullptr,
-      block, op);
+  budget.service(0, shape,
+                 ir.getInt64(macro_abi::arrayShape(array.arrayLength, width)),
+                 nullptr, block, op);
+}
+// A constant whose value holds addresses holds zero at those positions in
+// the image (Scalars::zeroAddresses). The first use of the constant in a
+// request (or of a constant that addresses it) has the host copy the image
+// into memory the request owns (Storage::HolderCopy) and writes there the
+// designator the host gives each address, formed as `&target.path` forms it
+// in a macro, so it is rooted, bounds-checked and read-only as that address
+// is. The evaluator restores the same addresses when it reads such a
+// constant (mir_constant_evaluator.cpp importAddress); each read charges
+// what that import does (chargeRead). A worker serves a single request
+// (procedural_worker.cpp serve), the fill flag and the copy's address live
+// in the request's scratch, and the copy ends with the request's host
+// storage, so no designator of another request is ever read.
+void ProceduralWork::fillAddresses(const std::vector<SymbolId> &holders) {
+  const auto &mir = plan.mir();
+  auto *fn = ir.GetInsertBlock()->getParent();
+  for (const auto holder : holders) {
+    auto *storage = findMirConstantStorage(mir, holder);
+    const auto *value = procedural::dataConstant(mir, holder);
+    if (!constants || !constants->contains(holder) || !storage || !value)
+      throw std::logic_error("procedural constant lost its native storage");
+    auto *image = constants->at(holder);
+    // The pointer positions of the holder's value, with their addresses.
+    std::vector<std::tuple<uint64_t, const ConstantStorageAddress *,
+                           const SemanticType *>>
+        positions;
+    auto walk = [&](auto &self, const ConstantValue &part,
+                    const SemanticType &type, uint64_t offset) -> void {
+      const auto *aggregate = std::get_if<ConstantAggregateValue>(&part);
+      if (!aggregate || !aggregate->value)
+        return;
+      const auto &node = *aggregate->value;
+      if (node.staticAddress) {
+        positions.emplace_back(offset, &*node.staticAddress, &type);
+        return;
+      }
+      if (node.kind == ConstantAggregateKind::Array &&
+          type.kind == SemanticType::Array) {
+        const auto stride = session.layouts().get(type.arguments.at(0)).stride;
+        for (size_t i = 0; i < node.elements.size(); ++i)
+          self(self, node.elements[i], type.arguments.at(0),
+               offset + i * stride);
+        return;
+      }
+      if (node.kind == ConstantAggregateKind::Object &&
+          type.kind == SemanticType::Class) {
+        const auto &owner = session.layouts().instance(type);
+        const auto layout = session.layouts().get(type);
+        for (const auto &field : owner.declaredFields) {
+          const auto selected =
+              std::ranges::find_if(node.fields, [&](const auto &item) {
+                return item.symbol == field.symbol;
+              });
+          if (selected == node.fields.end())
+            throw std::logic_error("procedural constant lost a field");
+          self(self, selected->value, field.type,
+               offset + layout.fieldOffsets.at(
+                            session.layouts().fieldIndex(type, field.symbol)));
+        }
+        return;
+      }
+      if (node.kind == ConstantAggregateKind::PayloadEnum &&
+          type.kind == SemanticType::Enum) {
+        const auto *payload = mir.findPayloadEnum(type);
+        if (!payload || node.variant >= payload->variants.size())
+          throw std::logic_error("procedural constant lost its payload");
+        const auto &layout = session.layouts().payload(type);
+        const auto *variant =
+            session.dataLayout().getStructLayout(layout.variants[node.variant]);
+        for (size_t i = 0; i < node.elements.size(); ++i)
+          self(self, node.elements[i],
+               payload->variants[node.variant].payloadTypes.at(i),
+               offset + layout.type.fieldOffsets.at(layout.payloadIndex) +
+                   variant->getElementOffset(i));
+        return;
+      }
+      if (!constantAddressDependencies(part).empty())
+        throw BackendUnsupportedError(
+            "procedural constant address outside a field or element");
+    };
+    walk(walk, *value, storage->type, 0);
+
+    auto *flag = slot(plan.fillSlot(holder));
+    auto *fill = llvm::BasicBlock::Create(ir.getContext(), "fill", fn);
+    auto *done = llvm::BasicBlock::Create(ir.getContext(), "filled", fn);
+    ir.CreateCondBr(ir.CreateIsNull(ir.CreateLoad(ir.getInt64Ty(), flag)), fill,
+                    done);
+    ir.SetInsertPoint(fill);
+    ir.CreateStore(ir.getInt64(1), flag);
+    llvm::Value *copy[] = {
+        ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::HolderCopy)),
+        ir.CreatePtrToInt(image, ir.getInt64Ty()),
+        ir.CreatePtrToInt(holderTable(holder), ir.getInt64Ty())};
+    auto *answer = budget.service(0, copy, ir.getInt64(0), nullptr, block, op);
+    ir.CreateStore(answer, slot(plan.copySlot(holder)));
+    auto *global = ir.CreateIntToPtr(answer, ir.getPtrTy());
+    for (const auto &[offset, address, type] : positions) {
+      const auto resolved = resolveMirConstantAddress(mir, *address, *type);
+      if (!resolved || resolved->erased ||
+          !constants->contains(address->symbol))
+        throw std::logic_error("procedural constant address lost its target");
+      auto *target = constantStorage(address->symbol);
+      const auto &root = *resolved->types.front();
+      const uint64_t rootSize = session.layouts().get(root).size;
+      if (address->symbol > UINT32_MAX || rootSize >= (uint64_t{1} << 30))
+        throw BackendUnsupportedError("unsupported procedural constant root");
+      const auto words = std::pair<llvm::Value *, llvm::Value *>{
+          ir.getInt64(address->symbol | rootSize << 32 | macro_abi::rootSymbol),
+          target};
+      // The target's path, as path() forms it for a constant's place, and
+      // the byte offset it selects.
+      llvm::Value *path = ir.getInt64(0);
+      uint64_t at = 0;
+      for (size_t i = 0; i < address->path.size(); ++i) {
+        const auto &part = address->path[i];
+        const auto &container = *resolved->types[i];
+        if (part.field) {
+          path = budget.project(block, op, path, plan.fieldCount(part.field),
+                                plan.fieldPosition(part.field) + 1);
+          at += session.layouts().get(container).fieldOffsets.at(
+              session.layouts().fieldIndex(container, part.field));
+        } else {
+          path = ir.CreateAdd(path, ir.getInt64(1));
+          at += session.layouts().get(*resolved->types[i + 1]).stride *
+                part.index;
+        }
+      }
+      auto *place = ir.CreateConstGEP1_64(ir.getInt8Ty(), target, at);
+      const auto &referent = *resolved->referent;
+      if (type->kind == SemanticType::Reference) {
+        // A stored reference's carrier: the referent's address and its path,
+        // as a constructor publishes a reference field (storeFieldPath).
+        auto *carrier = ir.CreateConstGEP1_64(ir.getInt8Ty(), global, offset);
+        ir.CreateStore(place, carrier);
+        ir.CreateStore(
+            path, ir.CreateStructGEP(session.layouts().proceduralReference(),
+                                     carrier, 1));
+        continue;
+      }
+      // An element's array is designated with the element's index on its
+      // path, as `&array[i]` locates it (path(): an index adds one).
+      budget.setReplacementPath(
+          address->arrayOffset ? ir.CreateAdd(path, ir.getInt64(1)) : path);
+      llvm::Value *cell = nullptr;
+      if (address->arrayOffset) {
+        // An element: the array's designator, then the element of it, as
+        // `&array[i]` forms it.
+        const auto &array = *resolved->types.back();
+        const auto width = session.layouts().get(referent).size;
+        if (array.kind != SemanticType::Array ||
+            array.arrayLength > UINT32_MAX ||
+            width > macro_abi::maxElementWidth || !width)
+          throw BackendUnsupportedError(
+              "unsupported procedural fixed array extent");
+        auto *base =
+            budget.root(words).storage(macro_abi::Storage::Static, block, op,
+                                       place, plan.elementKey(referent));
+        llvm::Value *args[] = {ir.getInt64(static_cast<uint64_t>(
+                                   macro_abi::Storage::ArrayElement)),
+                               ir.CreatePtrToInt(base, ir.getInt64Ty()),
+                               ir.getInt64(*address->arrayOffset)};
+        cell = budget.service(
+            0, args,
+            ir.getInt64(macro_abi::arrayShape(array.arrayLength, width)),
+            nullptr, block, op);
+        // Forming `&array[i]` charges a step the evaluator's import does
+        // not (importAddress charges the path, already counted).
+      } else {
+        cell = ir.CreatePtrToInt(
+            budget.root(words).storage(
+                macro_abi::Storage::Static, block, op, place,
+                plan.elementKey(referent) |
+                    uint64_t(session.layouts().get(referent).size) << 32 |
+                    uint64_t(!address->path.empty()) << 63 |
+                    procedural::formedDesignator),
+            ir.getInt64Ty());
+      }
+      ir.CreateStore(ir.CreateIntToPtr(cell, ir.getPtrTy()),
+                     ir.CreateConstGEP1_64(ir.getInt8Ty(), global, offset));
+    }
+    ir.CreateBr(done);
+    ir.SetInsertPoint(done);
+  }
+}
+llvm::Value *ProceduralWork::constantStorage(SymbolId symbol) {
+  if (!constants || !constants->contains(symbol))
+    throw std::logic_error("procedural constant lost its native storage");
+  auto *image = constants->at(symbol);
+  if (!plan.addressHoldingConstants().contains(symbol))
+    return image;
+  // Before its fill the copy is the image: an access no fill preceded
+  // reads zero where an address would be, never another request's memory.
+  auto *copy = ir.CreateLoad(ir.getInt64Ty(), slot(plan.copySlot(symbol)));
+  return ir.CreateSelect(ir.CreateIsNull(copy), image,
+                         ir.CreateIntToPtr(copy, ir.getPtrTy()));
+}
+llvm::GlobalVariable *ProceduralWork::holderTable(SymbolId holder) {
+  if (auto found = holderTables.find(holder); found != holderTables.end())
+    return found->second;
+  const auto &mir = plan.mir();
+  const auto *value = procedural::dataConstant(mir, holder);
+  const auto &type = findMirConstantStorage(mir, holder)->type;
+  struct Entry {
+    uint64_t offset, key, cost;
+    std::vector<SymbolId> targets;
+  };
+  std::vector<Entry> entries;
+  auto targetsOf = [](auto &self, const ConstantValue &part,
+                      std::vector<SymbolId> &into) -> void {
+    const auto *aggregate = std::get_if<ConstantAggregateValue>(&part);
+    if (!aggregate || !aggregate->value)
+      return;
+    const auto &node = *aggregate->value;
+    if (node.kind == ConstantAggregateKind::StaticAddress) {
+      into.push_back(node.staticAddress->symbol);
+      return;
+    }
+    for (const auto &element : node.elements)
+      self(self, element, into);
+    for (const auto &field : node.fields)
+      self(self, field.value, into);
+  };
+  auto walk = [&](auto &self, const ConstantValue &part,
+                  const SemanticType &partType, uint64_t offset) -> void {
+    const auto cost = procedural::importCost(part);
+    if (!cost)
+      return;
+    Entry entry{offset, plan.costKey(partType), cost, {}};
+    if (!entry.key)
+      throw std::logic_error("procedural constant part has no read key");
+    targetsOf(targetsOf, part, entry.targets);
+    entries.push_back(std::move(entry));
+    const auto &node = *std::get<ConstantAggregateValue>(part).value;
+    if (node.kind == ConstantAggregateKind::Array &&
+        partType.kind == SemanticType::Array) {
+      const auto stride =
+          session.layouts().get(partType.arguments.at(0)).stride;
+      for (size_t i = 0; i < node.elements.size(); ++i)
+        self(self, node.elements[i], partType.arguments.at(0),
+             offset + i * stride);
+    } else if (node.kind == ConstantAggregateKind::Object &&
+               partType.kind == SemanticType::Class) {
+      const auto &owner = session.layouts().instance(partType);
+      const auto layout = session.layouts().get(partType);
+      for (const auto &field : owner.declaredFields) {
+        const auto selected =
+            std::ranges::find_if(node.fields, [&](const auto &item) {
+              return item.symbol == field.symbol;
+            });
+        if (selected != node.fields.end())
+          self(self, selected->value, field.type,
+               offset + layout.fieldOffsets.at(session.layouts().fieldIndex(
+                            partType, field.symbol)));
+      }
+    } else if (node.kind == ConstantAggregateKind::PayloadEnum &&
+               partType.kind == SemanticType::Enum) {
+      const auto *payload = mir.findPayloadEnum(partType);
+      if (!payload || node.variant >= payload->variants.size())
+        throw std::logic_error("procedural constant lost its payload");
+      const auto &layout = session.layouts().payload(partType);
+      const auto *variant =
+          session.dataLayout().getStructLayout(layout.variants[node.variant]);
+      for (size_t i = 0; i < node.elements.size(); ++i)
+        self(self, node.elements[i],
+             payload->variants[node.variant].payloadTypes.at(i),
+             offset + layout.type.fieldOffsets.at(layout.payloadIndex) +
+                 variant->getElementOffset(i));
+    }
+  };
+  walk(walk, *value, type, 0);
+  std::ranges::sort(entries, {},
+                    [](const Entry &e) { return std::pair{e.offset, e.key}; });
+  const auto layout = session.layouts().get(type);
+  std::vector<uint64_t> words{layout.size, layout.alignment, entries.size(), 0};
+  std::vector<uint64_t> targets;
+  for (const auto &entry : entries) {
+    const auto first = targets.size() / macro_abi::holderTarget;
+    for (const auto target : entry.targets) {
+      const auto &value = *procedural::dataConstant(mir, target);
+      targets.insert(targets.end(),
+                     {plan.storageSlot(target), procedural::valueNodes(value),
+                      procedural::valueUnits(value)});
+    }
+    words.insert(words.end(), {entry.offset, entry.key, entry.cost, first,
+                               targets.size() / macro_abi::holderTarget});
+  }
+  words[3] = targets.size() / macro_abi::holderTarget;
+  words.insert(words.end(), targets.begin(), targets.end());
+  auto *data = llvm::ConstantDataArray::get(session.context(), words);
+  auto *table =
+      new llvm::GlobalVariable(session.module(), data->getType(), true,
+                               llvm::GlobalValue::PrivateLinkage, data,
+                               "gti.constant.table." + std::to_string(holder));
+  table->setAlignment(llvm::Align(8));
+  holderTables.emplace(holder, table);
+  return table;
+}
+void ProceduralWork::chargeRead(const MirPlace &place, llvm::Value *address,
+                                const SemanticType &type) {
+  if (chargesRead(place, type))
+    chargeIndirectRead(address, type);
+}
+bool ProceduralWork::chargesRead(const MirPlace &place,
+                                 const SemanticType &type) const {
+  if (!chargesReads(type))
+    return false;
+  // A local, or a constant that holds no address, read without passing
+  // through a pointer or reference is never inside a copy.
+  const bool indirect =
+      place.root == MirPlaceRootKind::Value ||
+      place.root == MirPlaceRootKind::Loan ||
+      place.root == MirPlaceRootKind::This ||
+      std::ranges::any_of(place.projections, [](const auto &part) {
+        return part.kind == MirProjectionKind::Dereference ||
+               part.kind == MirProjectionKind::RawDereference ||
+               part.kind == MirProjectionKind::RawIndex;
+      });
+  return indirect || (place.root == MirPlaceRootKind::Symbol &&
+                      plan.addressHoldingConstants().contains(place.symbol));
+}
+const SemanticType *ProceduralWork::prefixType(const MirPlace &place,
+                                               size_t length) const {
+  if (length == place.projections.size())
+    return &place.type;
+  for (const auto &candidate : body.places)
+    if (procedural::samePrefixRoot(candidate, place) &&
+        candidate.projections.size() == length &&
+        std::equal(candidate.projections.begin(), candidate.projections.end(),
+                   place.projections.begin()))
+      return &candidate.type;
+  // A field's declared type, from the shorter prefix.
+  if (length && place.projections[length - 1].kind == MirProjectionKind::Field)
+    if (const auto *owner = prefixType(place, length - 1);
+        owner && owner->kind == SemanticType::Class)
+      for (const auto &field :
+           session.layouts().instance(*owner).declaredFields)
+        if (field.symbol == place.projections[length - 1].field)
+          return &field.type;
+  if (length == 0 && place.root == MirPlaceRootKind::Symbol)
+    if (const auto *storage = findMirConstantStorage(plan.mir(), place.symbol))
+      return &storage->type;
+  return nullptr;
+}
+void ProceduralWork::chargeIndirectRead(llvm::Value *address,
+                                        const SemanticType &type) {
+  if (!plan.isMacro() || plan.addressHoldingConstants().empty())
+    return;
+  const auto key = plan.costKey(type);
+  if (!key)
+    return;
+  llvm::Value *args[] = {
+      ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::ChargeRead)),
+      ir.CreatePtrToInt(address, ir.getInt64Ty()), ir.getInt64(key)};
+  budget.service(0, args, ir.getInt64(0), nullptr, block, op);
 }
 llvm::Value *ProceduralWork::slot(size_t index) {
   if (!scratch || index >= plan.scratchSize())
@@ -425,6 +779,20 @@ void ProceduralWork::enter(const FunctionAbi &abi,
       budget.debit(block, 0, ir.CreateAnd(selected, ir.getInt64(UINT32_MAX)),
                    ValueBudget);
       loans[loan.id] = selected;
+      // The evaluator reads the loan's source whole (readLocation), which
+      // imports what a constant's copy holds there.
+      // A reference names its referent.
+      if (const auto &type = body.findPlace(loan.source)->type; chargesReads(
+              type.kind == SemanticType::Reference && type.arguments.size() == 1
+                  ? type.arguments.front()
+                  : type)) {
+        auto *where = memory.address(loan.source);
+        if (type.kind == SemanticType::Reference)
+          chargeIndirectRead(ir.CreateLoad(ir.getPtrTy(), where),
+                             type.arguments.front());
+        else
+          chargeIndirectRead(where, type);
+      }
       // A constructor's entry Stored loan publishes its referent's address
       // into the reference field before any row runs; its carrier takes
       // the referent's path with it, as a stored Borrow's does.
@@ -563,6 +931,9 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
       ir.CreateStore(ir.getInt64(1), seen);
       ir.CreateBr(used);
       ir.SetInsertPoint(used);
+      if (const auto &holders = plan.addressHolders(place->symbol);
+          !holders.empty())
+        fillAddresses(holders);
       break;
     }
     case MirPlaceRootKind::Temporary:
@@ -592,6 +963,11 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         // A field selects the reference shell. Dereferencing it switches
         // to the original path, not the field inside the carrier.
         auto *shell = memory.addressPrefix(place->id, i + 1);
+        // The evaluator locates through the field by reading it, importing
+        // the reference a constant's copy holds.
+        if (locate && i + 1 < place->projections.size())
+          if (const auto *field = prefixType(*place, i + 1))
+            chargeIndirectRead(shell, *field);
         if (i + 1 < place->projections.size()) {
           if (place->projections[++i].kind != MirProjectionKind::Dereference)
             throw BackendUnsupportedError(
@@ -668,6 +1044,17 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         else
           ++preResolved;
         continue;
+      }
+      // The evaluator locates through a raw pointer by reading the pointer,
+      // importing what a constant's copy holds there (a stored reference
+      // field is read above; a reference binding names its referent).
+      if (locate &&
+          (p.kind == MirProjectionKind::RawDereference ||
+           p.kind == MirProjectionKind::RawIndex) &&
+          !(i == 0 && place->root == MirPlaceRootKind::Value)) {
+        if (const auto *pointer = prefixType(*place, i);
+            pointer && chargesReads(*pointer))
+          chargeIndirectRead(memory.addressPrefix(place->id, i), *pointer);
       }
       if (p.kind != MirProjectionKind::Dereference &&
           p.kind != MirProjectionKind::RawDereference &&
@@ -2500,6 +2887,26 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
           !global.getValueType()->isArrayTy() ||
           !global.getValueType()->getArrayElementType()->isIntegerTy(8))))
       throw BackendUnsupportedError("unexpected procedural module data");
+  // A macro image holds no constant's address: a constant whose value holds
+  // addresses has zero there, and the request fills its own copy in
+  // (ProceduralWork::fillAddresses). Only text may be addressed.
+  if (plan.isMacro())
+    for (const auto &global : session.module().globals()) {
+      std::vector<const llvm::Constant *> pending{global.getInitializer()};
+      while (!pending.empty()) {
+        const auto *item = pending.back();
+        pending.pop_back();
+        if (const auto *target = llvm::dyn_cast<llvm::GlobalValue>(item)) {
+          if (!target->getName().starts_with("gti.text"))
+            throw ProceduralImageDefect("its image holds the address of " +
+                                        target->getName().str());
+          continue;
+        }
+        for (const auto &operand : item->operands())
+          if (const auto *constant = llvm::dyn_cast<llvm::Constant>(operand))
+            pending.push_back(constant);
+      }
+    }
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
   inlineCopies(session.module());

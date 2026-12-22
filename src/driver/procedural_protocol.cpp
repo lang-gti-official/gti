@@ -552,6 +552,15 @@ struct RequestStorage {
     }
   };
   Word nativeBytes = 0;
+  // The request's copies of constants whose values hold addresses
+  // (HolderCopy), with their read tables, kept until the request ends.
+  struct Holder {
+    Word base, size;
+    const Word *table;
+  };
+  std::vector<Holder> holders;
+  std::vector<std::unique_ptr<std::byte[]>> holderMemory;
+  Word holderBytes = 0;
   struct Owned {
     std::vector<Word> data;
     Word units, nodes;
@@ -1406,8 +1415,8 @@ struct RequestStorage {
       return Success;
     }
     case S::ArrayElement: {
-      const auto count = offset(aux), width = (aux / stride) & 0xffff;
-      const bool signedIndex = aux >> 48;
+      const auto count = offset(aux), width = macro_abi::shapeWidth(aux);
+      const bool signedIndex = aux >> 63;
       // Forming an element address keeps the index's bounds check; only
       // pointer arithmetic reaches the one-past endpoint.
       if ((signedIndex && type > INT64_MAX) || type >= count)
@@ -1423,7 +1432,7 @@ struct RequestStorage {
       return Success;
     }
     case S::ArrayShape:
-      shape(value, offset(aux), (aux / stride) & 0xffff);
+      shape(value, offset(aux), macro_abi::shapeWidth(aux));
       return Success;
     case S::Derive: {
       const Word kind = type & 0xffffffff;
@@ -2720,8 +2729,69 @@ struct RequestStorage {
       }
       return Success;
     }
+    case S::HolderCopy: {
+      const auto *table = reinterpret_cast<const Word *>(type);
+      require(value && table);
+      const Word size = table[0], align = table[1];
+      require(align && !(align & (align - 1)) && align <= 64);
+      // Bounded by the evaluator's own heap limit long before this; past it
+      // the request ends as a limit, never as a crash.
+      if (size > (Word{1} << 30) - holderBytes)
+        return fail(F::ResourceLimit, HeapBudget);
+      holderBytes += size;
+      auto &memory = holderMemory.emplace_back(
+          std::make_unique<std::byte[]>(size + align));
+      auto base = reinterpret_cast<uintptr_t>(memory.get());
+      base = (base + align - 1) & ~uintptr_t(align - 1);
+      std::memcpy(reinterpret_cast<void *>(base),
+                  reinterpret_cast<const void *>(value), size);
+      holders.push_back({Word(base), size, table});
+      p[Answer] = base;
+      return Success;
+    }
     case S::ConstantUse:
       return useConstant(value, type);
+    case S::ChargeRead: {
+      // Holders are few; the latest registration of an address wins.
+      const Holder *holder = nullptr;
+      for (const auto &h : holders)
+        if (value >= h.base && value - h.base < h.size)
+          holder = &h;
+      if (!holder)
+        return Success;
+      const Word *t = holder->table;
+      const Word count = t[2], at = value - holder->base;
+      const Word *entries = t + macro_abi::holderHeader;
+      const Word *targets = entries + count * macro_abi::holderEntry;
+      Word low = 0, high = count;
+      while (low < high) {
+        const Word mid = (low + high) / 2;
+        const Word *e = entries + mid * macro_abi::holderEntry;
+        if (e[0] < at || (e[0] == at && e[1] < type))
+          low = mid + 1;
+        else
+          high = mid;
+      }
+      const Word *e = entries + low * macro_abi::holderEntry;
+      if (low == count || e[0] != at || e[1] != type)
+        return Success;
+      require(p[Scratch]);
+      auto *scratch = reinterpret_cast<Word *>(p[Scratch]);
+      if (!charge(e[2])) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, ValueBudget);
+      }
+      for (Word i = e[3]; i < e[4]; ++i) {
+        const Word *target = targets + i * macro_abi::holderTarget;
+        if (scratch[target[0]])
+          continue;
+        scratch[target[0]] = 1;
+        if (const auto status = useConstant(target[2], target[1]);
+            status != Success)
+          return status;
+      }
+      return Success;
+    }
     case macro_abi::Storage::Retire: {
       // A fresh initialization of a registered local begins a new object.
       if (auto *root = named(depth, token)) {

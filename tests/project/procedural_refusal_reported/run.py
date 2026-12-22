@@ -22,33 +22,37 @@ MACRO = '''export #macro(proc) std::syntax::expr choose(std::syntax::tokens inpu
   return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
 }
 '''
-ADDRESS = "constexpr int one = 3;\nconstexpr const int* where = &one;\n"
-REFUSED = "constexpr int helper() { unsafe { return *where; } }\n"
+# Native code checks every reachable instruction before it runs; the
+# interpreter fails only at one it reaches. A comma whose value is text has no
+# native form, and this one is on a branch that never runs.
+PRELUDE = "import std.string_view;\n"
+REFUSED = ("constexpr int helper() { mut int k = 0; if (k == 5) { "
+           "std::string_view b = (k = 1, \"abc\"); return int(b.size()); } return 3; }\n")
 MAIN = 'import "library.gti";\nint main() { return choose!({42}); }\n'
 BROKEN = "int broken() { return missing; }\n"
 
 UNDEFINED = "[GTI-S2001]: Undefined name 'missing'."
 ASSERTION = "[GTI-S2079]: Static assertion failed. elsewhere"
 PROFILE = "[GTI-S2124]: This constexpr call requires the verified MIR execution profile. "
-REFUSAL = PROFILE + "Forced AOT macro execution failed: procedural host: requires verified constant storage"
+REFUSAL = PROFILE + "Forced AOT macro execution failed: procedural host: unsupported text producer"
 # The interpreter alone adds this after some errors in the macro's source.
 OUTSIDE = PROFILE + "This operation is outside the procedural constant-execution profile."
 
 # name: (library, main, the interpreter's errors, the native engine's errors)
 CASES = {
-    "only the refusal": (ADDRESS + REFUSED + MACRO, MAIN, [], [REFUSAL]),
+    "only the refusal": (PRELUDE + REFUSED + MACRO, MAIN, [], [REFUSAL]),
     "error after the macro": (
-        ADDRESS + REFUSED + MACRO + BROKEN, MAIN, [UNDEFINED], [UNDEFINED, REFUSAL]),
+        PRELUDE + REFUSED + MACRO + BROKEN, MAIN, [UNDEFINED], [UNDEFINED, REFUSAL]),
     "error in the caller": (
-        ADDRESS + REFUSED + MACRO, MAIN + BROKEN, [UNDEFINED], [REFUSAL, UNDEFINED]),
+        PRELUDE + REFUSED + MACRO, MAIN + BROKEN, [UNDEFINED], [REFUSAL, UNDEFINED]),
     "error between two used declarations": (
-        ADDRESS + 'static_assert(1 == 2, "elsewhere");\n' + REFUSED + MACRO, MAIN,
+        PRELUDE + 'static_assert(1 == 2, "elsewhere");\n' + REFUSED + MACRO, MAIN,
         [ASSERTION], [ASSERTION, REFUSAL]),
     "error right after a used function": (
-        ADDRESS + REFUSED + 'static_assert(1 == 2, "elsewhere");\n' + MACRO, MAIN,
+        PRELUDE + REFUSED + 'static_assert(1 == 2, "elsewhere");\n' + MACRO, MAIN,
         [ASSERTION], [ASSERTION, REFUSAL]),
     "error in an unused class": (
-        ADDRESS + REFUSED + 'class Other { public: static_assert(1 == 2, "elsewhere"); };\n' + MACRO,
+        PRELUDE + REFUSED + 'class Other { public: static_assert(1 == 2, "elsewhere"); };\n' + MACRO,
         MAIN, [ASSERTION], [ASSERTION, REFUSAL]),
     "error in a used field": (
         "class Box<T> { public: mut T v = T(); constexpr Box() {} };\n"

@@ -171,13 +171,16 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
   const bool destroyChars =
       region && origin->intrinsic == IntrinsicKind::ConstantDestroyChars;
   // The first use of a constant allocates it in the request, which can
-  // exceed the heap limit (Storage::ConstantUse).
+  // exceed the heap limit (Storage::ConstantUse, and ChargeRead for the
+  // constants a read of a holder's copy addresses).
   const bool constantUse = [&] {
     const auto *checked = findMirBody(plan.mir(), result.body);
     if (!checked || req[Site] || !result.steps ||
         result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
         (!origin && !failedBlock))
       return false;
+    if (plan.isMacro() && !plan.addressHoldingConstants().empty())
+      return true;
     const auto named = [&](const MirOperand &operand) {
       const auto *place =
           operand.place ? checked->findPlace(operand.place) : nullptr;

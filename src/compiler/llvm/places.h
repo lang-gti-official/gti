@@ -63,6 +63,9 @@ public:
   // The storage and declared type of the root that a place projects from.
   [[nodiscard]] std::pair<llvm::Value *, SemanticType>
   rootOf(const MirPlace &place);
+  // Every place rooted at this constant is in the request's own copy, whose
+  // address `copy` forms where the place is used (it changes on the fill).
+  void rebaseConstant(SymbolId symbol, std::function<llvm::Value *()> copy);
   [[nodiscard]] llvm::Value *loanStorage(MirLoanId id) const;
   [[nodiscard]] llvm::Value *load(llvm::Value *address,
                                   const SemanticType &type);
@@ -87,6 +90,7 @@ private:
   struct Root {
     llvm::Value *address = nullptr;
     SemanticType type = SemanticType::Unknown;
+    std::function<llvm::Value *()> formed{};
   };
   Session &session;
   llvm::IRBuilder<> &ir;
