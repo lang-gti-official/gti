@@ -5122,7 +5122,77 @@ first did. What does last for a process is outside it. In the compiler:
 the key environment and linker, read once; the request epoch and counter; the
 cache switch and the installed executor; and the once-only cleanup. In the
 worker, which serves one request and exits: the active invocation of its
-service table, and the loaded image.
+service table, and the loaded image. A resident worker (below) keeps loaded
+images across requests, so it relies on that statelessness; every request's
+own state is rebuilt for it.
+
+#### Resident native procedural libraries
+
+[RFC 0020 Phase 5](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md)
+keeps verified images resident in the compiler process that made or read
+them. `GTI_MACRO_RESIDENT` selects `on` (the default with
+`GTI_MACRO_ENGINE=aot`), `off` (a fresh worker and a compilation or store read
+for every request, as before) or `compare` (resident, and every request also
+emitted, linked and run again on a fresh one-shot worker; the image digest and
+the encoded reply must be identical, or the request fails). Object inspection
+always takes the one-shot path. `gti_lsp` does not install the worker engine,
+so it has no resident workers.
+
+Each compiler process owns an image table and up to
+`GTI_MACRO_RESIDENT_WORKERS` (1 to 8, default 1) long-lived workers, started as
+`--internal-procedural-worker-resident` with the same parent and peer checks
+as a one-shot worker. Nothing is shared between compiler processes. A worker
+exits when its parent closes the channel or exits (and on Linux through the
+parent-death signal); the compiler kills and reaps idle workers at exit and
+after `GTI_MACRO_RESIDENT_IDLE` seconds idle (default 60, 0 never). The table
+is keyed by the plan's own inputs (`residentIdentity`): every other library
+key input is fixed for a process. The first request for a key reads the
+persistent store or compiles; concurrent requests for that key wait for it
+(single flight). A compiled image is published to the store after the first
+request it served completed and validated.
+
+A worker serves one request at a time through three frames: load an image
+from a path, execute a request on a loaded image, and unload. The compiler
+writes each load to its own `gti-macro-XXXXXX/helper.*` directory in the
+temporary directory, never under a store, and removes it only once the image is
+confirmed unloaded or the worker is dead and reaped, so a path is never reused
+while its image is mapped. The worker reads and verifies the bytes, loads that
+path, checks that the entry lies in the image it loaded, and then compares
+every segment the loader mapped without write permission with the verified
+bytes (`verifyMapped`). `verifyImage` refuses a writable segment that is
+executable or not made read-only after its fixups, so the compared segments
+cover all code and constants. An unload must leave the loader without the
+image (`RTLD_NOLOAD`); otherwise the worker is retired.
+
+`GTI_MACRO_RESIDENT_LIBRARIES` (default 64) and `GTI_MACRO_RESIDENT_BYTES`
+(default 256 MiB) bound the table. After each request the least recently used
+images no request holds are evicted; a worker drops images the table no
+longer holds when it is next idle, never while it executes.
+
+All request state is built per request (`execute`): budgets, storage,
+holder copies, scratch and text producers. A worker that dies, breaks the
+protocol or stalls before its reply decodes is killed, and the request runs
+again from its start on a fresh one-shot worker; nothing of the first attempt
+reached the caller. The retry is reported on standard error, and a retry that
+succeeds as a resident defect. Compare mode and `GTI_COMPILER_VALIDATION`
+never retry. A reply that decoded is the request's outcome; if it was not a
+completed request the worker is retired. Under validation the worker's
+allocator fills new and freed memory and the worker fills stack below the
+entry before each request.
+
+`GTI_TRACE_MACRO_UNITS` adds to `macro-library` (after `published=`)
+`resident_hits`, `evictions`, `resident_retries`, `worker`, `worker_serial`,
+`generation`, `waited` and `mode`, and prints `macro-resident worker`,
+`macro-resident evict` (`active=0` always), `macro-resident retry` and, after
+each eviction and at exit, `macro-resident summary`. With
+`GTI_MACRO_RESIDENT=off` every line is as before.
+
+Test hooks, read only under `GTI_COMPILER_VALIDATION`:
+`GTI_TEST_PROCEDURAL_RESIDENT_KILL=<n>[:reply|query|between]` kills the worker
+serving the process's n-th resident execution after its request is sent, at its
+first service query, or after it completes;
+`GTI_TEST_PROCEDURAL_COMPILE_DELAY_MS` holds every resident compilation and
+`GTI_TEST_PROCEDURAL_QUERY_DELAY_MS` every answer to a service query.
 
 ### LLVM Target, Layout And Execution ABI
 

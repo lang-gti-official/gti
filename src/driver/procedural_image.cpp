@@ -38,7 +38,7 @@ void verifyElfLoad(std::string_view bytes, std::uint16_t machine) {
                                                          : 0;
   require(relative != 0);
   std::vector<Elf64_Phdr> loads;
-  std::optional<Elf64_Phdr> dynamic;
+  std::optional<Elf64_Phdr> dynamic, relro;
   std::uint64_t low = UINT64_MAX, high = 0;
   bool stack = false;
   for (std::uint64_t i = 0; i < header.e_phnum; ++i) {
@@ -75,12 +75,24 @@ void verifyElfLoad(std::string_view bytes, std::uint16_t machine) {
       stack = true;
       break;
     case PT_GNU_RELRO:
+      require(!relro);
+      relro = p;
       break;
     default:
       throw std::runtime_error("unexpected procedural program header");
     }
   }
   require(!loads.empty() && dynamic && stack);
+  // Nothing a request can write: every writable segment lies within the part
+  // the loader makes read-only once it has applied the relocations.
+  for (const auto &p : loads)
+    if (p.p_flags & PF_W) {
+      require(relro.has_value());
+      const auto page = std::max<std::uint64_t>(p.p_align, 4096);
+      const auto end = relro->p_vaddr + relro->p_memsz;
+      require(end <= UINT64_MAX - page && p.p_vaddr >= relro->p_vaddr &&
+              p.p_vaddr + p.p_memsz <= (end + page - 1) / page * page);
+    }
   // Whether [address, address + size) lies in one segment nothing can write.
   const auto readOnly = [&](std::uint64_t address, std::uint64_t size) {
     return std::ranges::any_of(loads, [&](const auto &p) {
@@ -238,7 +250,17 @@ void verifyImage(std::string_view bytes, std::string_view symbol) {
         verifyChainedFixups(bytes.substr(data.dataoff, data.datasize));
         break;
       }
-      case LC_SEGMENT_64:
+      case LC_SEGMENT_64: {
+        // Nothing a request can write is executable or holds code: a
+        // writable segment is one the loader makes read-only after its
+        // fixups (SG_READ_ONLY), so a resident image's constants and code
+        // are the same for every request.
+        const auto segment = mach->getSegment64LoadCommand(cmd);
+        const bool writable = segment.initprot & VM_PROT_WRITE;
+        require(!(writable && (segment.initprot & VM_PROT_EXECUTE)) &&
+                !(writable && !(segment.flags & SG_READ_ONLY)));
+        break;
+      }
       case LC_DYLD_EXPORTS_TRIE:
       case LC_SYMTAB:
       case LC_DYSYMTAB:
@@ -269,5 +291,72 @@ void verifyImage(std::string_view bytes, std::string_view symbol) {
       check(s);
   }
   require(found);
+}
+// A loaded image is the verified one by content, never by name: every
+// segment the loader maps without write permission must hold exactly the
+// verified file's bytes at its place relative to the image's base (the Mach-O
+// header, or the ELF object's first mapped page). Writable segments only take
+// the fixups verifyImage allowed. `base` is dladdr's dli_fbase for the entry.
+void verifyMapped(const void *base, std::string_view bytes) {
+  require(base != nullptr);
+  const auto *loaded = static_cast<const char *>(base);
+  const auto same = [&](std::uint64_t offset, std::uint64_t address,
+                        std::uint64_t size) {
+    require(offset <= bytes.size() && size <= bytes.size() - offset &&
+            std::memcmp(loaded + address, bytes.data() + offset, size) == 0);
+  };
+  bool compared = false;
+#if defined(__APPLE__)
+  const auto header = at<llvm::MachO::mach_header_64>(bytes, 0);
+  require(header.magic == llvm::MachO::MH_MAGIC_64);
+  std::optional<std::uint64_t> text;
+  std::vector<llvm::MachO::segment_command_64> segments;
+  std::uint64_t at_ = sizeof(header);
+  for (std::uint32_t i = 0; i < header.ncmds; ++i) {
+    const auto command = at<llvm::MachO::load_command>(bytes, at_);
+    require(command.cmdsize >= sizeof(command) &&
+            command.cmdsize <= bytes.size() - at_);
+    if (command.cmd == llvm::MachO::LC_SEGMENT_64) {
+      const auto segment = at<llvm::MachO::segment_command_64>(bytes, at_);
+      if (segment.fileoff == 0 && segment.filesize) {
+        require(!text);
+        text = segment.vmaddr;
+      }
+      segments.push_back(segment);
+    }
+    at_ += command.cmdsize;
+  }
+  require(text.has_value());
+  for (const auto &segment : segments) {
+    if (!segment.filesize || (segment.initprot & llvm::MachO::VM_PROT_WRITE))
+      continue;
+    require(segment.vmaddr >= *text);
+    same(segment.fileoff, segment.vmaddr - *text, segment.filesize);
+    compared = true;
+  }
+#elif defined(__linux__)
+  using namespace llvm::ELF;
+  const auto header = at<Elf64_Ehdr>(bytes, 0);
+  require(std::memcmp(header.e_ident, ElfMagic, 4) == 0 &&
+          header.e_phentsize == sizeof(Elf64_Phdr));
+  std::vector<Elf64_Phdr> loads;
+  for (std::uint64_t i = 0; i < header.e_phnum; ++i) {
+    const auto p =
+        at<Elf64_Phdr>(bytes, header.e_phoff + i * sizeof(Elf64_Phdr));
+    if (p.p_type == PT_LOAD)
+      loads.push_back(p);
+  }
+  require(!loads.empty());
+  // dli_fbase is the first segment's mapping, which starts at its page.
+  const auto first = loads.front().p_vaddr & ~(loads.front().p_align - 1);
+  for (const auto &p : loads) {
+    if (!p.p_filesz || (p.p_flags & PF_W))
+      continue;
+    require(p.p_vaddr >= first);
+    same(p.p_offset, p.p_vaddr - first, p.p_filesz);
+    compared = true;
+  }
+#endif
+  require(compared);
 }
 } // namespace lang::driver::worker

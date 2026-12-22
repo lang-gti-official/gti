@@ -1,4 +1,6 @@
-"""Compare every file and message of a build with saving off, cold and warm."""
+"""Compare every file and message of a build with saving off, cold and warm.
+
+Every case runs with resident libraries off and on (the aot default)."""
 import os
 from pathlib import Path
 import pwd
@@ -108,7 +110,8 @@ def files():
 def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv[1]):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
-               GTI_MACRO_CACHE_NAMESPACE=namespace, **settings)
+               GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_MACRO_RESIDENT=RESIDENT,
+               GTI_MACRO_RESIDENT_IDLE="0", **settings)
     if case == "direct":
         subprocess.run([sys.argv[1], "src/main.gti", "--emit-mir", "-o", os.devnull],
                        cwd=work / "app", env=env, check=True, capture_output=True, timeout=60)
@@ -124,11 +127,25 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
               if not re.match(r"macro-|project-replay|gti: work:", line)]
     states = set(re.findall(r"^macro-proof .* state=(\w+)", log, re.M)) - {"memory"}
     images.clear()
-    images.update(re.findall(r"^macro-library .* state=(\w+)", log, re.M))
+    found = re.findall(r"^macro-library request=\d+ key=(\w+) state=(\w+) .*?(?: mode=(\w+))?$",
+                       log, re.M)
+    assert len(found) == log.count("\nmacro-library ") + log.startswith("macro-library "), log
+    first = set()
+    for key, state, resident in found:
+        assert (resident or "off") == RESIDENT, (key, state, resident)
+        # With resident libraries a later request for a key in this process
+        # finds the image the first one read or compiled.
+        if state == "resident":
+            assert RESIDENT == "on" and key in first, (key, state)
+            continue
+        assert key not in first or RESIDENT == "off" or key == "unavailable", (key, state)
+        first.add(key)
+        images.add(state)
     return result.returncode, report, states
 
 
 images = set()  # What the last build found of its native libraries.
+RESIDENT = "off"
 
 
 def proofs(namespace, project=False):
@@ -366,7 +383,8 @@ def validated():
         (kept / path).parent.mkdir(parents=True, exist_ok=True)
         (kept / path).write_text(text)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
-    env.update(GTI_MACRO_ENGINE="aot", GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_COMPILER_VALIDATION="1")
+    env.update(GTI_MACRO_ENGINE="aot", GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_COMPILER_VALIDATION="1",
+               GTI_MACRO_RESIDENT=RESIDENT, GTI_MACRO_RESIDENT_IDLE="0")
     try:
         for step in ("first", "edited", "back"):
             if step != "first":
@@ -434,11 +452,11 @@ def targets():
             shutil.rmtree(store / namespace, ignore_errors=True)
 
 
-for case in sys.argv[2:]:
+def run(case):
     if case in ("records", "targets", "project", "restored", "validated"):
         {"restored": restored, "records": records, "targets": targets, "project": project,
          "validated": validated}[case]()
-        continue
+        return
     edits = CASES[case]
     namespace = secrets.token_hex(32)
     try:
@@ -498,3 +516,8 @@ for case in sys.argv[2:]:
     finally:
         for store in STORES:
             shutil.rmtree(store / namespace, ignore_errors=True)
+
+
+for RESIDENT in ("off", "on"):
+    for case in sys.argv[2:]:
+        run(case)

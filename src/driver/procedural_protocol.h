@@ -76,6 +76,28 @@ void requireWorkerExit(int waitStatus);
 MirProceduralEvaluation inspect(std::shared_ptr<const VerifiedMacroUnit>,
                                 MirProceduralRequest &, size_t, size_t,
                                 Inspection &);
+// One request through the worker engine as configured (resident or not), as
+// the installed executor runs it, for tests.
+MirProceduralEvaluation runProcedural(std::shared_ptr<const VerifiedMacroUnit>,
+                                      MirProceduralRequest &, size_t, size_t);
+// Tests: one resident worker loads each image (bytes, entry symbol) in turn,
+// each from its own new file, and runs `request` on it; the earlier image is
+// unloaded first when `unloadBetween`, and otherwise stays loaded.
+std::vector<Response>
+residentProbe(const std::vector<std::pair<std::string, std::string>> &images,
+              Request request, bool unloadBetween);
+// Totals of this process's resident host since it started.
+struct ResidentCounters {
+  std::uint64_t produced, compilations, loads, hits, executions, evictions,
+      retries, starts, retirements, unloads;
+};
+ResidentCounters residentCounters();
+// Tests: the resident memory of each live resident worker, in bytes.
+std::vector<std::uint64_t> residentWorkerMemory();
+// Tests: empty the resident host (no request may be running) and select a
+// mode (0 off, 1 on, 2 compare) and limits; idle expiry off.
+void configureResidentForTest(int mode, unsigned workers, unsigned libraries,
+                              std::uint64_t bytes = std::uint64_t(256) << 20);
 using Exchange = std::function<std::string(std::string_view)>;
 Response execute(const Request &, macro_abi::Entry, const Exchange & = {});
 
@@ -102,6 +124,10 @@ void verifyImage(std::string_view bytes, std::string_view symbol);
 // image asks of the loader, and a Mach-O image's chained-fixups blob.
 void verifyElfLoad(std::string_view bytes, std::uint16_t machine);
 void verifyChainedFixups(std::string_view blob);
+// After a load: the loader mapped exactly these verified bytes at `base`
+// (dladdr's dli_fbase), compared by content in every segment that is not
+// writable. Throws otherwise.
+void verifyMapped(const void *base, std::string_view bytes);
 // Whether the storage service checks its own invariants at the end of each
 // request: under GTI_COMPILER_VALIDATION, which a worker cannot read (it
 // starts with an empty environment), so its compiler passes it on in the

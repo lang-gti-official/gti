@@ -1,0 +1,346 @@
+// Resident native macro libraries (RFC 0020 Phase 5): one compilation per
+// producer in a process, every request equal to a fresh worker's, under
+// concurrent callers, eviction and compare mode.
+#include "../../src/driver/procedural_protocol.h"
+#include "gti/frontend.h"
+#include "gti/lexer.h"
+#include "unit_test.h"
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <random>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+using namespace lang;
+using namespace lang::driver::worker;
+
+struct Caller {
+  std::shared_ptr<SyntaxBudget> budget = std::make_shared<SyntaxBudget>();
+  SyntaxArena arena{1, 2, []() { return 3; }, {}, {}, {}, budget};
+  MirProceduralRequest request{.arena = arena};
+  explicit Caller(const std::string &text) {
+    Lexer lexer;
+    auto tokens = lexer.scan(text, "app.gti");
+    require(!lexer.hadError());
+    tokens.pop_back();
+    request.input = arena.capture(captureSyntax(tokens, text));
+  }
+};
+
+// What a request's outcome is: expansion text, steps and failure.
+struct Outcome {
+  std::string text, detail;
+  size_t steps = 0;
+  ConstantEvaluationFailure failure = ConstantEvaluationFailure::None;
+  bool operator==(const Outcome &) const = default;
+};
+Outcome run(const std::shared_ptr<const VerifiedMacroUnit> &unit,
+            const std::string &input, size_t steps = 1000) {
+  Caller caller(input);
+  auto r = runProcedural(unit, caller.request, steps, 2);
+  Outcome o;
+  if (r.expression && r.expression->syntax)
+    o.text = r.expression->syntax->text;
+  o.steps = r.execution.steps;
+  o.failure = r.execution.failure;
+  o.detail = r.execution.detail;
+  return o;
+}
+
+std::shared_ptr<const VerifiedMacroUnit>
+macroOf(const std::filesystem::path &root, const char *file) {
+  auto stdlib = root / "stdlib";
+  std::shared_ptr<const VerifiedMacroUnit> unit;
+  FrontendOptions options;
+  options.stopAfter = FrontendPhase::Semantics;
+  auto target = parseTargetTriple(TargetInfo::host().os == "macos"
+                                      ? "x86_64-unknown-linux-gnu"
+                                      : "arm64-apple-macos");
+  require(target.has_value());
+  options.target = *target;
+  options.onMacroUnit = [&](auto verified) {
+    if (!unit)
+      unit = std::move(verified);
+  };
+  auto result = Frontend(options).analyze(
+      root / "tests/project/verified_macro_unit" / file, std::nullopt,
+      {stdlib / "prelude.gti"}, {}, {stdlib});
+  require(result.semanticValid && unit);
+  return unit;
+}
+
+GTI_UNIT_TEST(procedural_resident) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto inspectMacro = macroOf(root, "main.gti");
+  const auto probeMacro = macroOf(root, "use.gti");
+  const std::vector<std::string> inputs = {"{a}", "{b}", "{c d}", "{e f g}",
+                                           "{h}"};
+  // The reference: a fresh worker and a compilation for every request, as on
+  // the Phase 6 baseline.
+  configureResidentForTest(0, 1, 64);
+  std::vector<Outcome> expected, probed;
+  for (const auto &input : inputs) {
+    expected.push_back(run(inspectMacro, input));
+    probed.push_back(run(probeMacro, input));
+  }
+  require(expected[0].text == "a" && expected[0].steps > 0 &&
+          expected[0].failure == ConstantEvaluationFailure::None);
+  const auto limited = run(inspectMacro, "{a}", expected[0].steps - 1);
+  require(limited.failure != ConstantEvaluationFailure::None);
+
+  // One worker: one image for the producer, loaded once; every request
+  // equals the fresh worker's, in any order and repeated.
+  configureResidentForTest(1, 1, 64);
+  auto before = residentCounters();
+  for (unsigned round = 0; round < 3; ++round)
+    for (size_t i = inputs.size(); i-- > 0;)
+      require(run(inspectMacro, inputs[i]) == expected[i]);
+  auto after = residentCounters();
+  require(after.produced - before.produced == 1 &&
+          after.starts - before.starts == 1 &&
+          after.loads - before.loads == 1 &&
+          after.hits - before.hits == 3 * inputs.size() - 1 &&
+          after.retries == before.retries);
+  // Failed requests leave nothing behind for the next request, and the
+  // worker's memory stays flat across them.
+  const auto resident = [] {
+    const auto sizes = residentWorkerMemory();
+    require(sizes.size() == 1);
+    return sizes[0];
+  };
+  for (unsigned i = 0; i < 20; ++i)
+    require(run(inspectMacro, "{a}", expected[0].steps - 1) == limited);
+  const auto settled = resident();
+  for (unsigned i = 0; i < 200; ++i)
+    require(run(inspectMacro, "{a}", expected[0].steps - 1) == limited);
+  require(resident() <= settled + (std::uint64_t(4) << 20));
+  require(run(inspectMacro, "{a}") == expected[0]);
+
+  // Concurrent callers on two workers: still one compilation, and every
+  // value and step count equal to the serial reference.
+  configureResidentForTest(1, 2, 64);
+  before = residentCounters();
+  {
+    std::vector<std::thread> threads;
+    std::atomic<unsigned> wrong{0};
+    for (unsigned t = 0; t < 8; ++t)
+      threads.emplace_back([&, t] {
+        std::mt19937 order(t);
+        std::vector<size_t> at(inputs.size());
+        for (size_t i = 0; i < at.size(); ++i)
+          at[i] = i;
+        for (unsigned round = 0; round < 3; ++round) {
+          std::ranges::shuffle(at, order);
+          for (auto i : at)
+            if (run(inspectMacro, inputs[i]) != expected[i])
+              ++wrong;
+        }
+      });
+    for (auto &thread : threads)
+      thread.join();
+    require(wrong == 0);
+  }
+  after = residentCounters();
+  require(after.produced - before.produced == 1 &&
+          after.executions - before.executions == 8 * 3 * inputs.size() &&
+          after.starts - before.starts <= 2 &&
+          after.loads - before.loads <= 2 && after.retries == before.retries);
+
+  // A bound of one library: two producers alternating evict each other,
+  // and an image another request holds is never evicted.
+  configureResidentForTest(1, 2, 1);
+  before = residentCounters();
+  for (unsigned round = 0; round < 3; ++round)
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      require(run(inspectMacro, inputs[i]) == expected[i]);
+      require(run(probeMacro, inputs[i]) == probed[i]);
+    }
+  // Evicted images leave the worker: its memory stays flat over many more
+  // load and unload cycles.
+  const auto cycled = residentWorkerMemory();
+  for (unsigned round = 0; round < 6; ++round)
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      require(run(inspectMacro, inputs[i]) == expected[i]);
+      require(run(probeMacro, inputs[i]) == probed[i]);
+    }
+  const auto recycled = residentWorkerMemory();
+  require(cycled.size() == 1 && recycled.size() == 1 &&
+          recycled[0] <= cycled[0] + (std::uint64_t(8) << 20));
+  after = residentCounters();
+  require(after.evictions - before.evictions >= 2 * 9 * inputs.size() - 1 &&
+          after.unloads > before.unloads &&
+          after.retirements == before.retirements);
+  {
+    std::vector<std::thread> threads;
+    std::atomic<unsigned> wrong{0};
+    for (unsigned t = 0; t < 4; ++t)
+      threads.emplace_back([&, t] {
+        for (unsigned round = 0; round < 3; ++round)
+          for (size_t i = 0; i < inputs.size(); ++i) {
+            const bool probe = (i + t) % 2;
+            if (run(probe ? probeMacro : inspectMacro, inputs[i]) !=
+                (probe ? probed[i] : expected[i]))
+              ++wrong;
+          }
+      });
+    for (auto &thread : threads)
+      thread.join();
+    require(wrong == 0);
+  }
+
+  // Compare mode: every request also emitted, linked and run on a fresh
+  // worker, which must give the same image and reply.
+  configureResidentForTest(2, 1, 64);
+  for (size_t i = 0; i < inputs.size(); ++i)
+    require(run(inspectMacro, inputs[i]) == expected[i]);
+  require(run(inspectMacro, "{a}", expected[0].steps - 1) == limited);
+  configureResidentForTest(0, 1, 64);
+
+  // Code or constants in a segment a request could write are refused before
+  // any load (verifyMapped compares only what is not writable).
+  {
+    Caller caller("{a}");
+    Inspection inspection;
+    (void)inspect(inspectMacro, caller.request, 1000, 2, inspection);
+    const auto &image = inspection.library;
+    const auto symbol = ProceduralLowering::macro(inspectMacro).symbol();
+    verifyImage(image, symbol);
+    const auto refusedWith = [&](auto change) {
+      std::string bytes = image;
+      change(bytes);
+      try {
+        verifyImage(bytes, symbol);
+      } catch (const std::runtime_error &) {
+        return true;
+      }
+      return false;
+    };
+    unsigned changed = 0;
+#ifdef __APPLE__
+    // Each segment made writable without SG_READ_ONLY, one at a time.
+    for (unsigned which = 0;; ++which) {
+      bool found = false;
+      const bool refused = refusedWith([&](std::string &bytes) {
+        std::uint32_t count;
+        std::memcpy(&count, bytes.data() + 16, 4);
+        std::size_t at = 32;
+        unsigned seen = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+          std::uint32_t command, size;
+          std::memcpy(&command, bytes.data() + at, 4);
+          std::memcpy(&size, bytes.data() + at + 4, 4);
+          std::int32_t protection = 0;
+          if (command == 0x19)
+            std::memcpy(&protection, bytes.data() + at + 60, 4);
+          if (command == 0x19 && !(protection & 2) && seen++ == which) {
+            protection |= 2;
+            std::memcpy(bytes.data() + at + 60, &protection, 4);
+            found = true;
+          }
+          at += size;
+        }
+      });
+      if (!found)
+        break;
+      require(refused);
+      ++changed;
+    }
+#else
+    // Each loaded segment made writable, one at a time.
+    for (unsigned which = 0;; ++which) {
+      bool found = false;
+      const bool refused = refusedWith([&](std::string &bytes) {
+        std::uint64_t table;
+        std::uint16_t size, count;
+        std::memcpy(&table, bytes.data() + 32, 8);
+        std::memcpy(&size, bytes.data() + 54, 2);
+        std::memcpy(&count, bytes.data() + 56, 2);
+        unsigned seen = 0;
+        for (unsigned i = 0; i < count; ++i) {
+          const auto at = table + i * size;
+          std::uint32_t type, flags;
+          std::memcpy(&type, bytes.data() + at, 4);
+          std::memcpy(&flags, bytes.data() + at + 4, 4);
+          if (type == 1 && !(flags & 2) && seen++ == which) {
+            flags |= 2;
+            std::memcpy(bytes.data() + at + 4, &flags, 4);
+            found = true;
+          }
+        }
+      });
+      if (!found)
+        break;
+      require(refused);
+      ++changed;
+    }
+#endif
+    require(changed >= 2);
+
+    // Two images with the same entry symbol and different code, the second
+    // loaded while the first stays loaded, then after it was unloaded: each
+    // runs its own code. B is the probe macro's object with its entry
+    // renamed to A's.
+    const auto other = ProceduralLowering::macro(probeMacro);
+    auto object = ProceduralObject::emit(other).bytes();
+    require(other.symbol().size() == symbol.size());
+    for (auto at = object.find(other.symbol()); at != std::string::npos;
+         at = object.find(other.symbol(), at))
+      object.replace(at, symbol.size(), symbol);
+    char made[] = "/tmp/gti-resident-test-XXXXXX";
+    require(mkdtemp(made) != nullptr);
+    const std::filesystem::path directory(made);
+    {
+      std::ofstream(directory / "b.o", std::ios::binary) << object;
+    }
+    const auto &linker = lang::driver::proceduralLinker();
+    require(linker.has_value());
+    std::string command;
+    auto arguments = linker->command;
+#ifdef __APPLE__
+    const auto library = directory / "b.dylib";
+    arguments.insert(arguments.end(),
+                     {"-install_name", "@rpath/" + symbol + ".dylib",
+                      "-exported_symbol", "_" + symbol});
+#else
+    const auto library = directory / "b.so";
+#endif
+    arguments.insert(arguments.end(), {(directory / "b.o").string(), "-o",
+                                       library.string()});
+    for (const auto &argument : arguments)
+      command += "'" + argument + "' ";
+    require(std::system(command.c_str()) == 0);
+    std::string other_image;
+    {
+      std::ifstream in(library, std::ios::binary);
+      other_image.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    std::filesystem::remove_all(directory);
+    verifyImage(other_image, symbol);
+    require(other_image != image);
+    // What crosses the wire: logical words only, no worker addresses.
+    const auto same = [](const Response &a, const Response &b) {
+      return a.encode("probe") == b.encode("probe");
+    };
+    const auto first = residentProbe({{image, symbol}}, inspection.request,
+                                     false);
+    const auto alone = residentProbe({{other_image, symbol}},
+                                     inspection.request, false);
+    require(first.size() == 1 && alone.size() == 1 &&
+            !same(first[0], alone[0]));
+    // B loaded while A stays loaded, then (unloading each first) A, B, A.
+    auto kept = residentProbe({{image, symbol}, {other_image, symbol}},
+                              inspection.request, false);
+    require(kept.size() == 2 && same(kept[0], first[0]) &&
+            same(kept[1], alone[0]));
+    auto swapped = residentProbe(
+        {{image, symbol}, {other_image, symbol}, {image, symbol}},
+        inspection.request, true);
+    require(swapped.size() == 3 && same(swapped[0], first[0]) &&
+            same(swapped[1], alone[0]) && same(swapped[2], first[0]));
+  }
+  return 0;
+}
+} // namespace
