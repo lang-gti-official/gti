@@ -4528,22 +4528,25 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             return type.kind == SemanticType::Reference &&
                    type.referenceAccess != AccessMode::Mutable;
           };
-          // A result that can hold a borrow would need its own model.
+          // The model covers a result that can hold no borrow, whatever it
+          // owns (`std::string`, `std::vector<int>`, a plain struct). One
+          // that can hold a borrow, which could relay what an input holds,
+          // leaves the call's writes unknown, as does an input whose writes
+          // this model cannot place.
           const bool plainResult =
               !instruction.result ||
               instruction.info.type.kind == SemanticType::Void ||
-              isPassiveScalarValue(*program, instruction.info.type);
-          if (plainResult && std::any_of(instruction.operands.begin(),
-                                         instruction.operands.end(),
-                                         [&](const MirOperand &operand) {
-                                           const auto type = typeOf(operand);
-                                           return type.kind ==
-                                                      SemanticType::Reference &&
-                                                  !sharedReference(type) &&
-                                                  type.arguments.size() == 1 &&
-                                                  type.arguments.front().kind ==
-                                                      SemanticType::Class;
-                                         })) {
+              holdsNoBorrow(context, instruction.info.type);
+          if (std::any_of(instruction.operands.begin(),
+                          instruction.operands.end(),
+                          [&](const MirOperand &operand) {
+                            const auto type = typeOf(operand);
+                            return type.kind == SemanticType::Reference &&
+                                   !sharedReference(type) &&
+                                   type.arguments.size() == 1 &&
+                                   type.arguments.front().kind ==
+                                       SemanticType::Class;
+                          })) {
             std::vector<AssumedWrite> each;
             bool known = true;
             for (const auto &input : inputs) {
@@ -4562,8 +4565,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               }
               each.insert(each.end(), found->begin(), found->end());
             }
-            if (known)
+            if (known && plainResult)
               objectWrites = std::move(each);
+            else
+              unmappedWrites = true;
           }
         } else if (instruction.kind == MirInstructionKind::Call &&
                    instruction.lambdaTarget) {

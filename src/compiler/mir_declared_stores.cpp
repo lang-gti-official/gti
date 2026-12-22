@@ -38,6 +38,7 @@ public:
       verifyHeldBorrows(function.body, function.id);
       verifyUnknownCallStores(function.body, function.id);
       verifyUnknownOpaqueStores(function.body, function.id);
+      verifyUnknownObjectStores(function.body, function.id);
       verifyErasedStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
@@ -45,6 +46,7 @@ public:
       verifyMovedBorrows(constructor.body, constructor.id);
       verifyHeldBorrows(constructor.body, constructor.id);
       verifyUnknownOpaqueStores(constructor.body, constructor.id);
+      verifyUnknownObjectStores(constructor.body, constructor.id);
       verifyErasedStores(constructor.body, constructor.id);
     }
     for (const auto &destructor : program.destructorInstances()) {
@@ -52,6 +54,7 @@ public:
       verifyMovedBorrows(destructor.body, destructor.owner);
       verifyHeldBorrows(destructor.body, destructor.owner);
       verifyUnknownOpaqueStores(destructor.body, destructor.owner);
+      verifyUnknownObjectStores(destructor.body, destructor.owner);
       verifyErasedStores(destructor.body, destructor.owner);
     }
     for (const auto &lambda : program.lambdaInstances()) {
@@ -59,6 +62,7 @@ public:
       verifyMovedBorrows(lambda.body, lambda.id);
       verifyHeldBorrows(lambda.body, lambda.id);
       verifyUnknownOpaqueStores(lambda.body, lambda.id);
+      verifyUnknownObjectStores(lambda.body, lambda.id);
       verifyErasedStores(lambda.body, lambda.id);
     }
     for (const auto &instance : program.classInstances()) {
@@ -993,6 +997,63 @@ private:
              .block = block.id,
              .instruction = instruction.id,
              .message = "unresolved stores may keep a value that borrows",
+             .borrow = {.kind =
+                            MirBorrowRejectionKind::UnrepresentedRetention}});
+        return;
+      }
+  }
+
+  // RFC 0003 M6: an interface method that declares no stores, given an
+  // object by `mut` reference, may run an override that calls the object's
+  // own methods, which keep what the object holds where it reaches. Carrier
+  // flow models that input by input when the call's result can hold no
+  // borrow. Otherwise its stores are unknown, and no summary says where the
+  // override keeps what its inputs hold: unknown is never "stores nothing",
+  // so a call whose inputs hold borrows is rejected.
+  void verifyUnknownObjectStores(const MirBody &body, std::size_t owner) {
+    const auto &flow = carriers(body);
+    if (flow.incompleteEffectInstructions.empty())
+      return;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            instruction.dispatch != CallDispatch::Virtual ||
+            !instruction.functionTarget || instruction.lambdaTarget ||
+            std::find(flow.incompleteEffectInstructions.begin(),
+                      flow.incompleteEffectInstructions.end(),
+                      instruction.id) ==
+                flow.incompleteEffectInstructions.end())
+          continue;
+        const auto *target =
+            program.findFunctionInstance(*instruction.functionTarget);
+        if (!target || !target->declaredStores.empty() ||
+            std::none_of(instruction.operands.begin(),
+                         instruction.operands.end(),
+                         [&](const MirOperand &operand) {
+                           const auto *place = body.findPlace(operand.place);
+                           const SemanticType &type =
+                               operand.type.kind == SemanticType::Unknown &&
+                                       place
+                                   ? place->type
+                                   : operand.type;
+                           return type.kind == SemanticType::Reference &&
+                                  type.referenceAccess == AccessMode::Mutable &&
+                                  type.arguments.size() == 1 &&
+                                  type.arguments.front().kind ==
+                                      SemanticType::Class;
+                         }))
+          continue;
+        // Inputs known to hold nothing give the override nothing to keep.
+        if (const auto read = flow.reads.find(instruction.id);
+            read != flow.reads.end() && read->second && read->second->empty())
+          continue;
+        result.errors.push_back(
+            {.bodyKind = body.kind,
+             .owner = owner,
+             .block = block.id,
+             .instruction = instruction.id,
+             .message = "unresolved stores may keep what an object holds",
              .borrow = {.kind =
                             MirBorrowRejectionKind::UnrepresentedRetention}});
         return;

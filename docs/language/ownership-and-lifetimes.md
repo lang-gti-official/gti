@@ -829,7 +829,11 @@ with the object, so the vector cannot be read, cleared or dropped after that,
 whether `s` was a local, an element (`xs[0u64]`, `xs.front()`) or a pointee
 (`*u`) (`GTI-S2017`). A virtual call given such an object (`int poll(mut Bin&
 b)`) is assumed to do the same, since any override may call the object's own
-methods.
+methods, whatever the call returns when its result owns its data
+(`std::string`, `std::vector<int>`, a struct of numbers). When its result could
+hold a borrow (`std::string_view`), nothing says where the override keeps what
+the object holds, and the call is rejected while the object holds borrows
+(`GTI-S2017`).
 
 A constructor's lifetimes declare stores into the object it constructs the
 same way:
