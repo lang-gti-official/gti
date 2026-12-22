@@ -7604,7 +7604,12 @@ drop identity: the consumer's prepared slot is initialized only after the
 producer succeeds. A fresh class constructor used as
 a prepared by-value argument has the same requirement, including when the class has no active
 cleanup. Fixed source expressions before a pack expansion use the same
-evaluation context as ordinary arguments. The verifier independently derives
+evaluation context as ordinary arguments. A fixed closure input uses its
+ordinary copy or move stage, including cleanup of captured owners. When
+one trailing pack binding represents zero or multiple concrete parameter
+slots, the verifier checks its exact suffix before reconstructing entry
+dependencies for the fixed prefix, including enum alternatives.
+The verifier independently derives
 that context from the exact indexed `CallInput`; earlier prepared owners remain
 live until invocation and are unwound if construction fails. Other constructor
 destinations retain their own publication contracts. Scalar values

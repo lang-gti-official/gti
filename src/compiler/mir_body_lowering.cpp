@@ -12132,6 +12132,15 @@ private:
             return std::nullopt;
           return HirCallInputKind::Value;
         }
+        case SemanticType::Lambda:
+          // Fixed arguments preceding an expansion still use ordinary
+          // closure staging. Borrowed captures need explicit HIR evidence.
+          if (input.info.type != parameter ||
+              (input.info.traits.containsBorrowedState &&
+               (input.kind != HirValueKind::Lambda ||
+                input.captureBorrowDependencies.empty())))
+            return std::nullopt;
+          [[fallthrough]];
         case SemanticType::Class:
           if (input.info.category == ValueCategory::Place &&
               input.info.traits.copyable) {
