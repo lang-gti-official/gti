@@ -3168,7 +3168,8 @@ private:
         if (kind == PayloadExtractionKind::MoveValue &&
             !addressValue(session.mir(), instruction.info.type) &&
             lifetimes.needsMoveState(instruction.info.type))
-          throw std::logic_error("LLVM payload move keeps its source's state");
+          throw BackendUnsupportedError(
+              "a payload moved out that keeps its source's state");
         if (kind == PayloadExtractionKind::MoveValue &&
             addressValue(session.mir(), instruction.info.type)) {
           auto *target = destination(*instruction.result);

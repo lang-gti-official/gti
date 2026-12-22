@@ -2268,8 +2268,10 @@ std::pair<llvm::Value *, llvm::Value *> rootWords(Session &session,
   else if (place.root == MirPlaceRootKind::Symbol)
     id = place.symbol;
   // A parameter pack element is its own object, registered by address as
-  // before; so is a root this body has no exact storage for.
-  if (!id || id > UINT32_MAX || !memory.rootStorage(place) ||
+  // before; so is a root this body has no exact storage for. A name a
+  // destructuring introduces is its binding's: found by address, a later
+  // object of the frame at that address would inherit its root.
+  if (!id || id > UINT32_MAX || !memory.heldStorage(place) ||
       (!place.projections.empty() &&
        place.projections.front().kind == MirProjectionKind::PackElement))
     return {};
