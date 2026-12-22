@@ -457,11 +457,19 @@ def run(case):
         {"restored": restored, "records": records, "targets": targets, "project": project,
          "validated": validated}[case]()
         return
+    # clean-early and clean-late split the clean case's modes in two, each
+    # in its own transcript to keep it under half its time limit. The first
+    # mode a run builds is the one the others must equal; clean-late builds
+    # cold again for the stores its later modes read.
+    modes = {"clean-early": ("off", "cold", "warm"),
+             "clean-late": ("cold", "libraries", "no-libraries", "no-proofs")}.get(case, tuple(MODES))
+    case = "clean" if case.startswith("clean-") else case
     edits = CASES[case]
     namespace = secrets.token_hex(32)
     try:
         expected = None
-        for mode, settings in MODES.items():
+        for mode in modes:
+            settings = MODES[mode]
             if case == "seeded" and mode == "cold":
                 # A project that already holds records saves no proof: the
                 # next build, which starts with none, prepares its own.

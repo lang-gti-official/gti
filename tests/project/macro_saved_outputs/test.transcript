@@ -1,4 +1,4 @@
 // Saving macro producers, libraries and results never changes what a build
-// writes or reports: a package library, its consumer, and every build record;
-// under GTI_COMPILER_VALIDATION too, over a kept build directory.
-$ python3 check.py "$GTI" clean validated
+// writes: under GTI_COMPILER_VALIDATION, over a kept build directory. The
+// clean case is in macro_saved_outputs_clean and macro_saved_outputs_stores.
+$ python3 check.py "$GTI" validated
