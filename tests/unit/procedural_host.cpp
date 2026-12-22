@@ -1100,3 +1100,48 @@ GTI_UNIT_TEST(procedural_import_refused) {
   return 0;
 }
 } // namespace
+
+namespace {
+using namespace lang;
+// A macro image whose data addresses a constant is a compiler defect
+// (R-5): checkMacroImage throws ProceduralImageDefect naming the target,
+// and the report the worker engine prints is an internal compiler error
+// naming the macro. Text may be addressed; a declaration has no data.
+GTI_UNIT_TEST(procedural_image_defect) {
+  llvm::LLVMContext context;
+  llvm::Module module("image", context);
+  auto *i32 = llvm::Type::getInt32Ty(context);
+  auto *ptr = llvm::PointerType::get(context, 0);
+  const auto data = llvm::GlobalValue::PrivateLinkage;
+  auto *text = new llvm::GlobalVariable(
+      module, llvm::ArrayType::get(llvm::Type::getInt8Ty(context), 1), true,
+      data,
+      llvm::ConstantAggregateZero::get(
+          llvm::ArrayType::get(llvm::Type::getInt8Ty(context), 1)),
+      "gti.text.0");
+  new llvm::GlobalVariable(module, ptr, true, data, text, "gti.constant.1");
+  new llvm::GlobalVariable(module, i32, true,
+                           llvm::GlobalValue::ExternalLinkage, nullptr,
+                           "gti.constant.declared");
+  checkMacroImage(module);
+  auto *one = new llvm::GlobalVariable(module, i32, true, data,
+                                       llvm::ConstantInt::get(i32, 3),
+                                       "gti.constant.2");
+  new llvm::GlobalVariable(
+      module, llvm::StructType::get(context, {i32, ptr}), true, data,
+      llvm::ConstantStruct::getAnon({llvm::ConstantInt::get(i32, 1), one}),
+      "gti.constant.3");
+  try {
+    checkMacroImage(module);
+    require(false, "an image addressing a constant was accepted");
+  } catch (const ProceduralImageDefect &defect) {
+    const std::string report =
+        proceduralImageDefectReport("choose", defect.what());
+    require(report == "internal compiler error: native code for the "
+                      "procedural macro 'choose' is defective: its image "
+                      "holds the address of gti.constant.2",
+            report.c_str());
+  }
+  return 0;
+}
+} // namespace

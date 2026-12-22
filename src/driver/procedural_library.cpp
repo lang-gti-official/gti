@@ -179,17 +179,26 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
         result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
         (!origin && !failedBlock))
       return false;
-    if (plan.isMacro() && !plan.addressHoldingConstants().empty())
-      return true;
+    // In a macro with holders, any read can land in a holder's copy and
+    // first-use the constants its addresses name (ChargeRead): a place, a
+    // loan or a value that designates a place. A body's entry reads the
+    // sources of its entry loans.
+    const bool holders =
+        plan.isMacro() && !plan.addressHoldingConstants().empty();
     const auto named = [&](const MirOperand &operand) {
+      if (holders && operand.kind != MirOperandKind::Constant)
+        return true;
       const auto *place =
           operand.place ? checked->findPlace(operand.place) : nullptr;
       return place && place->root == MirPlaceRootKind::Symbol &&
              findMirConstantStorage(plan.mir(), place->symbol);
     };
     if (!origin)
-      return failedBlock->terminator.value &&
-             named(*failedBlock->terminator.value);
+      return (failedBlock->terminator.value &&
+              named(*failedBlock->terminator.value)) ||
+             (holders && failedBlock->id == checked->entry &&
+              std::ranges::any_of(checked->loans,
+                                  [](const auto &loan) { return loan.entry; }));
     return std::ranges::any_of(origin->operands, named) ||
            (origin->receiver && named(*origin->receiver));
   }();

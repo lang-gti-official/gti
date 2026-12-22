@@ -8,7 +8,12 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
+namespace llvm {
+class Module;
+}
 namespace lang {
 class VerifiedMacroUnit;
 
@@ -593,6 +598,13 @@ proceduralFailure(const MirInstruction &, DefinedFailureCode);
 struct ProceduralImageDefect : std::logic_error {
   using std::logic_error::logic_error;
 };
+// Throws ProceduralImageDefect if a macro image's data addresses anything
+// but text. ProceduralObject::emit runs it on every macro image; it is the
+// only producer of macro images, and its one caller (the worker engine)
+// reports the defect as proceduralImageDefectReport, then aborts.
+void checkMacroImage(const llvm::Module &);
+std::string proceduralImageDefectReport(std::string_view macro,
+                                        std::string_view defect);
 
 class ProceduralObject final {
 public:

@@ -2874,6 +2874,34 @@ void requireInline(const llvm::Module &module) {
   }
 }
 } // namespace
+// A macro image holds no constant's address: a constant whose value holds
+// addresses has zero there, and the request fills its own copy in
+// (ProceduralWork::fillAddresses). Only text may be addressed.
+void checkMacroImage(const llvm::Module &module) {
+  for (const auto &global : module.globals()) {
+    if (!global.hasInitializer())
+      continue;
+    std::vector<const llvm::Constant *> pending{global.getInitializer()};
+    while (!pending.empty()) {
+      const auto *item = pending.back();
+      pending.pop_back();
+      if (const auto *target = llvm::dyn_cast<llvm::GlobalValue>(item)) {
+        if (!target->getName().starts_with("gti.text"))
+          throw ProceduralImageDefect("its image holds the address of " +
+                                      target->getName().str());
+        continue;
+      }
+      for (const auto &operand : item->operands())
+        if (const auto *constant = llvm::dyn_cast<llvm::Constant>(operand))
+          pending.push_back(constant);
+    }
+  }
+}
+std::string proceduralImageDefectReport(std::string_view macro,
+                                        std::string_view defect) {
+  return "internal compiler error: native code for the procedural macro '" +
+         std::string(macro) + "' is defective: " + std::string(defect);
+}
 ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
                                         std::string *ir) {
   native_llvm::Session session(plan);
@@ -2887,26 +2915,8 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
           !global.getValueType()->isArrayTy() ||
           !global.getValueType()->getArrayElementType()->isIntegerTy(8))))
       throw BackendUnsupportedError("unexpected procedural module data");
-  // A macro image holds no constant's address: a constant whose value holds
-  // addresses has zero there, and the request fills its own copy in
-  // (ProceduralWork::fillAddresses). Only text may be addressed.
   if (plan.isMacro())
-    for (const auto &global : session.module().globals()) {
-      std::vector<const llvm::Constant *> pending{global.getInitializer()};
-      while (!pending.empty()) {
-        const auto *item = pending.back();
-        pending.pop_back();
-        if (const auto *target = llvm::dyn_cast<llvm::GlobalValue>(item)) {
-          if (!target->getName().starts_with("gti.text"))
-            throw ProceduralImageDefect("its image holds the address of " +
-                                        target->getName().str());
-          continue;
-        }
-        for (const auto &operand : item->operands())
-          if (const auto *constant = llvm::dyn_cast<llvm::Constant>(operand))
-            pending.push_back(constant);
-      }
-    }
+    checkMacroImage(session.module());
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
   inlineCopies(session.module());
