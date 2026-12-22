@@ -9,6 +9,8 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace lang::mir_detail {
 namespace {
@@ -35,24 +37,28 @@ public:
       verifyMovedBorrows(function.body, function.id);
       verifyHeldBorrows(function.body, function.id);
       verifyUnknownCallStores(function.body, function.id);
+      verifyUnknownOpaqueStores(function.body, function.id);
       verifyErasedStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
       verifyReferentStores(constructor.body, constructor.id);
       verifyMovedBorrows(constructor.body, constructor.id);
       verifyHeldBorrows(constructor.body, constructor.id);
+      verifyUnknownOpaqueStores(constructor.body, constructor.id);
       verifyErasedStores(constructor.body, constructor.id);
     }
     for (const auto &destructor : program.destructorInstances()) {
       verifyReferentStores(destructor.body, destructor.id);
       verifyMovedBorrows(destructor.body, destructor.owner);
       verifyHeldBorrows(destructor.body, destructor.owner);
+      verifyUnknownOpaqueStores(destructor.body, destructor.owner);
       verifyErasedStores(destructor.body, destructor.owner);
     }
     for (const auto &lambda : program.lambdaInstances()) {
       verifyReferentStores(lambda.body, lambda.id);
       verifyMovedBorrows(lambda.body, lambda.id);
       verifyHeldBorrows(lambda.body, lambda.id);
+      verifyUnknownOpaqueStores(lambda.body, lambda.id);
       verifyErasedStores(lambda.body, lambda.id);
     }
     for (const auto &instance : program.classInstances()) {
@@ -78,6 +84,7 @@ private:
   MirCarrierAnalysis &carrierAnalysis;
   MirVerificationResult result;
   std::unordered_map<const MirBody *, MirCarrierFlow> flows;
+  std::vector<std::pair<SemanticType, bool>> opaqueTypes;
   std::unordered_map<std::size_t, MirRetainingStoreEffects> retainingWrites;
 
   const MirCarrierFlow &carriers(const MirBody &body) {
@@ -872,6 +879,119 @@ private:
                             MirBorrowRejectionKind::UnrepresentedRetention}});
         break;
       }
+  }
+
+  // RFC 0003 M6: a value whose borrows no field path of its type names, such
+  // as a container whose elements borrow, moves those borrows into whatever
+  // keeps it. A call whose own stores are unknown may keep such a value in
+  // any storage it can write, and no summary says which, so the loan check
+  // could not keep the value's owners borrowed for as long as that storage
+  // holds it. Unknown is never "stores nothing": the call is rejected. Calls
+  // whose store targets are known are widened by carrier flow instead.
+  void verifyUnknownOpaqueStores(const MirBody &body, std::size_t owner) {
+    const auto &flow = carriers(body);
+    if (flow.incompleteEffectInstructions.empty())
+      return;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            instruction.dispatch != CallDispatch::Static ||
+            !instruction.functionTarget ||
+            std::none_of(instruction.operands.begin(),
+                         instruction.operands.end(),
+                         [&](const auto &operand) {
+                           return opaqueOperand(operand.type);
+                         }) ||
+            std::find(flow.incompleteEffectInstructions.begin(),
+                      flow.incompleteEffectInstructions.end(),
+                      instruction.id) ==
+                flow.incompleteEffectInstructions.end())
+          continue;
+        // Arguments known to hold nothing give the call nothing to keep.
+        if (const auto read = flow.argumentReads.find(instruction.id);
+            read != flow.argumentReads.end() && read->second &&
+            read->second->empty())
+          continue;
+        const auto *target =
+            program.findFunctionInstance(*instruction.functionTarget);
+        bool writable =
+            !target || (instruction.receiver &&
+                        receiverAllowsMutation(target->receiverMutability));
+        for (const auto &operand : instruction.operands)
+          writable =
+              writable || (operand.type.kind == SemanticType::Reference &&
+                           operand.type.referenceAccess == AccessMode::Mutable);
+        if (!writable)
+          continue;
+        if (target && (retainedBy(*target).complete ||
+                       carrierAnalysis.functionTargets(target->id) ||
+                       keepsEveryOpaqueInput(instruction, *target)))
+          continue;
+        result.errors.push_back(
+            {.bodyKind = body.kind,
+             .owner = owner,
+             .block = block.id,
+             .instruction = instruction.id,
+             .message = "unresolved stores may keep a value that borrows",
+             .borrow = {.kind =
+                            MirBorrowRejectionKind::UnrepresentedRetention}});
+        return;
+      }
+  }
+
+  // Whether a partial summary already moves each opaque argument into every
+  // storage the call can write, as `vector::push_back` of a container whose
+  // elements' cleanup reads a borrow does. Its other unknown effects then
+  // cannot keep that argument anywhere the caller does not already account
+  // for, as for a carrier element. A pack is not mapped, so it is not kept.
+  bool keepsEveryOpaqueInput(const MirInstruction &instruction,
+                             const MirFunctionInstance &target) {
+    if (target.parameterBindings.size() != target.parameterTypes.size() ||
+        target.parameterTypes.size() != instruction.operands.size())
+      return false;
+    std::vector<MirCarrierRoot> destinations;
+    if (instruction.receiver && target.owner && !target.staticMember &&
+        receiverAllowsMutation(target.receiverMutability))
+      destinations.push_back({MirPlaceRootKind::This, 0});
+    std::vector<MirCarrierRoot> inputs;
+    for (std::size_t index = 0; index < target.parameterTypes.size(); ++index) {
+      const auto &type = target.parameterTypes[index];
+      const MirCarrierRoot formal{MirPlaceRootKind::Binding,
+                                  target.parameterBindings[index]};
+      if (type.kind == SemanticType::Reference &&
+          type.referenceAccess == AccessMode::Mutable)
+        destinations.push_back(formal);
+      if (opaqueOperand(instruction.operands[index].type))
+        inputs.push_back(formal);
+    }
+    const auto &effects = retainedBy(target).effects;
+    return !destinations.empty() &&
+           std::all_of(inputs.begin(), inputs.end(), [&](const auto &input) {
+             return std::all_of(
+                 destinations.begin(), destinations.end(),
+                 [&](const auto &destination) {
+                   return std::any_of(
+                       effects.begin(), effects.end(), [&](const auto &effect) {
+                         return effect.source == input &&
+                                effect.destination == destination;
+                       });
+                 });
+           });
+  }
+
+  // Whether a by-value operand of this type holds borrows no field path of
+  // its type names. A body asks about the same few types many times.
+  bool opaqueOperand(const SemanticType &type) {
+    if (type.kind != SemanticType::Class && type.kind != SemanticType::Enum &&
+        type.kind != SemanticType::Array)
+      return false;
+    for (const auto &[known, answer] : opaqueTypes)
+      if (known == type)
+        return answer;
+    const bool answer = opaqueBorrowResult(program, type);
+    opaqueTypes.emplace_back(type, answer);
+    return answer;
   }
 
   // A callee whose signature lets it keep a borrow of a reference argument

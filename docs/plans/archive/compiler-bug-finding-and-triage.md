@@ -4,7 +4,7 @@
 > current capability inventory. The bounded campaign and its evidence below
 > retain their recorded scope; later interaction tooling is documented in
 > [`docs/architecture/verification.md`](../../architecture/verification.md).
-> Use [the implementation sequence](../implementation-sequence.md) for new work.
+> Use [the implementation sequence](implementation-sequence.md) for new work.
 
 Status: the bounded `Q-FUZZ-01A` through `Q-FUZZ-01D` campaign is implemented.
 Capture/replay and resumable reduction have deterministic CTests. Opt-in
@@ -43,7 +43,7 @@ The same path applies to parser crashes, malformed diagnostics, optimizer
 drift, native-compilation failures, and runtime miscompilation.
 
 Operational ordering remains tracked in
-[`implementation-sequence.md`](../implementation-sequence.md) under
+[`implementation-sequence.md`](implementation-sequence.md) under
 `Q-FUZZ-01`. Its prerequisite, `C-MIG-02`, is complete. This document narrows
 that broad row to the tools with the best expected return for modest
 implementation effort.

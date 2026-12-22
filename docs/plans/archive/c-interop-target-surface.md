@@ -16,7 +16,7 @@ and [raw pointers](../../language/raw-pointers.md) for those rules and examples.
 > `examples/`, because the examples directory is part of the MIR census.
 
 GLFW 3.4 is the named acceptance client for
-[`S-FFI-02`](../implementation-sequence.md). A binding attempt at 0.199.0 bound
+[`S-FFI-02`](implementation-sequence.md). A binding attempt at 0.199.0 bound
 3 of 5 records and roughly 90 functions using only the earlier boundary. GLFW
 3.4 declares 124 public `GLFWAPI` functions. The completed fixture declares all
 124, all five public records, every callback typedef, the three GLFW opaque

@@ -1,0 +1,10 @@
+// A step limit reached while destroying a payload enum field whose payload has a destructor is reported as the
+// step limit, not as a missing destructor body or unsupported operands.
+//@ constexpr-steps: 74
+import std.memory;
+class In { public: mut int* c = nullptr; constexpr In(mut int* q) : c(q) {} ~In() { unsafe { *this.c = *this.c + 1; } } };
+enum E { none, one(In v) };
+class K { public: mut E e; mut E f; constexpr K(mut int* q) : e(E::one(In(q))), f(E::one(In(q))) {} };
+constexpr int helper() { mut int n = 0; { unsafe { mut int* q = &n; K k = K(q); } } return n; }
+constexpr int result_value = helper();  //~ ERROR GTI-S2057 The initializer for constexpr binding 'result_value' exceeded the compiler's bounded evaluation limit. The request used all 74 steps of its constant-evaluation execution-step limit while executing 'helper'.
+int main() { return result_value == 2 ? 0 : 1; }

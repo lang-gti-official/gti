@@ -1,0 +1,51 @@
+// While a by-value carrier or a container holds a reference into an element
+// of a `mut` method's read-only result, the receiver stays exclusively
+// borrowed. A shared reborrow of the receiver (`Lens& shell = lens`) or of
+// its stored reference (`Store& q = lens.s`) could reset the ref_cell and
+// free the element, so each reborrow is rejected.
+import std.ref_cell;
+import std.vector;
+
+struct Store {
+  mut std::ref_cell<std::vector<int>> cell;
+  Store() : cell(std::ref_cell<std::vector<int>>(std::vector<int>())) {}
+  void reset() { std::vector<int> old = this.cell.replace(std::vector<int>()); }
+};
+struct Lens {
+  mut Store& s;
+  Lens(mut Store& s) : s(s) {}
+  std::vector<int>& items() mut { return this.s.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.s.cell.replace(std::vector<int>()); }
+};
+struct Keep {
+  int& r;
+  Keep(int& r) : r(r) {}
+};
+struct Pack {
+  Keep k;
+  Pack(Keep k) : k(k) {}
+};
+
+int pack_then_shell_reset(mut Lens& lens) {
+  Pack p{Keep(lens.items()[0])};
+  Lens& shell = lens;  //~ ERROR GTI-S2017
+  shell.reset();
+  return p.k.r;
+}
+
+int pack_then_field_reset(mut Lens& lens) {
+  Pack p{Keep(lens.items()[0])};
+  Store& q = lens.s;  //~ ERROR GTI-S2017
+  q.reset();
+  return p.k.r;
+}
+
+int container_then_shell_reset(mut Lens& lens) {
+  mut std::vector<Keep> ks{};
+  ks.push_back(Keep(lens.items()[0]));
+  Lens& shell = lens;  //~ ERROR GTI-S2017
+  shell.reset();
+  return ks[0].r;
+}
+
+int main() { return 0; }

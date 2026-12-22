@@ -83,6 +83,9 @@ public:
       std::shared_ptr<const ArchivedPackageInputs> inputs) {
     archivedPackage = std::move(inputs);
   }
+  // For short-lived caches shared by independent graphs with no editor
+  // generations. Re-read disk bytes before each lexical cache lookup.
+  void cacheFilesByContent() { readForCache = true; }
   void setErrorLimit(std::size_t limit) { errorLimit = limit; }
   void setCompileLimits(CompileLimits limits,
                         std::function<bool()> cancelled = {}) {
@@ -177,6 +180,7 @@ private:
   std::unordered_set<std::string> installedProviders;
   std::unordered_set<std::string> archivedEmbeddedInputs;
   bool entrySourceConsumed = false;
+  bool readForCache = false;
   std::optional<std::size_t> completionOffset;
   TargetInfo targetInfo = TargetInfo::host();
   std::unordered_set<std::string> activeFlags;

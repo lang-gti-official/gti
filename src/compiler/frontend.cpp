@@ -18,6 +18,7 @@
 #include "gti/source_owner.h"
 #include "gti/support.h"
 #include "gti/syntax_capture.h"
+#include "gti/test_case.h"
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
 #include "mir_body_verification_key.h"
@@ -35,6 +36,7 @@
 #include <filesystem>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -46,6 +48,47 @@
 
 namespace lang {
 namespace {
+std::string testCaseName(const std::string &scope, const FunctionDecl &function,
+                         const FunctionAttribute &attribute) {
+  auto name = scope + function.name().lexeme;
+  if (attribute.argument)
+    name += "/" + std::get<std::string>(attribute.argument->literal);
+  return name;
+}
+
+// Only namespace functions can be tests. Follow the same active branches
+// as declaration registration. This walk must never evaluate test arguments
+// or expand a procedural call just to decide whether to build a suite.
+bool collectWrittenTests(const StmtList &statements, const std::string &scope,
+                         const TargetInfo &target, bool entry, bool &hasMain,
+                         std::vector<std::string> &names) {
+  for (const auto &statement : statements) {
+    if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
+      if (!collectWrittenTests(space->declarations(),
+                               scope + space->name().lexeme + "::", target,
+                               entry, hasMain, names))
+        return false;
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(statement.get())) {
+      if (const auto *branch = conditional->activeBranch(target))
+        if (!collectWrittenTests(*branch, scope, target, entry, hasMain, names))
+          return false;
+    } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
+      if (entry && scope.empty() && function->name().lexeme == "main")
+        hasMain = true;
+      for (const auto &attribute : function->functionAttributes()) {
+        if (attribute.name.lexeme != "test")
+          continue;
+        if (function->definitionOwner() || !function->body() ||
+            (attribute.argument && !validTestCaseLabel(std::get<std::string>(
+                                       attribute.argument->literal))))
+          return false;
+        names.push_back(testCaseName(scope, *function, attribute));
+      }
+    }
+  }
+  return true;
+}
 
 // Desugar named cases to ordinary zero-argument functions in the declaration's
 // own source unit and namespace. Parsed/cache-owned AST stays immutable. All
@@ -146,14 +189,59 @@ StmtList expandNamedTestCases(const StmtList &written, const std::string &scope,
           TypeRef(voidToken), name, std::vector<GenericParameter>{},
           std::vector<Parameter>{},
           std::make_unique<BlockStmt>(std::move(body)));
-      wrapper->markGeneratedTestCase(
-          scope + function->name().lexeme + "/" +
-              std::get<std::string>(attribute.argument->literal),
-          function);
+      wrapper->markGeneratedTestCase(testCaseName(scope, *function, attribute),
+                                     function);
       result.push_back(std::move(wrapper));
     }
   }
   return result;
+}
+
+using TestCaseFunctions = std::unordered_map<std::string, std::string>;
+
+bool isSuiteUnit(const SourceGraph &graph, const SourceUnit &entry,
+                 const SourceUnit &unit) {
+  return !graph.isCompilerTrusted(unit.id) &&
+         unit.packageIdentity == entry.packageIdentity;
+}
+
+// Propose the dispatcher calls from expanded syntax. The checked catalog
+// below still owns eligibility, uniqueness and the callable for each case.
+bool predictTestCases(std::span<const StmtPtr> statements,
+                      const std::string &scope, const TargetInfo &target,
+                      bool inEntryUnit, TestCaseFunctions &cases) {
+  for (const auto &statement : statements) {
+    if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
+      if (!predictTestCases(space->declarations(),
+                            scope + space->name().lexeme + "::", target,
+                            inEntryUnit, cases))
+        return false;
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(statement.get())) {
+      if (const StmtList *branch = conditional->activeBranch(target))
+        if (!predictTestCases(*branch, scope, target, inEntryUnit, cases))
+          return false;
+    } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
+      // Let ordinary checking diagnose a written hosted entry and any
+      // annotated cases together.
+      if (inEntryUnit && scope.empty() && function->name().lexeme == "main")
+        return false;
+      const auto &generatedCase = function->generatedTestCaseName();
+      if (generatedCase.empty() &&
+          std::ranges::none_of(function->functionAttributes(),
+                               [](const auto &a) {
+                                 return a.name.lexeme == "test" && !a.argument;
+                               }))
+        continue;
+      const std::string qualified = scope + function->name().lexeme;
+      if (!cases
+               .emplace(generatedCase.empty() ? qualified : generatedCase,
+                        qualified)
+               .second)
+        return false;
+    }
+  }
+  return true;
 }
 
 std::string testSelectorLiteral(std::string_view value) {
@@ -345,6 +433,10 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
   if (borrow.kind == MirBorrowRejectionKind::ParentUse)
     return "Cannot use a parent loan while an overlapping child reborrow may "
            "still be live.";
+  if (borrow.instruction == MirInstructionKind::Borrow && !borrow.write &&
+      borrow.exclusiveLoan)
+    return "Cannot borrow storage while a reference obtained through a "
+           "mutable borrow of it may still be live.";
   if (borrow.instruction == MirInstructionKind::Borrow)
     return borrow.write || borrow.loanAccess == AccessMode::ReadOnly
                ? "Cannot create a mutable borrow while an overlapping borrow "
@@ -363,6 +455,9 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
   if (borrow.write)
     return "Cannot assign to storage while an overlapping borrow may still "
            "be live.";
+  if (borrow.exclusiveLoan)
+    return "Cannot read storage while a reference obtained through a mutable "
+           "borrow of it may still be live.";
   return "Cannot read storage while an overlapping mutable borrow may still "
          "be live.";
 }
@@ -395,14 +490,12 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
             "not merely until its last read. End the carrier's scope before "
             "accessing the owner again.");
       else if (explained->laterUse) {
-        const bool loopUse =
-            explained->laterUse->source == diagnostic.primary.source &&
-            explained->laterUse->start < diagnostic.primary.start;
         diagnostic.related.push_back(
             {*explained->laterUse,
-             loopUse ? "The borrowed value can be used again here on a later "
-                       "loop iteration."
-                     : "The borrowed value is used later here."});
+             explained->laterIteration
+                 ? "The borrowed value can be used again here on a later "
+                   "loop iteration."
+                 : "The borrowed value is used later here."});
         diagnostic.hints.emplace_back(
             explained->temporaryDestroyed
                 ? "Store the temporary in a named local that outlives every "
@@ -782,6 +875,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       check.diagnostics.back().hints.emplace_back(
           "Store a copy instead, such as a std::string.");
   };
+  const std::string expiredBorrow =
+      "Cannot use a borrowed value after its owner or retained dependency has "
+      "become unavailable.";
   // A body's user rejection explains why its construction stopped; any
   // structural failure it caused in the same body is a consequence of that
   // rejection, not an internal error.
@@ -987,6 +1083,23 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                              error.borrow);
         continue;
       }
+    // So does its report of an element whose borrow ended: name the read.
+    if (error.borrow.kind == MirBorrowRejectionKind::ExpiredDependency &&
+        !error.source) {
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const auto *block = lowered ? lowered->findBlock(error.block) : nullptr;
+      const HirValue *read = nullptr;
+      if (block && source)
+        for (const MirInstruction &instruction : block->instructions)
+          if (instruction.id == error.instruction && instruction.hirValue)
+            read = source->findValue(instruction.hirValue);
+      if (read && read->source) {
+        add(tokenSpan(expressionAnchorToken(*read->source)), expiredBorrow,
+            "GTI-S2017");
+        continue;
+      }
+    }
     if (error.borrow.kind == MirBorrowRejectionKind::None || !error.source) {
       check.internal = true;
       continue;
@@ -1038,10 +1151,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         addGuarded(tokenSpan(expressionAnchorToken(*stored->source)));
         continue;
       }
-      add(*error.source,
-          "Cannot use a borrowed value after its owner or retained dependency "
-          "has become unavailable.",
-          "GTI-S2017", &error);
+      add(*error.source, expiredBorrow, "GTI-S2017", &error);
     } else if (error.borrow.kind == MirBorrowRejectionKind::Escape)
       addExplainedEscape(*error.source, error.body.kind, error.body.owner,
                          error.borrow);
@@ -1466,6 +1576,23 @@ private:
   std::vector<std::vector<const SourceDependency *>> dependenciesBySource;
 };
 
+// The postfix macro forms take '(' or '{' after the bang. A free or
+// qualified callee ends in an identifier, or in a generic parameter list
+// before the bang. This also covers source groups captured by the lexer.
+bool hasMacroInvocation(std::span<const Token> tokens) {
+  for (std::size_t i = 1; i + 1 < tokens.size(); ++i) {
+    if (tokens[i].kind != TokenKind::BANG ||
+        (tokens[i + 1].kind != TokenKind::LEFT_PAREN &&
+         tokens[i + 1].kind != TokenKind::LEFT_BRACE))
+      continue;
+    const auto before = tokens[i - 1].kind;
+    if (before == TokenKind::IDENTIFIER || before == TokenKind::GREATER ||
+        before == TokenKind::SHIFT_RIGHT)
+      return true;
+  }
+  return false;
+}
+
 FrontendUnitCacheKey unitCacheKey(const FrontendOptions &options,
                                   const SourceUnit &unit,
                                   std::string_view context,
@@ -1517,6 +1644,39 @@ std::size_t estimatedTokenBytes(const std::vector<Token> &tokens) {
 }
 
 } // namespace
+
+std::optional<std::vector<std::string>>
+writtenTestCases(const SourceGraph &graph, const SourceManager &sources,
+                 const TargetInfo &target) {
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry)
+    return std::nullopt;
+  bool hasMain = false;
+  std::vector<std::string> names;
+  for (const auto id : graph.compilationOrder()) {
+    const auto *unit = graph.findUnit(id);
+    if (!unit)
+      return std::nullopt;
+    if (graph.isCompilerTrusted(id) ||
+        unit->packageIdentity != entry->packageIdentity)
+      continue;
+    const auto *source = sources.find(unit->path.string());
+    if (!source || !unit->tokens || unit->compiledTemplate)
+      return std::nullopt;
+    Parser parser(*unit->tokens, *source);
+    parser.setErrorLimit(1);
+    auto parsed = parser.parse();
+    if (parser.hadError() ||
+        !collectWrittenTests(parsed.declarations(), "", target, unit == entry,
+                             hasMain, names))
+      return std::nullopt;
+  }
+  std::sort(names.begin(), names.end());
+  if (hasMain != names.empty() ||
+      std::adjacent_find(names.begin(), names.end()) != names.end())
+    return std::nullopt;
+  return names;
+}
 
 std::string frontendCacheContext(const FrontendOptions &options) {
   // Lexical and parsed cache rows are keyed by the syntax identity alone.
@@ -1631,18 +1791,29 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   return preamble;
 }
 
-// Both discovery and a speculative rebuild construct exactly the same
-// compiler-generated entry. It is always subjected to normal checking.
+struct Frontend::TestDispatcherPrediction {
+  TestCaseFunctions cases;
+  bool verified = false;
+};
+
+// Both syntax prediction and ordinary discovery construct the same
+// compiler-generated entry through the normal checking pipeline.
 bool Frontend::appendTestDispatcher(
     FrontendResult &result, SourceUnit &entry,
     const std::unordered_map<std::string, std::string> &caseFunctions) {
   const std::string *original = result.sources.find(entry.path.string());
   const std::string prefix = original == nullptr ? std::string{} : *original;
+  std::vector<const TestCaseFunctions::value_type *> orderedCases;
+  orderedCases.reserve(caseFunctions.size());
+  for (const auto &testCase : caseFunctions)
+    orderedCases.push_back(&testCase);
+  std::ranges::sort(orderedCases, {}, [](const auto *testCase) {
+    return std::string_view(testCase->first);
+  });
   // Generated locals must not collide with an annotated global
   // function: generated-call lookup may cross source-unit boundaries.
   const auto freshLocal = [&](std::string candidate) {
-    while (std::binary_search(result.testCases.begin(), result.testCases.end(),
-                              candidate))
+    while (caseFunctions.contains(candidate))
       candidate += '_';
     return candidate;
   };
@@ -1651,10 +1822,11 @@ bool Frontend::appendTestDispatcher(
   std::string dispatcher = "\nint main(int " + argcName +
                            ", std::vector<std::string> " + argvName +
                            ") {\n  if (" + argcName + " != 2) { return 2; }\n";
-  for (const std::string &name : result.testCases) {
+  for (const auto *testCase : orderedCases) {
+    const auto &[name, function] = *testCase;
     dispatcher += "  if (" + argvName +
                   "[std::size_t(1)] == " + testSelectorLiteral(name) + ") { " +
-                  caseFunctions.at(name) + "(); return 0; }\n";
+                  function + "(); return 0; }\n";
   }
   dispatcher += "  return 2;\n}\n";
   const std::string expanded = prefix + dispatcher;
@@ -1667,6 +1839,11 @@ bool Frontend::appendTestDispatcher(
     token.line += lineOffset;
     token.generated = true;
   }
+  // Keep the synthetic entry out of written name lookup, as with the
+  // parser's generated async entry. Diagnostics still refer to its "main"
+  // spelling in the generated source.
+  tokens.at(1).lexeme = "annotated test entry";
+  tokens.at(1).sourceLength = 4;
   Parser parser(std::move(tokens), expanded);
   Program generated = parser.parse();
   for (const StmtPtr &statement : generated.declarations()) {
@@ -1683,7 +1860,7 @@ bool Frontend::appendTestDispatcher(
                                   : parser.errors().front().message)}));
     return false;
   } else {
-    StmtList statements = result.program.declarations();
+    StmtList statements = result.program.takeDeclarations();
     const std::size_t insertion =
         entry.declarationStart + entry.declarationCount;
     const std::size_t count = generated.declarations().size();
@@ -1888,6 +2065,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
         progress.update(unit->path.string(), completed);
       }
       unit->declarationStart = declarations.size();
+      unit->stagedMacroCallsKnownAbsent = unit->tokens &&
+                                          !unit->compiledScalarInterface &&
+                                          !hasMacroInvocation(*unit->tokens);
       StmtList unitDeclarations;
       const auto dependencyDigest = dependencyDigests.find(unitId);
       const FrontendUnitCacheKey key =
@@ -1948,6 +2128,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               projectTemplateTokens(*recipe, parserTokens, unit->path.string());
           source = &*recipe->projectSyntax;
         }
+        if (recipe)
+          unit->stagedMacroCallsKnownAbsent = !unit->compiledScalarInterface &&
+                                              !hasMacroInvocation(parserTokens);
         Parser parser(std::move(parserTokens),
                       source ? std::string_view(*source) : std::string_view{});
         const std::size_t parseErrorLimit =
@@ -1971,6 +2154,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             result.sources.set(unit->path.string(), *recipe->projectSyntax);
           } else if (auto spelling = restoreTemplateBodies(
                          unitDeclarations, *recipe, unit->path.string())) {
+            // Restored bodies supply spelling only when they contain a
+            // macro capture. Their original tokens were not parsed above.
+            unit->stagedMacroCallsKnownAbsent = false;
             result.sources.set(unit->path.string(), std::move(*spelling));
           }
         }
@@ -2075,31 +2261,6 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     result.parsingComplete = true;
     return result;
   }
-  if (options.testCatalogHint && !options.testCatalogHint->names.empty() &&
-      options.program.testSuite && options.synthesizeTestEntry &&
-      result.syntaxValid && result.sourceValid && !options.completionOffset &&
-      options.rawPointerAudit == RawPointerAuditMode::Off) {
-    // Fresh semantic and MIR checking below authenticates the hint. Keep the
-    // original parsed graph so stale names or errors get cold diagnostics.
-    FrontendResult trial;
-    trial.program = Program(result.program.declarations());
-    trial.sources = result.sources;
-    trial.sourceGraph = result.sourceGraph;
-    trial.diagnostics = result.diagnostics;
-    trial.syntaxValid = trial.sourceValid = true;
-    trial.testCases = options.testCatalogHint->names;
-    std::unordered_map<std::string, std::string> functions;
-    for (const auto &name : trial.testCases)
-      functions.emplace(name, name);
-    auto *entry = trial.sourceGraph.findUnit(trial.sourceGraph.entryUnit());
-    if (entry && appendTestDispatcher(trial, *entry, functions)) {
-      trial = checkParsed(entryPath, std::move(trial), {}, true);
-      if (trial.canGenerateCode() && trial.diagnostics.empty()) {
-        options.testCatalogHint->reused = true;
-        return trial;
-      }
-    }
-  }
   return checkParsed(entryPath, std::move(result));
 }
 
@@ -2120,10 +2281,10 @@ Frontend::analyzeParsed(const std::filesystem::path &entryPath,
   return result;
 }
 
-FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
-                                     FrontendResult result,
-                                     const DiagnosticCheckpoint &observer,
-                                     bool predictedDispatcher) const {
+FrontendResult
+Frontend::checkParsed(const std::filesystem::path &entryPath,
+                      FrontendResult result,
+                      const DiagnosticCheckpoint &observer) const {
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
@@ -2153,6 +2314,69 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     result.program = Program(std::move(expanded));
   }
 
+  // Editor checkpoints must report only the ordinary, authoritative pass.
+  if (!options.program.testSuite || !options.synthesizeTestEntry ||
+      options.program.kind != ProgramKind::Executable || observer ||
+      !result.sourceValid || !result.syntaxValid || options.completionOffset)
+    return checkExpanded(entryPath, std::move(result), observer);
+
+  TestDispatcherPrediction prediction;
+  SourceUnit *entry =
+      result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+  if (entry == nullptr)
+    return checkExpanded(entryPath, std::move(result), observer);
+  const std::span<const StmtPtr> declarations(result.program.declarations());
+  for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
+    if (isSuiteUnit(result.sourceGraph, *entry, unit) &&
+        !predictTestCases(
+            declarations.subspan(unit.declarationStart, unit.declarationCount),
+            "", options.target, unit.id == entry->id, prediction.cases))
+      return checkExpanded(entryPath, std::move(result), observer);
+  }
+
+  const std::string entrySourcePath = entry->path.string();
+  const std::string *source = result.sources.find(entrySourcePath);
+  if (prediction.cases.empty() || source == nullptr)
+    return checkExpanded(entryPath, std::move(result), observer);
+
+  const std::string writtenSource = *source;
+  const auto writtenDigest = entry->sourceDigest;
+  const std::size_t writtenCount = entry->declarationCount;
+  const std::size_t insertion = entry->declarationStart + writtenCount;
+  const std::size_t diagnosticCount = result.diagnostics.size();
+  if (appendTestDispatcher(result, *entry, prediction.cases)) {
+    result = checkExpanded(entryPath, std::move(result), observer, &prediction);
+    if (result.cancelled || prediction.verified)
+      return result;
+
+    // Discard the speculative entry before asking ordinary discovery for
+    // diagnostics. Keep the already expanded source declarations and undo
+    // only the entry-unit changes, without copying the source graph.
+    entry = result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+    StmtList written = result.program.takeDeclarations();
+    const auto first = written.begin() + static_cast<std::ptrdiff_t>(insertion);
+    const std::size_t inserted = entry->declarationCount - writtenCount;
+    written.erase(first, first + static_cast<std::ptrdiff_t>(inserted));
+    for (auto &unit : result.sourceGraph.units) {
+      if (unit.id != entry->id && unit.declarationStart >= insertion)
+        unit.declarationStart -= inserted;
+    }
+    entry->declarationCount = writtenCount;
+    entry->sourceDigest = writtenDigest;
+    result.program = Program(std::move(written));
+    result.sources.set(entrySourcePath, writtenSource);
+    result.deferredPreambleBuild.reset();
+    result.testCases.clear();
+  }
+  result.diagnostics.resize(diagnosticCount);
+  return checkExpanded(entryPath, std::move(result), observer);
+}
+
+FrontendResult
+Frontend::checkExpanded(const std::filesystem::path &entryPath,
+                        FrontendResult result,
+                        const DiagnosticCheckpoint &observer,
+                        TestDispatcherPrediction *prediction) const {
   // Compile limits decide which constant, macro and expansion requests
   // succeed, so every semantic reuse (preamble, instance analysis) keys on
   // them; lexing and parsing do not depend on them.
@@ -2300,8 +2524,36 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
   std::unique_ptr<SemanticVisitor> semanticOwner;
   HirLoweringResult hir;
   bool includeLibraryBodies = options.lowerLibraryOnlyInstanceBodies;
-  TrustedBodyAnalysis trustedBodies = options.trustedBodies;
-  bool bindPackages = true;
+  const auto recordsApplication = [](const SourceUnit &unit) {
+    return unit.recordedBodies ||
+           std::ranges::any_of(unit.packageEntries, [](const auto &entry) {
+             return entry->application;
+           });
+  };
+  const auto &units = result.sourceGraph.sourceUnits();
+  result.preferredPackageSources =
+      options.preferPackageSources && !observer && result.sourceValid &&
+      result.syntaxValid && result.diagnostics.empty() &&
+      !result.hadSuppressedDiagnostics && !options.completionOffset &&
+      options.stopAfter == FrontendPhase::Mir &&
+      options.rawPointerAudit == RawPointerAuditMode::Off &&
+      options.program.kind == ProgramKind::Executable &&
+      !options.program.testSuite && options.lowerReachableOnly &&
+      options.lowerLibraryReachableOnly && !options.retainApplicationBodies &&
+      !options.lowerEntryUnitOnly && includeLibraryBodies &&
+      options.trustedBodies == TrustedBodyAnalysis::Reachable &&
+      std::ranges::none_of(units, recordsApplication) &&
+      std::ranges::any_of(units, [&](const SourceUnit &unit) {
+        return !unit.compiledScalarInterface &&
+               result.sources.find(unit.path.string()) &&
+               std::ranges::any_of(unit.packageEntries, [](const auto &entry) {
+                 return !entry->storage.empty();
+               });
+      });
+  TrustedBodyAnalysis trustedBodies = result.preferredPackageSources
+                                          ? TrustedBodyAnalysis::Complete
+                                          : options.trustedBodies;
+  bool bindPackages = !result.preferredPackageSources;
   const auto applyAuditPolicy = [&] {
     if (!options.reportLibraryAuditFindings)
       dropTrustedAuditFindings(result.diagnostics, result.sourceGraph);
@@ -2309,6 +2561,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       result.semanticValid = false;
   };
   for (std::size_t attempt = 0;; ++attempt) {
+    if (prediction)
+      prediction->verified = false;
     result.diagnostics.resize(preSemanticDiagnostics);
     CompileLimits semanticLimits = options.limits;
     if (semanticLimits.errorLimit != 0)
@@ -2441,21 +2695,21 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
               std::chrono::steady_clock::now() - semanticStart)
               .count());
     }
+    if (prediction && !result.semanticValid)
+      return result;
     if (result.sourceValid && result.semanticValid &&
-        options.program.testSuite && !testDiscoveryComplete &&
+        options.program.testSuite && (!testDiscoveryComplete || prediction) &&
         !options.completionOffset) {
       testDiscoveryComplete = true;
       SourceUnit *entry =
           result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
-      auto predicted = std::move(result.testCases);
       result.testCases.clear();
-      std::unordered_map<std::string, std::string> caseFunctions;
+      TestCaseFunctions caseFunctions;
       for (const FunctionInfo *function : semantic.model().testFunctions()) {
         const SourceUnit *unit =
             result.sourceGraph.findUnit(function->sourceUnit);
         if (entry != nullptr && unit != nullptr &&
-            !result.sourceGraph.isCompilerTrusted(unit->id) &&
-            unit->packageIdentity == entry->packageIdentity) {
+            isSuiteUnit(result.sourceGraph, *entry, *unit)) {
           const std::string name =
               function->declaration->generatedTestCaseName().empty()
                   ? function->qualifiedName
@@ -2471,16 +2725,15 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         }
       }
       std::sort(result.testCases.begin(), result.testCases.end());
-      if (predictedDispatcher) {
-        // Project receipts contain only ordinary identifier-named functions.
-        // Named cases and overload changes return to the authoritative path.
-        if (!entry || !result.semanticValid || result.testCases != predicted ||
+      if (prediction) {
+        if (!entry || !result.semanticValid ||
+            caseFunctions != prediction->cases ||
             !semantic.model().executableEntryDiagnostic(
                 entry->id, entry->path.string(), true) ||
-            std::any_of(
-                caseFunctions.begin(), caseFunctions.end(),
-                [](const auto &entry) { return entry.first != entry.second; }))
+            semantic.model().executableEntryDiagnostic(entry->id,
+                                                       entry->path.string()))
           return result;
+        prediction->verified = true;
       } else if (result.semanticValid && !result.testCases.empty() &&
                  entry != nullptr) {
         if (!semantic.model().executableEntryDiagnostic(entry->id,
@@ -2675,6 +2928,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
             return !row.second.record->application &&
                    !row.second.storage.empty();
           })) {
+        result.retriedPackageSources =
+            std::ranges::none_of(units, recordsApplication);
         bindPackages = false;
         trustedBodies = TrustedBodyAnalysis::Complete;
         result.mirBorrowRejected = false;
@@ -2789,6 +3044,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         !options.lowerEntryUnitOnly && bindPackages)
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
+    scope.recordWrittenUses = options.recordWrittenUses;
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
@@ -2801,12 +3057,15 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     for (const auto &entries : unit.packageEntries)
       if (entries && entries->application &&
           (!entries->implementations.empty() ||
-           !entries->pointerFunctions.empty()))
+           !entries->pointerFunctions.empty() ||
+           !entries->addressTakenLambdas.empty()))
         previous = entries.get();
   // So may an indirect call reach each function whose address it takes.
-  if (previous != nullptr && !previous->pointerFunctions.empty()) {
-    const auto names =
-        persistentInstanceIdentities(semantic.model(), hir.program).functions;
+  if (previous != nullptr && (!previous->pointerFunctions.empty() ||
+                              !previous->addressTakenLambdas.empty())) {
+    const auto ids =
+        persistentInstanceIdentities(semantic.model(), hir.program);
+    const auto &names = ids.functions;
     HirProgram::AssumedPointerTargets assumed;
     std::set<std::string> found;
     for (std::size_t index = 0; index < names.size(); ++index)
@@ -2815,6 +3074,17 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         assumed.functions.insert(index + 1);
     assumed.incomplete = found.size() != previous->pointerFunctions.size();
     assumed.recorded = previous->pointerFunctions;
+    found.clear();
+    for (std::size_t index = 0; index < ids.lambdas.size(); ++index) {
+      const auto &name = ids.lambdas[index];
+      if (previous->addressTakenLambdas.contains(name)) {
+        if (!found.insert(name).second)
+          assumed.missingLambda = true;
+        assumed.lambdas.insert(index + 1);
+      }
+    }
+    assumed.missingLambda |=
+        found.size() != previous->addressTakenLambdas.size();
     if (hir.borrowChecked) {
       auto prefix = assumed;
       std::erase_if(prefix.functions, [&](const auto id) {
@@ -2822,6 +3092,10 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
       });
       prefix.incomplete = prefix.incomplete ||
                           prefix.functions.size() != assumed.functions.size();
+      std::erase_if(prefix.lambdas, [&](const auto id) {
+        return id > hir.borrowChecked->lambdaInstances().size();
+      });
+      prefix.missingLambda |= prefix.lambdas.size() != assumed.lambdas.size();
       hir.borrowChecked->setAssumedPointerTargets(std::move(prefix));
     }
     hir.program.setAssumedPointerTargets(std::move(assumed));

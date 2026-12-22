@@ -24,6 +24,8 @@ struct MirLoweringError {
   // first later use that keeps it live past the rejected access.
   std::optional<SourceSpan> loanOrigin;
   std::optional<SourceSpan> laterUse;
+  // The path from the rejected access to `laterUse` crosses a loop back edge.
+  bool laterIteration = false;
   // Conflict: the live loan protects a resource until its carrier's cleanup.
   bool lifecycleBound = false;
   // Conflict: the rejected write is the end-of-life drop of a temporary that

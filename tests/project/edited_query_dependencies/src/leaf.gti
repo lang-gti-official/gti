@@ -1,0 +1,3 @@
+export module query.leaf;
+
+export int compute(int divisor) { return 10; }

@@ -1,0 +1,7 @@
+// The helper chooses a token from the invocation.
+export module helper;
+import std.syntax;
+
+export constexpr std::syntax::tokens selected(std::syntax::tokens input) {
+  return std::syntax::slice(input, uint64_t(1), uint64_t(2));
+}

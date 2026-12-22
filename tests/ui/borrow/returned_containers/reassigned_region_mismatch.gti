@@ -1,0 +1,27 @@
+// A returned object given a part with the wrong lifetime on one path is rejected.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+
+Pair<a, b> rebuilt<lifetime a, lifetime b>(Pair<a, b> source, bool replace) {
+  mut Pair<_, _> made = Pair<_, _>(source.first, source.second);
+  if (replace) {
+    made = Pair<_, _>(source.first, source.first);
+  }
+  return made;  //~ ERROR GTI-S2017
+}
+
+Pair<a, b> nested<lifetime a, lifetime b>(Pair<a, b> source, bool replace, bool twice) {
+  mut Pair<_, _> made = Pair<_, _>(source.first, source.second);
+  if (replace) {
+    if (twice) {
+      made = Pair<_, _>(source.second, source.second);
+    }
+  }
+  return made;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

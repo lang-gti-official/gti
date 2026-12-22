@@ -1,0 +1,20 @@
+// A consuming method called on a field runs each destructor once: once when the
+// call takes the whole field, and once in the owner's drop when it takes
+// nothing.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+class D { public: mut int* c = nullptr; constexpr D(mut int* q) : c(q) {} ~D() { unsafe { *this.c = *this.c + 1; } } constexpr int peek() && { return 4; } constexpr D keep() && { return std::move(this); } };
+class H { public: mut D d; mut int b = 5; constexpr H(mut int* q) : d(D(q)) {} constexpr int look() && { return std::move(d).peek(); } constexpr int pass() && { D t = std::move(d).keep(); return 1; } };
+constexpr int c_consume_whole() { mut int n = 0; mut int r = 0; { H h = H(&n); r = std::move(h).pass(); } return r * 10 + n; }
+constexpr int c_consume_nothing() { mut int n = 0; mut int r = 0; { H h = H(&n); r = std::move(h).look(); } return r * 10 + n; }
+constexpr int c_consume_whole_value = c_consume_whole();
+constexpr int c_consume_nothing_value = c_consume_nothing();
+int main() {
+  if (c_consume_whole_value != c_consume_whole() || c_consume_whole_value != 11) return 1;
+  if (c_consume_nothing_value != c_consume_nothing() || c_consume_nothing_value != 41) return 2;
+  return 0;
+}

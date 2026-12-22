@@ -1,0 +1,28 @@
+// An unrelated function edit reuses a test suite with an unchanged macro input, and creating the file invalidates the suite.
+env GTI_EDIT_COMPARE=1
+$ gti test cases -O0 --verbose --progress never
+stderr: theme-absent
+stderr: before-edit
+stderr: Test result: 2 passed
+// The first build learned that theme.css was absent. Build with that input in the key.
+$ gti test cases -O0 --verbose --progress never
+stderr: gti: cache miss
+stderr: theme-absent
+$ gti test cases -O0 --verbose --progress never
+stderr: gti: cache hit
+stderr: theme-absent
+$ python3 -c "from pathlib import Path; p = Path('main.gti'); p.write_text(p.read_text().replace('before-edit', 'after-edit'))"
+$ gti test cases -O0 --verbose --progress never
+stderr: compiled only 1 edited function
+stderr: theme-absent
+stderr: after-edit
+stderr: Test result: 2 passed
+!stderr: before-edit
+$ sh -c "printf 'theme-from-file' > theme.css"
+$ gti test cases -O0 --verbose --progress never
+stderr: gti: cache miss
+stderr: theme-from-file
+stderr: after-edit
+stderr: Test result: 2 passed
+!stderr: theme-absent
+!stderr: compiled only

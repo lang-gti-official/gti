@@ -74,6 +74,10 @@ shared range element can protect its enclosing range while naming one selected
 element; subsequent fields and selected operators project from the reference
 carrier, not from the coarser range origin. The lowering query preserves this
 distinction without changing access permissions, active-loan rules or endpoints.
+When a call borrows a guard-protected field, its staged argument names the
+checked field address. A base or interface parameter uses the corresponding
+subobject of that field. The guard's stored loan continues to protect its
+lifetime.
 
 A text result whose owner is a reference to a borrowed carrier retains its own
 producing loan. Its parent protects the carrier's physical storage, while the
@@ -85,23 +89,93 @@ The owner address is never a substitute for the text representation. A shared
 reborrow through a receiver's nested reference field likewise retains the
 abstract entry's selected permission; read-only access to the carrier shell
 does not erase an exclusive field's authority or upgrade the shared child.
-While that shared child retains an exclusive entry, operations through the
-carrier remain suspended, including read-only methods, just as for a named
-borrowed carrier. Direct access to unrelated owned fields and shared reads
-through plain references retain their separate permissions. A loan whose
-stored dependency such a child suspends is therefore rejected as a parent use
-(`GTI-S2017`) when it is produced or used through the carrier, for example a
-read-only method called while `int&<o> v = c.value()` is live. A read-only
+While that shared child is live, exclusive operations through the carrier
+remain suspended, just as for a named borrowed carrier: a write, a mutable
+method, an exclusive reborrow or a move through the carrier is rejected as a
+parent use (`GTI-S2017`), for example `c.slot()` while `int&<o> v =
+c.value()` is live. Shared uses are not. A loan counts as shared when
+`mirLoanAdmitsSharedAccess` holds for it and for every loan between it and the
+suspended dependency or reference: each is read-only through every composed
+dependency and none was produced through exclusive access
+(`MirLoan::exclusiveSource`). A read-only result of a `mut` method, and every
+reborrow of it, is therefore not shared: while it is live the carrier admits
+no read at all. While every live descendant of the suspended dependency is
+shared, producing another shared loan through the carrier reads that
+dependency, so a read-only method such as
+`int& n = c.own_count()` stays callable while `v` is live, and a read-only
 loan read through, or passed on as a plain scalar or text reference, keeps
-working while every live descendant of the suspended dependency is shared:
-`int& n = c.own_count()` taken before `c.value()` stays readable. A suspended
-dependency is never treated as malformed MIR. A shared local
-reborrow of an exclusive formal carrier, such as a reference binding or the
-range binding of `for (x : formal)`, retains the formal's stored dependency.
+working. A read that projects through the suspended dependency itself, such
+as `c.box.value` while `v` is live, is still rejected. A reference parameter
+or local reference to a borrowed carrier (`mut View& view`) is suspended like
+a plain reference when a child reborrows through it. A read through it, such
+as `view.h.count()` or `view.tag` while `Holder& p = view.peek()` is live,
+overlaps only shared descendants and is accepted, as is a further shared
+child such as `View& shell = view`. With `auto& v = view.items_mut()` live
+instead, where `items_mut` is a `mut` method with a read-only result, the
+same reads are rejected, as are shared methods on the carrier or its owner
+that could replace what `v` points into. Its stored dependencies are still
+checked separately, so the shell's read permission never stands in for an
+external owner's. Direct access to unrelated owned fields retains its separate
+permission. A suspended dependency is never treated as malformed MIR. A shared
+local reborrow of an exclusive formal carrier, such as a reference binding or
+the range binding of `for (x : formal)`, retains the formal's stored dependency.
 A shared mapped result read through that reborrow selects the dependency as
 its parent; the suspended formal shell is the reborrow's ancestor rather than
 a competing sibling. The reborrow never selects it for an exclusive result,
 and the formal itself stays suspended until the result ends.
+
+A loan reached through a local carrier's stored reference field reborrows that
+field's `Stored` group. For example, `o.v.get()`, with `mut Outer o{view}`
+holding `mut View& v`, records `o`'s group as its stored dependency, and its
+source `o.v.*` canonicalizes to `view` through that group. Using such a loan
+does not conflict with the group it was reached through, and neither do its
+own reborrows, the same way a child does not conflict with its parent. A
+direct use of the referent or its owner (`view`, `holder`) still conflicts with
+the group, which stays live. Through a `mut` stored reference, the loan also
+borrows the carrier field itself (`o.v`, from the group's carriers and
+designated fields), so a write or move of the carrier, or a call that mutates
+it, conflicts with the loan while it is live. This carrier rule does not
+consult `MirLoan::exclusiveSource`, so a read of the carrier or through the
+group conflicts with such a loan too, even when producing it needed only shared
+access. That includes a shared result such as `o.v.peek()`. Through a read-only stored reference, the group alone keeps the
+referent borrowed, as a shared reborrow does in Rust: the carrier may be read,
+moved, passed to a `mut` parameter and have its fields written while the loan
+is live. Assigning the whole carrier still conflicts with the loan, although
+Rust accepts that assignment.
+
+A read through a read-only carrier and a further reference field is the
+exception. `w.o.v.peek()`, with a read-only `Outer2 w{o}` holding
+`mut Outer& o`, reaches `view` through two stored references. Rust decides
+which carriers such a reborrow keeps borrowed by walking outward from the
+innermost dereferenced reference: a `mut` reference adds the next outer one,
+and the walk stops after the first shared one. MIR records one stored
+dependency per loan and not which references on the path are `mut`, so such a
+loan keeps conflicting with the group it was reached through, and the read is
+checked as it was before this rule existed. An element read such as
+`w.o.v.peek().items[0]` is therefore still rejected where it is made.
+
+A call on such a result borrows the result, not the carrier field. In
+`o.v.get().items[0]`, or `items[0]` after `auto& items = o.v.get().items`, the
+element loan is a child of the `get()` result loan and is rooted at the place
+the call borrowed (`o.v.*`). The same holds for a call result passed as an
+argument: in `first(o.v.get().items)` the returned reference is derived from the
+`get()` result loan. Lowering never replaces a call result's owner with the
+storage that a carrier field currently names, because the result does not lie in
+that storage. Only a shared call whose receiver is read through one read-only
+local carrier's reference field, such as `o.v.peek()` with `Outer o{view}`,
+borrows that field's current referent (`view`), as program verification replays
+it. A receiver behind a further reference field (`w.o.v.peek()`), a `mut`
+method's receiver, or a carrier that may be replaced keeps its selected place.
+
+A receiver's field carrier, such as `this.o` in a method of a class holding
+`mut Outer o`, has no local `Stored` group. Its reference is represented by the
+receiver's abstract entry group, which designates `this.o.v`. A use of storage
+enclosing that reference (`this.o` or `this`) does not otherwise reach the
+external referent, so it is independent of loans of that referent. Through a
+`mut` stored reference, however, the use reaches the referent: a mutable use,
+such as `grow(this.o)` or a `mut` method of `this.o` or `this`, conflicts with
+every live loan of the referent, and any use conflicts with a live mutable loan
+of it. Through a read-only stored reference, shell uses stay independent.
 
 A returned carrier assembled from independent reference-returning calls keeps
 the parent of each additional input separately. Its second input is not a child
@@ -265,6 +339,11 @@ projections share one canonical root cell; writes replace the immutable array
 along the selected path, preserving independent copies. Array materialization,
 projection traversal, and backing-vector copies consume the shared step budget
 before allocation. Index bounds fail at the executing MIR instruction.
+A staged index check validates the selected place even if one of its fields
+has been moved. Reads still check whether the value they access is live.
+Conditional temporaries publish their values into the hidden slot selected by
+the MIR cleanup obligation. A consuming call through a retained receiver
+retires the original place so cleanup skips values the call moved out.
 `GTI_TRACE_MACRO_STEPS=1` writes each step-charging evaluation's record to
 stderr: a `macro-step-begin` line with its step limit, one `macro-step` line
 per charge, and a `macro-step-end` line with the (steps, failure, message,
@@ -1303,13 +1382,14 @@ A reference return preserves both its physical source and stored dependency.
 A copied by-value return instead publishes a fresh external-owner loan from
 the exact copied SSA value. Its original entry remains live until physical
 references retire child-first, and must end on both value-return and failure
-exits. These rules are verified before C++ representation admission. Optimizer
-protected-source queries include dependency edges; unsupported profiles such as
-constant evaluation remain conservative. Full campaign validation is tracked
-in the implementation sequence, independently of this represented contract.
-Program v82 reconciles SIMD intrinsic identities with structural relocation
-traits in one program contract; it supersedes the separate v81 development
-snapshots without changing the body-v69 format.
+exits. These rules are verified before backend admission. Optimizer
+protected-source queries include dependency edges. Constant evaluation
+remains conservative.
+
+### SIMD and structural relocation
+
+SIMD intrinsic identities and structural relocation traits share one program
+contract.
 The contract includes six identity-bound SIMD arithmetic/comparison intrinsic
 kinds. Their operands retain three exact immediate array borrows (read, read,
 write), with concrete matching float/double lane shape and a bool output only
@@ -1331,8 +1411,8 @@ per-element relocation. Both preserve source/destination lifetime behavior.
 There is no backend-only relocation operation, and native representation traits
 never grant language eligibility.
 
-Borrow-carrier value moves follow an owner decision of 2026-10-28, taken as
-the recommended option while the owner was away.
+### Borrow-carrier moves
+
 `mirTypeMoveRelocationKind` derives the relocation that a generated value move
 performs. It equals `mirTypeRelocationKind` except for borrow carriers. A
 carrier whose borrowed state is references and views into storage outside the
@@ -1882,16 +1962,10 @@ failure changes no live state and retains the erase site's ordinary diagnostic.
 The collection matrix covers first/middle/last removal, append after success,
 direct leaves, owning aggregates, nested collections, and inherited elements.
 
-Historically, program v62/body v54 added an exact `elementCleanup` recipe on private
-`StorageDestroy` and `PrefixStoragePop` calls when the element belongs to the
-represented cleanup family. Lowering derives it from the concrete operand;
-the MIR verifier independently rederives and compares the entire recipe and
-its destructor propagation. These calls retain both their local bounds/state
-outcomes and source-destructor effects. Proving a local check safe does not
-prove element cleanup safe. Effect composition includes every source destructor
-in the recipe, and unrelated instructions cannot carry a recipe. Both private
-removal families are now retired. Source sparse and prefix policy invoke general
-`ObjectDestroy` below with the same exact recipe contract.
+Source sparse and prefix storage use `ObjectDestroy`. Lowering derives the
+element cleanup recipe from the concrete operand. Verification checks the
+recipe independently. Proving a local check safe still leaves every source
+destructor's effects to account for. See [retired removal operations](archive/engineering-history.md#retired-storage-removal).
 
 `ObjectConstruct` records unsafe final-address construction with the exact
 selected constructor, concrete input types, prepared-parameter handoffs and
@@ -1968,26 +2042,12 @@ The unsafe binding contract establishes provider obligations; general
 `ObjectLifetime` calls establish typed construction, relocation and destruction.
 No MIR instruction adopts a sparse bitmap or implicitly allocates bookkeeping.
 
-Historically, program v61/body v53 extended the cleanup tree with one unprojected
-element recipe for owning storage and prefix storage. Both private storage
-engines and their native live-slot walkers are now replaced by ordinary source
-reverse traversal and general `ObjectDestroy`; the remaining paragraph records
-the original protocol. A collection drop walks live
-elements in reverse index order (skipping uninitialized sparse slots), runs
-the exact child recipe, ends the element representation lifetime, and finally
-releases the allocation. The live bit/prefix length is retired before entering
-element cleanup. Nested collections share the explicit primary/secondary
-failure protocol rather than native exception unwinding. Direct
-lifecycle-guarded source-destructor leaves, unique owners, and
-generated field/base aggregates compose as elements. The v64 extension adds
-source-destructor classes with represented active fields; v65 adds recursive
-ownership-type graphs using finite back-edges.
-The HIR producer and independent MIR derivation must agree on the entire
-element recipe; missing, duplicate, mistyped, projected, or inactive child
-descriptors are rejected. `tests/slow/memory/collection_cleanup_failure.gti` covers ordinary
-and failure-path drops, sparse slots, nested/moved/empty collections, aggregate
-elements, and inherited-base rollback. The v62 extension also tests explicit
-pop, slot destruction, clear, and unchanged local invalid-slot reporting.
+Source collections traverse live elements in reverse and use `ObjectDestroy`
+for element cleanup. Check the exact child recipe, destructor propagation and
+failure cleanup. Exercise sparse slots, moved and empty collections, nested
+owners and inherited rollback in `tests/slow/memory/collection_cleanup_failure.gti`.
+The [former private storage walkers](archive/engineering-history.md#private-storage-walkers)
+record the earlier protocol.
 
 Program v60/body v52 extend v59's single-owner descriptor into an ordered
 aggregate cleanup tree. Generated classes retain every active field in reverse
@@ -2100,24 +2160,18 @@ obligations into the array; failure before publication retains cleanup of the
 completed prefix. Element movement retires the source enum's active payload,
 so subsequent reverse array cleanup does not destroy it twice. This admission
 requires no new MIR operation or backend-specific ownership inference.
-Program v44/body v42 added exact proof-carrying safety discharges to instructions
-and transformation records. At that stage a discharge named bounds, storage-state, or
-arithmetic-overflow family plus the exact local defined-failure origin and
-outcome; records retain all related MIR block, instruction, value, and place
-identities used by independent replay. The storage-state family and its
-initialized-slot proof are retired with the sparse engine; current supported
-families are documented in [optimization](optimization.md). Program v42 adds complete verified
-effect summaries for functions,
-constructors, destructors, and lambdas. Program v43/body v41 add scalar block
-parameters, edge arguments, optimizer instruction tombstones, and edge-value
-use provenance. Program/body v41/v40 added the verified range-iteration
-inventory; its access and loan fields carry both read-only L-RANGE-01 plans and
-mutable L-RANGE-02 parent/child plans without a further schema change. Program
-v40 added ordered constructor-local type/value arguments to concrete MIR
-constructor identities while body v39 was unchanged. Program/body v39 added
-verified call-scoped loans for fresh read-only temporary arguments; v38 added
-caller-expanded default-argument provenance to ordered call inputs and
-explicit-argument counts to constructor initializers.
+### Verifier records
+
+Instructions and transformations carry the exact safety discharge and local
+failure origin. Independent replay relies on block, instruction, value and
+place identities. [Optimization](optimization.md) describes the active proof
+families. Effect summaries cover functions, constructors, destructors and
+lambdas. The verifier checks block parameters, edge arguments, instruction
+tombstones, edge-value provenance, and the access and parent/child loans of
+range iteration. Constructor identities retain ordered local type and value
+arguments. Call inputs preserve temporary loans and default-argument provenance.
+Constructor initializers retain the explicit argument count.
+See the [earlier schema changes](archive/engineering-history.md#verifier-records).
 
 A source function whose signature gives its carrier result static origins may
 return only alternatives without stored references, even without a complete
@@ -3280,10 +3334,8 @@ A `MirBody` owns:
   transferred to a nonexistent callee;
 - expanded constructor arguments retain the concrete selected parameter type.
   An exact read-only reference parameter borrows the projected pack element
-  instead of inheriting its source pack's by-value copy/move role. This is a
-  call-input representation rule, not proof of complete constructor-pack
-  or C++ constructor-field support; the remaining gaps are tracked in the
-  active standard-library campaign;
+  instead of inheriting its source pack's by-value copy/move role. Verify
+  constructor packs and field initialization separately when affected.
 - each mutable-reference element of a concrete formal pack has one
   `Parameter` entry loan over its exact `PackElement` place. The carrier binding
   remains immutable, while the loan grants mutable access to the caller's
@@ -3730,6 +3782,133 @@ index lists candidates in the order the scan would visit them, so the first
 reported violation is unchanged. The lifecycle dataflow still carries one
 state per drop obligation into every block; a sparse representation remains
 future work for very long bodies.
+
+### Returned containers and transfers into storage
+
+Containers whose elements hold borrows (RFC 0003, M6 part A) can be returned
+from functions and moved into other storage.
+
+- A value holds *opaque* borrows when no stored-reference path of its type
+  reaches them: container elements, nested containers, payloads and owned
+  fields or type arguments of a generic owner. Semantics (`holdsOpaqueBorrows`)
+  and MIR (`mirHoldsOpaqueBorrows`) derive this structurally from the program's
+  instances. Neither names a library type. A type argument holding a borrow is
+  assumed stored, as Rust assumes for every type parameter, unless the class
+  has no storage at all (an interface, a reflection descriptor, an empty tag).
+- Such a result takes a return contract like a borrowing record's: an explicit
+  region names its suppliers, and an elided region (including `_`) takes the
+  sole eligible input. By-value inputs that hold opaque borrows are eligible
+  beside the existing reference rules. Several eligible inputs require a
+  declared relationship. The contract's access is exclusive when any opaque
+  borrow is `mut`. A result holding both kinds keeps each supplier at its own
+  access. Suppliers are counted over a concrete pack's expanded lanes, as
+  callers and MIR count them.
+- A method's elided result relays what the receiver holds and borrows no
+  supplier, as Rust's `fn clone(&self) -> Vec<T>` does. A result may likewise
+  relay what a reference parameter's referent holds, as `std::exchange` and
+  Rust's `mem::replace` do. Callers take these contents from the callee's
+  return relation, which covers `vector::clone`, `swap`, `exchange` and
+  `unique_ptr::upcast`.
+- Callee: `verifyMirOpaqueReturn` checks that everything the returned value
+  carries comes from a named supplier, or is what a formal or the receiver
+  holds. A loan of an unnamed formal counts as its contents only when no
+  reference the result's type can hold may designate the formal's storage
+  (`mayReferenceInto`; the formal's own entry loan only needs the result to be
+  unable to reference the formal itself). Otherwise the return is rejected. The
+  body verifier admits a retired local group only when every path of it names a
+  caller-owned referent.
+- Caller: the call's result loan is a Stored group over its suppliers. A result
+  relayed from an input keeps that input's groups as well, unless its own loan
+  covers them. A by-value supplier that holds nothing, such as an empty
+  container handed to `std::exchange`, gives the result no loan of its own;
+  what the result holds then comes from the return relation alone. The group
+  lives until the result's last use or, for observing elements, its drop. This
+  also holds for temporaries, elements copied out of a temporary, consuming
+  receivers and payload enums.
+- Temporaries: a temporary's cleanup reads the groups of everything that moved
+  into it, so `Bag(views(x))` holds the group of `views(x)` until the `Bag` is
+  destroyed (`temporaryHeldGroups`). So does an argument evaluated before a
+  later one that can fail, and the result slot of a conditional, whose arms
+  store their groups as an assignment on each path does. A callee that takes
+  such a container by value destroys it: when the call completes to a built-in
+  scalar, or returns nothing, and has nowhere to store a borrow, the owners are
+  free for the next operand. The semantic check of later operands leaves these
+  results to loan flow.
+- Transfer into storage: a value holding opaque borrows that is moved into a
+  container (`push_back`, `insert`, `emplace_back`, assignment to an element,
+  moving or swapping whole containers, any nesting depth) moves its groups into
+  that container, as a carrier element's groups move. Storage selects tracked
+  owner operations (`initialize_owned_at`, `relocate_owned_at`) for such
+  elements through an internal reflection trait (selector 25,
+  `holdsOpaqueBorrows` without borrowed state), so the summary is complete
+  (`This<-value`) and both the callee escape checks and the caller's loans
+  apply.
+- Reassignment: an assignment to a local that holds opaque borrows ends the
+  groups of the old value and keeps those of the new one. At a join the local
+  keeps the groups of every path (`provenJoin`). Lowering and carrier flow
+  derive the same groups, and a group whose owner has ended is reported as
+  GTI-S2017 at the read.
+- Views made through an object: a stored group is rooted at the owner, which
+  loses the link to the object it was made through. The body verifier restores
+  it from the physical place. An access through a reference that a borrowed
+  object stores conflicts with a live group made through that object
+  (`reachedThroughBorrowed`), and so does lending the object to a call that can
+  write, binding a `mut` reference to it, capturing it by one, or moving it or
+  the field that holds it (`checkLentReferents`, `checkCarrierAuthority`).
+  `madeThrough` follows a view made through several objects in turn back to the
+  first, using the carriers each object held where the view was made. A read of
+  the object that lent a shared reborrow does not conflict
+  (`readsLendingObject`). A view made from a `mut` method's result keeps that
+  object exclusively borrowed, however many views, copies or calls lie between
+  them, so even a shared method of the object conflicts while the view is in
+  use (`exclusiveOrigins`). Reads through another shared view of the same
+  result do not.
+- Program verifier: a call result that names the owner behind a local's stored
+  reference preserves its source (`ownerBehindReference`). A `mut View&` to a
+  local that received a later borrow is accepted only when no borrow is copied
+  or made through it (`handsOnBorrow`), because such a borrow would name one
+  group of several.
+- Fail closed: `verifyUnknownOpaqueStores` rejects a static call whose stores
+  are unknown (incomplete summary, unknown targets) when an argument holds
+  opaque borrows, the arguments are not known to hold nothing, and the call can
+  write (a mutable receiver or `mut` reference). A partial summary that already
+  moves every such argument into every writable input passes, as carrier
+  elements with observing cleanup do today.
+
+Current limits:
+
+- A method result holding opaque borrows cannot borrow the receiver's own
+  fields (#1184). A virtual method's such result has unknown owners at its
+  caller.
+- A free function's result holding opaque borrows cannot borrow a field of a
+  reference parameter's referent (`Plain(c.n)` with `Counter& c`), the
+  free-function form of #1184. The verifier admits only direct referents. A
+  borrowing record result may, and so does Rust.
+- A body that returns a borrow of an unnamed formal's storage is rejected when
+  the result's type could reference that storage. A `mut` reference parameter
+  does not supply a read-only result, so the body must name it.
+- Containers that keep elements without tracked storage (`std::deque`,
+  `std::list`, `std::forward_list`, `std::unordered_map`) reject elements
+  holding opaque borrows under the fail-closed rule, even while the owners stay
+  unchanged (#1207).
+- `std::map` and `std::ref_cell` of such values are rejected at their internal
+  node or cell construction, whether or not the owner changes (#1206).
+  `std::unique_ptr` of such a value is accepted and keeps the owner borrowed.
+- Calls through lambdas, virtual dispatch and stores through references inside
+  inputs (`mirCallerReach`) are outside the fail-closed rule.
+- By-value formals whose elements are cloned into the result hit a MIR internal
+  error ("carrier reference result requires one exact stored dependency").
+- A container of views that hold a `mut` reference taken from an object, as in
+  `editors(holder.item)`, cannot have its elements read (GTI-S2017), although
+  Rust accepts it.
+- `std::optional<Guard>` results are rejected at construction (GTI-S2045), and
+  `std::unique_ptr<Guard>` at allocation (GTI-S2018).
+- Text-view containers are treated conservatively.
+- A lambda returning such a container is rejected (GTI-S2017), even when its
+  only supplier is a parameter.
+- A temporary carrier passed to a function that stores what it holds in a
+  container declared outside the owner's block (`keep(views(o), k)`) reaches a
+  MIR internal error, as `keep(View(o), k)` does.
 
 ### Body-local lifetime validity
 
@@ -5601,8 +5780,8 @@ from a snapshot. Prefix failure disables the passive base gate, so no source
 base constructor or destructor runs before successful preparation. Neither path
 reconstructs source expressions in a native initializer list.
 This preparation family does not transport owned/borrowed inputs, generic
-carriers, or recursively owning/nested base shells; those remain named frame,
-loan/transfer and inactive-shell prerequisites in the implementation sequence.
+carriers, or recursively owning/nested base shells. Supporting them requires
+frame, loan, transfer and inactive-shell evidence.
 Passive field defaults include plain read-only enum values. For the selected
 aggregate schedule, observable base cleanup runs at the explicit MIR `Drop`
 and returns its secondary record before the caller tears down the empty native
@@ -5873,7 +6052,7 @@ signature contract in those rules.
 
 ### Async frames
 
-RFC 0015, slice 1. Frontend MIR gives an async function an ordinary body
+RFC 0015. Frontend MIR gives an async function an ordinary body
 marked `async` whose awaits end in `Suspend` terminators; borrow checking,
 carrier flow and the task-consumption audit treat each `Suspend` as an ordinary
 edge to its resume block. A loan may stay open across it, including a call
@@ -5883,14 +6062,14 @@ in a frame that does not move, and other code reaches a frame local while the
 task is suspended only through a loan the body itself granted, as described
 below.
 
-Task loans (slice 1f). An async instance's result contract is synthesized from
+Task loans. An async instance's result contract is synthesized from
 its signature, never inferred from its body: semantics treats the declaration
 as an explicit contract (`hasExplicitBorrowContract`) whose region every
 parameter is written in (`genericReturnBorrowContract`). The task is supplied
 by exactly the reference parameters and the by-value parameters that hold
 borrowed state, each at its own access, with a mutable supplier first; with no
 such parameter it is implicitly `static` (origin `Global`), like any carrier
-result no input can supply. An async member's task (slice 4) is supplied by its
+result no input can supply. An async member's task is supplied by its
 receiver, the primary supplier at the receiver's access (origin `Receiver`),
 and by every reference or borrowed-state parameter at its own access
 (`returnBorrowParameters`): the receiver-plus-lanes shape a class region
@@ -5901,7 +6080,7 @@ call that the task loan holds the receiver and every argument supplier at its
 own access, with the carrier shell of a reference-to-carrier argument, as it
 does for a free function's. A call is then an ordinary borrow-carrier call:
 the caller's MIR gets a `Stored` loan on the first supplier with the others as
-`additionalDependencies` (slice 3a: the primary at the call's declared access,
+`additionalDependencies` (the primary at the call's declared access,
 so a shared task relayed through a task parameter is held exclusively; every
 other supplier at its argument's own access, found through the loan its value
 retains when it is a temporary or a moved carrier, and recorded even when it
@@ -5934,7 +6113,7 @@ argument's own non-entry loan as its parent. A receiver that is a borrow carrier
 `deriveRetainedShape` the shell dependency keeps no parent, because the shell
 is not storage the carried referent's loan protects; neither does any other
 input of the task's call that the parent group does not protect.
-An async lambda (slice 6c) has an async member's contract with the closure as
+An async lambda has an async member's contract with the closure as
 receiver: `MirLambdaInstance::returnType` is the task, the body returns `T`,
 `returnBorrowOrigin` is `Receiver`, mutable exactly when a capture borrows
 mutably, and `returnBorrowParameters` lists the borrowing parameters. Its frame
@@ -6015,7 +6194,7 @@ in a signature alone.
 Without that rule the aggregate's destruction would end the loan while the
 frame could still run from the queue and write through it. Moving out the one
 field that owns the aggregate's task empties it as moving the aggregate does.
-The await-hold audit (slice 6, question 17; `auditMirAwaitHolds`, beside the
+The await-hold audit (RFC 0015 question 17, `auditMirAwaitHolds`, beside the
 task audit and sharing its lifecycle dataflow) reports each value of a
 `[[not_across_await]]` type, or of a type that owns one, that may be owned at
 a `Suspend`. The attribute is a declaration fact of the semantic class; the
@@ -6107,7 +6286,7 @@ intervals, from first reach to last need) overlap. A body that never suspends
 keeps only its parameter slots. The LLVM backend lays out one frame field per
 storage ([backend](backend.md#llvm-async-frames)).
 
-Placement (RFC 0015 question 6, slice 6 phase 1b) is also decided here, by a
+Placement (RFC 0015 question 6) is also decided here, by a
 fixed rule over the bodies and the call graph, never by the optimizer, so a
 program allocates the same frames at every level. `MirAsyncFrame::calls` lists
 every call of an async function the body makes (`planPlacements`), with one
@@ -6212,7 +6391,7 @@ never queued twice. `async_enqueue` appends to the run queue;
 `async_wake(waiter, finisher)` queues a parked waiter and ignores a running or
 queued one.
 
-Cancellation (slice 3e) is source policy over the same fields and adds no
+Cancellation is source policy over the same fields and adds no
 compiler contract. `async_cancel(frame)` ignores a done frame and one whose
 sticky cancel-requested flag bit is already set; otherwise it sets the bit
 and ends the frame's current wait: a frame parked on a task forwards the
@@ -6229,7 +6408,7 @@ frame; it only queues one whose park it cleared, so the state invariant
 holds. A frame cannot reach its own task (its owner holds it), so no request
 targets the running frame except through that frame's own flag.
 
-Task groups (slice 3g). `std::async::task_group<T>` is an ordinary
+Task groups. `std::async::task_group<T>` is an ordinary
 `std.async` class whose one field is a prelude token class,
 `gti_internal::async_group`, bound by trusted-prelude identity to the
 `AsyncTaskGroup` compiler capability: a pointer-sized, bitwise-relocatable,
@@ -6262,7 +6441,7 @@ owner (at every completion while it waits in `next()`, at the last one while
 it joins). A frame parked on a group (park kind 3, `wait_token` the slot)
 forwards a request to every running member.
 
-Combinators (slice 3h) need no compiler support. `all`, `race`, `timeout`
+Combinators need no compiler support. `all`, `race`, `timeout`
 and `timeout_at` are generic `async` functions in `std.async` whose tasks are
 ordinary by-value task parameters, so the synthesized multi-supplier contract
 (3a) makes the combinator's task hold both tasks' loans. They wait on a
@@ -6296,7 +6475,7 @@ dependencies on the operand value. A loan whose every source is rooted at a
 value protects only that value's own shell, as the stored-dependency loan of
 a task call that received no borrowed argument does, and is not carried.
 
-Propagation exit waits (slice 3f). A `?` in an async instance whose HIR plan
+Propagation exit waits. A `?` in an async instance whose HIR plan
 carries `exitWaits` emits them on the residual path, after the residual
 return value is formed, its return-expression loans have ended and the
 propagation's own temporaries are dropped, and before the scope exit
@@ -6349,7 +6528,7 @@ ends first (a managed worker's failure re-raises when it is joined).
 Cancellation does not change this: a cancelled frame must run to observe its
 error, and failure cleanup cannot suspend.
 
-Await locations (slice 6d, question 16). `MirBody::awaitLocations` gives the
+Await locations (RFC 0015 question 16). `MirBody::awaitLocations` gives the
 source unit and line of each await of an async body: the `await` token's, the
 `?` token's for an exit wait, or the macro call's inside an expansion. They
 come from the semantic await record through HIR's await plan, because an exit
@@ -6357,7 +6536,7 @@ wait has no source of its own. The verifier requires exactly one row, with a
 known source and a line, for every frame state, and none in a body that is not
 async. Only a failure report reads them.
 
-Debug ranges (slice 6d). MIR proves where a source local is initialized, which
+Debug ranges. MIR proves where a source local is initialized, which
 in a resume body does not mean its storage still holds it: a local outside the
 frame is gone after a suspension, and one in the frame may have given its
 storage to another slot. `mirAsyncLostStorage` derives those points from the
@@ -6638,8 +6817,91 @@ other read-only payload bindings. Verification rejects overlapping exclusive
 use of a suspended parent, reads overlapping an exclusive child, a
 read-only-to-mutable transition, or
 inconsistent active/suspended state at a CFG join. The precise place model for
-this slice is limited to stable roots with named-field and checked-dereference
+this analysis handles stable roots with named-field and checked-dereference
 projections; it does not claim indexed, raw, or opaque provenance.
+
+`MirLoan::exclusiveSource` marks a read-only loan produced through exclusive
+access: the call or construction that produced it borrows a source read-only
+from a `mut` receiver, from an argument bound to a `mut T&` parameter, or from
+an input that carries a loan taken exclusively.
+`excludesOtherAccess()` is true for a mutable loan or one with this flag, and
+every rule above that lets shared children coexist uses it instead of the
+loan's access, so such a loan admits no overlapping read and no shared
+sibling, and its own access stays read-only. Lowering sets the flag from
+`mirCallBorrowsExclusiveInput`, re-run to a fixed point over the body, and the
+verifier recomputes the query for every producer and rejects a loan whose flag
+disagrees. Because both use the same query, that check catches a cleared,
+forged or stale flag, not an error in the query itself.
+
+The query matches each read-only source the result borrows (the loan's own,
+and each read-only additional dependency) to the inputs that may have
+supplied it: `BorrowedFieldOrigin` entries whose result fields overlap its
+designated field path, else every possible supplier. Among those, when some
+input holds a loan whose source has the same root as the result's source,
+only loans with that root count for what inputs pass on. A receiver is
+exclusive when the callee's receiver is `mut`, or when it holds a loan taken
+exclusively whose designated fields the call relays (a shared method
+returning the region of a stored `mut T&`). An argument is exclusive when its
+parameter is `mut T&` or the operand is a mutable borrow. Any input, a shared
+receiver included, also counts when it passes on a loan taken exclusively
+that the result does not descend from: lowering roots a carrier passed by
+value, a reference stored into a nested carrier or a container, and a result
+assigned or inserted rather than bound afresh on its source, so the lost
+ancestry is read from what the input held. A loan the result descends from
+already protects its source while the result is live.
+
+A held loan was taken exclusively when it, or a loan it derives from
+(through parent, stored-dependency and additional dependency edges), is
+flagged or is a mutable loan other than a `Local` one, or has a mutable
+additional dependency. The walk skips the body's own authorities (parameter
+and entry loans) and the own access of a mutable `Local` loan (a named
+`mut T&`), so a `mut T&` parameter or binding lent to a `T&` parameter or a
+shared receiver, and a shared reborrow made through one, stay shared; a
+`Local` loan's ancestors still count. Held loans are traced through
+Loan operands; places (their loan, the loans carrying their binding, the
+receiver's entry loans for a receiver field, and the producer of a value a
+place is rooted on); `CallInput`, `Move` and `Load` definitions; and, for a
+binding that carries no loan, the operands stored into it as a whole. A
+literal holds none. The trace gives up after 8 steps, and an input whose held
+loans cannot be traced counts as exclusive unless its type is a built-in
+scalar. A consuming (`&&`) receiver is exclusive when a loan it holds, and
+whose fields the call relays, was taken exclusively, and is treated as
+unknown in the same way.
+
+When the only reason a result is flagged is a loan taken exclusively that a
+shared receiver or a `T&` argument passed on, the result is a shared reborrow
+of that loan. `mirExclusiveResultThroughLoans` returns those held loans and
+their parents up to the one that took exclusive access (or the held loan
+alone when exclusive access reached it off its parent chain), and nothing
+when the call's own access, an unknown input, or a loan passed on by value or
+relayed also makes the result exclusive. The verifier lets a read-only loan
+derived from one of them, a shared lend of one of them, and a read through
+one of them proceed beside the flagged result, and lets a later iteration
+store such a parentless shared result again, as Rust lets shared reborrows
+of one `&mut` coexist. A write through them, a mutable child, and any other
+access to the source still conflict.
+
+A flagged loan whose producer took exclusive access itself (the query without
+the shared-receiver relay) also protects the whole-binding places of the
+carriers of its `Stored` ancestors, so a shared method on the carrier a `mut`
+method was called through conflicts with the result. A result relayed by a
+shared method leaves its carrier shared. Lending a mutable parameter, `Local`
+or call-result loan conflicts with a live stored group on an overlapping
+source when the group is flagged, even when the lend is shared, unless the
+lent loan retains that group. `mirLoanAdmitsSharedAccess(loan)` is the
+per-loan shared-only query for other checks: it is true only for an unflagged
+read-only loan whose additional dependencies are all read-only. Using a
+carrier shell beside an abstract stored entry does not touch the entry's
+referent, but lending the shell (a borrow operand of a place that contains the
+designated reference field) reaches the referent through the reference, with
+no more than the reference's access: a mutable lend through a read-only
+stored reference only reads the referent. It inspects
+that loan alone; a caller that reasons about a chain applies it to each
+ancestor. Carrier-flow shared-dependency matching (`mirPlainSharedDependency`)
+excludes flagged loans. These conflicts report
+`MirBorrowRejection::exclusiveLoan`, which the frontend words as access to
+storage "while a reference obtained through a mutable borrow of it may still
+be live".
 
 Scalar-initialization dataflow covers integral, boolean, character,
 floating-point, raw-pointer and null-pointer local storage. A checked local
@@ -7053,6 +7315,39 @@ ordinary returned/stored carriers keep their independently verified transfer
 rules. Program verification checks the exact ordinary producer and selected
 non-borrowing method, and the backend consumes this same verified schedule.
 
+The exception is a carrier whose drop obligation has no active cleanup and whose
+group is not lifecycle-bound. Its drop runs no code, so the dependency set need
+only outlive the loans on the carrier's shell, which loan flow already orders.
+Program verification checks the obligation's `requiresActiveCleanup` against
+its exact type. Lowering uses this for a sequenced operand: the left operand of
+`&&`, `||` or a binary `Compute`, and the condition of `?:`. When such an
+operand completes to a built-in scalar, `retireCompletedScalarOperandLoans`
+ends the loans it created that are no longer needed, child first, before the
+next operand. It ends only:
+
+- `CallResult` loans;
+- the stored groups of fresh class, `std::string_view` or C-string temporaries
+  that need no active cleanup and are neither lifecycle-bound nor observing.
+  A composed carrier's group ends with all its additional dependencies.
+
+It keeps any loan that is carried, escaping, an entry, lifecycle-bound,
+two-phase, conditionally retained or reachable from the operand's result, and
+any ancestor of a loan that stays live. It retires nothing at all when any
+temporary drop registered during the operand has active cleanup
+(`requiresActiveCleanup`) and a type that `typeMayHoldBorrow` cannot prove
+borrow-free. That query is structural: built-in scalars and `void` hold no
+borrow; classes and enums recurse into their type arguments, bases, fields and
+payloads, and a class that records borrowed state, is a lifecycle-bound or
+mutex-guard carrier or an opaque C handle, or is not described by the program
+may hold one; arrays, unique and shared owners and raw pointers recurse into
+their arguments; null pointers and function values hold none; every other
+kind may hold one. MIR does not model every borrow such a temporary holds as a
+`Stored` loan (the elements of a `std::vector` of guards built from
+`o.get().n` read `o.n` in their destructors with no dependency edge to the
+call's loan), so the absence of a hanging loan is no evidence that the
+cleanup cannot use one. The temporaries themselves are still destroyed at the
+end of the full expression.
+
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
 hidden slot. The verifier reconstructs the possible shared groups from the
@@ -7329,14 +7624,12 @@ symbol, signature, linkage, definition kind, operation, unrelated
 classified declaration, or target family, and an erased classification
 whose callers keep the precise summary.
 
-M-LIFE-01 supplies body-local temporary identity, lifetime start, transfer or
-reparenting, active drop, and LIFO full-expression obligations. MIR v18 added
-caller-owned ordinary-call parameter stages and an edge-initialized cleanup-
-owning call-result shape. Subsequent slices cover the currently admitted
-borrowed-state inputs, result and target places, operators, branches and
-constructor publication through their exact verified contracts. A new input,
-inline-publication or immovable-transport profile must extend those facts; the
-original v18 scope is not a current list of missing whole operation families.
+MIR tracks temporary identities, lifetime starts, transfers, reparenting,
+active drops and LIFO full-expression obligations. Ordinary calls have
+caller-owned parameter stages and can initialize cleanup-owning results on
+an edge. Verify borrowed inputs, result and target places, operators, branches
+and constructor publication through their exact contracts. Extend these facts
+for new inputs, inline publication or immovable transport.
 Program initialization already has a dedicated plan, per-block
 `ProgramInitializationStepId`, production body route, and hosted containment
 adapter.
@@ -7486,19 +7779,11 @@ result used on the failure edge, and cleanup/control-flow joins with mismatched
 record state. Optimizers preserve the first observable origin, site, cleanup,
 and prior effects.
 
-Every source executable body now reaches the general verified-MIR C++ emitter.
-Functions, constructors, destructors, lambdas, class initializer bodies,
-module initialization, and hosted startup all retain their exact MIR identity.
-The emitter preflights the complete program before text generation, so an
-unsupported body shape rejects the compilation instead of selecting an older
-AST/HIR implementation.
-
-The historical labels `scalar-leaf-v1`, `scalar-cfg-v1`,
-`scalar-direct-call-v1`, `class-default-cleanup-v1`,
-`owned-lifecycle-call-v1`, and `scalar-failure-callgraph-v1` describe the
-incremental migration only. Current generated comments retain a small subset
-of labels to make ABI forms and body identities observable in tests; they are
-not separate executable authorities.
+Functions, constructors, destructors, lambdas, class initializers, module
+initialization and hosted startup retain their MIR identities. LLVM consumes
+the verified program. Reject unsupported shapes before publishing artifacts.
+The [former C++ emission labels](archive/engineering-history.md#mir-emission-history)
+have no role in production admission.
 
 MIR retains explicit source or identity-fold provenance for every rewritten
 `Compute`/`Literal`. The verifier requires a rewritten literal to retain an
@@ -7507,8 +7792,5 @@ exact dominating, same-typed MIR identity chain to its original literal.
 replacement table and exact-checks source-to-optimized coherence before
 publishing the backend contract.
 
-The remaining MIR architecture work is to strengthen bounded verifier
-contracts and operation materialization. It must not reintroduce semantic
-inference or executable source-tree walking in a backend. See
-[`backend.md`](backend.md) and
-[`docs/plans/implementation-sequence.md`](../plans/implementation-sequence.md).
+When a required operation lacks representation or verification, extend MIR
+and its consumers. Preserve phase authority through the [backend handoff](backend.md).

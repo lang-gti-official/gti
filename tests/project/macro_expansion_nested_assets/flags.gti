@@ -1,0 +1,9 @@
+// The helper and initializer can stage the same expansion before either consumer.
+export module flags;
+import "asset.gti";
+
+export constexpr int load_flag() {
+    return number!({"second.txt"});
+}
+
+export constexpr int initial_flag = number!({"second.txt"});

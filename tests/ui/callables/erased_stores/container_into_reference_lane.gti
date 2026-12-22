@@ -1,0 +1,27 @@
+// An erased callable whose target moves a borrowing container into a reference lane is rejected.
+import std.functional;
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0]));
+  mut std::vector<std::vector<Plain>> outer{};
+  auto store = [](mut std::vector<std::vector<Plain>>& out, std::vector<Plain> in) -> void {
+    out.push_back(std::move(in));
+  };
+  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{store};
+  call(outer, std::move(inner));
+  owner.clear();
+  owner.shrink_to_fit();
+  return outer[0u64][0u64].get() - 41;
+}
+//~? ERROR GTI-S2017

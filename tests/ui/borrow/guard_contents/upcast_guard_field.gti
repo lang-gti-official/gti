@@ -1,0 +1,40 @@
+// Borrow the actual field reached through a guard when an argument selects a non-primary interface.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.mutex;
+
+[[transfer]] interface Tagged {
+  int32_t tag();
+};
+[[transfer]] interface Gauge {
+  int32_t read();
+  void bump(int32_t amount) mut;
+};
+
+class Meter : public Tagged, public Gauge {
+  mut int32_t reading;
+public:
+  Meter(int32_t reading) : reading(reading) {}
+  int32_t tag() override { return 5; }
+  int32_t read() override { return this.reading; }
+  void bump(int32_t amount) mut override { this.reading += amount; }
+};
+
+class Panel {
+public:
+  mut Meter meter;
+  int32_t adjustment;
+  Panel() : meter(Meter(38)), adjustment(4) {}
+};
+
+void adjust(mut Gauge& gauge, int32_t amount) { gauge.bump(amount); }
+int32_t measure(Gauge& gauge) { return gauge.read(); }
+
+int main() {
+  std::mutex<Panel> panel{Panel()};
+  mut auto guard = panel.lock();
+  mut Panel& held = guard.get();
+  adjust(held.meter, held.adjustment);
+  if (measure(held.meter) != 42) { return 1; }
+  return held.meter.tag() == 5 ? 0 : 2;
+}

@@ -1,0 +1,8 @@
+// The generated dispatcher is absent from source name lookup.
+import std.string;
+import std.vector;
+
+[[test]] void caller() {
+  std::vector<std::string> args{};
+  [[discard]] main(0, std::move(args));
+}

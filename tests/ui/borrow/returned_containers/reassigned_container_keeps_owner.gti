@@ -1,0 +1,114 @@
+// A container that borrows keeps every owner it may hold after taking a new value on some paths.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> made{};
+  made.push_back(View<a>(value));
+  return made;
+}
+
+int replaced() {
+  mut std::vector<int> old{};
+  old.push_back(1);
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View<_>> kept = views(old[0u64]);
+  kept = views(owner[0u64]);
+  owner.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int first_owner(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int y = 2;
+  mut std::vector<View<_>> kept = views(owner[0u64]);
+  if (replace) {
+    kept = views(y);
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int second_owner(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int x = 1;
+  mut std::vector<View<_>> kept = views(x);
+  if (replace) {
+    kept = views(owner[0u64]);
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int in_loop(int count) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int x = 1;
+  mut std::vector<View<_>> kept = views(x);
+  mut int step = 0;
+  while (step < count) {
+    kept = views(owner[0u64]);
+    if (step == 1) {
+      break;
+    }
+    step += 1;
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int copied_element(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int x = 1;
+  mut std::vector<std::vector<View<_>>> shelves{};
+  shelves.push_back(views(owner[0u64]));
+  mut std::vector<View<_>> kept = views(x);
+  if (replace) {
+    kept = shelves[0u64].clone();
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int exchanged(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int x = 1;
+  mut std::vector<View<_>> kept = views(x);
+  mut std::vector<View<_>> spare = views(owner[0u64]);
+  if (replace) {
+    spare = std::exchange(kept, std::move(spare));
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int element_reference(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int x = 1;
+  mut std::vector<View<_>> kept = views(x);
+  if (replace) {
+    kept = views(owner[0u64]);
+  }
+  View<_>& first = kept[0u64];
+  owner.clear();  //~ ERROR GTI-S2017
+  return first.get() - 41;
+}
+
+int main() {
+  mut int wrong = replaced() + first_owner(false) + second_owner(true);
+  wrong += in_loop(1) + copied_element(true) + exchanged(true);
+  return wrong + element_reference(true);
+}

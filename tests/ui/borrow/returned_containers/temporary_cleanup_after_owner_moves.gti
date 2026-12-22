@@ -1,0 +1,31 @@
+// A temporary vector's observing elements keep their owner until the full expression ends.
+import std.vector;
+
+mut int observed = 0;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+};
+
+class Guard {
+  Owner& owner;
+public:
+  Guard(Owner& owner) : owner(owner) {}
+  ~Guard() { observed += this.owner.n; }
+};
+
+std::vector<Guard> guards(Owner& owner) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(owner));
+  return items;
+}
+
+int take(Owner owner) { return owner.n; }
+
+int main() {
+  mut Owner owner{};
+  bool done = guards(owner).size() == 1u64 && take(std::move(owner)) == 41;  //~ ERROR GTI-S2017
+  return done ? 0 : 1;
+}

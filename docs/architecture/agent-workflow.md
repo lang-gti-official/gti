@@ -12,10 +12,13 @@ skill, and invoke its helper with `--repo <task-worktree>`. Preserve live runs
 and follow the explicit [record-rehosting contract](#hosts-and-records); never
 overwrite their identity.
 
-An implementation normally ends with its PR ready and in the merge queue, with
-focused validation recorded. The queue validates the exact candidate and
-merges it; `sync` then synchronizes the primary local checkout and `cleanup`
-removes the task's branches and worktree. This makes the user's local installer
+Define completion by the requested engineering outcome. Reviewable changes
+may land independently. Continue through prerequisites and their production
+consumers when the request spans several changes. The helper tracks the PR
+handoff separately. A verified PR can enter a rollup, register for GitHub
+merge-when-ready or join the merge queue. After integration, `sync` advances
+the primary checkout and `cleanup` removes the integrated task's branches
+and worktree. This makes the user's local installer
 consume integrated work. Review-only, PR-only, local-only and installation
 instructions override the appropriate default.
 `AGENTS.md` provides standing authorization; the `agent-workflow` skill supplies
@@ -40,7 +43,7 @@ Select the workflow by intent, not the word "plan" alone:
 | --- | --- |
 | Plan a new macros feature | Draft RFC and draft proposal PR in `rfcs` |
 | Revise an existing feature proposal | Update that RFC through its proposal PR or a new update PR |
-| Plan implementation of an accepted RFC | An execution plan in the implementation repository, linked to the RFC |
+| Plan implementation of an accepted RFC | Task-specific approach and acceptance evidence linked to the RFC |
 | Plan a bug fix or review an existing design | Normal task planning or a read-only review; no automatic new RFC |
 | Brainstorm here, keep it local, or do not publish | Follow that restriction; no proposal publication |
 
@@ -61,12 +64,11 @@ it. Even a merged draft is only stored documentation. Acceptance requires an
 explicit owner/delegated-maintainer decision recorded under the RFC repository's
 rules, and implementation/release claims require their own evidence.
 
-Existing `docs/plans/` records remain valid historical context and execution
-ledgers. Update them for accepted implementation work and link the RFC instead
-of copying its design. Do not migrate or delete historical proposals merely to
-adopt this workflow. Implemented behavior stays in `docs/language/` and
-`docs/architecture/`; durable rationale stays in `docs/decisions/`, linked to the
-RFC where relevant. An explicit implementation request still follows the normal
+The [plan archive](../plans/archive/README.md) preserves historical evidence.
+Derive the approach from the goal and the current code. Keep task scope and
+validation evidence with the task or PR. Document shipped behavior in
+`docs/language/` and `docs/architecture/`, and durable rationale in
+`docs/decisions/`, linking the RFC where relevant. An explicit implementation request still follows the normal
 implementation lifecycle; this routing does not impose a new RFC gate on every
 bug fix or already authorized change.
 
@@ -552,11 +554,28 @@ Different hosts can independently hold their own build/suite slots.
 
 The snapshot contains tracked working files and nonignored untracked files,
 including edits and deletions. Ignored build trees and Git configuration/hooks
-are not copied; `.env` and `.env.*` working files are excluded. **Committed
+are not copied. `.git`, `.env` and `.env.*` paths are excluded under any spelling
+that a case-, Unicode-normalization- or HFS-insensitive filesystem treats as
+the same name. **Committed
 history is transferred in a Git bundle and is not redacted**: do not use this
-runner with secrets in history or other nonignored source files. Symlinks,
-submodules, special files and snapshots above 512 MiB are rejected rather than
-silently building different sources. The runner detects edits during snapshot
+runner with secrets in history or other nonignored source files. A symlink is
+sent as a symlink with its original relative target, never as a copy, when
+that target resolves inside the snapshot to a file or a directory of snapshot
+files. Resolution follows chained links before any `..`, over the snapshot's
+own entries. Absolute, escaping, dangling and ignored/excluded targets are
+rejected, as are targets over 1023 bytes, loops and chains longer than the
+32 links macOS follows. Also rejected are entries reached through a symlinked
+directory, names that fold together on such a filesystem (`A`/`a`, composed and
+decomposed accents), and names or targets with code points that the running
+Python's Unicode database does not assign. A newer filesystem's case tables may
+fold those code points together. Each link's target is part of the snapshot hash. The
+worker accepts symlink entries only in the source archive. It applies the same
+checks to every entry before writing, and refuses any `.git` or `.env` spelling. It
+creates links after all files, so nothing is written through one. It then confirms
+that each link resolves, through the kernel, to the expected file inside the
+run directory. Submodules, special files and
+snapshots above 512 MiB are rejected rather than silently building different
+sources. The runner detects edits during snapshot
 creation; retry once edits settle. Evidence records original HEAD, working-tree
 status, a hash of the exact snapshot, commands, elapsed time and exit status.
 Submitting an uncommitted snapshot is useful during iteration but does not
@@ -657,6 +676,22 @@ evidence, not a security attestation or a replacement for code review. Each
 record includes executed commands, head, base and time. Any changed commit or
 dirty source requires verifying again; an advancing main does not, because the
 merge queue validates the combination. Failed checks never mark the task ready.
+
+For fixes, record the parent failure for the intended reason. Bound
+resource-exhaustion reproduction and record the concrete reason when the
+parent failure cannot be reproduced. Check execution, cleanup, and rejection
+where applicable to code-generation changes. For an assigned integration
+failure, reproduce only the failing tests. The designated integrator's
+remote batch procedure below covers degraded-mode validation.
+
+Follow the [UI test guide](../../tests/ui/README.md) for fixture placement,
+directives, budgets, and runner usage. Use one behavior per fixture and start
+source fixtures with a `// ` line describing the proof. Use the narrowest
+import and exhaustive rejection annotations. Run changed fixtures with
+`build-release/gti-test <path-or-substring>` and review any `--bless` diff.
+New-style tests need no CMake, ownership, or inventory registration. A
+justified removal or downgrade of an expectation in a compiler PR needs a
+reason on a `- expectations:` line in its `Validation:` block.
 
 `finish` hands the PR to a rollup (below) or registers native GitHub
 `enablePullRequestAutoMerge` with `expectedHeadOid` equal to the validated head.
@@ -980,7 +1015,7 @@ capacity. Publication concurrency remains serialized to protect channel state.
 The frozen C++ backend is separated from default builds, tests and CI
 ([ADR 031](../decisions/031-native-llvm-backend-foundation.md#c-backend-separation-2026-11-10));
 its tests and `cpp-backend.yml` were removed on 2026-11-16
-([test-suite redesign](../plans/test-suite-redesign.md)), and no test builds
+([test-suite redesign](../plans/archive/test-suite-redesign.md)), and no test builds
 or runs it. Harness mode tables come from `tests/backend_modes.py`: LLVM at
 the levels `GTI_TEST_LLVM_LEVELS` selects, `O0` by default. The shard runner
 sets it per test set (`TEST_SET_LEVELS`): `O0` for `full` and
@@ -1124,9 +1159,9 @@ queue excludes on the named platforms until their linked issue is fixed. Every
 entry names exactly one registered test, its platforms, a
 `lang-gti-official/gti` issue, the reason and the date. The smoke cannot be
 quarantined, and every shard of a platform must apply the same exclusions. The
-gate prints the exclusions it applied. Adding an entry is a reviewed change
-that runs the complete suite, and it is only for a failure reproduced on a clean
-`main` build, never for a regression a pull request introduces. The fix for a
+gate prints the exclusions it applied. Adding an entry requires review and
+complete-suite evidence in addition to the ordinary fast queue checks. Add
+an entry only for an existing failure reproduced on a clean `main` build. The fix for a
 quarantined test removes its entry in the same change.
 
 A ready, full-mode pull request declares its evidence in a `Validation:` block
@@ -1135,16 +1170,18 @@ items list CTest names only; other items are prose for reviewers. A new
 `gti-test` case is declared as `gti_test_ui` (a `tests/unit/` case as
 `gti_unit_tests`), never by a per-test name; verify with `-R '^gti_test_ui'`,
 which also selects the `tests/ui` shards the CI gate runs beside it.
-`validation_checks.py declared` parses the block: the plan job rejects a missing
-or malformed declaration, and the `fast` job re-runs the declared tests by exact
-name on both platforms. Each one must be registered and enabled. The body is
-untrusted input, so a name must match the CTest name grammar and reaches CTest
-only as an escaped, anchored pattern. `finish` enforces the same declaration
-locally and refuses a declared test that the recorded `verify` checks did not
-select. A test counts as selected when a `ctest -R` or `--tests-regex` pattern
-matches it or a focused validation plan names it. The re-run guards against a
-claimed but unrun or host-specific result; the merge queue still runs the
-complete suite.
+The plan job uses `validation_checks.py declared` to parse the block and
+rejects missing or malformed declarations. The `fast` job selects declared
+tests by exact name when the gate's fast checks have yet to cover them.
+On macOS it selects only tests in the `darwin` set. Each selected test must
+be registered and enabled. The PR body is untrusted input. A name must match
+the CTest name grammar and reaches CTest only as an escaped, anchored pattern.
+`finish` enforces the same declaration locally and requires every declared
+test to appear in the recorded `verify` selection. A test counts as selected
+when a `ctest -R` or `--tests-regex` pattern matches it or a focused
+validation plan names it. The merge queue runs the required fast checks on
+the integration candidate. The full-validation workflow runs the complete
+per-commit inventory across the required platform shards after merge.
 
 A queue failure belongs to the change that introduced it. The queue removes
 that PR and rebuilds the entries behind it, so other work keeps merging; the
@@ -1337,8 +1374,9 @@ plumbing and pushed as `codex/revert-<pr>-<sha10>`, whose message carries
 (no full validation of main containing the merge has passed, so no channel
 carries it). It never changes `VERSION`; a fragment the merge added is removed
 with it. The PR is labelled `auto-revert` and `rollup=never`, its body carries
-a `Validation:` block declaring the failing CTest names as T1 (PR CI re-runs
-them), and the bot registers merge-when-ready for its exact head, so it joins
+a `Validation:` block declaring the failing CTest names as T1 for PR CI's
+declared-test selection, and the bot registers merge-when-ready for its
+exact head, so it joins
 the queue alone once its own `CI gate` passes. It does not jump the queue:
 jumping rebuilds every entry already in it, and the App's right to do so is
 unverified. The original PR gets a comment with the failing jobs and tests,

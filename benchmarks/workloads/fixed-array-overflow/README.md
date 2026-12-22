@@ -11,7 +11,7 @@ Exact clean commit `f1a4075f` discharges all five hot arithmetic outcomes and
 all three hot fixed-array bounds outcomes through MIR proofs. Five warmups and
 twenty seeded interleaved samples measured GTI at 1.011x idiomatic C++ at O2
 and 0.999x at O3. The canonical report identities and raw samples are retained
-in [`docs/plans/performance-tooling.md`](../../../docs/plans/performance-tooling.md).
+in [`docs/plans/archive/performance-tooling.md`](../../../docs/plans/archive/performance-tooling.md).
 
 Expected record:
 

@@ -1,0 +1,35 @@
+// A guard whose destructor reads its owner keeps its loan through the
+// awaited right operand, and an operand whose value is itself the view keeps
+// its loan through the comparison.
+import std.async;
+import std.string;
+
+class Box {
+public:
+  mut int32_t value;
+  mut std::string text;
+  Box(int32_t value) : value(value), text("d") {}
+  int32_t set(int32_t next) mut {
+    this.value = next;
+    return next;
+  }
+  async std::string_view view() { return this.text.view(); }
+  async int32_t aset(int32_t next) mut {
+    this.value = next;
+    return next;
+  }
+};
+class Guard {
+  Box& box;
+public:
+  Guard(Box& box) : box(box) {}
+  ~Guard() { int32_t seen = this.box.value; }
+  int32_t read() { return this.box.value; }
+};
+async bool guard_then_await(mut Box& box) {
+  return Guard(box).read() == 0 && await box.aset(2) == 2;  //~ ERROR GTI-S2017
+}
+async bool view_value(mut Box& box) {
+  return await box.view() == (box.set(2) == 2 ? "d" : "x");  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

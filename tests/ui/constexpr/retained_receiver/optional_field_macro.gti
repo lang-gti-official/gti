@@ -1,0 +1,42 @@
+// A consuming call on a field, such as std::move(this.s).value(), moves out of
+// the owner's own field, so the owner's drop skips what the call took. Procedural macro form.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() { return choose!({0}); }
+// --- library.gti
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.optional;
+export class Q { public: mut std::optional<std::string> s{}; mut int b = 5;
+  constexpr Q() { s = std::optional<std::string>(std::string("abc")); }
+  constexpr int take() && { std::string t = std::move(s).value(); return int(t.size()); } };
+export class W { public: mut Q q{}; mut int c = 2; constexpr W() {}
+  constexpr int use() && { return std::move(q).take(); } };
+export constexpr int f(bool c) { Q q = Q(); if (c) { return std::move(q).take(); } return q.b; }
+export constexpr int g(Q q) { return std::move(q).take(); }
+export constexpr int fw(bool c) { W w = W(); if (c) { return std::move(w).use(); } return w.c; }
+constexpr int c_loop_cond() { mut int t = 0; mut int i = 0; while (i < 4) { Q q = Q(); if (i % 2 == 0) { t = t + std::move(q).take(); } else { t = t + q.b; } i = i + 1; } return t; }
+constexpr int c_scopes() { mut int t = 0; { Q a = Q(); t = t + std::move(a).take(); } { Q b = Q(); t = t + b.b; } { Q d = Q(); t = t + d.b; } return t; }
+constexpr int c_frames() { return f(true) + f(false) + f(true) + f(false) + f(false); }
+constexpr int c_param() { mut int t = 0; t = t + g(Q()); { Q z = Q(); t = t + z.b; } t = t + g(Q()); return t; }
+constexpr int c_param_then_local() { return g(Q()) + f(false) + g(Q()) + f(false); }
+constexpr int c_nested_field() { return fw(true) + fw(false) + fw(true) + fw(false); }
+constexpr int c_vec_after() { mut int t = f(true); mut std::vector<Q> v{}; v.push_back(Q()); v.push_back(Q()); v.push_back(Q()); t = t + v[std::size_t(2)].b; return t; }
+constexpr int c_vec_grow_after() { mut int t = 0; mut std::vector<Q> v{}; mut int i = 0; while (i < 5) { t = t + f(i % 2 == 0); v.push_back(Q()); i = i + 1; } return t + int(v.size()); }
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (c_loop_cond() != 16 ||
+      c_scopes() != 13 ||
+      c_frames() != 21 ||
+      c_param() != 11 ||
+      c_param_then_local() != 16 ||
+      c_nested_field() != 10 ||
+      c_vec_after() != 8 ||
+      c_vec_grow_after() != 24)
+    return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

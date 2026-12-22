@@ -433,8 +433,25 @@ struct MirLoan {
   // Reads may overlap the reservation; writes, raw invalidation, escape, and
   // activation with a live overlapping loan are rejected by MIR verification.
   bool twoPhase = false;
+  // Produced through exclusive access to what it borrows: a call or
+  // construction that lends a read-only source of its result from a `mut`
+  // receiver or a `mut T&` argument (mirCallBorrowsExclusiveInput). That
+  // exclusive access lasts while this loan or anything derived from it is
+  // live, so every other access to its sources conflicts with it, reads
+  // included. The fact covers the loan, not one source: a loan that also
+  // borrows another source read-only from a shared input keeps that source
+  // exclusive too. `access` still bounds what the loan itself permits: a
+  // `T&` result stays read-only.
+  bool exclusiveSource = false;
   bool entry = false;
   bool escapes = false;
+
+  // Whether every other access to this loan's sources conflicts with it
+  // while it is live: it grants mutable access or was produced through
+  // exclusive access. This is a conflict mode, not a permission.
+  [[nodiscard]] bool excludesOtherAccess() const {
+    return access == AccessMode::Mutable || exclusiveSource;
+  }
 
   [[nodiscard]] bool protectsSource(MirPlaceId place) const {
     if (source == place)
@@ -1370,10 +1387,51 @@ struct MirTemporaryCarrierDependency {
 [[nodiscard]] MirTemporaryCarrierDependency
 findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
 
+// RFC 0003 M6: the whole-value stored group a call publishes for a temporary
+// result whose type has no stored-reference path (an opaque-borrow result,
+// such as a container of carriers). The temporary's cleanup may read the
+// group, so the group, with its ancestry, may end after that cleanup.
+[[nodiscard]] const MirLoan *findMirOpaqueTemporaryLoan(const MirBody &body,
+                                                        const MirPlace &place);
+
 // Includes the loan itself, physical-parent/stored-owner edges, and the
 // independent input authorities retained by composed stored dependencies.
 [[nodiscard]] bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,
                                             MirLoanId dependency);
+
+// Whether the loan a Call or Construct produces borrows some source
+// read-only from an input the operation took with exclusive access: a `mut`
+// receiver, an argument passed to a `mut T&` parameter, or an input that
+// passes on a loan taken exclusively that the result does not descend from.
+// With `includeSharedRelays`, a shared receiver that relays such a loan it
+// holds (a stored `mut T&` region) or passes one on counts too; without it,
+// the answer says whether the call took exclusive access itself, which is
+// what keeps the carrier the result was obtained through exclusively
+// borrowed. Each read-only
+// source (the loan's own when its access is read-only, and each read-only
+// additional dependency) is matched to the suppliers the operation records
+// for its designated field path; a path with no recorded supplier may come
+// from any named supplier, or from any input when none is named. Mutable
+// sources need no such fact. Lowering records the answer as
+// MirLoan::exclusiveSource and loan verification checks it.
+[[nodiscard]] bool
+mirCallBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
+                             bool includeSharedRelays = true);
+
+// When the only reason the loan a call produces is exclusive is a loan taken
+// exclusively that an input lent shared (a shared receiver, or an argument
+// to a `T&` parameter) passed on, the result is a shared reborrow of that
+// loan: these are the held loans and their ancestors up to the one that took
+// exclusive access. A read-only loan derived from one of them is another
+// shared reborrow of the same exclusive borrow and may be live beside the
+// result. Empty when any other reason makes the result exclusive.
+[[nodiscard]] std::vector<MirLoanId>
+mirExclusiveResultThroughLoans(const MirBody &body, const MirInstruction &call);
+
+// Whether other shared accesses to a live loan's sources may proceed beside
+// it: it grants read-only access through its primary source and every
+// composed dependency, and was not produced through exclusive access.
+[[nodiscard]] bool mirLoanAdmitsSharedAccess(const MirLoan &loan);
 
 [[nodiscard]] bool supportsMirFailureControlFlow(MirBodyKind kind);
 // Body-level refinement: a constructor whose lowering silently transferred a

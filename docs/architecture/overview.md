@@ -3,10 +3,9 @@
 Status: Current implementation.
 
 GTI is an independent systems language with strong C++ syntax familiarity.
-The current C++ backend implements its semantics; source compatibility with C++
-and host representation behavior do not define those semantics. General GTI
-facilities support source-defined libraries, while compiler/runtime mechanisms
-retain authority over invariants source cannot establish. Historical placement
+LLVM is the shipped backend on all targets. GTI defines its own semantics.
+General GTI facilities support source-defined libraries. Compiler and runtime
+mechanisms retain authority over invariants source cannot establish. Historical placement
 of a facility in either layer is revisable when the language grows.
 
 GTI separates source-language decisions from backend representation. The
@@ -19,7 +18,7 @@ SourceLoader -> per-unit Lexer/Parser -> Program
              -> MirLowerer      -> MirProgram
              -> OptimizationPipeline
              -> LoweredProgramBuilder -> LoweredProgram
-             -> Backend (CppBackend today)
+             -> Backend (LlvmBackend for native code)
              -> BackendArtifact
              -> gti_driver/native compiler
 ```
@@ -76,34 +75,18 @@ Lifetime regions (RFC 0004) follow the table above:
   executable-body authority. `LoweredProgramBuilder` proves upstream coherence
   once and publishes a value-owned declaration, symbol, instance, body, ABI,
   and generated-item contract.
-- `Backend::generate` accepts only `const LoweredProgram &`. `CppBackend`,
-  `MirBackend`, and `NativeHeaderBackend` have no AST, semantic, HIR, source-MIR,
-  or optimization-table input. `BackendInput` and frontend emitter fallbacks
-  are removed.
-- A sealed C++-private representation snapshot inventories every body,
-  declaration, data surface, and generated item from the lowered contract. The
-  only production whole-program route is `VerifiedMir`; missing or unsupported
-  inventory fails before output.
-- C++ declaration/template spelling, helper naming, ABI syntax, and source
-  assembly are backend policy. Their resolved language and target-independent
-  inputs come from lowered declarations, symbols, instances, MIR, and
-  generated-item payloads.
-- The post-cutover example corpus is guarded by the budgeted body census in
-  `tests/census/` (one file per example, MIR bodies and the
-  body/generated-item census), and native endpoint builds.
-  Focused structural and runtime fixtures cover shapes outside that corpus.
+- `Backend::generate` consumes a sealed `LoweredProgram`. The native
+  `LlvmBackend` receives verified operations and their required dependencies.
+  Extend that contract when a feature needs additional facts. Keep semantic
+  decisions out of code generation.
 - Substantial compiler algorithms compile behind public declarations.
   `gti_compiler` owns source loading through optimization and compiler support;
-  the separate `gti_cpp_backend` archive owns C++ representation and emission.
+  the separate `gti_llvm_backend` archive owns LLVM lowering and emission.
   Headers retain data models, templates, abstract contracts, and small value
   operations.
 
-Internal compatibility with retired compiler routes is not a constraint.
-After authority moves to MIR, the previous executable path is removed rather
-than retained as fallback.
-
-Those are implemented limitations, not permission for later stages to invent
-semantics. Their future work is tracked under [`docs/plans/`](../plans/).
+The optional C++ backend is frozen. See [ADR 031](../decisions/031-native-llvm-backend-foundation.md)
+for the boundary. Missing LLVM support never selects a fallback emitter.
 
 ## Ownership And Lifetime
 
@@ -140,11 +123,10 @@ must store durable summaries rather than pointers into a discarded snapshot.
 - `include/gti/{constant_evaluator,formatter,language_queries}.h`,
   `src/compiler/{constant_evaluator,formatter,language_queries}.cpp`: shared
   constant evaluation and editor-facing formatting/query implementations.
-- `include/gti/{backend,cpp_backend,cpp_emitter,native_header,mir_backend}.h`,
-  `src/compiler/{cpp_backend,cpp_emitter}.cpp`: backend contracts and compiled
-  C++ representation.
+- `include/gti/{backend,llvm_backend,mir_backend}.h`, `src/compiler/llvm_backend.cpp`,
+  and `src/compiler/llvm/` define the backend contracts and native implementation.
 - `include/gti/driver/`, `src/driver/`: build and native orchestration.
 
 Read the focused architecture document before modifying a layer. Use
 [`docs/language/`](../language/index.md) for language meaning and
-[`docs/plans/`](../plans/roadmap-to-1.0.md) for unfinished systems.
+[accepted decisions](../decisions/) for design rationale.

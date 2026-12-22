@@ -1,0 +1,7 @@
+import numbers;
+
+int main() {
+    int& live = numbers::slots.left;
+    numbers::replace_right();
+    return live == 5 ? 7 : 1;
+}

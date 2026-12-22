@@ -307,7 +307,7 @@ to clean; it is not a catch-all internal-error category.
 ## Allocation Exhaustion Revision (2026-10-09)
 
 Status: implemented in 0.397.0 by
-[`S-ALLOC-08`](../plans/implementation-sequence.md#s-alloc-08-rust-allocation-failure-model).
+[`S-ALLOC-08`](../plans/archive/implementation-sequence.md#s-alloc-08-rust-allocation-failure-model).
 This revision supersedes the earlier contained-exhaustion rule.
 
 Allocation exhaustion in an infallible operation leaves contained,

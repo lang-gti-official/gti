@@ -2,8 +2,11 @@
 
 Status: Current implementation. Local and pinned-Git dependencies,
 deterministic workspaces, lockfiles, explicit dependency acquisition, and
-consumer-approved native package build scripts are implemented. Finer-grained
-GTI compilation remains a plan. Source-package registries, SemVer resolution,
+consumer-approved native package build scripts are implemented.
+[Rebuilding edited functions](#rebuilding-edited-functions) describes
+incremental LLVM builds. See also the [whole-program cache](#whole-program-project-cache)
+and [compiled interfaces](#executable-typed-separate-compilation-profile).
+Source-package registries, SemVer resolution,
 explicit add/fetch and deterministic publication are implemented behind a
 backend-independent protocol; Gitea Generic Packages is the official bootstrap
 backend.
@@ -1016,10 +1019,10 @@ On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys
 each eligible unit on the compiler configuration, path, exact source bytes and
 active token positions and kinds. Unsupported syntax and missing or damaged
-receipts take the ordinary parser path. An annotated test executable can reuse
-its previous list of tests to construct the dispatcher before semantic analysis.
-GTI checks the complete current test inventory against that list and retries
-ordinary discovery if a test changed or the speculative check reports a diagnostic.
+receipts take the ordinary parser path. Annotated test builds use the current
+declarations to construct the dispatcher on both cold and incremental builds.
+The frontend snapshot retains the empty catalog slot for format compatibility.
+The executable cache still stores the verified inventory for cache hits.
 
 When an edit needs the ordinary frontend, the semantic checker processes the
 current target. A clean incremental build also records the source digest of
@@ -1036,7 +1039,8 @@ units can reuse the previous check of their unused declarations. The current
 executable roots still demand every reachable instance. A matching checked
 package entry can satisfy a demand without reconstructing its body. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
-and cache-disabled builds take the complete path.
+and cache-disabled builds skip this unit-level shortcut. A test target can
+still reuse the function records described below.
 
 HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Value labels are
@@ -1056,7 +1060,9 @@ declarations and concrete instances by their source and checked arguments
 even when the consumer numbered them differently. The verifier reconstructs
 the current flow of borrowed values through
 calls and storage. It can reuse a successful body-local borrow check when that
-flow also matches. A change to a callee can invalidate its unchanged callers.
+flow and its program queries match. The receipt covers the cleanup observation
+policy, immutable static sources and static text destinations consulted by the
+body. A change to a callee can invalidate its unchanged callers.
 Whole-program lifetime and persistent-storage checks still run. The driver publishes proofs
 only after a successful compilation. A bounded set of per-user stamps in the
 system temporary directory ties each project record and its expression-boundary
@@ -1092,26 +1098,53 @@ restored macro programs separately from body proofs. Each program has
 four possible locations in the same 256-slot project store so unrelated
 macros with the same initial bucket can coexist. Every location requires
 a private stamp for the exact producer, input identity and payload.
+For range-based loops the staged input key includes the generated
+dereference's range owner and the roles of the lowered loop declarations.
+The compiled template format continues to describe written loops only.
 
 For a body-only edit the driver can reuse the output of an imported procedural
 macro before staging its program. It authenticates a bounded table of results
 with a separate private stamp. Its identity includes the compiler and build
 settings, the application declaration environment and the full sources of
-dependencies. The driver excludes any producer that can reach an editable
-application unit through imports or an interface and implementation pair.
-Only results from a successful diagnostic-free check are published. A miss,
-damaged entry or disabled cache leaves normal evaluation in place. Verbose
-output counts reused expansions separately from restored programs.
+dependencies. An expansion from an editable producer additionally binds the
+exact source digests of that producer and its transitive imports, including
+interface and implementation peers. The current source graph determines this
+closure. Only results from a successful diagnostic-free check are published.
 
-When the invocation tokens change, that same table can link a macro in
+An expansion can record package-relative file reads and absences in order
+of first observation. The project keeps these expansion rows in a separately
+authenticated table keyed by the declaration outline and build context, so
+a target-wide asset change can preserve an expansion that did not read the
+changed file. Before using that table, the parser checks the producer's
+source, transitive imports, implementations and implicit prelude for macro
+invocation sites, including bodies restored from syntax recipes. A helper or
+initializer can already contain a value from a different expansion, whose
+observations the outer macro cannot supply. A file-reading expansion with
+a possible invocation or missing syntax evidence executes again. The ordinary
+table for constants, program references and expansions without direct
+observations retains the full target asset identity. Before replay,
+the compiler resolves package identities in the current owner registry and
+checks file content SHA-256 digests and absences in the shared macro input
+snapshot. A hit records the host inputs and uses the ordinary shared byte
+budget. A mismatch restores the snapshot before fresh execution. Observations
+from a compiled library and paths under `build/gti/` stay on the execution
+path, where the compiler can issue output-tree warnings.
+A miss, damaged entry or disabled cache leaves normal evaluation in place.
+The compiler budgets serialized expansions by their encoded size, independent
+of its local cache for arena-backed results. Deferred rows reserve room in
+the same bounded table as committed rows, and discarding a frontend attempt
+releases its reservation. Replay still charges the original syntax and
+execution costs. Verbose output counts reused expansions separately from
+restored programs.
+
+When the invocation tokens change, the ordinary table can link a macro in
 a fixed dependency to its authenticated, verified interpreter program.
 An imported local module also qualifies for program reuse when the
 authenticated outline covers its full source and every transitive import,
 including implementation peers. The entry unit and units with omitted
-bodies cannot participate. This authority is limited to interpreter programs.
-Only portable top-level calls to fixed dependencies can import a saved
-expansion. A generated or nested call can run the program with its own
-tokens. The record binds the definition, input grammar, limits, local
+bodies cannot participate in program reuse. Only portable top-level calls can
+import a saved expansion. A generated or nested call can run a saved program
+with its own tokens. The record binds the definition, input grammar, limits, local
 symbols and staging cost. Both records must authenticate.
 The interpreter checks declaration ownership and reissues intrinsic
 contracts against the current model. Its private copy has no current
@@ -1146,7 +1179,10 @@ availability and execution limits. Storage addresses, interpreter allocations,
 unresolved arguments and nested staging stay on the fresh path. A changed
 argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
-current build and retained program links. Each saved expansion records
+current build and retained program links. Deferred publications reserve
+capacity against both limits until committed or discarded. An expansion
+can still fit in this table after the in-memory syntax cache fills.
+Each saved expansion records
 its first eight distinct source names once and uses local indices for
 repetitions in tokens and origin spans. Other paths remain literal.
 Decoding rejects unknown indices and charges each copied origin against
@@ -1242,10 +1278,26 @@ Debug information, instrumentation, emitted LLVM IR, libraries and explicit
 
 After an edit to a program's own functions, a build compiles the functions that
 the edit affects and links them with the rest of the last complete build. This
-applies to `gti build` and `gti run` of an executable with the LLVM backend at
-`-O0`, with incremental code generation and the build cache. Debug information,
-instrumentation, test suites, build reports, `--keep-cpp` and imported
-`.gtilib` files that are not packages turn it off.
+applies to project executables and test targets built by `gti build`,
+`gti run` or `gti test` with the LLVM backend at `-O0`, incremental code
+generation and the build cache. Debug information, instrumentation, build
+reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
+
+**Test targets.** Each suite keeps its own complete build. The driver compares
+edits against the source the user wrote, before the frontend added the test
+dispatcher. The frontend checks the current inventory and the compiler
+regenerates the dispatcher and named-row wrappers. The count in `--verbose`
+refers to edited source functions. A changed inventory, incompatible call
+binding or raw-pointer audit requires a complete build. A filter chooses
+which cases run and cannot hide a compilation error in another case of a
+selected suite. Suites with a handwritten `main` use the same edit checks.
+
+Both executable and suite records include all files their macros read or found
+absent. The current observations must match the complete build. An edited
+function that reads a new file requires a complete build. When unchanged
+functions skip macro expansion, their validated file dependencies remain
+part of the executable cache key. A system library that forces a fresh link
+can still use application records. The linker must resolve it on each build.
 
 **What a complete build leaves.** It defines each function weakly and saves a
 record under `records-v1` in the build cache (`ApplicationRecords`). For each
@@ -1257,9 +1309,19 @@ of checking its body. It also holds the program's warnings and the native
 objects themselves. A checksum covers the whole record, and a record from
 another compiler or configuration is not used.
 
+The application comparison includes the path of each persistent storage
+access. Writing a sibling field or a different constant index can invalidate a
+caller that holds a loan. Field and base identities must resolve across
+builds. Dynamic indices remain unknown. When a ready thread-local slot could
+suppress initializer effects, a flat summary cannot establish equivalence.
+The driver rechecks callers instead. An initializer without persistent
+effects does not need this restriction.
+
 **What an edit affects.** `changedSource` parses the recorded and current text
 of each changed file and matches functions by their declarations. Everything
-outside function bodies must have the same tokens. The build then compiles:
+outside function bodies must have the same tokens. Each surviving macro call
+in a declaration must also have identical argument bytes, since a macro can
+observe token adjacency. The build then compiles:
 
 - each edited function and constructor;
 - every function that mentions the name of one that was added, removed or
@@ -1269,18 +1331,29 @@ outside function bodies must have the same tokens. The build then compiles:
   build has native code but no comparable facts, following the chain until
   it reaches recorded facts or needs a complete build;
 - after checking those, the callers of functions whose facts are no longer
-  as recorded, and so on for at most four rounds.
+  as recorded. After four rounds the driver follows all remaining caller
+  edges before one final check. A missing dependency or a change that still
+  needs more callers requires a complete build.
 
 An unaffected function is bound in HIR like a package function: its recorded
 facts are installed and its body is neither checked nor lowered. An edited
 function that the recorded program did not reach has no facts, so whatever
 mentions it counts as affected. A direct call in a non-generic free function
 can have a recorded HIR target. When declarations and the calling file are
-unchanged, that target distinguishes same-named free functions. Module headers
+unchanged, that target distinguishes same-named free functions. HIR lowering
+copies the written name and position while the instance syntax is alive. A
+function item supplied to a generic has its own use at the selection site.
+If a changed contract has a generated use whose caller cannot be identified,
+the compiler checks the entire application. Module headers
 are never calls. Other references, including dispatch and macro expansions,
 still conservatively count by name. When an unchanged function moves, the
-build updates its failure table to report current lines without recompiling
-its body.
+build updates its failure table to report current lines. A function that embeds
+a source line is checked and emitted again when the recorded observation token
+moves to a different line. This applies when the compiler binds the location
+to a written call in a separately replaceable function, including a location
+passed as a caller-side default. A line change that could affect an unbound
+observer, such as a lambda, generic instance or macro-generated call, takes
+the complete build path.
 
 Some code depends on an edit without mentioning it by name. An instance that
 has a lambda or a named function among its type arguments contains a call to
@@ -1318,7 +1391,10 @@ indirect calls and adapters reach without naming it: by persistent identity,
 each function whose address the program takes, each function a native
 callback or thread task adapter runs and each dependency lambda a pointer or
 task runs, and by source name each application function whose body defines
-such a lambda. The program is the reachable one. A body the previous build
+such a lambda. For each address-taken lambda and dependency adapter the record binds its verified
+storage effects to its persistent identity. An erased adapter can call code
+whose effects change while the adapter keeps the same identity. Each present
+adapter must still have matching evidence. The program is the reachable one. A body the previous build
 did not reach is compiled again from source, so its addresses are seen
 directly. An omitted indirect call keeps the storage effects its previous
 build proved against the recorded targets. An indirect call in a body that
@@ -1341,9 +1417,17 @@ verified MIR of every compiled body are equal. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
-writes the two canonical texts of the first differing body there. A previously
-known dependency lambda adapter must be proved free of persistent storage
-effects again. These conditions supplement the ordinary storage and
+writes the two canonical texts of the first differing body there.
+
+An omitted lambda has no checked declaration to supply its effects. Before
+verification, the compiler maps the previous program's address-taken lambdas
+to the edited instances. If any is absent, ambiguous or no longer has a
+visible pointer conversion, an indirect call keeps the known targets and
+also has unknown effects. In particular, it can write any persistent storage.
+This protects live borrows through transitive callers without requiring every
+unrelated edit to materialize every lambda. Target identities and the exact
+storage effects of visible adapters still have to match the record.
+These conditions supplement the ordinary storage and
 retention checks for native dependencies. They do not change what a library
 can export to other applications.
 
@@ -1659,7 +1743,7 @@ sources), and produces immutable `ProjectBuildPlan` values. `build`, `check`,
 stops after the frontend; `run` executes one executable target through exact
 arguments and inherited streams;
 `test` deterministically plans every test target or one named test and
-builds/runs each as an independent whole program in target-name order. A build
+builds selected suites as independent whole programs in target-name order. A build
 failure stops the command; a runtime failure is recorded while later tests
 continue, and the command returns the first failing process status after the
 summary. `build` and `check` can explicitly select either kind, while `run`
@@ -1673,12 +1757,27 @@ Annotated test targets compile one suite, then execute each semantically selecte
 the sorted test catalog from compilation and verifies its digest on whole-program
 cache hits. Each record stores a qualified function name and an optional
 `/label` suffix. The reader preserves the exact UTF-8 label, including spaces,
-and applies the same label rules as semantic analysis. The separate incremental
-dispatcher hint still accepts only plain qualified function names.
+and applies the same label rules as semantic analysis.
 Test mode is a distinct cache input. The reusable `runTestSuites` driver owns
 selection, the bounded scheduler and result accounting; the CLI owns options
 and presentation. Legacy test executables with `main` and no annotated functions
 execute once, using their target name as their test identity.
+When more than one target is planned, `--filter` or `--skip` can exclude an
+entire suite before its build. After resolution and binding generation the
+driver loads the current source graph and parses declarations in the entry
+package. A bounded lexical cache lasts for this command only. It compares
+current file bytes and configuration before reusing shared inputs. Discovery
+follows active branches and namespace scopes, preserves row labels
+and uses the target name for a legacy entry point. The runner's selection rules
+apply to these names. A fully excluded suite contributes its inventory and
+skip reasons even in JSON and list modes. Its bodies are not type-checked,
+its procedural calls are not evaluated and its executable is not needed.
+Load or parse errors, ambiguous catalogs and possible matches take the
+ordinary build path. No stored catalog or previous executable can establish
+exclusion. A partially selected suite still compiles as a whole. Use unfiltered
+`gti test` to validate every suite. Single-target commands always use normal
+build discovery.
+
 In human mode these legacy programs inherit stdout and stderr, preserving their
 stream routing and existing coloured Passed/Failed target status. Their streams
 may interleave with concurrent children when `--jobs` exceeds one. JSON mode
@@ -1761,21 +1860,29 @@ LLVM consume ordinary checked calls, not a separate test execution path. Case
 arguments remain runtime expressions and listing performs no setup. Generated
 wrapper names avoid every source identifier in the graph; only public case
 identities enter discovery, filtering, JSON reports and the existing digested
-build-cache catalog. Duplicate identities fail before dispatcher construction.
+build-cache catalog. Duplicate identities are rejected.
 
-The frontend validates the attributes and selected-package source identities,
-then generates a dispatcher as ordinary GTI source in the suite's lexical
-entry context. A second semantic pass resolves that dispatcher before existing
-HIR/MIR lowering and verification. The hosted argv adapter, selected calls and
-cleanup remain existing MIR operations; neither the backend nor process runner
-infers source test semantics. The generated source is request-local and does
-not edit the user's root. Test builds load the standard owned-argument units
-needed by that hosted dispatcher. This staging deliberately incurs a second
-semantic pass for annotated suites, while native compilation still runs once.
-The compiler-owned entry resolves the selected package's annotated declarations
-by their semantic identities across unit/module visibility boundaries.
-This permission is attached to fresh generated syntax and exact semantic test
-identities; ordinary user bodies retain their normal visibility rules.
+After expanding named cases, the frontend walks the active namespace
+declarations of the suite's package. It maps each public case name to its
+qualified function or generated row wrapper. The compiler builds an ordinary
+GTI dispatcher from that map in the entry unit. The dispatcher and the
+written bodies go through semantic analysis together. The semantic model
+determines which functions are eligible and must confirm the entire mapping
+and the generated entry point before lowering. This avoids a second semantic
+pass for discovery, including on a first build or after a test is renamed.
+
+If discovery is ambiguous or the proposed dispatcher cannot be verified,
+GTI can check the written program without that dispatcher to preserve source
+diagnostics. Legacy suites with a written entry point and no annotations
+keep that entry point. Editor analysis can discover cases without generating
+an executable entry.
+
+The generated entry is local to the compilation. Test builds load the
+standard owned-argument units for its hosted argv adapter. Only the
+compiler-generated entry can resolve the selected package's annotated
+declarations by semantic identity across unit and module visibility
+boundaries. Ordinary user code retains its normal visibility rules.
+HIR and MIR use the existing entry, call, verification and cleanup paths.
 
 The cost model is one GTI/native build per suite and one process launch per
 selected function, including normal hosted argument ownership and capture of
@@ -1783,9 +1890,9 @@ that child's output. Successful cases do not enter the panic path. Isolation
 intentionally repeats global initialization and teardown; process-local state is
 not shared between cases. The initial dispatcher compares qualified-name selectors
 once per child. No test-specific runtime, extra worker thread, or exception
-mechanism is involved; the parent polls a bounded set of child handles. Ordinary non-test builds do not run test discovery or
-the second semantic pass. Build/run comparisons must retain equivalent process
-isolation rather than compare this workflow with an in-process test harness.
+mechanism is involved. The parent polls a bounded set of child handles.
+Ordinary non-test builds skip test discovery entirely. Build/run comparisons
+must retain equivalent process isolation.
 
 The verified hosted `ReturnEntry` adapter preserves returned integers in
 0..255 and maps every other integer to status 1, after invocation cleanup.
@@ -1830,8 +1937,8 @@ directory; user operands, linker policy and artifact/header content remain
 compared. Debug generations include the matching native symbols, collected
 before removing the link object and restored on cache hits. `gti clean` removes
 managed generations. Hosts remain responsible for ending use before cleanup
-or unload. Fallible exports and the full installed/editor embedding campaign
-are not implied by this infallible project workflow.
+or unload. This workflow covers infallible exports. Verify fallible exports
+and installed or editor consumers separately where applicable.
 
 The selected consumer profile supplies [build conditions](../language/programs-and-targets.md#62-target-and-configuration-selection)
 to all participating modules. The same settings reach native C, C++ and
@@ -3173,7 +3280,7 @@ The GTI-owned `.gtipkg` v1 container is deterministic and deliberately bounded,
 not tar/zip or a general archive extractor: ASCII magic `GTIPKG1\n`, little-endian
 32-bit file count, then records with 32-bit path-byte count, 64-bit content-byte
 count, one executable byte (`0`/`1`), UTF-8 path bytes restricted to portable ASCII
-in this slice, and exact content bytes. Records are sorted by path. The reader
+in version 1, and exact content bytes. Records are sorted by path. The reader
 rejects trailing bytes and invalid/truncated records. Limits are 10,000 regular
 files, 4,096 path bytes, 64 MiB per file, 256 MiB per archive, 256 resolved
 packages, 1,024 metadata queries, 32 MiB of metadata and 8,192 solver attempts.
@@ -3528,8 +3635,7 @@ LLVM backend selection. Object generation and cache identity use one options
 mapping. Address, UndefinedMemory and their combination use the generated LLVM
 pipeline and matching native runtime plan; unknown values and C++ combinations
 reject. Thread remains gated on communicating-runtime provenance.
-The default None policy retains current execution. No CLI or manifest selector
-is exposed by this typed API checkpoint, and binary cache payload v5 is unchanged.
+The default None policy retains current execution. Binary cache payload v5 is unchanged.
 
 For a non-None request the driver resolves matching upstream Clang and compiler-rt
 before source loading, cache restoration or publication. It records the selected
@@ -3713,8 +3819,10 @@ development escape hatch for running possibly stale output.
 
 ## Current Limits
 
-The executable cache is whole-program and workspace-local. It does not yet
-persist individual parsed units, HIR/MIR bodies, or remote/shared artifacts.
+The executable cache stores whole-program results within the workspace.
+[Function rebuilds](#rebuilding-edited-functions) use a separate incremental
+path. A whole-program cache hit alone provides no evidence of per-function
+reuse or remote artifact sharing.
 When a declared `-l` library cannot be resolved inside the declared search
 directories, an ordinary LLVM executable can reuse its whole-program GTI
 object on a later project build. The driver always recompiles the native
@@ -3740,8 +3848,8 @@ host target, and `gti run`/`gti test` refuse a non-host target rather than
 modelling a runner or emulator. `gti install` supports macOS and Linux only,
 installs from a local project (not a registry or Git source), and installs one
 target per invocation.
-Project-mode plans and milestone contracts live in
-[`docs/plans/build-system.md`](../plans/build-system.md).
+Earlier project-mode designs are archived in
+[`docs/plans/archive/build-system.md`](../plans/archive/build-system.md).
 Project and direct LLVM selection share the currently admitted executable
 profile; they do not imply full-language backend promotion. Source-level native
 C calls, generated embedding wrappers, automatic test dispatchers and further
@@ -3779,12 +3887,10 @@ deterministic `.gtilib` byte container, an identity envelope, inspection by
 validated decoding, and exact compatibility comparison. The container remains
 independent of project builds and caches. Its object bytes are opaque: successful
 decoding proves neither native-object validity nor GTI semantic consumability.
-The separate scalar driver API below supplies the first executable importer and
-performs additional compiler/backend validation.
-There is no new CLI flag or manifest mode. Ordinary source stays `.gti`;
-`.gtimeta` is reserved but not emitted because no independently usable semantic
-metadata artifact exists yet. The existing engine embedding library mode is a
-different C ABI contract and retains its current behavior.
+The [typed importer](#executable-typed-separate-compilation-profile) validates
+the interface and bindings before native consumption. Project manifests can
+select compiled targets and dependencies. Ordinary source uses `.gti`.
+The engine embedding library retains its separate C ABI.
 
 ### Provisional wire format versions 2 and 3
 
@@ -3838,8 +3944,8 @@ The bounded reader may hold the input and decoded copy simultaneously; lazy
 validated views/indexing are a future measured improvement, not a present claim.
 
 `library_bundle` tests the codec and compatibility contract. The design decision
-and downstream proof obligations are in [ADR 032](../decisions/032-compiled-library-bundles.md)
-and the [separate-compilation stage plan](../plans/build-system.md#compiled-library-and-separate-compilation-stages).
+and downstream proof obligations are discussed in [ADR 032](../decisions/032-compiled-library-bundles.md)
+and the [archived separate-compilation design](../plans/archive/build-system.md#compiled-library-and-separate-compilation-stages).
 
 
 ### Executable typed separate-compilation profile
@@ -4422,8 +4528,13 @@ calls and accesses, including cycles, and emits an entry only if the summary
 covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
-the package's sources instead, which say which part of the storage is used. The
-application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
+the package's sources instead, which say which part of the storage is used.
+After a clean source retry, an incremental build can remember to try that
+route first on the next complete build. The hint only selects the order of
+analysis. It still checks the current source, and a failure or diagnostic
+from the preferred route sends the request through the ordinary package-first
+path. Partial builds from application records use their own checked closure.
+The application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
 location, so writes from either side are visible to the other. A missing
 or ambiguous root, or storage without a name of its own, such as a static member
 or an internal global, prevents reuse of the affected closure.

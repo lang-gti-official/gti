@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from llvm_evidence_manifest import build_manifest, validate_manifest, program_request_arguments
+from sanitizer_support import scaled_timeout
 
 
 BASELINE_SCHEMA = "gti.llvm.readiness-baseline/v1"
@@ -222,7 +223,7 @@ def ctest_inventory(ctest: str, build: Path) -> dict[str, dict]:
 
 
 def ledger(evidence: Path) -> dict:
-    result = run([str(evidence), "--ledger"])
+    result = run([str(evidence), "--ledger"], timeout=scaled_timeout(120))
     if result.returncode != 0:
         raise AssertionError(result.stderr)
     return json.loads(result.stdout)

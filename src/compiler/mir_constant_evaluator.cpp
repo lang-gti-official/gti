@@ -2581,6 +2581,8 @@ private:
           backing && location.epoch == epoch(location)
               ? project(*backing, location.path, *location.type, 0)
               : ConstantEvaluation{};
+      if (value.failure != ConstantEvaluationFailure::None)
+        return fail(caller, value.failure);
       const auto *node =
           value ? std::get_if<ConstantAggregateValue>(&*value.value) : nullptr;
       if (!node || !node->value ||
@@ -2749,6 +2751,11 @@ private:
       const auto located = locate(frame, *instruction.destination, location);
       if (located.failure != ConstantEvaluationFailure::None)
         return fail(frame, located.failure);
+      // A place moved out as a whole holds nothing to clean up; the
+      // assignment initializes it again.
+      if (location.path.empty() && location.epoch == epoch(location) &&
+          !storage(location))
+        return {};
       if (!instruction.replacementCleanup->requiresActiveCleanup) {
         const auto checked = readLocation(location);
         return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
@@ -2802,7 +2809,13 @@ private:
           frame.body.findPlace(instruction.operands.front().place);
       if (place != nullptr && !place->projections.empty() &&
           place->projections.back().kind == MirProjectionKind::Index) {
-        const auto checked = readPlace(frame, place->id);
+        // The check reads the index and the places containing the element,
+        // not the element's contents, part of which may have been moved.
+        Location location;
+        const auto located = locate(frame, place->id, location);
+        const auto checked = located.failure == ConstantEvaluationFailure::None
+                                 ? readLocation(location, true)
+                                 : located;
         return checked ? MirConstantEvaluation{} : fail(frame, checked.failure);
       }
     }
@@ -2914,6 +2927,14 @@ private:
     llvm::SmallVector<ConstantValue, 2> arguments;
     arguments.reserve(instruction.operands.size());
     for (const auto &input : instruction.operands) {
+      // A borrow with no result whose loan operand has no place takes only
+      // that loan's provenance: it reads nothing, so the loan's place may
+      // already have been moved out.
+      if (Kind == MirInstructionKind::Borrow && !instruction.result &&
+          input.kind == MirOperandKind::Loan && input.place == 0) {
+        arguments.emplace_back();
+        continue;
+      }
       auto value = operand(frame, input);
       if (instruction.operation == MirOperation::PayloadExtract &&
           instruction.enumVariant && instruction.payloadIndex) {
@@ -2975,8 +2996,17 @@ private:
             location.access = AccessMode::ReadOnly;
         }
         const auto *loan = formed;
+        // Provenance alone carries its parent loan's access: the parent's
+        // place, such as a moved by-value parameter, is not read.
+        const auto *parent = !instruction.result &&
+                                     borrowed.kind == MirOperandKind::Loan &&
+                                     borrowed.place == 0 && !reparented
+                                 ? frame.body.findLoan(borrowed.loan)
+                                 : nullptr;
+        const AccessMode authority =
+            parent != nullptr ? parent->access : location.access;
         if (!loan || (loan->access == AccessMode::Mutable &&
-                      location.access != AccessMode::Mutable))
+                      authority != AccessMode::Mutable))
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         location.access = loan->access;
         const auto published = publishStoredField(frame, *loan, location);
@@ -3023,7 +3053,9 @@ private:
              instruction.callInputKind ==
                  HirCallInputKind::MutableTemporaryBorrow ||
              (instruction.callInputRole == MirCallInputRole::Receiver &&
-              instruction.callInputKind == HirCallInputKind::MoveValue))) {
+              (instruction.callInputKind == HirCallInputKind::MoveValue ||
+               instruction.callInputKind ==
+                   HirCallInputKind::RetainedReceiver)))) {
           Location location;
           const auto located =
               locateOperand(frame, instruction.operands.front(), location);
@@ -3035,6 +3067,9 @@ private:
             location.access = AccessMode::ReadOnly;
           // The receiver stage forwards one already-materialized object;
           // it is not a second owning object with independent field state.
+          // A retained receiver, such as `std::move(this.f).m()`, is the
+          // owner's place itself, so what the call moves out of it is
+          // retired there and the owner's drop skips it.
           reference = std::move(location);
         } else if (instruction.info.type.kind == SemanticType::Reference &&
                    instruction.operands.front().place) {
@@ -3811,9 +3846,7 @@ private:
       if (*instruction.result < frame.valueReferences.size())
         frame.valueReferences[*instruction.result] = reference;
     }
-    if (instruction.result && evaluated.value && !reference &&
-        (Kind == MirInstructionKind::Call ||
-         Kind == MirInstructionKind::Construct)) {
+    if (instruction.result && evaluated.value && !reference) {
       if (const MirPlaceId slot = hiddenSlot(frame.body, instruction)) {
         const auto published = writePlace(frame, slot, *evaluated.value, true);
         if (!published)
@@ -4626,7 +4659,8 @@ private:
   // operand lives in the one hidden Temporary slot that carries its value
   // obligation through the CFG merge. MIR retargets its producer there or
   // arms the obligation on the producer's Invoke success edge; either way the
-  // producer publishes its result into that slot. Index each slot by the
+  // producer, of whatever kind (a call, a construction, an arithmetic
+  // result), publishes its result into that slot. Index each slot by the
   // producer the shared materialization query resolves.
   MirPlaceId hiddenSlot(const MirBody &body, const MirInstruction &producer) {
     auto [slots, inserted] = hiddenSlots.try_emplace(&body);
@@ -4640,9 +4674,7 @@ private:
         const auto *source =
             findMirTemporaryMaterialization(body, *place, obligation.value)
                 .producer;
-        if (source != nullptr &&
-            (source->kind == MirInstructionKind::Call ||
-             source->kind == MirInstructionKind::Construct))
+        if (source != nullptr)
           slots->second.emplace(source->id, place->id);
       }
     }
@@ -4766,7 +4798,8 @@ private:
                             .path = path,
                             .kind = found ? MacroObservation::Kind::File
                                           : MacroObservation::Kind::Absent,
-                            .digest = found ? read.digest : 0}))
+                            .digest = found ? read.digest : 0,
+                            .contentSha256 = read.contentSha256}))
         throw SyntaxError("A procedural invocation may observe at most " +
                           std::to_string(MacroInputAccess::observationLimit) +
                           " files.");

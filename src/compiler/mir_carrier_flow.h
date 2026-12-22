@@ -23,8 +23,17 @@ mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
 // A value's stored borrow of storage that no other loan stands for.
 [[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+// A plain stored borrow that only reads what it borrows, whether or not
+// exclusive access produced it.
+[[nodiscard]] bool mirPlainReadOnlyDependency(const MirLoan *loan,
+                                              bool allowLifecycleBound = false);
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+// RFC 0003 M6: a shared stored borrow of an owner named directly, such as
+// `Plain(x)` with `int& x = owner[0]`, whose parent only reborrows. An
+// independent shared loan of the same owner protects all it protects.
+[[nodiscard]] bool mirReborrowedOwnerDependency(const MirBody &body,
+                                                const MirLoan *loan);
 
 // Unlike a carrier from a single call, a joined text temporary need not
 // have a unique stored loan. A read-only argument aliases this exact slot,
@@ -275,6 +284,16 @@ mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
 deriveMirCarrierFlow(const MirBody &body, const MirProgram *program = nullptr,
                      bool includeBlockEntries = false);
 
+// What a normal return may carry: loans of the body, and whether it may also
+// carry what a formal or the receiver held on entry, which the caller keeps
+// alive. Nullopt for a return whose contents are unknown.
+struct MirReturnedContents {
+  std::vector<MirLoanId> loans;
+  bool callerContents = false;
+};
+[[nodiscard]] std::map<MirBlockId, std::optional<MirReturnedContents>>
+deriveMirReturnedContents(const MirBody &body, const MirProgram &program);
+
 enum class MirClassTypeMatch { First, Unique };
 
 // Exact type equality selects a concrete specialization. Unique queries reject
@@ -350,6 +369,8 @@ public:
   // mirCallerReach. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   functionTargets(HirFunctionInstanceId function);
+  // A lambda's targets may name its captures, as symbol roots: storage its
+  // closure reaches.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
   // Whether a call of this lambda returns at most what its closure and
@@ -388,6 +409,8 @@ private:
   deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                              const MirProgram *program,
                              MirCarrierAnalysis *analysis);
+  friend std::map<MirBlockId, std::optional<MirReturnedContents>>
+  deriveMirReturnedContents(const MirBody &body, const MirProgram &program);
   struct Impl;
   std::unique_ptr<Impl> implementation;
 };

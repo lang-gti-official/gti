@@ -1,0 +1,22 @@
+// A returned vector cannot hold an element supplied by an input its signature does not name.
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> pick<lifetime a, lifetime b>(int&<a> kept, int&<b> other) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(Plain<a>(other));
+  return items;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int n = 1;
+  int m = 2;
+  std::vector<Plain<_>> items = pick(n, m);
+  return items[0u64].get() - 2;
+}

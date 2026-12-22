@@ -1,0 +1,30 @@
+// After a scalar operand whose carrier has no cleanup, a later operand may
+// mutate the owner through a helper or a lambda, and the next operand may
+// borrow it again.
+class Span {
+  int& source;
+public:
+  Span(int& value) : source(value) {}
+  int size() { return this.source; }
+};
+struct Mail {
+  mut int text = 1;
+  mut int items = 2;
+  Mail() = default;
+  Span text_view() { return Span(this.text); }
+  int grow() mut {
+    this.items = this.items + 1;
+    return this.items;
+  }
+};
+int bump(mut Mail& m) { return m.grow(); }
+bool helper(mut Mail& m) {
+  return m.text_view().size() == 1 && bump(m) == 3 && m.text_view().size() + m.grow() == 5;
+}
+bool lambda(mut Mail& m) {
+  return m.text_view().size() == 1 && [mut &m]() -> int { return m.grow(); }() == 5;
+}
+int main() {
+  mut Mail m{};
+  return helper(m) && lambda(m) ? 0 : 1;
+}

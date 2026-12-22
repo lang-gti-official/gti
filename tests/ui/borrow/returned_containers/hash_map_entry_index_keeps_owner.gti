@@ -1,0 +1,43 @@
+// A hash map entry whose container borrows is not indexed after its owner changes.
+import std.unordered_map;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int looked_up() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  mut std::unordered_map<int, std::vector<View>> entries{};
+  entries.insert(1, std::move(inner));  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  return entries.at(1)[0u64].get() - 41;
+}
+
+int inserted() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  mut std::unordered_map<int, std::vector<View>> entries{};
+  entries.insert(1, std::move(inner));  //~ ERROR GTI-S2017
+  owner.clear();
+  owner.shrink_to_fit();
+  return entries.get_or_insert(1)[0u64].get() - 41;
+}
+
+int main() { return looked_up() + inserted(); }
+// The other errors point into the standard library (#1217).
+//~? ERROR GTI-S2017
+//~? ERROR GTI-S2017
+//~? ERROR GTI-S2017
+//~? ERROR GTI-S2017
+//~? ERROR GTI-S2017

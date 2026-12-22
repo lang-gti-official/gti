@@ -1,4 +1,6 @@
 // A read-only same-region result shares every possible mutable supplier.
+// It keeps them exclusively borrowed, so they are read again only after
+// the result's last use.
 //@ run-pass
 struct Box { mut int value; Box(int v) : value(v) {} };
 int&<a> choose<lifetime a>(mut Box&<a> box, mut int&<a> other, bool first) {
@@ -11,6 +13,7 @@ int main() {
   if (choose(box, other, true) != 9) { return 1; }
   if (choose(box, other, false) != 4) { return 2; }
   int& selected = choose(box, other, true);
+  int chosen = selected;
   int observed = box.value + other;
-  return selected + observed == 22 ? 0 : 3;
+  return chosen + observed == 22 ? 0 : 3;
 }

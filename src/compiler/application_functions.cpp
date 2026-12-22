@@ -15,29 +15,80 @@ namespace lang {
 
 namespace {
 
-// Places that only the body knows are equal to its callers.
-std::set<std::string>
+// Callers can hold a loan of one field or constant index while a callee
+// accesses its sibling. Root-only summaries suffice for conservative package
+// imports, but cannot prove that an omitted caller still passes verification.
+using StorageFacts = std::set<std::string>;
+std::optional<StorageFacts>
 storageFacts(const MirStorageSummary *storage,
-             const std::map<SymbolId, std::string> &names) {
-  std::set<std::string> rows;
+             const std::map<SymbolId, std::string> &names,
+             const SemanticModel &model, const SourceGraph &graph,
+             const PersistentInstanceIdentities *ids) {
+  StorageFacts rows;
+  if (storage && storage->conditionalEffects)
+    return std::nullopt;
   const bool anyStorage = !storage || storage->unknown;
   if (anyStorage)
     rows.insert("may change any storage");
-  if (storage)
-    for (const auto &access : storage->accesses)
-      if (access.destructiveTransfer || !anyStorage)
-        rows.insert(std::string(access.destructiveTransfer ? "empties "
-                                : access.access == AccessMode::Mutable
-                                    ? "changes "
-                                    : "reads ") +
-                    names.at(access.symbol));
+  if (!storage)
+    return rows;
+  for (const auto &access : storage->accesses) {
+    const auto root = names.find(access.symbol);
+    if (root == names.end())
+      return std::nullopt;
+    if (anyStorage && !access.destructiveTransfer)
+      continue;
+    std::string key = access.access == AccessMode::Mutable ? "write " : "read ";
+    if (access.destructiveTransfer)
+      key += "take ";
+    const auto append = [&](const std::string &name) {
+      key += std::to_string(name.size()) + ":" + name;
+    };
+    append(root->second);
+    for (const auto &part : access.projections) {
+      key += "/" + std::to_string(static_cast<unsigned>(part.kind)) + ":";
+      switch (part.kind) {
+      case MirProjectionKind::Field: {
+        const auto *field = model.database().findSymbol(part.field);
+        const auto name = applicationStorage(model, graph, part.field);
+        if (!field || field->kind != SymbolKind::Field || name.empty() ||
+            field->qualifiedName.empty())
+          return std::nullopt;
+        append(name);
+        key += "@" + std::to_string(field->nameSpan.start);
+        break;
+      }
+      case MirProjectionKind::Base:
+        if (!ids || !part.selection || part.selection > ids->classes.size() ||
+            ids->classes[part.selection - 1].empty())
+          return std::nullopt;
+        append(ids->classes[part.selection - 1]);
+        break;
+      case MirProjectionKind::PackElement:
+        if (!part.constantIndex)
+          return std::nullopt;
+        key += std::to_string(*part.constantIndex);
+        break;
+      case MirProjectionKind::Index:
+      case MirProjectionKind::RawIndex:
+        // A dynamic index may overlap every element. SSA and selection
+        // numbers are local to the producing body.
+        key += part.constantIndex ? std::to_string(*part.constantIndex) : "*";
+        break;
+      case MirProjectionKind::Dereference:
+      case MirProjectionKind::RawDereference:
+        break;
+      }
+    }
+    rows.insert(std::move(key));
+  }
   return rows;
 }
 
 std::string joined(const std::set<std::string> &rows) {
   std::string result;
   for (const auto &row : rows)
-    result += row + "\n";
+    result += std::to_string(row.size()) + ":" + row;
   return result;
 }
 
@@ -197,16 +248,16 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
                 summaries.functions[f.id - 1].requiresClassInventory;
        }))) {
     result.inventory = applicationInventory(model, graph, hir, mir, *ids);
-    // A generic adapter can keep its identity while a nested call changes.
-    // Omitted indirect calls must never gain new persistent storage effects.
+    // A generic adapter may keep its identity across a nested call edit.
+    // ApplicationRecords compares its exact storage facts below the inventory
+    // check. An unknown target summary cannot establish that proof.
     if (only && result.inventory && !result.inventory->pointerTargets.empty()) {
       for (const auto &lambda : hir.lambdaInstances()) {
         if (!result.inventory->pointerTargets.contains(
                 ids->lambdas.at(lambda.id - 1)))
           continue;
         if (lambda.id > summaries.lambdas.size() ||
-            summaries.lambdas[lambda.id - 1].unknown ||
-            !summaries.lambdas[lambda.id - 1].accesses.empty()) {
+            summaries.lambdas[lambda.id - 1].unknown) {
           result.inventory.reset();
           break;
         }
@@ -218,16 +269,14 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
   for (const auto &[name, id] : applicationStorage(model, graph))
     names.emplace(id, name);
   // Nothing if it uses storage that has no name.
-  const auto summary =
-      [&](const std::vector<MirStorageSummary> &rows,
-          std::size_t id) -> std::pair<const MirStorageSummary *, bool> {
+  const auto summary = [&](const std::vector<MirStorageSummary> &rows,
+                           std::size_t id)
+      -> std::pair<const MirStorageSummary *, std::optional<StorageFacts>> {
     const auto *row = id <= rows.size() ? &rows[id - 1] : nullptr;
     if (row && row->requiresClassInventory &&
         (!result.inventory || &rows != &summaries.functions))
-      return {row, false};
-    return {row, !row || std::ranges::all_of(row->accesses, [&](auto &access) {
-              return names.contains(access.symbol);
-            })};
+      return {row, std::nullopt};
+    return {row, storageFacts(row, names, model, graph, ids)};
   };
   std::map<std::string, HirFunctionInstanceId> named;
   for (const auto &f : hir.functionInstances()) {
@@ -235,7 +284,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     if (!function || function->definitionKind != MirDefinitionKind::Source ||
         (only && !only->functions.contains(f.id)))
       continue;
-    const auto [storage, known] = summary(summaries.functions, f.id);
+    auto [storage, known] = summary(summaries.functions, f.id);
     auto contract = applicationContract(keys, hir, f);
     if (storage && storage->requiresClassInventory && !result.inventory)
       continue;
@@ -251,7 +300,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     auto &row = result.functions[f.id];
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
-    row.facts = facts(mir, *function, effects, storageFacts(storage, names));
+    row.facts = facts(mir, *function, effects, std::move(*known));
     // Keep conditional application functions visible when reached. An
     // immutable dependency may be bound only with the ordinary complete
     // storage and retention proofs as well as the inventory check.
@@ -290,7 +339,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
         constructor->definitionKind != MirDefinitionKind::Source ||
         (only && !only->constructors.contains(c.id)))
       continue;
-    const auto [storage, known] = summary(summaries.constructors, c.id);
+    auto [storage, known] = summary(summaries.constructors, c.id);
     auto key = keys.constructor(applicationScope, c.id);
     const auto retention = carriers.packageConstructor(c.id);
     if (!known || key.empty() || !retention)
@@ -298,15 +347,13 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     result.constructors.emplace(
         c.id, key + "\n" + *retention + "\n" +
                   (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
-                  joined(storageFacts(storage, names)));
+                  joined(*known));
   }
   for (std::size_t index = 0; index < summaries.lambdas.size(); ++index) {
     const auto &row = summaries.lambdas[index];
     auto &facts = result.lambdas[index + 1];
-    if (std::ranges::all_of(row.accesses, [&](const auto &access) {
-          return names.contains(access.symbol);
-        }))
-      facts = "lambda\n" + joined(storageFacts(&row, names));
+    if (auto paths = storageFacts(&row, names, model, graph, ids))
+      facts = "lambda\n" + joined(*paths);
   }
   for (const auto &d : hir.destructorInstances()) {
     const auto *destructor = mir.findDestructorInstance(d.id);
@@ -314,14 +361,14 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
         destructor->definitionKind != MirDefinitionKind::Source ||
         (only && !only->destructors.contains(d.id)))
       continue;
-    const auto [storage, known] = summary(summaries.destructors, d.id);
+    auto [storage, known] = summary(summaries.destructors, d.id);
     auto key = keys.destructor(applicationScope, d.id);
     if (!known || key.empty() || !carriers.packageDestructor(d.id))
       continue;
     result.destructors.emplace(
         d.id, key + "\n" +
                   (destructor->mayRaiseDefinedFailure ? "raises\n" : "") +
-                  joined(storageFacts(storage, names)));
+                  joined(*known));
   }
   return result;
 }

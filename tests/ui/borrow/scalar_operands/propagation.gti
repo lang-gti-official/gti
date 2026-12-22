@@ -1,0 +1,28 @@
+// A view compared to a scalar ends its loan with the left operand, so the
+// right operand may propagate an error from a mutable call on the owner.
+//@ run-pass
+import std.string;
+
+class Owner {
+public:
+  mut std::string text;
+  Owner() : text("d") {}
+  std::string_view view() { return this.text.view(); }
+};
+expected<bool, int> fail_mut(mut Owner& o, bool fail) {
+  o.text.clear();
+  if (fail) {
+    return unexpected(7);
+  }
+  return true;
+}
+expected<bool, int> check(mut Owner& o, bool fail) {
+  return o.view() == "d" && ?fail_mut(o, fail);
+}
+int main() {
+  mut Owner a{};
+  mut Owner b{};
+  auto x = check(a, false);
+  auto y = check(b, true);
+  return x.has_value() && x.value() && !y.has_value() && y.error() == 7 ? 0 : 1;
+}
