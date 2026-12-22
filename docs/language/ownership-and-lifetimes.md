@@ -499,7 +499,9 @@ for a by-value parameter the body relays into the result
 (`Index<a> relay_add<lifetime a>(Index<a> ix, int&<a> y)`): every owner the
 parts reach stays borrowed while the result lives and is free once it has
 been consumed or has ended. A vector or an optional holding such a result
-keeps those owners borrowed while it lives. An argument for a region that the result does not name, such
+keeps those owners borrowed while it lives. A carrier made from one part,
+as `Plain q{p.first}` or `Plain q{mk(x, y).first}`, borrows only that part's
+owner. An argument for a region that the result does not name, such
 as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,
 int&<b> y, int&<c> z)`, stays free. A body may fill each part with any of
 that part's suppliers, directly, through a helper or a local, or on any

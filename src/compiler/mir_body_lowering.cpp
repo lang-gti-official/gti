@@ -9774,6 +9774,58 @@ private:
     }
   }
 
+  // RFC 0003 M6: a temporary result holding one owner per field, as
+  // `mk(x, y)` returning `Pair<a, b>` does, lends through `.first` only the
+  // owner of `first`. Names that owner, with what the place selects behind
+  // the reference, when the fields before the place's first dereference pick
+  // exactly one of the group's owners.
+  [[nodiscard]] std::optional<MirPlaceId>
+  temporaryFieldOwner(const MirPlace &place, const MirLoan &group) {
+    if (place.root != MirPlaceRootKind::Value ||
+        group.kind != MirLoanKind::Stored || group.entry ||
+        group.lifecycleBound || group.additionalDependencies.empty())
+      return std::nullopt;
+    const auto reference =
+        std::find_if(place.projections.begin(), place.projections.end(),
+                     [](const MirPlaceProjection &projection) {
+                       return projection.kind == MirProjectionKind::Dereference;
+                     });
+    if (reference == place.projections.begin() ||
+        reference == place.projections.end() ||
+        !std::all_of(place.projections.begin(), reference,
+                     [](const MirPlaceProjection &projection) {
+                       return projection.kind == MirProjectionKind::Field;
+                     }))
+      return std::nullopt;
+    std::vector<SymbolId> fields;
+    for (auto part = place.projections.begin(); part != reference; ++part)
+      fields.push_back(part->field);
+    std::optional<MirPlaceId> owner;
+    if (group.designatedFields == fields && group.conditions.empty())
+      owner = group.source;
+    for (const MirLoanDependency &dependency : group.additionalDependencies) {
+      if (dependency.designatedFields != fields)
+        continue;
+      if (owner || dependency.parent != 0 || !dependency.conditions.empty())
+        return std::nullopt;
+      owner = dependency.source;
+    }
+    const MirPlace *named = owner ? output.findPlace(*owner) : nullptr;
+    if (named == nullptr)
+      return std::nullopt;
+    if (std::next(reference) == place.projections.end())
+      return *owner;
+    MirPlace composed = *named;
+    composed.id = 0;
+    composed.type = place.type;
+    composed.access = place.access;
+    composed.traits = place.traits;
+    composed.sourceValue = place.sourceValue;
+    composed.projections.insert(composed.projections.end(),
+                                std::next(reference), place.projections.end());
+    return appendPlace(std::move(composed));
+  }
+
   // With `namesReferent`, reports whether the result is the storage the place
   // names rather than the owner a call borrowed to produce it.
   [[nodiscard]] MirPlaceId
@@ -9825,6 +9877,9 @@ private:
             !value->info.traits.containsBorrowedState &&
             carrierTypes.opaqueBorrows(value->info.type))
           return current;
+        if (loan != nullptr)
+          if (const auto owner = temporaryFieldOwner(*place, *loan))
+            return *owner;
       }
       if (loan == nullptr || loan->source == current) {
         return current;
@@ -11663,6 +11718,15 @@ private:
         // collapsing to its stored group's root loses the selected address.
         const MirPlaceId selectedArgument =
             placeForValue(arguments[value.borrowArgument]);
+        // RFC 0003 M6: `.second` of a temporary holding one owner per field
+        // lends that field's owner, never the group's first.
+        if (const MirPlace *selected = output.findPlace(selectedArgument);
+            selected != nullptr && selected->root == MirPlaceRootKind::Value)
+          if (const MirValue *temporary = output.findValue(selected->value))
+            if (const MirLoan *group =
+                    output.findLoan(loanForValue(temporary->sourceValue)))
+              if (const auto owner = temporaryFieldOwner(*selected, *group))
+                return *owner;
         if (const MirPlace *selected = output.findPlace(selectedArgument);
             selected != nullptr && storedReferenceAccessFor(*selected)) {
           if (const auto referent = heldReferent(value, selectedArgument).place)
@@ -14329,7 +14393,21 @@ private:
       // A receiver behind one stored reference field depends only on that
       // field's referent, which its source already names; the carrier's other
       // owners are not dependencies of the result.
+      // A reference read through one field of a temporary holding one owner
+      // per field depends on that field's owner alone, which `origin` names.
+      const MirPlace *selectedPlace =
+          value.borrowOrigin == BorrowOriginKind::Argument &&
+                  value.borrowArgument < arguments.size()
+              ? output.findPlace(placeForValue(arguments[value.borrowArgument]))
+              : nullptr;
+      const bool temporaryFieldOrigin =
+          selectedPlace != nullptr && dependencyLoan != 0 &&
+          dependencyLoan <= output.loans.size() &&
+          temporaryFieldOwner(*selectedPlace,
+                              output.loans[dependencyLoan - 1]) ==
+              std::optional<MirPlaceId>{origin};
       if (!shellReference && !crossedAccess && !lentOrigin &&
+          !temporaryFieldOrigin &&
           (output.loans[loan - 1].storedDependency == 0 || takenTask) &&
           dependencyLoan != 0 && dependencyLoan <= output.loans.size()) {
         for (const auto &dependency :

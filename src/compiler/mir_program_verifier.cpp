@@ -6910,10 +6910,25 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
               [](const MirPlaceProjection &projection) {
                 return projection.kind == MirProjectionKind::Dereference;
               });
+          // A result the call has not yet named, as `mk(x, y)` in `Plain
+          // q{mk(x, y).first}`, holds its owners in the group the call made.
+          std::vector<MirLoanId> temporaryGroup;
+          if (path.root == MirPlaceRootKind::Value)
+            if (const MirInstruction *producer =
+                    definitionFor(body, path.value);
+                producer != nullptr && producer->loan &&
+                (producer->kind == MirInstructionKind::Call ||
+                 producer->kind == MirInstructionKind::Construct))
+              temporaryGroup.push_back(*producer->loan);
           const auto carriers = bindingLoans.find(path.binding);
-          if (path.root != MirPlaceRootKind::Binding ||
-              reference == path.projections.end() ||
-              carriers == bindingLoans.end() || carriers->second.empty())
+          const std::vector<MirLoanId> *heldGroups =
+              path.root == MirPlaceRootKind::Value ? &temporaryGroup
+              : path.root == MirPlaceRootKind::Binding &&
+                      carriers != bindingLoans.end()
+                  ? &carriers->second
+                  : nullptr;
+          if (heldGroups == nullptr || heldGroups->empty() ||
+              reference == path.projections.end())
             return false;
           // The fields before the reference select the one the group holds,
           // and so the group, when the binding holds one per region.
@@ -6922,11 +6937,11 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             if (part->kind == MirProjectionKind::Field)
               selector.push_back(part->field);
           const MirLoan *held = nullptr;
-          for (const MirLoanId id : carriers->second) {
+          for (const MirLoanId id : *heldGroups) {
             const MirLoan *candidate = body.findLoan(id);
             if (candidate == nullptr)
               return false;
-            if (carriers->second.size() > 1 &&
+            if (heldGroups->size() > 1 &&
                 candidate->designatedFields != selector)
               continue;
             if (held != nullptr)
