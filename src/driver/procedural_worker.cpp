@@ -287,7 +287,9 @@ void launch(Child &child, int socket, int image) {
         "the running compiler's executable was replaced");
 #endif
   char mode[] = "--internal-procedural-worker";
-  char *argv[] = {exe.data(), mode, nullptr};
+  char validating[] = "--internal-procedural-worker-validating";
+  char *argv[] = {exe.data(), validatingServices() ? validating : mode,
+                  nullptr};
   char *env[] = {nullptr};
   pid_t pid = 0;
   if (int error = posix_spawn(&pid, exe.c_str(), &a.files, &a.attr, argv, env))
@@ -685,6 +687,11 @@ int workerMain() {
 std::optional<int> configure(int argc, char **argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
     return workerMain();
+  if (argc == 2 &&
+      std::string_view(argv[1]) == "--internal-procedural-worker-validating") {
+    validateServices();
+    return workerMain();
+  }
   if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
     if (std::string_view(engine) == "aot") {
       // The worker engine and the in-process engine (GTI_NATIVE_MACROS) are

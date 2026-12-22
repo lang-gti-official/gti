@@ -56,6 +56,14 @@ void requireServedHost(const Response &out) {
   require(out.error.starts_with(invalidHostResponse) && out.edges.empty());
   throw std::runtime_error(out.error);
 }
+namespace {
+bool validationMode = false;
+}
+void validateServices() { validationMode = true; }
+bool validatingServices() {
+  const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
+  return validationMode || (validation && *validation);
+}
 std::string digest(std::string_view bytes) {
   Sha256 hash;
   hash.update(bytes);
@@ -2714,8 +2722,7 @@ struct RequestStorage {
         retired.clear();
         // Every object the request made has ended, so each record must have
         // been used by its object's cleanup or dropped with its storage.
-        if (const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
-            validation && *validation && !wholes.empty())
+        if (validatingServices() && !wholes.empty())
           throw std::logic_error("a moved object's record outlived it");
         wholes.clear();
       }

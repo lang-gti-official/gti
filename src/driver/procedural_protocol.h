@@ -97,4 +97,10 @@ MirProceduralEvaluation validate(const ProceduralLowering &,
                                  MirProceduralRequest &, const Request &,
                                  const Response &);
 void verifyImage(std::string_view bytes, std::string_view symbol);
+// Whether the storage service checks its own invariants at the end of each
+// request: under GTI_COMPILER_VALIDATION, which a worker cannot read (it
+// starts with an empty environment), so its compiler passes it on in the
+// worker's mode argument. It changes no product, key or saved record.
+bool validatingServices();
+void validateServices();
 } // namespace lang::driver::worker
