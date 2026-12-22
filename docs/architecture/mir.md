@@ -3845,7 +3845,10 @@ from functions and moved into other storage.
   what the result holds then comes from the return relation alone. The group
   lives until the result's last use or, for observing elements, its drop. This
   also holds for temporaries, elements copied out of a temporary, consuming
-  receivers and payload enums.
+  receivers and payload enums. A dispatched call may produce such a
+  temporary, as `source.all()[0u64]` does with `std::vector<View<this>> all()`
+  in an interface: every override keeps its declared method's contract, so
+  the declared method names the suppliers.
 - Temporaries: a temporary's cleanup reads the groups of everything that moved
   into it, so `Bag(views(x))` holds the group of `views(x)` until the `Bag` is
   destroyed (`temporaryHeldGroups`). So does an argument evaluated before a
@@ -3901,11 +3904,15 @@ from functions and moved into other storage.
   borrows the inputs themselves are, so `adjust(held.meter)` stores nothing.
   Lowering and the declared-store checks read that target as
   `mirCallerReach`. Its result, when it names no input and the call has no
-  argument, holds what the receiver holds, in lowering and carrier flow
-  alike, as a static callee's does (`overrideRelay`). A summary cannot name
-  what a formal reaches, so it leaves such a call unresolved. A by-value
-  container moved into a callee whose only unresolved stores are such calls
-  on other inputs is not kept by them (`overridesCannotTake`).
+  argument, holds what the receiver holds, in lowering and carrier flow alike,
+  as a static callee's does (`overrideRelay`). A receiver named through a
+  local reference, as `s` in `Src<_>& s = i; s.all()`, is the local that
+  reference was bound to: lowering gives the result what that local holds,
+  never the reference's own loan, as carrier flow reads the receiver's storage
+  (`referencedReceiverContents`). A summary cannot name what a formal reaches,
+  so it leaves such a call unresolved. A by-value container moved into a
+  callee whose only unresolved stores are such calls on other inputs is not
+  kept by them (`overridesCannotTake`).
 - Transfer into storage: a value holding opaque borrows that is moved into a
   container (`push_back`, `insert`, `emplace_back`, assignment to an element,
   moving or swapping whole containers, any nesting depth) moves its groups into
@@ -3915,6 +3922,17 @@ from functions and moved into other storage.
   `holdsOpaqueBorrows` without borrowed state), so the summary is complete
   (`This<-value`) and both the callee escape checks and the caller's loans
   apply.
+- Objects holding both kinds: an object that stores a reference and also
+  holds opaque borrows, as `Holder<a>` with a `mut std::vector<View<a>>&<a>
+  out` field beside `std::vector<View<a>> held` does, keeps both. Its
+  construction's loan names the reference field's referent, and the object
+  also holds the groups of each by-value input its constructor keeps
+  (`constructedFrom`). Lowering and carrier flow (`storedAndOpaqueBorrows`)
+  derive the same set. In its methods an element read from such a field
+  (`this.held[0u64]`) depends on the receiver's stored entry, as the same read
+  through a reference formal does (`opaqueCarrierField`). A store of it
+  through the reference field therefore reaches the caller's storage with
+  what the object holds.
 - Reassignment: an assignment to a local that holds opaque borrows ends the
   groups of the old value and keeps those of the new one. At a join the local
   keeps the groups of every path (`provenJoin`). Lowering and carrier flow

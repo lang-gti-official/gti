@@ -5234,6 +5234,50 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                        ? Fact{std::vector<MirLoanId>{*instruction.loan}}
                        : Fact{};
         expiredProduced = produced ? empty() : Fact{};
+        // RFC 0003 M6: an object that stores a reference and also keeps an
+        // input where no stored reference path describes it, as a vector of
+        // views beside a reference field, holds that input's contents beside
+        // the loan its reference field names.
+        if (instruction.kind == MirInstructionKind::Construct && produced &&
+            body.findLoan(*instruction.loan)->kind == MirLoanKind::Stored &&
+            program && instruction.constructorTarget &&
+            mir_detail::storedAndOpaqueBorrows(*program, instruction.info.type))
+          if (const auto *constructor = program->findConstructorInstance(
+                  *instruction.constructorTarget);
+              constructor && instruction.operands.size() ==
+                                 constructor->parameterTypes.size()) {
+            const auto construction =
+                deriveConstructorEffects(*constructor, context);
+            Fact kept = empty();
+            Fact expiredKept = empty();
+            for (const auto &effect : construction.effects) {
+              if (effect.destination.kind != MirPlaceRootKind::This ||
+                  effect.source.kind == MirPlaceRootKind::This)
+                continue;
+              const auto index = mirRetainingParameterIndex(
+                  constructor->body, constructor->parameterTypes,
+                  constructor->parameterBindings, effect.source);
+              if (!index || *index >= instruction.operands.size() ||
+                  constructor->parameterTypes[*index].kind ==
+                      SemanticType::Reference)
+                continue;
+              join(kept,
+                   operandFact(body, state, instruction.operands[*index]));
+              join(
+                  expiredKept,
+                  operandFact(body, state, instruction.operands[*index], true));
+            }
+            // Lowering keeps only plain stored groups there, all or none.
+            if (kept && expiredKept &&
+                std::all_of(kept->begin(), kept->end(), [&](MirLoanId id) {
+                  const auto *held = body.findLoan(id);
+                  return held && held->kind == MirLoanKind::Stored &&
+                         !held->lifecycleBound;
+                })) {
+              join(produced, kept);
+              join(expiredProduced, expiredKept);
+            }
+          }
         // A constructor taking a shared carrier by value can relay that
         // argument's stored reference. Its fresh loan names the parameter
         // slot, but the referent belongs to the caller. Preserve the exact
