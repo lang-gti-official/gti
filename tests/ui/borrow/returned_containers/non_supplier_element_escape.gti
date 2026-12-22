@@ -1,4 +1,6 @@
-// A returned vector cannot hold an element supplied by an input its signature does not name.
+// A returned vector cannot hold an element supplied by an input its signature
+// does not name. The element's region does not outlive the vector's, so the
+// written-region check rejects it where it is made.
 import std.vector;
 
 class Plain<lifetime a> {
@@ -10,8 +12,8 @@ public:
 
 std::vector<Plain<a>> pick<lifetime a, lifetime b>(int&<a> kept, int&<b> other) {
   mut std::vector<Plain<a>> items{};
-  items.push_back(Plain<a>(other));
-  return items;  //~ ERROR GTI-S2017
+  items.push_back(Plain<a>(other));  //~ ERROR GTI-S2127
+  return items;
 }
 
 int main() {

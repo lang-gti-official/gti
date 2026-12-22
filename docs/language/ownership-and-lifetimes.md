@@ -830,7 +830,11 @@ borrows. A parameter with no written region cannot be stored this way
 (GTI-S2045), and storing one in another region is GTI-S2127 where the
 element is built (`View<a>(y)` for `y` in `b`). Each argument must be the
 caller's own reference: an element of a local container
-(`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method.
+(`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method. Such an object
+may go into a container, which keeps its borrows: after
+`v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` or
+`v.insert(0, Idx<_>(x));`, writing `x` while `v` may still be read is
+GTI-S2017.
 Some constructor stores are still refused:
 
 - A class that holds a reference field directly takes its constructor's
@@ -845,17 +849,13 @@ Some constructor stores are still refused:
 - A borrow cannot yet be read through an element such an object stores
   (`idx.items[0].ref()`, or `v.ref()` after `View<a> v = idx.items[0];`, is
   GTI-S2045). Reading a value through it (`idx.items[0].get()`) is accepted.
-- Such an object cannot yet go into a container through a call whose
-  stores the borrow checker cannot follow, because its borrows would end
-  there: `v.push_back(Idx<_>(x));`, `v.push_back(std::move(idx));` and
-  `v.insert(0, Idx<_>(x));` are GTI-S2045. So is assigning it to an
-  existing element or to a field reached through one (`v[0] = Idx<_>(x);`,
-  `o.value() = Idx<_>(x);`), or passing it to a `mut` reference parameter
-  (`std::swap(t, v[0]);`), because `std::exchange` or `std::swap` can then
-  move it out of the container without its borrows. Allocating it
+- Such an object cannot yet be assigned to an existing element or to a
+  field reached through one (`v[0] = Idx<_>(x);`, `o.value() = Idx<_>(x);`),
+  or passed to a `mut` reference parameter (`std::swap(t, v[0]);`), because
+  `std::exchange` or `std::swap` can then move it out of the container
+  without its borrows (GTI-S2045). Allocating it
   (`std::make_unique<Idx<_>>(x)`, `std::make_shared<Idx<_>>(x)`) is
-  GTI-S2045 too. This lifts once a value moved into a container hands its
-  borrows to the container.
+  GTI-S2045 too.
 
 This does not yet cover parameter packs, or operations whose stores the
 borrow checker does not model. A call of unknown effect is refused

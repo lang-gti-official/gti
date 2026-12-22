@@ -25,7 +25,7 @@ std::vector<Guard> guards(Owner& owner) {
 int take(Owner owner) { return owner.n; }
 
 int main() {
-  mut Owner owner{};
+  Owner owner{};
   bool done = guards(owner).size() == 1u64 && take(std::move(owner)) == 41;  //~ ERROR GTI-S2017
   return done ? 0 : 1;
 }
