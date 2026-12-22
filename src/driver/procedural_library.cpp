@@ -170,6 +170,26 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
       region && origin->intrinsic == IntrinsicKind::ConstantConstructText;
   const bool destroyChars =
       region && origin->intrinsic == IntrinsicKind::ConstantDestroyChars;
+  // The first use of a constant allocates it in the request, which can
+  // exceed the heap limit (Storage::ConstantUse).
+  const bool constantUse = [&] {
+    const auto *checked = findMirBody(plan.mir(), result.body);
+    if (!checked || req[Site] || !result.steps ||
+        result.steps > req[StepLimit] || req[Depth] >= req[DepthLimit] ||
+        (!origin && !failedBlock))
+      return false;
+    const auto named = [&](const MirOperand &operand) {
+      const auto *place =
+          operand.place ? checked->findPlace(operand.place) : nullptr;
+      return place && place->root == MirPlaceRootKind::Symbol &&
+             findMirConstantStorage(plan.mir(), place->symbol);
+    };
+    if (!origin)
+      return failedBlock->terminator.value &&
+             named(*failedBlock->terminator.value);
+    return std::ranges::any_of(origin->operands, named) ||
+           (origin->receiver && named(*origin->receiver));
+  }();
   if (req[Failure] ==
       static_cast<unsigned>(ConstantEvaluationFailure::ResourceLimit)) {
     // Which message the evaluator gives: "Constant MIR execution-step limit
@@ -231,6 +251,8 @@ MirConstantEvaluation decode(const ProceduralLowering &plan,
                 (plan.hasOwners() &&
                  origin->kind == MirInstructionKind::Assign))) {
       // The logical heap limit is independent of the step and depth limits.
+    } else if (req[Detail] == HeapBudget && constantUse) {
+      // The constant's allocation, as the evaluator's storageLocation.
     } else if (storage && req[Detail] == RegionBudget && cast &&
                req[StepLimit] - result.steps < MirConstantLimits{}.heapUnits) {
       result.exhaustedLimit = &CompileLimits::constexprSteps;

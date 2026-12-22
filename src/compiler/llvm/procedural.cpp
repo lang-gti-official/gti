@@ -545,14 +545,24 @@ llvm::Value *ProceduralWork::path(const MirOperand &arg, bool locate,
         }
         return units;
       };
+      // The first use allocates the constant in the request: the host
+      // charges it and its heap units (Storage::ConstantUse).
       auto *first = ir.CreateIsNull(ir.CreateLoad(ir.getInt64Ty(), seen));
-      budget.debit(
-          block, op,
-          ir.CreateSelect(first,
-                          ir.getInt64(1 + count(count, *step->dataConstant)),
-                          ir.getInt64(0)),
-          selectLimit);
+      auto *function = ir.GetInsertBlock()->getParent();
+      auto *use =
+          llvm::BasicBlock::Create(ir.getContext(), "constant.first", function);
+      auto *used =
+          llvm::BasicBlock::Create(ir.getContext(), "constant.used", function);
+      ir.CreateCondBr(first, use, used);
+      ir.SetInsertPoint(use);
+      llvm::Value *args[] = {
+          ir.getInt64(static_cast<uint64_t>(macro_abi::Storage::ConstantUse)),
+          ir.getInt64(procedural::valueUnits(*step->dataConstant)),
+          ir.getInt64(count(count, *step->dataConstant))};
+      budget.service(0, args, ir.getInt64(0), nullptr, block, op);
       ir.CreateStore(ir.getInt64(1), seen);
+      ir.CreateBr(used);
+      ir.SetInsertPoint(used);
       break;
     }
     case MirPlaceRootKind::Temporary:

@@ -14,7 +14,7 @@ class VerifiedMacroUnit;
 // All words are host uint64_t. No pointers or compiler-owned objects cross it.
 namespace macro_abi {
 inline constexpr std::uint64_t version = 1;
-inline constexpr std::uint64_t syntaxVersion = 14;
+inline constexpr std::uint64_t syntaxVersion = 15;
 // Low 32 bits of a typed view. Scalars use SemanticType::Kind, records
 // use their verified instance number and the cleanup requirement.
 inline constexpr uint64_t recordTag = uint64_t{1} << 30;
@@ -132,7 +132,11 @@ enum class Storage : uint64_t {
   // ConstantDestroyChars (value: the first character; type: the count).
   // Charges the count first, then ends each live character's lifetime from
   // the last to the first.
-  DestroyChars = 49
+  DestroyChars = 49,
+  // The first use of a constant in a request (the evaluator's
+  // storageLocation): one step, an allocation, a step for each of its
+  // value's nodes (type), then its heap units (value).
+  ConstantUse = 52
 };
 static_assert(static_cast<uint64_t>(Storage::Unpublished) + 1 ==
               static_cast<uint64_t>(Storage::Derive));

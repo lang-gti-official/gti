@@ -417,4 +417,19 @@ inline bool checksDesignator(const MirBody &body, const MirInstruction &op) {
   return (op.receiver && checks(*op.receiver)) ||
          std::ranges::any_of(op.operands, checks);
 }
+// The heap units a constant's value occupies once used (the evaluator's
+// measureValue): a unit for each node and one for each byte of its text.
+inline std::uint64_t valueUnits(const ConstantValue &value) {
+  std::uint64_t units = 1;
+  if (const auto *text = constantText(value))
+    units += text->size();
+  else if (const auto *aggregate = std::get_if<ConstantAggregateValue>(&value);
+           aggregate && aggregate->value) {
+    for (const auto &element : aggregate->value->elements)
+      units += valueUnits(element);
+    for (const auto &field : aggregate->value->fields)
+      units += valueUnits(field.value);
+  }
+  return units;
+}
 } // namespace lang::procedural

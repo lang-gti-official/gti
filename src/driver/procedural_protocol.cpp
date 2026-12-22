@@ -1116,6 +1116,21 @@ struct RequestStorage {
       p[Steps] += amount;
       return true;
     };
+    // A constant's first use in the request, as the evaluator's
+    // storageLocation allocates it: a step, the allocation, a step for each
+    // node of its value, then its heap units.
+    auto useConstant = [&](Word heapUnits, Word nodes) -> std::uint32_t {
+      if (!charge(1) || (allocations < limits.allocations && !charge(nodes))) {
+        p[Steps] = p[StepLimit];
+        return fail(F::ResourceLimit, ValueBudget);
+      }
+      if (allocations >= limits.allocations ||
+          heapUnits > limits.heapUnits - units)
+        return fail(F::ResourceLimit, HeapBudget);
+      ++allocations;
+      units += heapUnits;
+      return Success;
+    };
     auto rememberBorrow = [&](Word id, Word epoch, Word length) {
       require(length / stride < paths.size() && paths.size() < stride / 2 &&
               paths.size() <= p[StepLimit]);
@@ -2705,6 +2720,8 @@ struct RequestStorage {
       }
       return Success;
     }
+    case S::ConstantUse:
+      return useConstant(value, type);
     case macro_abi::Storage::Retire: {
       // A fresh initialization of a registered local begins a new object.
       if (auto *root = named(depth, token)) {
