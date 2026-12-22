@@ -19,6 +19,16 @@ env = dict(os.environ, GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
            GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_CACHE_NAMESPACE=namespace)
 
 
+# Resident libraries are on by default under aot. There a worker that dies
+# before its reply is a defect of the resident worker: the request runs once
+# more on a fresh one-shot worker (RFC 0020 Phase 5, A-1). The test stops that
+# worker the same way, so the outcome is the one-shot outcome, never retried
+# again. Validation and GTI_MACRO_RESIDENT=off (macro_library_cache_off) never
+# retry.
+resident = os.environ.get("GTI_MACRO_RESIDENT", "on")
+retried = resident == "on" and not os.environ.get("GTI_COMPILER_VALIDATION")
+
+
 def run(name, *args, **settings):
     command = args or ("main.gti", "--emit-mir", "-o", name + ".mir")
     result = subprocess.run([sys.argv[1], *command], env=dict(env, **settings),
@@ -118,15 +128,21 @@ try:
         with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True) as proc:
             log = []
             stopped = False
+            workers = 0
             for line in proc.stderr:
                 log.append(line)
                 worker = re.match(r"macro-worker request=\d+ pid=(\d+) parent=(\d+) ", line)
                 if worker and int(worker[2]) == proc.pid:
-                    assert not stopped
+                    workers += 1
                     os.kill(int(worker[1]), number)
                     stopped = True
             assert proc.wait(timeout=10) != 0 and stopped, log
-        return "".join(log)
+            assert workers == (2 if retried else 1), log
+        log = "".join(log)
+        # The retry is reported, and its worker is a one-shot worker.
+        assert retried == ("macro-resident retry request=" in log), log
+        assert not retried or log.count(" resident=1") == 1, log
+        return log
 
     log = stop(signal.SIGKILL)
     assert "macro-host-unavailable engine=aot reason=procedural worker killed by "\
