@@ -534,13 +534,33 @@ where it is returned:
   or `View<a>(own_of(p))`, even if the result is never used;
 - where a receiver's written type binds the element type, as in
   `out.push_back(View<_>(own_of(p)))` for `std::vector<View<a>>& out`;
-- through a local lambda's elided result, as in `g(p)` for
-  `auto g = [](Pair<a>& q) -> int& { return own_of(q); };`.
+- through a lambda's elided result, called through a local as in `g(p)` for
+  `auto g = [](Pair<a>& q) -> int& { return own_of(q); };`, or invoked
+  where it is written;
+- through a generic result `T`, which holds what the callee takes as `T` or
+  `T&`: `gid(View(own_of(p)))` for `T gid<T>(T t)`, and
+  `gid<View<a>>(View(own_of(p)))`, whose explicit type argument names `a`;
+- through a local carrier, which holds its initializer and, when mutable,
+  every value assigned to it before the use.
 
 An element an owning container's subscript returns lives in the container's
 storage too: `int&<a> f(std::vector<Box2<a>>& v) { return v[0u64].own; }`
 is rejected, while `v[0u64].target`, a reference `Box2<a>` stores in `a`, is
-accepted.
+accepted. So does an array element, and the object an owning member points
+to: `*p.box` and `p.box->n` for a `std::unique_ptr` member, and the same
+through a `std::shared_ptr` or `std::optional`, live in `p`'s own storage.
+An `operator*` or `operator->` whose result is elided or written in `this`
+designates its operand's storage; one written in a region its class binds,
+such as an iterator's, designates what is stored there. A raw pointer's
+pointee has no region to check: the unsafe code that dereferences it vouches
+for it, as in Rust. An operator or member that a requirement gives a type
+parameter designates its operand's storage, as the instance's own does. A
+callable whose type writes its result's region, such as a requirement's
+call signature, supplies that region.
+
+Any other place the check cannot trace to its storage is rejected where it
+meets a written region (GTI-S2127), since callers rely on the region a
+signature writes.
 
 Rust rejects each of these forms ("lifetime may not live long enough", or
 E0515 for a local).

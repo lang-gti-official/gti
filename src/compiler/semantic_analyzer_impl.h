@@ -3525,10 +3525,14 @@ private:
   // Calls whose explicit region arguments validateCallRegionCoercions has
   // already checked, so a return or store of them does not report again.
   std::unordered_set<const Expr *> explicitRegionCalls;
+  // The values assigned so far to each local carrier, which a return of the
+  // local also returns.
+  std::unordered_map<const VariableDecl *, std::vector<const Expr *>>
+      localCarrierAssignments;
   // Constructors GTI-S2045 rejects for not binding a borrowed field from an
   // exact parameter; their field initializers are not checked again.
   std::unordered_set<const ConstructorDecl *> unboundBorrowConstructors;
-  // The lambda a call invokes through a local, when it is in scope.
+  // The lambda a call invokes: written in place, or through a local in scope.
   const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the
   // receiver stores in that region, never by storage the receiver owns or a
