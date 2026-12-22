@@ -1392,7 +1392,34 @@ implementations, so it covers the recorded one. A removed last
 implementation is indistinguishable from a hidden one and stays assumed. An
 edited fragment still cannot introduce a new implementation. A hidden
 borrow-free implementation can still have an active destructor, so a partial
-program treats dynamic cleanup as unknown. Every complete build also records, whatever its entry depends on, what
+program treats dynamic cleanup as unknown.
+
+A complete application record can retain a bounded HIR demand graph for its
+executable and diagnostic roots. The graph records repeated demands before
+instance deduplication, persistent instance identities, class and enum shapes,
+and owners whose source body cannot be established. On an edited build that
+needs the recorded diagnostic implementations, the driver checks the unchanged
+source and dependency inputs, compares every observed real root with its
+recorded demands, and substitutes only the freshly checked body closures.
+The executable and diagnostic shape sets must each agree with the complete
+build. A signature-only function bound to the same application's verified
+record retains its old dependencies only when that function was already
+executable and has no separate diagnostic demands. A generated default
+constructor is attributed to its verified class-owned initializer schedule;
+its owner, base and field-initializer demands remain in the graph. An
+unauthenticated root, unresolved owner, changed shape, or unavailable proof
+causes a full rebuild.
+The independent pointer, storage, retention and adapter checks still apply.
+The graph is not itself permission to skip a borrow check.
+
+For source-input procedural macros, the record stores the opening braces that
+the loader selected from resolved imports. Edit detection lexes both the
+producer and the current source with their respective loader selections.
+Selected grammar changes in untouched code, malformed captures and macro
+arguments outside an edited body force a complete build. The edited body's
+macro input is checked again by the ordinary frontend.
+
+Every complete build also records, whatever its entry depends on, what
 indirect calls and adapters reach without naming it: by persistent identity,
 each function whose address the program takes, each function a native
 callback or thread task adapter runs and each dependency lambda a pointer or
@@ -3514,15 +3541,20 @@ The current key includes:
   and a missing asset cannot reuse the last successful executable;
 - the files procedural macros read through `std.macro` (RFC 0018) in this
   target's previous build, each as its package root, package-relative path and
-  current state: its content digest, or that the case-exact path is absent.
+  current state, either the SHA-256 of the observed bytes or an explicit
+  absence for the case-exact path.
   Such files are not known before semantic analysis, so after each successful
   compile the driver records the set the build observed in
-  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  `macro-inputs-v2/<output identity>` under the cache root. A build whose
   observed set differs from the one its keys covered publishes nothing under
   those keys (the whole-program entry, the compiled-object entry and the
   verified-unit queries) and records the new set; the next build is keyed by
-  it. A content edit therefore misses at once, while a change in which files
-  are read costs one extra compile before the result is cached. Targets whose
+  it. For a standalone object followed by a native relink the driver can
+  immediately publish under a corrected key. It retains the original source
+  and policy fingerprint and appends the successful compilation's actual
+  observations, including absent paths. Whole-program and verified-unit
+  entries still wait for a build whose observations match its initial keys.
+  Targets whose
   macros read nothing add nothing to the key. The checked-library cache sees
   the same reads through `BuildInputs`, and an expansion that read files is
   never stored in the cross-run expansion cache;
@@ -3850,7 +3882,8 @@ directories, an ordinary LLVM executable can reuse its whole-program GTI
 object on a later project build. The driver always recompiles the native
 sources and relinks with the current system libraries. The managed
 `compile-object-v2` record binds the compiler and LLVM identity, frontend
-policy, target and source graph to a checksummed, ordered object list. The
+policy, target, source graph and macro file observations to a checksummed,
+ordered object list. The
 reader validates the expected object count, binary lengths and payload digest
 before replay; malformed or truncated records are rebuilt. Only diagnostic-free
 builds can populate this record. Test catalogs, embedding companions, compiled
@@ -4557,6 +4590,13 @@ covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
 the package's sources instead, which say which part of the storage is used.
+An artifact build can first lower those source bodies from its current semantic
+analysis. Concrete instance discovery must complete every body it needs
+through ordinary late demand, and the source MIR must pass the full verifier.
+If demand cannot be completed or the source retry reports a diagnostic, the
+frontend repeats semantic analysis with complete body coverage. Builds using
+partial application records go directly to that complete retry.
+
 After a clean source retry, an incremental build can remember to try that
 route first on the next complete build. The hint only selects the order of
 analysis. It still checks the current source, and a failure or diagnostic
