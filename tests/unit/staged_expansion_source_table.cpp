@@ -103,16 +103,17 @@ GTI_UNIT_TEST(staged_macro_observation_rollback) {
   std::ofstream(root / "theme.css") << "second";
   MacroInputSnapshot revised(nullptr, 0);
   const auto newRead = revised.read(*producer, "theme.css");
+  const auto absentRead = revised.read(*producer, "absent.css");
   const auto newInput = currentMacroHostInput(root, "theme.css");
   const auto absent = currentMacroHostInput(root, "absent.css");
   if (!newInput || !absent ||
       snapshot.replay({{package->identity, "theme.css", newInput->kind,
-                        newInput->digest, input.contentSha256}}) ||
+                        newRead.digest, input.contentSha256}}) ||
       !snapshot.hostInputs().empty() ||
       !snapshot.replay(
-          {{package->identity, "theme.css", newInput->kind, newInput->digest,
+          {{package->identity, "theme.css", newInput->kind, newRead.digest,
             newRead.contentSha256},
-           {package->identity, "absent.css", absent->kind, absent->digest}}))
+           {package->identity, "absent.css", absent->kind, absentRead.digest}}))
     return 1;
   return snapshot.hostInputs() ==
                  std::vector<MacroHostInput>{*absent, *newInput}
