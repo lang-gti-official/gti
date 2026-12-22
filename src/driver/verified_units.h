@@ -21,12 +21,10 @@ struct EditableInputs {
   std::vector<bool> localById;
 };
 
-// Compared after parsing, when declaration and body extents are known, and
-// before the frontend selects the roots for whole-application diagnostics.
+// Schedules staged dependency reuse after parsing, when declaration and body
+// extents are known.
 struct VerifiedUnitQueries {
   const EditableInputs &inputs;
-  std::string previous;
-  std::string current;
   std::string previousEvaluations;
   std::optional<std::string> previousObservedExpansions;
   std::shared_ptr<StagedDependencyCache> evaluations;
@@ -36,7 +34,6 @@ struct VerifiedUnitQueries {
   std::string sourceOutline;
   bool preferredSources = false;
   bool retriedSources = false;
-  std::size_t reused = 0;
   void schedule(FrontendResult &parsed);
 };
 

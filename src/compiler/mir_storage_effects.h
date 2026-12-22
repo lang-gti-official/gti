@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <unordered_set>
 #include <vector>
@@ -40,6 +41,11 @@ struct MirStorageSummary {
 // every other row says it requires the inventory.
 struct MirStorageSummaries {
   std::vector<MirStorageSummary> functions, constructors, destructors, lambdas;
+  // Whole-program invocation closure of address-taken lambdas, when
+  // each root has a complete, unconditional empty storage summary.
+  std::optional<std::vector<MirBodyAddress>> storageFreePointerClosure;
+  // Only actual graph nodes qualify, never a default dense summary row.
+  std::vector<MirBodyAddress> storageFreeBodies;
 };
 [[nodiscard]] MirStorageSummaries
 packageStorageSummaries(const MirProgram &program,

@@ -2979,7 +2979,6 @@ verifiedFunctionStamp(std::string_view key) {
 // payload.
 class ProjectCheckedInputs final : public StagedMacroStore {
 public:
-  static constexpr std::string_view unitKey = "verified-unit-closure-v1";
   static constexpr std::string_view observedExpansionKey =
       "observed-expansions-v1";
   static constexpr std::string_view sourceRetryKey = "package-source-retry-v1";
@@ -3061,7 +3060,7 @@ private:
     return readTextFile(slot.stamp, error, 128);
   }
   static unsigned ways(std::string_view key) {
-    return key == sourceRetryKey || key == unitKey || key == evaluationKey ||
+    return key == sourceRetryKey || key == evaluationKey ||
                    key == observedExpansionKey ||
                    key.starts_with(constantKeyPrefix)
                ? 1
@@ -3080,7 +3079,6 @@ private:
     const auto suffix = key == sourceRetryKey                ? ".source-retry"
                         : key == observedExpansionKey        ? ".expansions"
                         : key == evaluationKey               ? ".evaluations"
-                        : key == unitKey                     ? ".units"
                         : key.starts_with(constantKeyPrefix) ? ".constexpr"
                                                              : ".macro";
     if (ways(key) == 1)
@@ -5703,8 +5701,6 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       unitStore.emplace(*request.managedOutput(),
                         request.cache()->root / "verified-units-v1",
                         editableInputs.key);
-      unitQueries.previous =
-          unitStore->read(ProjectCheckedInputs::unitKey).value_or("");
       if (auto mir = compilation.frontendReuse().mir) {
         unitQueries.previousEvaluations =
             unitStore->read(ProjectCheckedInputs::evaluationKey).value_or("");
@@ -5768,14 +5764,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.edit = records->outcome();
     if (unitStore && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
-        !unitQueries.current.empty()) {
+        !unitQueries.sourceOutline.empty()) {
       result.cache.preferredPackageSources = unitQueries.preferredSources;
       if (expansionStore && unitQueries.retriedSources &&
           unitQueries.sourceOutline != unitQueries.previousSourceRetry)
         expansionStore->write(ProjectCheckedInputs::sourceRetryKey,
                               unitQueries.sourceOutline);
-      if (macroInputsHeld)
-        unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
       if (unitQueries.evaluations) {
         if (expansionStore)
           expansionStore->write(
@@ -5789,12 +5783,6 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         result.cache.restoredExpansions = unitQueries.evaluations->expansions;
         result.cache.restoredEvaluations = unitQueries.evaluations->constants;
       }
-      if (unitQueries.reused)
-        result.cache.detail =
-            "reused application checks for " +
-            std::to_string(unitQueries.reused) +
-            (unitQueries.reused == 1 ? " unchanged source unit"
-                                     : " unchanged source units");
     }
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;
