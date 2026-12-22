@@ -13435,6 +13435,35 @@ private:
                                     return !loan || loan->lifecycleBound;
                                   });
     };
+    // RFC 0003 M6: a receiver named through a local reference, as `s` in
+    // `Src<_>& s = i; s.all()`, is the local that reference was bound to.
+    // Carrier flow reads the receiver's storage, so what the receiver holds
+    // is what that local holds, never the reference's own loan.
+    const auto referencedReceiverContents =
+        [&](HirValueId receiver) -> std::optional<BindingLoanSet> {
+      const MirPlace *place = output.findPlace(placeForValue(receiver));
+      const HirBinding *binding =
+          place != nullptr && place->root == MirPlaceRootKind::Binding
+              ? findBinding(place->binding)
+              : nullptr;
+      if (binding == nullptr ||
+          binding->info.type.kind != SemanticType::Reference ||
+          place->projections.size() != 1 ||
+          place->projections.front().kind != MirProjectionKind::Dereference)
+        return std::nullopt;
+      const auto held = referentLocalContents(receiver);
+      if (!held || std::any_of(held->groups.begin(), held->groups.end(),
+                               [&](MirLoanId id) {
+                                 const auto *loan = output.findLoan(id);
+                                 return !loan || loan->lifecycleBound;
+                               }))
+        return std::nullopt;
+      return held;
+    };
+    const auto receiverHolds = [&](HirValueId receiver) {
+      return referencedReceiverContents(receiver).value_or(
+          loansForValue(receiver));
+    };
     const auto *overridden =
         retainingProgram && value.functionTarget &&
                 value.dispatch == CallDispatch::Virtual
@@ -13461,7 +13490,7 @@ private:
         value.borrowOrigin == BorrowOriginKind::None && arguments.empty() &&
         receiverValue(value) && opaqueBorrowResult(value) &&
         receiverContentsFree() && [&] {
-          const auto held = loansForValue(*receiverValue(value));
+          const auto held = receiverHolds(*receiverValue(value));
           return !held.groups.empty() &&
                  std::all_of(
                      held.groups.begin(), held.groups.end(), [&](MirLoanId id) {
@@ -13550,6 +13579,13 @@ private:
                                  const auto *loan = output.findLoan(id);
                                  return !loan || loan->lifecycleBound;
                                })) {
+                contents.groups.insert(referent->groups.begin(),
+                                       referent->groups.end());
+                continue;
+              }
+            if (root.kind == MirPlaceRootKind::This &&
+                value.borrowOrigin == BorrowOriginKind::None)
+              if (const auto referent = referencedReceiverContents(*actual)) {
                 contents.groups.insert(referent->groups.begin(),
                                        referent->groups.end());
                 continue;

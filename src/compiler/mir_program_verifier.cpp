@@ -2517,14 +2517,22 @@ mirFieldTypeThroughBases(const MirProgram &program,
               !borrowedCarrier && target != nullptr &&
               target->returnBorrowOrigin != BorrowOriginKind::None &&
               opaqueBorrowResult(program, receiverPlace->type);
+          // Every override keeps its declared method's contract, so a
+          // dispatched call names the same suppliers, as `source.all()` with
+          // `std::vector<View<this>> all()` borrows `source`'s object.
+          const CallDispatch targetDispatch =
+              target != nullptr && target->virtualMethod ? CallDispatch::Virtual
+                                                         : CallDispatch::Static;
           exactProducer =
               target != nullptr && target->linkage == LanguageLinkage::Gti &&
               target->returnType == receiverPlace->type &&
               (borrowedCarrier || opaqueCarrier
                    ? (target->returnBorrowOrigin != BorrowOriginKind::None ||
                       dependentTextCallPublication(*producer, *target)) &&
-                         !target->virtualMethod &&
-                         producer->dispatch == CallDispatch::Static
+                         (opaqueCarrier
+                              ? producer->dispatch == targetDispatch
+                              : !target->virtualMethod &&
+                                    producer->dispatch == CallDispatch::Static)
                    : target->returnBorrowOrigin == BorrowOriginKind::None);
           if (producer->lambdaTarget && !producer->functionTarget) {
             const MirLambdaInstance *lambda =
