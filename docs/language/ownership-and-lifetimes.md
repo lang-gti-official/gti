@@ -499,7 +499,10 @@ for a by-value parameter the body relays into the result
 (`Index<a> relay_add<lifetime a>(Index<a> ix, int&<a> y)`): every owner the
 parts reach stays borrowed while the result lives and is free once it has
 been consumed or has ended. A vector or an optional holding such a result
-keeps those owners borrowed while it lives. A carrier made from one part,
+keeps those owners borrowed while it lives. A reference its elements supply,
+as `v[0u64].plain[0u64].ref()` that `deep(v)` returns for a
+`std::vector<Both<a, b>>& v`, keeps those owners borrowed instead of the
+vector, which may then change. A carrier made from one part,
 as `Plain q{p.first}` or `Plain q{mk(x, y).first}`, borrows only that part's
 owner. An argument for a region that the result does not name, such
 as `c` in `make_with<lifetime a, lifetime b, lifetime c>(int&<a> x,

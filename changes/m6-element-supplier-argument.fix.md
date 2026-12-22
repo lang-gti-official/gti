@@ -1,0 +1,1 @@
+A reference an owned argument's elements supply, such as `v[0u64].plain[0u64].ref()` returned from a function taking `std::vector<Both<a, b>>& v`, no longer causes an internal compiler error: it keeps the locals those elements borrow borrowed, and the vector may change while it is live.

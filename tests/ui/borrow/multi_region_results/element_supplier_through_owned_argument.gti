@@ -1,0 +1,64 @@
+// A reference an owned argument's elements supply (`deep(v)` returns
+// `v[0u64].plain[0u64].ref()`) borrows the locals those elements hold, not
+// the argument: the vector may be cleared or moved while the reference is
+// live. Rust accepts the call too, though its signature keeps `v` borrowed.
+//@ run-pass
+//@ exit-code: 0
+import std.vector;
+import std.utility;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int&<a> ref() { return this.value; }
+};
+
+struct Both<lifetime a, lifetime b> {
+  mut std::vector<Plain<a>> plain;
+  mut std::vector<Plain<b>> other;
+  Both() = default;
+};
+
+Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  mut Both<a, b> m{};
+  m.plain.push_back(Plain<a>(x));
+  m.other.push_back(Plain<b>(y));
+  return m;
+}
+
+int& deep<lifetime a, lifetime b>(std::vector<Both<a, b>>& v) {
+  return v[0u64].plain[0u64].ref();
+}
+
+int read() {
+  int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  int& r = deep(v);
+  return r - 1;
+}
+
+int cleared() {
+  int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  int& r = deep(v);
+  v.clear();
+  v.shrink_to_fit();
+  return r - 1;
+}
+
+int moved() {
+  int x = 1;
+  int y = 2;
+  mut std::vector<Both<_, _>> v{};
+  v.push_back(both(x, y));
+  int& r = deep(v);
+  std::vector<Both<_, _>> w = std::move(v);
+  return r - 1;
+}
+
+int main() { return read() + cleared() + moved(); }

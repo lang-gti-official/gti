@@ -6996,11 +6996,60 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         }
         return false;
       };
+      // A result an owned argument's elements supply, as `deep(v)` returns
+      // `v[0u64].plain[0u64].ref()`, names the locals the argument's one
+      // stored group borrows, not the argument: those owners, borrowed for
+      // the result directly, keep it valid wherever the argument goes.
+      const auto referentOfArgumentGroup = [&] {
+        if (instruction.borrowOrigin != BorrowOriginKind::Argument ||
+            !expectedSource || loan->kind != MirLoanKind::CallResult ||
+            loan->access != AccessMode::ReadOnly || loan->parent != 0 ||
+            loan->storedDependency != 0 || loan->entry)
+          return false;
+        const MirPlace *selected = body.findPlace(*expectedSource);
+        if (selected == nullptr ||
+            selected->root != MirPlaceRootKind::Binding ||
+            !selected->projections.empty() ||
+            selected->type.kind == SemanticType::Reference)
+          return false;
+        const auto carriers = bindingLoans.find(selected->binding);
+        if (carriers == bindingLoans.end() || carriers->second.size() != 1)
+          return false;
+        const MirLoan *group = body.findLoan(carriers->second.front());
+        if (group == nullptr || group->kind != MirLoanKind::Stored ||
+            group->entry || group->escapes || group->parent != 0 ||
+            group->storedDependency != 0 ||
+            group->access != AccessMode::ReadOnly)
+          return false;
+        // Each owner a plain local, borrowed under no other loan.
+        const auto owners =
+            [&](const MirLoan &held) -> std::optional<std::set<MirPlaceId>> {
+          std::set<MirPlaceId> found{held.source};
+          for (const MirLoanDependency &dependency :
+               held.additionalDependencies) {
+            if (dependency.parent != 0 ||
+                dependency.access != AccessMode::ReadOnly)
+              return std::nullopt;
+            found.insert(dependency.source);
+          }
+          for (const MirPlaceId id : found) {
+            const MirPlace *owner = body.findPlace(id);
+            if (owner == nullptr || owner->root != MirPlaceRootKind::Binding ||
+                !owner->projections.empty() ||
+                owner->binding == selected->binding)
+              return std::nullopt;
+          }
+          return found;
+        };
+        const auto named = owners(*loan);
+        const auto grouped = owners(*group);
+        return named && grouped && *named == *grouped;
+      };
       if (!exactSource && !sameCanonicalPlace(expectedPlace, actualPlace) &&
           !selectedTextField() && !storedReferentOfReceiver() &&
           !freshClosureValue() && !capturedOwner && !accessorHeldText() &&
           !rawPointee() && !entryDesignatedReferent() &&
-          !ownerBehindReference()) {
+          !ownerBehindReference() && !referentOfArgumentGroup()) {
         const std::string expected =
             expectedSource ? std::to_string(*expectedSource) : "unresolved";
         return verificationFailure(
