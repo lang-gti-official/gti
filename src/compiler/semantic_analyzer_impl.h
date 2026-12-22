@@ -3436,6 +3436,8 @@ private:
   // concepts (alternatives excluded: none is guaranteed).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   declaredOutlives(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<std::pair<std::string, std::string>>
+  declaredOutlives(const std::optional<RequiresClause> &clause) const;
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
@@ -3465,8 +3467,28 @@ private:
   // A returned call whose result region several caller regions supply lives
   // as long as the shortest; each must outlive the declared result region.
   const Symbol *regionExpressionSymbol(const Variable &variable);
-  bool validateReturnedCallRegion(const FunctionDecl &syntax,
+  // A region a borrowed value must outlive other than the declared reference
+  // result's: a region argument of a returned carrier, or of a field the
+  // receiver stores the value in.
+  struct RegionDemand {
+    std::string region;
+    bool stored = false;
+  };
+  // `Declaration` is the FunctionDecl or ConstructorDecl whose parameters
+  // and requires clause name the regions (explicitly instantiated for both).
+  template <class Declaration>
+  bool validateReturnedCallRegion(const Declaration &syntax,
                                   const ExprPtr &value,
+                                  std::vector<const Expr *> visited = {},
+                                  const RegionDemand *demand = nullptr);
+  // A carrier returned, or stored in a field of the receiver, as a
+  // construction of its class: each reference the constructor takes in one
+  // of the class's regions must outlive the region the written type gives it
+  // (GTI-S2127), as a returned reference must outlive the result's region.
+  template <class Declaration>
+  void validateConstructedRegions(const Declaration &syntax,
+                                  const ExprPtr &value, const TypeRef &written,
+                                  bool stored,
                                   std::vector<const Expr *> visited = {});
   // A result in a region the class stores is supplied by the references the
   // receiver stores in that region, never by storage the receiver owns or a
@@ -3477,6 +3499,8 @@ private:
   // r in the caller, by a declared or implied bound (GTI-S2127).
   void validateCallTypeOutlives(const Call &call, const FunctionDecl &callee);
   [[nodiscard]] std::string callerRegionOf(const FunctionDecl &caller,
+                                           const ExprPtr &argument);
+  [[nodiscard]] std::string callerRegionOf(std::span<const Parameter> caller,
                                            const ExprPtr &argument);
   // A call proves each relation its callee requires in the caller's regions
   // (GTI-S2127).

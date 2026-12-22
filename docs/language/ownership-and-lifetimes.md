@@ -496,6 +496,32 @@ an init-statement binding or a nested call, must outlive the result's region
 parameter, never another parameter or a local (GTI-S2017). Using such a
 reference inside the body needs no such proof.
 
+A reference parameter has two kinds of region: the reference's own and those
+its referent's type carries. With `Pair<a>& p`, the referent and its value
+fields live for the reference's own, elided region; only what the referent
+stores in `a`, such as `p.v.value`, lives for `a`. A call result follows its
+signature the same way. These all borrow the argument's own storage, so none
+of them supplies `a` (GTI-S2127):
+- `own_of(p)` for `int& own_of<lifetime a>(Pair<a>& p)`;
+- `own_in(p)` for `int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p)`;
+- a method result that is elided or written in `this`, such as `p.own()`;
+- `relay(p.count)`, and the same forms through a nested field such as
+  `o.inner`.
+
+When the argument is a by-value parameter or a local, that storage ends with
+the call (GTI-S2017). `pick(p)` for `int&<a> pick<lifetime a>(Pair<a>& p)`
+does supply `a`, and so does `pick(q)` for `Pair<a>&<b> q`. A referent's
+regions outlive its reference, as Rust's implied bounds state: `Pair<a>&<b>`
+implies that `a` outlives `b`. The same rule applies where a carrier keeps
+the reference. A constructor parameter written `int&<a>` needs a reference
+valid for the region the constructed type gives `a`, so these are rejected:
+- a returned `View<a>(own_of(p))`, directly or through a local carrier;
+- `this.held = View<a>(own_of(p))` in a method, when the field `held` is a
+  `View<a>` of the class's region `a`.
+
+Rust rejects each of these forms ("lifetime may not live long enough", or
+E0515 for a local).
+
 A method result written in a region its class binds names the receiver's
 stored fields in that region. When nothing in the class stores the region,
 as in a callable pattern `class Local<R&<result>(R&<result>)>` with

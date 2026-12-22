@@ -2732,6 +2732,30 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
     analyzingConstructorInitializer = enclosingConstructorInitializer;
     requestSession.constructorTextPayloadArguments =
         std::move(enclosingPayloadInputs);
+    // A field initializer stores its value in the object under construction:
+    // a carrier must outlive the regions the field's written type gives it,
+    // and a reference in a class region must outlive that region, as a
+    // method's store into `this` must. validateConstructorFieldRegions
+    // checks a parameter named directly.
+    if (field != nullptr && initializer.arguments.size() == 1 &&
+        lambdaDepth == 0) {
+      const ExprPtr &argument = initializer.arguments.front();
+      const TypeRef &written = field->type();
+      if (written.reference && written.referenceLifetime &&
+          written.referenceLifetime->name.kind == TokenKind::IDENTIFIER &&
+          exprAs<Variable>(argument.get()) == nullptr) {
+        bool classRegion = false;
+        if (const ClassDecl *declaration = owner.declaration)
+          for (const auto &binder : declaration->lifetimeParameters())
+            classRegion |=
+                binder.name.lexeme == written.referenceLifetime->name.lexeme;
+        const RegionDemand demand{written.referenceLifetime->name.lexeme, true};
+        if (classRegion)
+          (void)validateReturnedCallRegion(stmt, argument, {}, &demand);
+      } else if (!written.reference && containsBorrowedState(fieldType)) {
+        validateConstructedRegions(stmt, argument, written, true);
+      }
+    }
     if (field != nullptr && initializer.arguments.size() == 1 &&
         (fieldType.kind == SemanticType::StringView ||
          fieldType.kind == SemanticType::CString))
@@ -6729,6 +6753,10 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
         currentClass)
       validateReturnedReceiverRegion(*currentFunctionDeclaration, *currentClass,
                                      stmt.value());
+    if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && !infer)
+      validateConstructedRegions(*currentFunctionDeclaration, stmt.value(),
+                                 currentFunctionDeclaration->returnType(),
+                                 false);
   }
   if (currentReturnType.kind == SemanticType::StringView ||
       currentReturnType.kind == SemanticType::CString) {
@@ -14908,6 +14936,26 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
   const SemanticType valueType =
       simpleAssignment ? analyzeInitializer(expr.value(), targetType)
                        : analyze(expr.value());
+  // A carrier stored in the receiver's own field must outlive the regions
+  // the field's written type gives it, as a returned carrier must.
+  if (simpleAssignment && lambdaDepth == 0 &&
+      (currentFunctionDeclaration != nullptr ||
+       currentConstructorDeclaration != nullptr) &&
+      currentClass && expr.access().kind == TokenKind::DOT &&
+      exprAs<This>(expr.object().get()) != nullptr &&
+      containsBorrowedState(targetType))
+    if (const ClassDecl *owner = classInfo(*currentClass).declaration)
+      for (const auto &member : owner->members())
+        if (const auto *field = stmtAs<VariableDecl>(member.get());
+            field != nullptr && field->name().lexeme == expr.name().lexeme) {
+          if (currentFunctionDeclaration != nullptr)
+            validateConstructedRegions(*currentFunctionDeclaration,
+                                       expr.value(), field->type(), true);
+          else
+            validateConstructedRegions(*currentConstructorDeclaration,
+                                       expr.value(), field->type(), true);
+          break;
+        }
   const bool retainingReceiver = hasMirRetainingReceiver(targetPlace);
   if (simpleAssignment && !retainingReceiver &&
       targetType.kind == SemanticType::TypeParameter)
