@@ -8222,6 +8222,9 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     }
     analyzingFieldInitializer = enclosingFieldInitializer;
     currentProgramEffectOwner = enclosingEffectOwner;
+    // A written region the local's type gives what it holds must be
+    // outlived by what the initializer supplies for it.
+    validateBoundRegions(stmt);
   }
 
   const ExpressionInfo *initializerInfo =
@@ -8625,6 +8628,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
     valueType = simpleAssignment ? analyzeInitializer(expr.value(), targetType)
                                  : analyze(expr.value());
   }
+  if (simpleAssignment)
+    validateAssignedRegions(expr, &symbol);
   // Captured text has an owner the local replacement machinery cannot name.
   // Preserve its separate escape restriction; ordinary direct local text
   // slots use the MIR dependency flow checked below.
@@ -9303,6 +9308,13 @@ auto SemanticVisitor::Impl::analyzeEmbedBytes(const Call &call,
 }
 
 auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
+  // Once the call is analyzed, its arguments meet the regions its explicit
+  // region arguments or its receiver's written element type give them.
+  struct CallRegionCoercions {
+    Impl &self;
+    const Call &call;
+    ~CallRegionCoercions() { self.validateCallRegionCoercions(call); }
+  } regionCoercions{*this, expr};
   if (const auto *callee = exprAs<Variable>(expr.callee().get());
       callee && callee->name().kind == TokenKind::EMBED_BYTES) {
     analyzeEmbedBytes(expr, callee->name());

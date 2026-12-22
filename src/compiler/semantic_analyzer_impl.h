@@ -3470,9 +3470,14 @@ private:
   // A region a borrowed value must outlive other than the declared reference
   // result's: a region argument of a returned carrier, or of a field the
   // receiver stores the value in.
+  // `bound`: a region a local, an assigned place or an explicit region
+  // argument writes, outliving the body. `calleeRegion`: the region of the
+  // flowing call's result that meets `region`, when not its first.
   struct RegionDemand {
     std::string region;
     bool stored = false;
+    bool bound = false;
+    std::optional<Token> calleeRegion;
   };
   // `Declaration` is the FunctionDecl or ConstructorDecl whose parameters
   // and requires clause name the regions (explicitly instantiated for both).
@@ -3480,16 +3485,48 @@ private:
   bool validateReturnedCallRegion(const Declaration &syntax,
                                   const ExprPtr &value,
                                   std::vector<const Expr *> visited = {},
-                                  const RegionDemand *demand = nullptr);
-  // A carrier returned, or stored in a field of the receiver, as a
-  // construction of its class: each reference the constructor takes in one
-  // of the class's regions must outlive the region the written type gives it
+                                  const RegionDemand *demand = nullptr) {
+    return validateRegionFlow(syntax, value.get(), std::move(visited), demand);
+  }
+  template <class Declaration>
+  bool validateRegionFlow(const Declaration &syntax, const Expr *value,
+                          std::vector<const Expr *> visited = {},
+                          const RegionDemand *demand = nullptr);
+  // A carrier returned, stored in a field of the receiver, bound to a
+  // written local, assigned, or passed where a written type binds it: each
+  // reference the constructor (or the returning call) takes in one of the
+  // class's regions must outlive the region the written type gives it
   // (GTI-S2127), as a returned reference must outlive the result's region.
   template <class Declaration>
   void validateConstructedRegions(const Declaration &syntax,
                                   const ExprPtr &value, const TypeRef &written,
                                   bool stored,
-                                  std::vector<const Expr *> visited = {});
+                                  std::vector<const Expr *> visited = {}) {
+    validateConstructedFlow(syntax, value.get(), written, stored,
+                            std::move(visited), false);
+  }
+  template <class Declaration>
+  void validateConstructedFlow(const Declaration &syntax, const Expr *value,
+                               const TypeRef &written, bool stored,
+                               std::vector<const Expr *> visited, bool bound);
+  // The expressions whose value a place receives from `expression`: through
+  // parentheses, an explicit move, a comma's right operand and both arms of
+  // a conditional.
+  std::vector<const Expr *> regionFlowSources(const Expr *expression) const;
+  // The regions a body names: its own and, in a method, its class's.
+  template <class Declaration>
+  std::vector<std::string> bodyRegionNames(const Declaration &syntax) const;
+  // Coercions to a written region outside returns and receiver stores: a
+  // local's written type, an assignment's target type, a call's explicit
+  // region arguments and the element type a receiver's written type binds.
+  void validateBoundRegions(const VariableDecl &declaration);
+  void validateAssignedRegions(const Assign &assign, const Symbol *target);
+  void validateCallRegionCoercions(const Call &call);
+  // Calls whose explicit region arguments validateCallRegionCoercions has
+  // already checked, so a return or store of them does not report again.
+  std::unordered_set<const Expr *> explicitRegionCalls;
+  // The lambda a call invokes through a local, when it is in scope.
+  const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the
   // receiver stores in that region, never by storage the receiver owns or a
   // reference stored in another region (GTI-S2127).

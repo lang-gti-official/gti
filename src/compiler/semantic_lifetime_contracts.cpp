@@ -1586,16 +1586,83 @@ auto SemanticVisitor::Impl::callerRegionOf(std::span<const Parameter> caller,
   return "<local>";
 }
 
+auto SemanticVisitor::Impl::regionFlowSources(const Expr *expression) const
+    -> std::vector<const Expr *> {
+  std::vector<const Expr *> sources;
+  std::vector<const Expr *> pending{expression};
+  while (!pending.empty()) {
+    const Expr *current = pending.back();
+    pending.pop_back();
+    if (current == nullptr)
+      continue;
+    if (const auto *group = exprAs<Grouping>(current)) {
+      pending.push_back(group->expression().get());
+    } else if (const ExprPtr *moved = explicitMoveSource(current);
+               moved != nullptr && *moved) {
+      pending.push_back(moved->get());
+    } else if (const auto *binary = exprAs<Binary>(current);
+               binary != nullptr && binary->oper().kind == TokenKind::COMMA) {
+      pending.push_back(binary->right().get());
+    } else if (const auto *conditional = exprAs<ConditionalExpr>(current)) {
+      pending.push_back(conditional->elseExpression().get());
+      pending.push_back(conditional->thenExpression().get());
+    } else {
+      sources.push_back(current);
+    }
+  }
+  return sources;
+}
+
 template <class Declaration>
-auto SemanticVisitor::Impl::validateReturnedCallRegion(
-    const Declaration &syntax, const ExprPtr &value,
+auto SemanticVisitor::Impl::bodyRegionNames(const Declaration &syntax) const
+    -> std::vector<std::string> {
+  std::vector<std::string> named;
+  for (const auto &parameter : syntax.lifetimeParameters())
+    named.push_back(parameter.name.lexeme);
+  if (currentClass && *currentClass != 0 && *currentClass <= classes.size() &&
+      classes[*currentClass - 1].declaration != nullptr)
+    for (const auto &parameter :
+         classes[*currentClass - 1].declaration->lifetimeParameters())
+      named.push_back(parameter.name.lexeme);
+  return named;
+}
+
+auto SemanticVisitor::Impl::calledLambda(const Call &call) -> const Lambda * {
+  const Expr *callee = call.callee().get();
+  while (const auto *group = exprAs<Grouping>(callee))
+    callee = group->expression().get();
+  const auto *variable = exprAs<Variable>(callee);
+  const Symbol *symbol = variable ? regionExpressionSymbol(*variable) : nullptr;
+  if (symbol == nullptr ||
+      symbol->bindingKind != SemanticBindingKind::LocalVariable ||
+      symbol->variableDeclaration == nullptr ||
+      symbol->variableDeclaration->isMutable() ||
+      !symbol->variableDeclaration->initializer())
+    return nullptr;
+  const Expr *initializer = symbol->variableDeclaration->initializer().get();
+  while (const auto *group = exprAs<Grouping>(initializer))
+    initializer = group->expression().get();
+  return exprAs<Lambda>(initializer);
+}
+
+template <class Declaration>
+auto SemanticVisitor::Impl::validateRegionFlow(
+    const Declaration &syntax, const Expr *value,
     std::vector<const Expr *> visited, const RegionDemand *demand) -> bool {
   if (!value)
     return true;
   // Error recovery can leave a self-referential initializer in the AST.
   // Its earlier binding error is authoritative; never recurse through it.
-  if (std::find(visited.begin(), visited.end(), value.get()) != visited.end())
+  if (std::find(visited.begin(), visited.end(), value) != visited.end())
     return false;
+  // Every source the value is taken from must satisfy the demand.
+  if (const auto sources = regionFlowSources(value);
+      sources.size() != 1 || sources.front() != value) {
+    bool valid = true;
+    for (const Expr *source : sources)
+      valid = validateRegionFlow(syntax, source, visited, demand) && valid;
+    return valid;
+  }
   // A constructor only ever checks a demand: the region a field stores.
   std::optional<Token> declared;
   if constexpr (std::is_same_v<Declaration, FunctionDecl>)
@@ -1627,10 +1694,12 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
       return true;
   }
   const bool stored = demand != nullptr && demand->stored;
-  const std::string what = stored ? "stored" : "returned";
+  const bool bound = demand != nullptr && demand->bound;
+  const std::string what = stored ? "stored" : bound ? "bound" : "returned";
   const std::string targetRegion =
-      stored ? "the region '" + target + "' the receiver stores it in"
-             : "the result's region '" + target + "'";
+      stored  ? "the region '" + target + "' the receiver stores it in"
+      : bound ? "the region '" + target + "' written for it"
+              : "the result's region '" + target + "'";
   const std::string bodyOwned =
       (demand == nullptr ? std::string("The returned reference depends")
                          : "A reference the " + what + " value holds depends") +
@@ -1644,7 +1713,7 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
       return std::string("an argument's region");
     return "region '" + supplier + "'";
   };
-  const Expr *returned = value.get();
+  const Expr *returned = value;
   while (const auto *group = exprAs<Grouping>(returned))
     returned = group->expression().get();
   // A reference parameter is well formed only when every region its
@@ -1736,7 +1805,23 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
         symbol->type.kind == SemanticType::Reference &&
         symbol->variableDeclaration != nullptr &&
         symbol->variableDeclaration->initializer()) {
-      visited.push_back(value.get());
+      // A local written `int&<r> v` holds what its initializer supplies for
+      // `r`, which validateBoundRegions checked: `r` itself must outlive
+      // the target.
+      if (const auto &written =
+              symbol->variableDeclaration->type().referenceLifetime;
+          written && written->name.kind == TokenKind::IDENTIFIER &&
+          written->name.lexeme != "_" &&
+          contains(bodyRegionNames(syntax), written->name.lexeme)) {
+        if (outlivesTarget(written->name.lexeme))
+          return true;
+        report(variable->name(),
+               "The " + what + " local's region '" + written->name.lexeme +
+                   "' is not declared to outlive " + targetRegion + ".",
+               "GTI-S2127");
+        return false;
+      }
+      visited.push_back(value);
       return validateReturnedCallRegion(
           syntax, symbol->variableDeclaration->initializer(),
           std::move(visited), demand);
@@ -1788,7 +1873,7 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
       description = supplier ? "region '" + *supplier + "'"
                              : std::string("the parameter reference's "
                                            "elided region");
-    } else if (!stored) {
+    } else if (!stored && !bound) {
       return true; // by-value storage: MIR rejects its escape
     } else {
       // A store into the receiver outlives the call; MIR checks only a
@@ -2187,8 +2272,27 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
         receiver = group->expression().get();
       const auto *construction = semanticModel.findConstruction(*receiver);
       const auto *arguments = exprAs<Call>(receiver);
+      // A construction writing the target for this region had its suppliers
+      // checked against it where it is (validateCallRegionCoercions).
+      const auto checkedWhereWritten = [&] {
+        const ClassId id = construction->constructedType.classId;
+        if (!explicitRegionCalls.contains(arguments) || id == 0 ||
+            id > classes.size() || classes[id - 1].declaration == nullptr)
+          return false;
+        const auto binders = classes[id - 1].declaration->lifetimeParameters();
+        for (std::size_t index = 0;
+             index < binders.size() &&
+             index < arguments->lifetimeArguments().size();
+             ++index)
+          if (binders[index].name.lexeme == region.lexeme)
+            return arguments->lifetimeArguments()[index].name.segments.size() ==
+                       1 &&
+                   arguments->lifetimeArguments()[index].name.last().lexeme ==
+                       target;
+        return false;
+      };
       if (construction != nullptr && construction->declaration != nullptr &&
-          arguments != nullptr)
+          arguments != nullptr && !checkedWhereWritten())
         if (auto failed =
                 failingArguments(construction->declaration->parameters(),
                                  arguments->arguments(), region, true))
@@ -2197,11 +2301,27 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
     return failingArguments(relayed.parameters(), relay.arguments(), region);
   };
   failingPlace = [&](const Expr *place) -> std::optional<std::string> {
-    while (const auto *group = exprAs<Grouping>(place))
-      place = group->expression().get();
+    if (const auto sources = regionFlowSources(place);
+        sources.size() != 1 || sources.front() != place) {
+      for (const Expr *source : sources)
+        if (auto failed = failingPlace(source))
+          return failed;
+      return std::nullopt;
+    }
     if (place == nullptr ||
         std::find(visited.begin(), visited.end(), place) != visited.end())
       return std::nullopt;
+    // An element an owning container's subscript returns with an elided
+    // region lives in the container's own storage.
+    if (const auto *index = exprAs<Index>(place)) {
+      const auto *subscript = semanticModel.findOperator(*place);
+      if (subscript != nullptr && subscript->declaration != nullptr &&
+          subscript->declaration->returnType().reference &&
+          !subscript->declaration->returnType().referenceLifetime &&
+          subscript->borrowOrigin == BorrowOriginKind::Receiver)
+        return failingPlace(index->object().get());
+      return std::nullopt;
+    }
     if (const auto *variable = exprAs<Variable>(place)) {
       const Symbol *symbol = regionExpressionSymbol(*variable);
       if (symbol == nullptr)
@@ -2258,6 +2378,28 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
     }
     const auto *call = exprAs<Call>(place);
     const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+    // A local lambda's elided reference result borrows the argument its
+    // result contract names, as a function's does.
+    if (call != nullptr &&
+        (resolved == nullptr || resolved->declaration == nullptr)) {
+      const Lambda *lambda = calledLambda(*call);
+      const auto *invoked = semanticModel.findLambdaCall(*call);
+      if (lambda == nullptr || invoked == nullptr ||
+          !lambda->returnType().reference ||
+          lambda->returnType().referenceLifetime ||
+          invoked->borrowOrigin != BorrowOriginKind::Argument)
+        return std::nullopt;
+      std::vector<std::size_t> positions = invoked->borrowArguments;
+      if (positions.empty())
+        positions.push_back(invoked->borrowArgument);
+      for (const std::size_t position : positions)
+        if (position < call->arguments().size() &&
+            position < lambda->parameters().size() &&
+            lambda->parameters()[position].type.reference)
+          if (auto failed = failingPlace(call->arguments()[position].get()))
+            return failed;
+      return std::nullopt;
+    }
     if (resolved == nullptr || resolved->declaration == nullptr ||
         !resolved->declaration->returnType().reference)
       return std::nullopt;
@@ -2343,8 +2485,42 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
     }
     return true;
   }
+  // Storage an owning container's subscript returns lives in the container.
+  if (exprAs<Index>(returned) != nullptr) {
+    if (const auto failed = failingPlace(returned)) {
+      if (*failed == "<body-owned>") {
+        if (!stored && !bound)
+          return true; // MIR reports the escape of local storage
+        report(expressionToken(*returned), bodyOwned, "GTI-S2017");
+      } else {
+        report(expressionToken(*returned),
+               "The " + what + " element lives in storage valid for " +
+                   describeSupplier(*failed) +
+                   ", which is not declared to outlive " + targetRegion + ".",
+               "GTI-S2127");
+      }
+      return false;
+    }
+    return true;
+  }
   const auto *call = exprAs<Call>(returned);
   const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+  if (call != nullptr &&
+      (resolved == nullptr || resolved->declaration == nullptr)) {
+    // A local lambda's elided result borrows the argument it names.
+    if (const auto failed = failingPlace(call)) {
+      if (*failed == "<body-owned>")
+        report(call->paren(), bodyOwned, "GTI-S2017");
+      else
+        report(call->paren(),
+               "The " + what + " call borrows storage valid for " +
+                   describeSupplier(*failed) +
+                   ", which is not declared to outlive " + targetRegion + ".",
+               "GTI-S2127");
+      return false;
+    }
+    return true;
+  }
   if (resolved == nullptr || resolved->declaration == nullptr)
     return true;
   const FunctionDecl &callee = *resolved->declaration;
@@ -2353,8 +2529,10 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
   // carries.
   const bool elidedResult =
       callee.returnType().reference && !callee.returnType().referenceLifetime;
-  const auto calleeRegion =
-      elidedResult ? std::optional<Token>{} : resultRegion(callee.returnType());
+  const auto calleeRegion = demand != nullptr && demand->calleeRegion
+                                ? demand->calleeRegion
+                            : elidedResult ? std::optional<Token>{}
+                                           : resultRegion(callee.returnType());
   const bool receiverStorage =
       (calleeRegion && calleeRegion->lexeme == "this") ||
       (elidedResult && resolved->borrowOrigin == BorrowOriginKind::Receiver);
@@ -2397,6 +2575,18 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
   }
   if (!calleeRegion || calleeRegion->kind != TokenKind::IDENTIFIER)
     return true;
+  // An explicit region argument the call writes for this region was checked
+  // against its suppliers where the call is (validateCallRegionCoercions).
+  if (explicitRegionCalls.contains(call)) {
+    const auto binders = callee.lifetimeParameters();
+    for (std::size_t index = 0;
+         index < binders.size() && index < call->lifetimeArguments().size();
+         ++index)
+      if (binders[index].name.lexeme == calleeRegion->lexeme &&
+          call->lifetimeArguments()[index].name.segments.size() == 1 &&
+          call->lifetimeArguments()[index].name.last().lexeme == target)
+        return true;
+  }
   if (const auto supplier = failingSupplier(*call, callee, *calleeRegion)) {
     // MIR keeps checking what a local supplies.
     if (tracedSuppliersOnly && *supplier == "<local>")
@@ -2418,18 +2608,36 @@ auto SemanticVisitor::Impl::validateReturnedCallRegion(
 }
 
 template <class Declaration>
-auto SemanticVisitor::Impl::validateConstructedRegions(
-    const Declaration &syntax, const ExprPtr &value, const TypeRef &written,
-    bool stored, std::vector<const Expr *> visited) -> void {
+auto SemanticVisitor::Impl::validateConstructedFlow(
+    const Declaration &syntax, const Expr *value, const TypeRef &written,
+    bool stored, std::vector<const Expr *> visited, bool bound) -> void {
   if (!value || written.reference || written.lifetimeArguments.empty())
     return;
-  const Expr *expression = value.get();
-  while (const auto *group = exprAs<Grouping>(expression))
-    expression = group->expression().get();
+  // Every source the value is taken from must satisfy the written type.
+  if (const auto sources = regionFlowSources(value);
+      sources.size() != 1 || sources.front() != value) {
+    for (const Expr *source : sources)
+      validateConstructedFlow(syntax, source, written, stored, visited, bound);
+    return;
+  }
+  const Expr *expression = value;
   if (std::find(visited.begin(), visited.end(), expression) != visited.end())
     return;
   visited.push_back(expression);
-  // An immutable local carrier holds what its initializer constructed.
+  const auto sameRegions = [&](const std::vector<TypeRef> &regions) {
+    if (regions.size() != written.lifetimeArguments.size())
+      return false;
+    for (std::size_t index = 0; index < regions.size(); ++index)
+      if (regions[index].name.segments.size() != 1 ||
+          written.lifetimeArguments[index].name.segments.size() != 1 ||
+          regions[index].name.last().lexeme !=
+              written.lifetimeArguments[index].name.last().lexeme ||
+          regions[index].name.last().lexeme == "_")
+        return false;
+    return true;
+  };
+  // An immutable local carrier holds what its initializer constructed. One
+  // written with these regions had its initializer checked against them.
   if (const auto *variable = exprAs<Variable>(expression)) {
     const Symbol *symbol = regionExpressionSymbol(*variable);
     if (symbol != nullptr &&
@@ -2437,15 +2645,53 @@ auto SemanticVisitor::Impl::validateConstructedRegions(
         symbol->type.kind == SemanticType::Class &&
         symbol->variableDeclaration != nullptr &&
         !symbol->variableDeclaration->isMutable() &&
-        symbol->variableDeclaration->initializer())
-      validateConstructedRegions(syntax,
-                                 symbol->variableDeclaration->initializer(),
-                                 written, stored, std::move(visited));
+        symbol->variableDeclaration->initializer() &&
+        !sameRegions(symbol->variableDeclaration->type().lifetimeArguments))
+      validateConstructedFlow(syntax,
+                              symbol->variableDeclaration->initializer().get(),
+                              written, stored, std::move(visited), bound);
     return;
   }
   const auto *construction = semanticModel.findConstruction(*expression);
-  if (construction == nullptr || construction->declaration == nullptr ||
+  // A call returning the carrier: each region of its result the written type
+  // names must be outlived by what the call's arguments supply for it.
+  if (construction == nullptr) {
+    const auto *call = exprAs<Call>(expression);
+    const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+    if (resolved == nullptr || resolved->declaration == nullptr)
+      return;
+    const TypeRef &result = resolved->declaration->returnType();
+    if (result.reference || result.name.segments.empty() ||
+        written.name.segments.empty() ||
+        result.name.last().lexeme != written.name.last().lexeme)
+      return;
+    const auto named = bodyRegionNames(syntax);
+    for (std::size_t index = 0; index < result.lifetimeArguments.size() &&
+                                index < written.lifetimeArguments.size();
+         ++index) {
+      const NamePath &from = result.lifetimeArguments[index].name;
+      const NamePath &to = written.lifetimeArguments[index].name;
+      if (from.segments.size() != 1 || to.segments.size() != 1 ||
+          from.last().kind != TokenKind::IDENTIFIER ||
+          from.last().lexeme == "_" || from.last().lexeme == "static" ||
+          !contains(named, to.last().lexeme))
+        continue;
+      const RegionDemand demand{.region = to.last().lexeme,
+                                .stored = stored,
+                                .bound = bound,
+                                .calleeRegion = from.last()};
+      if (!validateRegionFlow(syntax, expression, {}, &demand))
+        return;
+    }
+    return;
+  }
+  if (construction->declaration == nullptr ||
       construction->constructedType.kind != SemanticType::Class)
+    return;
+  // A construction writing these regions was checked where it is.
+  if (const auto *call = exprAs<Call>(expression);
+      call != nullptr && explicitRegionCalls.contains(call) &&
+      sameRegions(call->lifetimeArguments()))
     return;
   const ExprList *arguments = nullptr;
   if (const auto *call = exprAs<Call>(expression))
@@ -2462,15 +2708,7 @@ auto SemanticVisitor::Impl::validateConstructedRegions(
       constructed > classes.size() ||
       classes[constructed - 1].declaration != classes[*id - 1].declaration)
     return;
-  // The regions the body names: its own and, in a method, its class's.
-  std::vector<std::string> named;
-  for (const auto &parameter : syntax.lifetimeParameters())
-    named.push_back(parameter.name.lexeme);
-  if (currentClass && *currentClass != 0 && *currentClass <= classes.size() &&
-      classes[*currentClass - 1].declaration != nullptr)
-    for (const auto &parameter :
-         classes[*currentClass - 1].declaration->lifetimeParameters())
-      named.push_back(parameter.name.lexeme);
+  const auto named = bodyRegionNames(syntax);
   const auto binders = classes[*id - 1].declaration->lifetimeParameters();
   const auto mapped =
       [&](const std::string &binder) -> std::optional<std::string> {
@@ -2499,7 +2737,8 @@ auto SemanticVisitor::Impl::validateConstructedRegions(
       const auto region = mapped(type.referenceLifetime->name.lexeme);
       if (!region)
         continue;
-      const RegionDemand demand{*region, stored};
+      const RegionDemand demand{
+          .region = *region, .stored = stored, .bound = bound};
       if (!validateReturnedCallRegion(syntax, (*arguments)[index], {}, &demand))
         return;
       continue;
@@ -2513,23 +2752,235 @@ auto SemanticVisitor::Impl::validateConstructedRegions(
         const auto region = mapped(argument.name.last().lexeme);
         argument.name.segments.back().lexeme = region ? *region : "_";
       }
-    validateConstructedRegions(syntax, (*arguments)[index], nested, stored,
-                               visited);
+    validateConstructedFlow(syntax, (*arguments)[index].get(), nested, stored,
+                            visited, bound);
   }
 }
 
-template bool SemanticVisitor::Impl::validateReturnedCallRegion(
-    const FunctionDecl &, const ExprPtr &, std::vector<const Expr *>,
-    const RegionDemand *);
-template bool SemanticVisitor::Impl::validateReturnedCallRegion(
-    const ConstructorDecl &, const ExprPtr &, std::vector<const Expr *>,
-    const RegionDemand *);
-template void SemanticVisitor::Impl::validateConstructedRegions(
-    const FunctionDecl &, const ExprPtr &, const TypeRef &, bool,
-    std::vector<const Expr *>);
-template void SemanticVisitor::Impl::validateConstructedRegions(
-    const ConstructorDecl &, const ExprPtr &, const TypeRef &, bool,
-    std::vector<const Expr *>);
+template bool
+SemanticVisitor::Impl::validateRegionFlow(const FunctionDecl &, const Expr *,
+                                          std::vector<const Expr *>,
+                                          const RegionDemand *);
+template bool
+SemanticVisitor::Impl::validateRegionFlow(const ConstructorDecl &, const Expr *,
+                                          std::vector<const Expr *>,
+                                          const RegionDemand *);
+template void SemanticVisitor::Impl::validateConstructedFlow(
+    const FunctionDecl &, const Expr *, const TypeRef &, bool,
+    std::vector<const Expr *>, bool);
+template void SemanticVisitor::Impl::validateConstructedFlow(
+    const ConstructorDecl &, const Expr *, const TypeRef &, bool,
+    std::vector<const Expr *>, bool);
+
+auto SemanticVisitor::Impl::validateBoundRegions(
+    const VariableDecl &declaration) -> void {
+  if (lambdaDepth != 0 || !declaration.initializer() ||
+      declaration.isRangeBinding())
+    return;
+  const auto check = [&](const auto &syntax) {
+    const TypeRef &written = declaration.type();
+    if (written.reference) {
+      if (!written.referenceLifetime ||
+          written.referenceLifetime->name.kind != TokenKind::IDENTIFIER ||
+          !contains(bodyRegionNames(syntax),
+                    written.referenceLifetime->name.lexeme))
+        return;
+      const RegionDemand demand{
+          .region = written.referenceLifetime->name.lexeme, .bound = true};
+      (void)validateRegionFlow(syntax, declaration.initializer().get(), {},
+                               &demand);
+      return;
+    }
+    validateConstructedFlow(syntax, declaration.initializer().get(), written,
+                            false, {}, true);
+  };
+  if (currentFunctionDeclaration != nullptr)
+    check(*currentFunctionDeclaration);
+  else if (currentConstructorDeclaration != nullptr)
+    check(*currentConstructorDeclaration);
+}
+
+auto SemanticVisitor::Impl::validateAssignedRegions(const Assign &assign,
+                                                    const Symbol *target)
+    -> void {
+  if (lambdaDepth != 0 || target == nullptr || !assign.value())
+    return;
+  std::optional<TypeRef> written;
+  if (target->bindingKind == SemanticBindingKind::Parameter &&
+      target->parameterDeclaration != nullptr &&
+      !target->parameterDeclaration->pack)
+    written = target->parameterDeclaration->type;
+  else if (target->bindingKind == SemanticBindingKind::LocalVariable &&
+           target->variableDeclaration != nullptr &&
+           !target->variableDeclaration->type().reference)
+    written = target->variableDeclaration->type();
+  if (!written)
+    return;
+  // A reference parameter's referent outlives the call: what is assigned
+  // through it must live for the regions its written type gives it.
+  written->reference.reset();
+  written->referenceLifetime.reset();
+  if (currentFunctionDeclaration != nullptr)
+    validateConstructedFlow(*currentFunctionDeclaration, assign.value().get(),
+                            *written, false, {}, true);
+  else if (currentConstructorDeclaration != nullptr)
+    validateConstructedFlow(*currentConstructorDeclaration,
+                            assign.value().get(), *written, false, {}, true);
+}
+
+auto SemanticVisitor::Impl::validateCallRegionCoercions(const Call &call)
+    -> void {
+  if (lambdaDepth != 0)
+    return;
+  const auto run = [&](const auto &syntax) {
+    const auto named = bodyRegionNames(syntax);
+    const auto namedRegion =
+        [&](const TypeRef &argument) -> std::optional<std::string> {
+      if (argument.name.segments.size() != 1 ||
+          !contains(named, argument.name.last().lexeme))
+        return std::nullopt;
+      return argument.name.last().lexeme;
+    };
+    // A construction or call writing explicit regions (`View<a>(x)`,
+    // `id<a>(x)`): each argument the constructor or callee takes in one of
+    // those regions must outlive the region written for it.
+    if (!call.lifetimeArguments().empty() &&
+        std::all_of(call.lifetimeArguments().begin(),
+                    call.lifetimeArguments().end(),
+                    [&](const TypeRef &argument) {
+                      return namedRegion(argument).has_value();
+                    })) {
+      if (const auto *construction = semanticModel.findConstruction(call)) {
+        const ClassId id = construction->constructedType.classId;
+        if (construction->declaration != nullptr &&
+            construction->constructedType.kind == SemanticType::Class &&
+            id != 0 && id <= classes.size() &&
+            classes[id - 1].declaration != nullptr) {
+          TypeRef written(classes[id - 1].declaration->name(), {});
+          written.lifetimeArguments = call.lifetimeArguments();
+          validateConstructedFlow(syntax, &call, written, false, {}, true);
+          explicitRegionCalls.insert(&call);
+        }
+      } else if (const auto *resolved = semanticModel.findCall(call);
+                 resolved != nullptr && resolved->declaration != nullptr &&
+                 exprAs<Get>(call.callee().get()) == nullptr) {
+        const FunctionDecl &callee = *resolved->declaration;
+        const auto binders = callee.lifetimeParameters();
+        const auto mapped =
+            [&](const std::string &binder) -> std::optional<std::string> {
+          for (std::size_t index = 0; index < binders.size() &&
+                                      index < call.lifetimeArguments().size();
+               ++index)
+            if (binders[index].name.lexeme == binder)
+              return namedRegion(call.lifetimeArguments()[index]);
+          return std::nullopt;
+        };
+        const auto &parameters = callee.parameters();
+        if (std::none_of(
+                parameters.begin(), parameters.end(),
+                [](const Parameter &parameter) { return parameter.pack; })) {
+          for (std::size_t index = 0;
+               index < parameters.size() && index < call.arguments().size();
+               ++index) {
+            const TypeRef &type = parameters[index].type;
+            if (type.reference) {
+              if (!type.referenceLifetime)
+                continue;
+              if (const auto region =
+                      mapped(type.referenceLifetime->name.lexeme)) {
+                const RegionDemand demand{.region = *region, .bound = true};
+                (void)validateRegionFlow(syntax, call.arguments()[index].get(),
+                                         {}, &demand);
+              }
+              continue;
+            }
+            if (type.lifetimeArguments.empty())
+              continue;
+            TypeRef nested = type;
+            for (auto &argument : nested.lifetimeArguments)
+              if (argument.name.segments.size() == 1) {
+                const auto region = mapped(argument.name.last().lexeme);
+                argument.name.segments.back().lexeme = region ? *region : "_";
+              }
+            validateConstructedFlow(syntax, call.arguments()[index].get(),
+                                    nested, false, {}, true);
+          }
+          explicitRegionCalls.insert(&call);
+        }
+      }
+    }
+    // An argument a method takes as one of its class's type parameters is
+    // stored as the element type the receiver's written type binds there:
+    // `out.push_back(v)` for `std::vector<View<a>>& out`.
+    const auto *member = exprAs<Get>(call.callee().get());
+    const auto *resolved = semanticModel.findCall(call);
+    if (member == nullptr || member->access().kind != TokenKind::DOT ||
+        resolved == nullptr || resolved->declaration == nullptr)
+      return;
+    const Expr *receiver = member->object().get();
+    while (const auto *group = exprAs<Grouping>(receiver))
+      receiver = group->expression().get();
+    std::optional<TypeRef> written;
+    if (const auto *variable = exprAs<Variable>(receiver)) {
+      const Symbol *symbol = regionExpressionSymbol(*variable);
+      if (symbol != nullptr &&
+          symbol->bindingKind == SemanticBindingKind::Parameter &&
+          symbol->parameterDeclaration != nullptr &&
+          !symbol->parameterDeclaration->pack)
+        written = symbol->parameterDeclaration->type;
+      else if (symbol != nullptr &&
+               symbol->bindingKind == SemanticBindingKind::LocalVariable &&
+               symbol->variableDeclaration != nullptr)
+        written = symbol->variableDeclaration->type();
+    } else if (const auto *field = exprAs<Get>(receiver);
+               field != nullptr && field->access().kind == TokenKind::DOT &&
+               exprAs<This>(field->object().get()) != nullptr && currentClass &&
+               *currentClass != 0 && *currentClass <= classes.size() &&
+               classes[*currentClass - 1].declaration != nullptr) {
+      for (const auto &item : classes[*currentClass - 1].declaration->members())
+        if (const auto *declaration = stmtAs<VariableDecl>(item.get());
+            declaration != nullptr &&
+            declaration->name().lexeme == field->name().lexeme)
+          written = declaration->type();
+    }
+    if (!written || written->arguments.empty())
+      return;
+    auto id = resolveClassPath(written->name, currentNamespace);
+    if (!id)
+      id = resolveClassPathGlobally(written->name, currentNamespace);
+    if (!id || *id == 0 || *id > classes.size() ||
+        classes[*id - 1].declaration == nullptr)
+      return;
+    std::vector<std::string> typeParameters;
+    for (const auto &parameter :
+         classes[*id - 1].declaration->genericParameters())
+      if (!parameter.lifetimeKeyword && !parameter.valueType)
+        typeParameters.push_back(parameter.name.lexeme);
+    const auto &parameters = resolved->declaration->parameters();
+    for (std::size_t index = 0;
+         index < parameters.size() && index < call.arguments().size();
+         ++index) {
+      const TypeRef &type = parameters[index].type;
+      if (parameters[index].pack || type.name.segments.size() != 1 ||
+          !type.arguments.empty() || !type.lifetimeArguments.empty() ||
+          !type.pointers.empty())
+        continue;
+      for (std::size_t position = 0; position < typeParameters.size() &&
+                                     position < written->arguments.size();
+           ++position)
+        if (typeParameters[position] == type.name.last().lexeme &&
+            !written->arguments[position].reference &&
+            !written->arguments[position].lifetimeArguments.empty())
+          validateConstructedFlow(syntax, call.arguments()[index].get(),
+                                  written->arguments[position], false, {},
+                                  true);
+    }
+  };
+  if (currentFunctionDeclaration != nullptr)
+    run(*currentFunctionDeclaration);
+  else if (currentConstructorDeclaration != nullptr)
+    run(*currentConstructorDeclaration);
+}
 
 auto SemanticVisitor::Impl::validateCallTypeOutlives(const Call &call,
                                                      const FunctionDecl &callee)

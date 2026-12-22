@@ -519,6 +519,27 @@ valid for the region the constructed type gives `a`, so these are rejected:
 - `this.held = View<a>(own_of(p))` in a method, when the field `held` is a
   `View<a>` of the class's region `a`.
 
+The check applies wherever such a value meets a written region, not only
+where it is returned:
+- through parentheses, `std::move`, a comma's right operand and either arm
+  of a conditional, as in `return (x, own_of(p));`;
+- through a call returning a carrier, such as `mk(own_of(p))` for
+  `View<a> mk<lifetime a>(int&<a> r)`, or `mk(id(own_of(p)))`;
+- where a local, an assigned place or an out-parameter writes the region:
+  `int&<a> r = own_of(p);`, `View<a> w = mk(own_of(p));`, `out = mk(own_of(p))`
+  for `mut View<a>& out`;
+- where a call writes an explicit region argument, as in `id<a>(own_of(p))`
+  or `View<a>(own_of(p))`, even if the result is never used;
+- where a receiver's written type binds the element type, as in
+  `out.push_back(View<_>(own_of(p)))` for `std::vector<View<a>>& out`;
+- through a local lambda's elided result, as in `g(p)` for
+  `auto g = [](Pair<a>& q) -> int& { return own_of(q); };`.
+
+An element an owning container's subscript returns lives in the container's
+storage too: `int&<a> f(std::vector<Box2<a>>& v) { return v[0u64].own; }`
+is rejected, while `v[0u64].target`, a reference `Box2<a>` stores in `a`, is
+accepted.
+
 Rust rejects each of these forms ("lifetime may not live long enough", or
 E0515 for a local).
 
