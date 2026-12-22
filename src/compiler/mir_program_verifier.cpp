@@ -7653,6 +7653,44 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
               body, nestedCarrierRoot(program, body, source).value_or(source),
               bindingLoans);
         };
+        // RFC 0003 M6: a reference into storage its supplier owns, as `v[0]`
+        // of a `std::vector<Both<_, _>>` or a function returning one through
+        // `std::vector<Both<a, b>>& v`, borrows that storage. The owners its
+        // elements hold stay in the supplier's own groups, which live as long
+        // as the supplier and so as long as this loan, so the supplier alone
+        // is the dependency. The compact case above accepts the same when the
+        // supplier holds a single owner.
+        if (loan->kind == MirLoanKind::CallResult &&
+            instruction.borrowArguments.empty() && !inlineSources &&
+            mappedCallSources.empty() && expectedSources.size() > 1 &&
+            actualSources.size() == 1) {
+          const MirOperand *supplier = nullptr;
+          if (instruction.borrowOrigin == BorrowOriginKind::Receiver)
+            supplier = instruction.receiver ? &*instruction.receiver : nullptr;
+          else if (instruction.borrowOrigin == BorrowOriginKind::Argument &&
+                   instruction.borrowArgument < instruction.operands.size() &&
+                   instruction.borrowArgument <
+                       instruction.parameterTypes.size() &&
+                   instruction.parameterTypes[instruction.borrowArgument]
+                           .kind == SemanticType::Reference)
+            supplier = &instruction.operands[instruction.borrowArgument];
+          const auto *storage =
+              supplier ? body.findPlace(stagedOperand(*supplier).place)
+                       : nullptr;
+          if (storage != nullptr &&
+              storage->root == MirPlaceRootKind::Binding &&
+              storage->type.kind != SemanticType::Reference &&
+              !storage->traits.containsBorrowedState &&
+              opaqueBorrowResult(program, storage->type) &&
+              std::none_of(
+                  storage->projections.begin(), storage->projections.end(),
+                  [](const MirPlaceProjection &projection) {
+                    return projection.kind == MirProjectionKind::Dereference;
+                  }) &&
+              sameCanonicalPlace(canonical(storage->id),
+                                 canonical(actualSources.front().source)))
+            continue;
+        }
         const auto resultPaths =
             findStoredCarrierReferences(program, instruction.info.type);
         const bool mappedConstruction =
