@@ -3,6 +3,7 @@
 #include "mir_carrier_flow.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_support.h"
 
 #include <algorithm>
 #include <memory>
@@ -660,6 +661,95 @@ private:
       }
   }
 
+  // An unknown read can include a by-value text formal only once that
+  // formal has been used. Seed from direct binding/loan mentions, then
+  // propagate through every successor (including failure and back edges).
+  // After the first mention keep the existing conservative carrier check.
+  static std::set<MirInstructionId> possiblyExposed(const MirBody &body,
+                                                    HirBindingId binding) {
+    const auto names = [&](MirPlaceId id) {
+      // A place can address the formal through its entry loan directly.
+      for (std::size_t depth = 0; id && depth <= body.loans.size(); ++depth) {
+        const auto *place = body.findPlace(id);
+        if (!place)
+          return true;
+        if (place->root != MirPlaceRootKind::Loan)
+          return place->root == MirPlaceRootKind::Binding &&
+                 place->binding == binding;
+        const auto *loan = body.findLoan(place->loan);
+        if (!loan)
+          return true;
+        id = loan->source;
+      }
+      return id != 0;
+    };
+    const auto borrows = [&](MirLoanId id) {
+      const auto *loan = body.findLoan(id);
+      return loan && names(loan->source);
+    };
+    const auto uses = [&](const MirOperand &operand) {
+      return names(operand.place) || borrows(operand.loan);
+    };
+    const auto any = [&](const auto &operands) {
+      return std::any_of(operands.begin(), operands.end(), uses);
+    };
+    std::set<MirInstructionId> exposed;
+    std::set<MirBlockId> seen;
+    std::vector<MirBlockId> pending;
+    const auto propagate = [&](const MirTerminator &end) {
+      for (auto target : terminatorSuccessors(end))
+        if (seen.insert(target).second)
+          pending.push_back(target);
+    };
+    for (const auto &block : body.blocks) {
+      bool used = false;
+      for (const auto &ins : block.instructions) {
+        used |= (ins.destination && names(*ins.destination)) ||
+                (ins.loan && borrows(*ins.loan)) ||
+                (ins.receiver && uses(*ins.receiver)) || any(ins.operands);
+        if (used)
+          exposed.insert(ins.id);
+      }
+      const auto &end = block.terminator;
+      if (used || (end.value && uses(*end.value)) || any(end.targetArguments) ||
+          any(end.elseArguments) ||
+          std::any_of(end.switchTargets.begin(), end.switchTargets.end(),
+                      [&](const auto &arm) { return any(arm.arguments); }))
+        propagate(end);
+    }
+    while (!pending.empty()) {
+      const auto *block = body.findBlock(pending.back());
+      pending.pop_back();
+      if (!block)
+        continue;
+      for (const auto &ins : block->instructions)
+        exposed.insert(ins.id);
+      propagate(block->terminator);
+    }
+    return exposed;
+  }
+
+  // A staged argument captured before the first use of the text cannot
+  // contain it. A reference can observe later writes, so require the
+  // remaining preparation to consist solely of loads and input staging.
+  static std::set<MirValueId>
+  preparedBeforeUse(const MirBlock &block, const MirInstruction &call,
+                    const std::set<MirInstructionId> &exposed) {
+    std::set<MirValueId> prepared;
+    for (const auto &ins : block.instructions) {
+      if (ins.id == call.id)
+        break;
+      if (!exposed.contains(ins.id)) {
+        if (ins.kind == MirInstructionKind::CallInput && ins.result)
+          prepared.insert(*ins.result);
+      } else if (ins.kind != MirInstructionKind::Load &&
+                 ins.kind != MirInstructionKind::CallInput) {
+        prepared.clear();
+      }
+    }
+    return prepared;
+  }
+
   // Whether a source function may keep its text formal `index` somewhere
   // its caller cannot see: only where one of its own unknown-effect
   // instructions reads that formal's entry (or unknown contents). A static
@@ -710,10 +800,19 @@ private:
              });
     };
     const auto &flow = carriers(body);
+    std::optional<std::set<MirInstructionId>> exposed;
     for (const auto instructionId : flow.incompleteEffectInstructions) {
       const auto read = flow.reads.find(instructionId);
       if (read == flow.reads.end() || !holdsEntry(read->second))
         continue;
+      const auto kind = function->parameterTypes[index].kind;
+      if (!read->second &&
+          (kind == SemanticType::StringView || kind == SemanticType::CString)) {
+        if (!exposed)
+          exposed = possiblyExposed(body, binding);
+        if (!exposed->contains(instructionId))
+          continue;
+      }
       // A receiver whose contents are unknown (the caller's storage) does not
       // make the arguments unknown: judge them, and a known receiver, apart.
       if (const auto arguments = flow.argumentReads.find(instructionId);
@@ -732,17 +831,41 @@ private:
                                              held) != entries.end();
                           })))
           continue;
+      const MirBlock *site = nullptr;
       const MirInstruction *call = nullptr;
       for (const auto &block : body.blocks)
         for (const auto &candidate : block.instructions)
-          if (candidate.id == instructionId)
+          if (candidate.id == instructionId) {
+            site = &block;
             call = &candidate;
+          }
       if (!call || call->kind != MirInstructionKind::Call ||
           !call->functionTarget)
         return true;
       const auto *target = program.findFunctionInstance(*call->functionTarget);
       if (!target)
         return true;
+      const auto forwardsText = [&](const MirOperand &arg) {
+        if (arg.kind != MirOperandKind::Value ||
+            (arg.type.kind != SemanticType::StringView &&
+             arg.type.kind != SemanticType::CString))
+          return false;
+        const auto *stage = definition(body, arg.value);
+        if (!stage || stage->kind != MirInstructionKind::CallInput)
+          return false;
+        const auto fact = flow.reads.find(stage->id);
+        return fact != flow.reads.end() && fact->second &&
+               holdsEntry(fact->second);
+      };
+      std::set<MirValueId> independent;
+      if ((kind == SemanticType::StringView || kind == SemanticType::CString) &&
+          call->dispatch == CallDispatch::Static && call->operands.size() > 1 &&
+          std::any_of(call->operands.begin(), call->operands.end(),
+                      forwardsText)) {
+        if (!exposed)
+          exposed = possiblyExposed(body, binding);
+        independent = preparedBeforeUse(*site, *call, *exposed);
+      }
       for (std::size_t operand = 0; operand < call->operands.size();
            ++operand) {
         if (call->dispatch == CallDispatch::Virtual) {
@@ -754,6 +877,10 @@ private:
             return true;
           continue;
         }
+        const auto &arg = call->operands[operand];
+        if (arg.kind == MirOperandKind::Value &&
+            independent.contains(arg.value))
+          continue;
         if (keepsTextInput(*call->functionTarget, operand, visited))
           return true;
       }
