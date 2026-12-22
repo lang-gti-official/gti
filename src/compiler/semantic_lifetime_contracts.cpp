@@ -1604,8 +1604,17 @@ auto SemanticVisitor::Impl::regionFlowSources(const Expr *expression) const
                binary != nullptr && binary->oper().kind == TokenKind::COMMA) {
       pending.push_back(binary->right().get());
     } else if (const auto *conditional = exprAs<ConditionalExpr>(current)) {
-      pending.push_back(conditional->elseExpression().get());
-      pending.push_back(conditional->thenExpression().get());
+      // A conditional that is not a place is a temporary, which a reference
+      // return, binding or argument already rejects (GTI-S2017, GTI-S2012),
+      // and one holding borrowed state is GTI-S2051. Its arms then never
+      // meet the region, so they are not reported a second time. A string
+      // view may join two suppliers.
+      const ExpressionInfo *info = semanticModel.findExpression(*current);
+      if (info == nullptr || info->category == ValueCategory::Place ||
+          info->type.kind == SemanticType::StringView) {
+        pending.push_back(conditional->elseExpression().get());
+        pending.push_back(conditional->thenExpression().get());
+      }
     } else {
       sources.push_back(current);
     }

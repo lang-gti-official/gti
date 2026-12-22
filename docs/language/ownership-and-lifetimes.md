@@ -521,8 +521,10 @@ valid for the region the constructed type gives `a`, so these are rejected:
 
 The check applies wherever such a value meets a written region, not only
 where it is returned:
-- through parentheses, `std::move`, a comma's right operand and either arm
-  of a conditional, as in `return (x, own_of(p));`;
+- through parentheses, `std::move` and a comma's right operand, as in
+  `return (x, own_of(p));` (a conditional of references or carriers is
+  already rejected as a temporary, GTI-S2017, or as a join of borrowed
+  state, GTI-S2051);
 - through a call returning a carrier, such as `mk(own_of(p))` for
   `View<a> mk<lifetime a>(int&<a> r)`, or `mk(id(own_of(p)))`;
 - where a local, an assigned place or an out-parameter writes the region:

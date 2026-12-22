@@ -2738,7 +2738,7 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
     // method's store into `this` must. validateConstructorFieldRegions
     // checks a parameter named directly.
     if (field != nullptr && initializer.arguments.size() == 1 &&
-        lambdaDepth == 0) {
+        lambdaDepth == 0 && !unboundBorrowConstructors.contains(&stmt)) {
       const ExprPtr &argument = initializer.arguments.front();
       const TypeRef &written = field->type();
       if (written.reference && written.referenceLifetime &&

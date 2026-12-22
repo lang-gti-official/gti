@@ -3525,6 +3525,9 @@ private:
   // Calls whose explicit region arguments validateCallRegionCoercions has
   // already checked, so a return or store of them does not report again.
   std::unordered_set<const Expr *> explicitRegionCalls;
+  // Constructors GTI-S2045 rejects for not binding a borrowed field from an
+  // exact parameter; their field initializers are not checked again.
+  std::unordered_set<const ConstructorDecl *> unboundBorrowConstructors;
   // The lambda a call invokes through a local, when it is in scope.
   const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the

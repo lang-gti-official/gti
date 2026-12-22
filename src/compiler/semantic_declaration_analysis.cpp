@@ -8101,6 +8101,7 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                  "each borrowed field directly from an exact reference or "
                  "carrier parameter.",
                  "GTI-S2045");
+          unboundBorrowConstructors.insert(constructor.declaration);
         } else {
           constructor.borrowParameter = constructor.borrowParameters.front();
           constructor.borrowAccess =
@@ -8148,6 +8149,7 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                    "must initialize its borrowed field directly from one "
                    "exact carrier parameter, optionally using std::move.",
                    "GTI-S2045");
+            unboundBorrowConstructors.insert(constructor.declaration);
           }
         }
       } else if (owner.declaration && owner.bases.empty() &&
