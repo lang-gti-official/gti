@@ -74,8 +74,8 @@ try:
     assert moved == run("Undefined name 'local'", [], GTI_MACRO_DISABLE_REPLAY="1")
     source.write_text(original)
     # The outer capture and expansion and the inner capture debit 130 steps.
-    # The inner native call takes 377 more. Recheck the exact boundary.
-    for limit, expected in (("506", "execution-step limit"), ("507", 6), ("508", 6)):
+    # The inner native call takes 369 more. Recheck the exact boundary.
+    for limit, expected in (("498", "execution-step limit"), ("499", 6), ("500", 6)):
         args = ("--constexpr-steps", limit)
         baseline = run(expected, [], *args, GTI_MACRO_DISABLE_REPLAY="1")
         assert run(expected, [], *args) == baseline
