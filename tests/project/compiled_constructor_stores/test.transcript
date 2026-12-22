@@ -1,0 +1,31 @@
+// A library package's exported constructors may keep their arguments'
+// referents in container fields as their lifetimes allow; each construction
+// keeps its argument borrowed, and constructors that keep a local or a
+// parameter of another region stay rejected.
+$ cd producer
+$ gti build holder
+$ sh -c "cp build/gti/dev/*/holder.gtilib ../consumer/holder.gtilib"
+$ cp ../rejected/local_store.gti src/lib.gti
+$ gti build holder
+? 65
+stderr: GTI-S2045
+$ cp ../rejected/region_store.gti src/lib.gti
+$ gti build holder
+? 65
+stderr: GTI-S2127
+$ cd ..
+$ rm -r producer
+$ cd consumer
+$ gti run client
+$ cp ../variants/write_owner.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/write_owner_method.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/element_argument.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2045

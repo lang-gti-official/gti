@@ -1,0 +1,4 @@
+// A vector element cannot be an argument a constructor keeps.
+import holder;
+import std.vector;
+int main() { mut std::vector<int> xs{}; xs.push_back(4); holder::Idx<_> idx{xs[0u64]}; return idx.at(0u64); }

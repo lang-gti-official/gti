@@ -1574,10 +1574,25 @@ private:
     const auto instance = enqueueClass(type);
     if (!instance || output.program.classes[*instance - 1].polymorphic)
       return;
-    (void)enqueueConstructor({.constructor = info.id,
-                              .declaration = &declaration,
-                              .constructedType = type,
-                              .parameterTypes = info.parameterTypes});
+    ResolvedConstructionInfo construction{.constructor = info.id,
+                                          .declaration = &declaration,
+                                          .constructedType = type,
+                                          .parameterTypes =
+                                              info.parameterTypes};
+    // Every construction keeps the arguments whose referents the
+    // constructor's lifetimes let it store in the object borrowed, as a
+    // call site's summary says. The body is checked against that summary, so
+    // the seeded instance needs it too.
+    std::vector<std::size_t> referents = constructorReferentStoreParameters(
+        info.declaredStores, info.parameterTypes.size());
+    if (!referents.empty()) {
+      construction.borrowOrigin = BorrowOriginKind::Argument;
+      construction.borrowArgument = referents.front();
+      construction.borrowAccess = AccessMode::ReadOnly;
+      if (referents.size() > 1)
+        construction.borrowArguments = std::move(referents);
+    }
+    (void)enqueueConstructor(construction);
   }
 
   void lowerEmbeddingPlan() {

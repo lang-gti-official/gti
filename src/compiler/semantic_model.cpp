@@ -8,6 +8,20 @@
 #include <utility>
 
 namespace lang {
+std::vector<std::size_t>
+constructorReferentStoreParameters(std::span<const DeclaredStore> stores,
+                                   std::size_t parameterCount) {
+  std::vector<std::size_t> referents;
+  for (const DeclaredStore &store : stores)
+    if (store.referent && store.destination == 0 && store.source != 0 &&
+        store.source <= parameterCount)
+      referents.push_back(store.source - 1);
+  std::sort(referents.begin(), referents.end());
+  referents.erase(std::unique(referents.begin(), referents.end()),
+                  referents.end());
+  return referents;
+}
+
 RestrictedBorrowResultDomain restrictCompleteBorrowResultDomain(
     const FunctionBorrowDependencySummary &summary,
     std::span<const BorrowSupplierAvailability> suppliers) {
