@@ -9,7 +9,14 @@
 #include "mir_verification_queries.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
+#include <limits>
 #include <set>
+#include <tuple>
+#include <unordered_map>
 
 namespace lang {
 
@@ -186,6 +193,585 @@ std::map<std::string, SymbolId> applicationStorage(const SemanticModel &model,
     return row.first.empty() || row.second == 0;
   });
   return result;
+}
+
+bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
+  using Graph = ApplicationDemandGraph;
+  using Kind = Graph::Kind;
+  using Phase = Graph::Phase;
+  using Root = HirDemandTrace::Root;
+  using Index = Graph::Index;
+
+  if (graph.roots.size() < 2 || graph.roots.size() > Graph::maxRows ||
+      graph.nodes.size() > Graph::maxRows - graph.roots.size() ||
+      graph.edges.size() >
+          Graph::maxRows - graph.roots.size() - graph.nodes.size())
+    return false;
+  std::size_t stringBytes = 0;
+  const auto countString = [&](std::string_view value, std::size_t cap) {
+    if (value.empty() || value.size() > cap ||
+        value.size() > Graph::maxStringBytes - stringBytes)
+      return false;
+    stringBytes += value.size();
+    return true;
+  };
+  std::set<std::tuple<Root::Kind, std::string_view, std::size_t, std::size_t>>
+      declarationRoots;
+  bool sawModuleStorage = false;
+  for (std::size_t i = 0; i < graph.roots.size(); ++i) {
+    const auto &root = graph.roots[i];
+    if (i == 0) {
+      if (root.kind != Root::Kind::Program || root.phase != Phase::Executable ||
+          root.source)
+        return false;
+      continue;
+    }
+    if (root.kind == Root::Kind::ModuleStorage) {
+      if (sawModuleStorage || root.phase != Phase::Executable || root.source)
+        return false;
+      sawModuleStorage = true;
+      continue;
+    }
+    if (sawModuleStorage) {
+      if (root.kind != Root::Kind::Declaration ||
+          root.phase != Phase::Diagnostic)
+        return false;
+    } else if (graph.complete || root.kind != Root::Kind::EditedDeclaration ||
+               root.phase != Phase::Executable) {
+      return false;
+    }
+    if (!root.source || root.source->start >= root.source->end ||
+        !countString(root.source->source, Graph::maxSourcePathBytes) ||
+        !declarationRoots
+             .emplace(root.kind, root.source->source, root.source->start,
+                      root.source->end)
+             .second)
+      return false;
+  }
+  if (!sawModuleStorage)
+    return false;
+
+  std::set<std::string_view> unique;
+  for (const auto &node : graph.nodes) {
+    switch (node.kind) {
+    case Kind::Class:
+    case Kind::Function:
+    case Kind::Constructor:
+    case Kind::Destructor:
+    case Kind::Lambda:
+    case Kind::Enum:
+      break;
+    default:
+      return false;
+    }
+    if (!countString(node.identity, Graph::maxIdentityBytes) ||
+        !unique.insert(node.identity).second ||
+        (node.kind == Kind::Class && node.shape.empty()) ||
+        (!node.shape.empty() &&
+         ((node.kind != Kind::Class && node.kind != Kind::Enum) ||
+          !countString(node.shape, Graph::maxIdentityBytes))) ||
+        (node.boundUnchangedApplicationBody &&
+         (graph.complete || node.kind != Kind::Function ||
+          !node.unresolvedOwner)))
+      return false;
+  }
+  const auto vertexCount = graph.roots.size() + graph.nodes.size();
+  bool sawDiagnostic = false;
+  for (const auto &edge : graph.edges) {
+    if (edge.from >= vertexCount || edge.to >= vertexCount ||
+        edge.to < graph.roots.size() ||
+        (edge.phase != Phase::Executable && edge.phase != Phase::Diagnostic) ||
+        (sawDiagnostic && edge.phase == Phase::Executable) ||
+        (edge.from < graph.roots.size() &&
+         graph.roots[edge.from].phase != edge.phase))
+      return false;
+    sawDiagnostic |= edge.phase == Phase::Diagnostic;
+  }
+
+  // Preserve the actual edges, but independently reject unrooted rows and
+  // executable edges whose source exists only in the diagnostic closure.
+  constexpr Index end = std::numeric_limits<Index>::max();
+  std::vector<Index> first(vertexCount, end), next(graph.edges.size(), end);
+  for (Index i = 0; i < graph.edges.size(); ++i) {
+    auto &head = first[graph.edges[i].from];
+    next[i] = head;
+    head = i;
+  }
+  const auto reachable = [&](Phase phase) {
+    std::vector<bool> reached(vertexCount);
+    std::vector<Index> pending;
+    for (Index root = 0; root < graph.roots.size(); ++root)
+      if (phase == Phase::Diagnostic || graph.roots[root].phase == phase) {
+        reached[root] = true;
+        pending.push_back(root);
+      }
+    while (!pending.empty()) {
+      const auto source = pending.back();
+      pending.pop_back();
+      for (Index i = first[source]; i != end; i = next[i]) {
+        const auto &edge = graph.edges[i];
+        if (!reached[edge.to] &&
+            (phase == Phase::Diagnostic || edge.phase == phase)) {
+          reached[edge.to] = true;
+          pending.push_back(edge.to);
+        }
+      }
+    }
+    return reached;
+  };
+  const auto executable = reachable(Phase::Executable);
+  const auto diagnostic = reachable(Phase::Diagnostic);
+  if (!std::ranges::all_of(diagnostic, [](bool reached) { return reached; }) ||
+      std::ranges::any_of(graph.edges, [&](const auto &edge) {
+        return edge.phase == Phase::Executable && !executable[edge.from];
+      }))
+    return false;
+  return true;
+}
+
+std::optional<ApplicationDemandGraph>
+applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
+                       const HirDemandTrace &trace) {
+  using Graph = ApplicationDemandGraph;
+  using Kind = Graph::Kind;
+  using Index = Graph::Index;
+
+  if (!trace.closed || !hir.valid() || !hir.analysisSeal().programSnapshot ||
+      hir.analysisSeal() != model.analysisSeal() || trace.roots.size() < 2 ||
+      trace.roots.size() > Graph::maxRows ||
+      trace.edges.size() > Graph::maxRows - trace.roots.size())
+    return std::nullopt;
+
+  // Bound allocation before deriving persistent identities.
+  std::size_t remaining =
+      Graph::maxRows - trace.roots.size() - trace.edges.size();
+  for (const auto count :
+       {hir.classInstances().size(), hir.functionInstances().size(),
+        hir.constructorInstances().size(), hir.destructorInstances().size(),
+        hir.lambdaInstances().size(), hir.enumDeclarations().size()}) {
+    if (count > remaining)
+      return std::nullopt;
+    remaining -= count;
+  }
+  const auto nodeCount =
+      Graph::maxRows - trace.roots.size() - trace.edges.size() - remaining;
+  if (trace.unresolvedOwners.size() > nodeCount)
+    return std::nullopt;
+
+  // Limit producer input before copying roots. The validator enforces
+  // the combined cap, including the mapped stable names.
+  std::size_t pathBytes = 0;
+  for (const auto &root : trace.roots)
+    if (root.source) {
+      const auto bytes = root.source->source.size();
+      if (bytes > Graph::maxSourcePathBytes ||
+          bytes > Graph::maxStringBytes - pathBytes)
+        return std::nullopt;
+      pathBytes += bytes;
+    }
+
+  Graph graph;
+  graph.complete = trace.complete;
+  graph.roots = trace.roots;
+  graph.nodes.reserve(nodeCount);
+  graph.edges.reserve(trace.edges.size());
+  const auto ids = persistentInstanceIdentities(model, hir);
+  const auto classShapes = applicationClassShapes(model, hir);
+  if (classShapes.size() != hir.classInstances().size())
+    return std::nullopt;
+  struct Table {
+    Kind kind;
+    const std::vector<std::string> &identities;
+    std::size_t count;
+    std::size_t offset = 0;
+  };
+  std::array tables{
+      Table{Kind::Class, ids.classes, hir.classInstances().size()},
+      Table{Kind::Function, ids.functions, hir.functionInstances().size()},
+      Table{Kind::Constructor, ids.constructors,
+            hir.constructorInstances().size()},
+      Table{Kind::Destructor, ids.destructors,
+            hir.destructorInstances().size()},
+      Table{Kind::Lambda, ids.lambdas, hir.lambdaInstances().size()},
+      Table{Kind::Enum, ids.enums, hir.enumDeclarations().size()},
+  };
+  static_assert(Graph::maxRows < std::numeric_limits<Index>::max());
+  for (auto &table : tables) {
+    if (table.identities.size() != table.count)
+      return std::nullopt;
+    table.offset = graph.roots.size() + graph.nodes.size();
+    for (std::size_t i = 0; i < table.count; ++i) {
+      Graph::Node node{.kind = table.kind, .identity = table.identities[i]};
+      if (table.kind == Kind::Class) {
+        node.shape = classShapes[i];
+      } else if (table.kind == Kind::Enum) {
+        const auto &record = hir.enumDeclarations()[i];
+        if (!record.payload) {
+          // An integral enum has no separate payload layout. Its stored
+          // representation is its fixed underlying scalar for this target.
+          node.shape = std::to_string(record.underlyingType.kind) + ":" +
+                       std::to_string(static_cast<unsigned>(
+                           record.underlyingType.nativeCScalar));
+        }
+      }
+      graph.nodes.push_back(std::move(node));
+    }
+  }
+
+  const auto index = [&](HirDemandTrace::Node node) -> std::optional<Index> {
+    if (node.id == 0)
+      return std::nullopt;
+    if (node.kind == Kind::Root) {
+      if (node.id > graph.roots.size())
+        return std::nullopt;
+      return static_cast<Index>(node.id - 1);
+    }
+    const auto table = std::ranges::find(tables, node.kind, &Table::kind);
+    if (table == tables.end() || node.id > table->count)
+      return std::nullopt;
+    return static_cast<Index>(table->offset + node.id - 1);
+  };
+  for (const auto &owner : trace.unresolvedOwners) {
+    const auto id = index(owner);
+    if (!id || *id < graph.roots.size())
+      return std::nullopt;
+    auto &node = graph.nodes[*id - graph.roots.size()];
+    if (node.unresolvedOwner)
+      return std::nullopt;
+    node.unresolvedOwner = true;
+  }
+
+  // A written declaration is not necessarily a source body. Do not let a
+  // bodyless foreign function, intrinsic or package binding be substituted
+  // as a rechecked terminal merely because its declaration has a name.
+  std::size_t reportedBodyless = 0;
+  const auto markBodyless = [&](Kind kind, const auto &rows,
+                                const auto &declarationOnlyContract) {
+    const auto table = std::ranges::find(tables, kind, &Table::kind);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+      if (const auto &row = rows[i];
+          row.bodyOmitted || ((!row.source || !row.source->body()) &&
+                              !declarationOnlyContract(row))) {
+        auto &node = graph.nodes[table->offset - graph.roots.size() + i];
+        node.unresolvedOwner = true;
+        if (!trace.complete && reportedBodyless++ < 16)
+          if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
+              debug && std::string_view(debug) == "1") {
+            const std::string_view name =
+                row.source ? row.source->name().lexeme : std::string_view{};
+            std::fprintf(
+                stderr,
+                "gti demand bodyless: kind=%u name=%.*s "
+                "identity=%s\n",
+                static_cast<unsigned>(kind), static_cast<int>(name.size()),
+                name.empty() ? "" : name.data(), node.identity.c_str());
+          }
+      }
+  };
+  markBodyless(Kind::Function, hir.functionInstances(), [](const auto &row) {
+    return row.source && row.pureVirtual && row.virtualMethod && row.owner;
+  });
+  markBodyless(Kind::Constructor, hir.constructorInstances(),
+               [&](const auto &row) {
+                 return sourceOwnedGeneratedDefaultConstructor(hir, row);
+               });
+  markBodyless(Kind::Destructor, hir.destructorInstances(),
+               [](const auto &) { return false; });
+
+  // A signature-only binding to this same application's checked record is
+  // distinct from a foreign declaration or an unowned omitted body. The
+  // matcher may retain its producer subtree only under an executable-phase
+  // witness; this marker alone never admits reuse.
+  if (!trace.complete) {
+    const auto table = std::ranges::find(tables, Kind::Function, &Table::kind);
+    for (std::size_t i = 0; i < hir.functionInstances().size(); ++i) {
+      const auto &row = hir.functionInstances()[i];
+      const auto binding = hir.packageEntries().find(row.id);
+      if (!row.bodyOmitted || !row.source || !row.source->body() ||
+          binding == hir.packageEntries().end() || !binding->second.record ||
+          !binding->second.record->application)
+        continue;
+      const Token &name = row.source->name();
+      if (name.generated || name.expansion != 0 || name.source.text().empty() ||
+          binding->second.record->edited.contains(
+              {name.source.text(), name.position}))
+        continue;
+      graph.nodes[table->offset - graph.roots.size() + i]
+          .boundUnchangedApplicationBody = true;
+    }
+  }
+
+  for (const auto &edge : trace.edges) {
+    const auto from = index(edge.from);
+    const auto to = index(edge.to);
+    if (!from || !to)
+      return std::nullopt;
+    graph.edges.push_back({*from, *to, edge.phase});
+  }
+  if (!validApplicationDemandGraph(graph))
+    return std::nullopt;
+  return graph;
+}
+
+bool applicationDemandClosureMatches(
+    const ApplicationDemandGraph &producer,
+    const ApplicationDemandGraph &observed,
+    const std::set<std::pair<std::string, std::size_t>> &edited) {
+  using Graph = ApplicationDemandGraph;
+  using Index = Graph::Index;
+  using Kind = Graph::Kind;
+  const auto reject = [](int reason) {
+    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+        trace && std::string_view(trace) == "1")
+      std::fprintf(stderr, "gti demand closure miss: %d\n", reason);
+    return false;
+  };
+  if (!producer.complete || observed.complete || edited.empty() ||
+      !validApplicationDemandGraph(producer) ||
+      !validApplicationDemandGraph(observed))
+    return reject(1);
+
+  struct Arc {
+    Index target;
+    Graph::Phase phase;
+  };
+  const auto adjacency = [](const Graph &graph) {
+    std::vector<std::vector<Arc>> rows(graph.roots.size() + graph.nodes.size());
+    for (const auto &edge : graph.edges)
+      rows[edge.from].push_back(
+          {static_cast<Index>(edge.to - graph.roots.size()), edge.phase});
+    return rows;
+  };
+  const auto oldEdges = adjacency(producer);
+  const auto newEdges = adjacency(observed);
+
+  // Use one index space for instances in both graphs. Equal persistent
+  // identities denote the same instance, even when the local IDs differ.
+  const auto oldCount = static_cast<Index>(producer.nodes.size());
+  // A bound body may retain its producer subtree only if it was already
+  // executable. A diagnostic-only body newly called from an edited function
+  // could otherwise carry class demands into the executable inventory.
+  std::vector<bool> oldExecutable(oldCount);
+  std::vector<Index> executablePending;
+  for (Index root = 0; root < producer.roots.size(); ++root)
+    if (producer.roots[root].phase == Graph::Phase::Executable)
+      for (const auto &edge : oldEdges[root])
+        if (edge.phase == Graph::Phase::Executable)
+          executablePending.push_back(edge.target);
+  while (!executablePending.empty()) {
+    const Index id = executablePending.back();
+    executablePending.pop_back();
+    if (oldExecutable[id])
+      continue;
+    oldExecutable[id] = true;
+    for (const auto &edge : oldEdges[producer.roots.size() + id])
+      if (edge.phase == Graph::Phase::Executable)
+        executablePending.push_back(edge.target);
+  }
+  std::unordered_map<std::string_view, Index> oldNames;
+  for (Index i = 0; i < oldCount; ++i)
+    oldNames.emplace(producer.nodes[i].identity, i);
+  std::vector<Index> currentIndex;
+  currentIndex.reserve(observed.nodes.size());
+  for (Index i = 0; i < observed.nodes.size(); ++i) {
+    const auto &node = observed.nodes[i];
+    const auto old = oldNames.find(node.identity);
+    if (old != oldNames.end() && producer.nodes[old->second].kind != node.kind)
+      return reject(2);
+    currentIndex.push_back(old == oldNames.end() ? oldCount + i : old->second);
+  }
+
+  using RootKey = std::tuple<HirDemandTrace::Root::Kind, std::string_view,
+                             std::size_t, std::size_t>;
+  const auto rootKey = [](const HirDemandTrace::Root &root) -> RootKey {
+    if (!root.source)
+      return {root.kind, {}, 0, 0};
+    return {root.kind, root.source->source, root.source->start,
+            root.source->end};
+  };
+  std::map<RootKey, Index> oldRoots;
+  for (Index root = 0; root < producer.roots.size(); ++root)
+    oldRoots.emplace(rootKey(producer.roots[root]), root);
+
+  const auto targets = [&](const std::vector<Arc> &arcs, bool current) {
+    std::vector<std::pair<Index, Graph::Phase>> normalized;
+    normalized.reserve(arcs.size());
+    for (const auto &arc : arcs)
+      normalized.emplace_back(current ? currentIndex[arc.target] : arc.target,
+                              arc.phase);
+    std::ranges::sort(normalized);
+    return normalized;
+  };
+  // The overlay retains producer roots. Check every real root that the
+  // current lowering actually saw, including its direct demand multiset.
+  // A missing diagnostic root may be omitted only under the caller's
+  // separate stable-root authorization. Without a source remap for an
+  // observed diagnostic declaration, require its original range.
+  for (Index root = 0; root < observed.roots.size(); ++root) {
+    const auto &row = observed.roots[root];
+    if (row.kind == HirDemandTrace::Root::Kind::EditedDeclaration)
+      continue;
+    const auto old = oldRoots.find(rootKey(row));
+    if (old == oldRoots.end() ||
+        producer.roots[old->second].phase != row.phase ||
+        targets(oldEdges[old->second], false) != targets(newEdges[root], true))
+      return reject(14);
+  }
+
+  std::set<std::pair<std::string, std::size_t>> matched;
+  std::vector<Index> editedFunctions;
+  for (Index root = 0; root < observed.roots.size(); ++root) {
+    const auto &row = observed.roots[root];
+    if (row.kind != HirDemandTrace::Root::Kind::EditedDeclaration)
+      continue;
+    if (!row.source)
+      return reject(3);
+    const auto &span = *row.source;
+    const auto owner = edited.lower_bound({span.source, span.start});
+    if (owner == edited.end() || owner->first != span.source ||
+        owner->second >= span.end || !matched.insert(*owner).second)
+      return reject(4);
+    const auto next = std::next(owner);
+    if (next != edited.end() && next->first == span.source &&
+        next->second < span.end)
+      return reject(5);
+
+    std::optional<Index> function;
+    for (const auto &edge : newEdges[root]) {
+      if (observed.nodes[edge.target].kind != Kind::Function)
+        continue;
+      if (function && *function != edge.target)
+        return reject(6);
+      function = edge.target;
+    }
+    if (!function || currentIndex[*function] >= oldCount ||
+        observed.nodes[*function].boundUnchangedApplicationBody)
+      return reject(7);
+    // A declaration seed can discover signature types directly. Require
+    // those demands to be linked to this function independently, so they
+    // survive dropping the artificial root without borrowing another
+    // edited root's reachability.
+    const auto &signature = newEdges[observed.roots.size() + *function];
+    for (const auto &edge : newEdges[root])
+      if (edge.target != *function &&
+          std::ranges::none_of(signature, [&](const auto &demand) {
+            return demand.target == edge.target;
+          }))
+        return reject(11);
+    editedFunctions.push_back(*function);
+  }
+  if (matched != edited)
+    return reject(8);
+
+  // The artificial edited roots establish which bodies were rechecked.
+  // They must not serve as witnesses for real executable reachability.
+  // Only the observed executable discovery phase fully processed this
+  // rechecked cone before diagnostics introduced unrelated type demands.
+  std::vector<std::optional<Index>> replacement(oldCount +
+                                                observed.nodes.size());
+  std::vector<bool> stoppedBound(oldCount + observed.nodes.size());
+  while (!editedFunctions.empty()) {
+    const auto current = editedFunctions.back();
+    editedFunctions.pop_back();
+    const auto id = currentIndex[current];
+    if (replacement[id] || stoppedBound[id])
+      continue;
+    const auto &node = observed.nodes[current];
+    if (node.boundUnchangedApplicationBody) {
+      if (id >= oldCount || !oldExecutable[id] ||
+          producer.nodes[id].unresolvedOwner ||
+          std::ranges::any_of(oldEdges[producer.roots.size() + id],
+                              [](const auto &edge) {
+                                return edge.phase != Graph::Phase::Executable;
+                              }))
+        return reject(16);
+      // No fresh body was lowered. Preserve the producer's executable
+      // dependencies; the unchanged-node check below still compares every
+      // signature demand that this partial lowering did observe.
+      stoppedBound[id] = true;
+      continue;
+    }
+    if (node.unresolvedOwner ||
+        (id < oldCount && producer.nodes[id].unresolvedOwner) ||
+        (node.kind == Kind::Enum && node.shape.empty())) {
+      if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
+          debug && std::string_view(debug) == "1")
+        std::fprintf(stderr,
+                     "gti demand unsafe node: kind=%u identity=%s "
+                     "current=%d producer=%d\n",
+                     static_cast<unsigned>(node.kind), node.identity.c_str(),
+                     node.unresolvedOwner,
+                     id < oldCount && producer.nodes[id].unresolvedOwner);
+      return reject(9);
+    }
+    replacement[id] = current;
+    for (const auto &edge : newEdges[observed.roots.size() + current]) {
+      if (edge.phase != Graph::Phase::Executable)
+        return reject(10);
+      editedFunctions.push_back(edge.target);
+    }
+  }
+
+  // Unchanged nodes use producer edges, but any demand freshly observed
+  // from one must agree with those edges. A partial lowering can omit old
+  // demands, not silently add new ones from outside the rechecked cone.
+  for (Index current = 0; current < observed.nodes.size(); ++current) {
+    const auto id = currentIndex[current];
+    if (replacement[id])
+      continue;
+    if (id >= oldCount ||
+        producer.nodes[id].shape != observed.nodes[current].shape ||
+        !std::ranges::includes(
+            targets(oldEdges[producer.roots.size() + id], false),
+            targets(newEdges[observed.roots.size() + current], true)))
+      return reject(15);
+  }
+
+  using Shape = std::tuple<Kind, std::string_view, std::string_view>;
+  const auto shapes = [&](Graph::Phase phase, bool overlay) {
+    const auto inPhase = [&](Graph::Phase actual) {
+      return phase == Graph::Phase::Diagnostic || actual == phase;
+    };
+    std::vector<Index> pending;
+    for (Index root = 0; root < producer.roots.size(); ++root)
+      if (inPhase(producer.roots[root].phase))
+        for (const auto &edge : oldEdges[root])
+          if (inPhase(edge.phase))
+            pending.push_back(edge.target);
+
+    std::vector<bool> visited(replacement.size());
+    std::set<Shape> result;
+    while (!pending.empty()) {
+      const auto id = pending.back();
+      pending.pop_back();
+      if (visited[id])
+        continue;
+      visited[id] = true;
+      const auto current = overlay ? replacement[id] : std::nullopt;
+      const auto &node =
+          current ? observed.nodes[*current] : producer.nodes[id];
+      if (node.kind == Kind::Class || node.kind == Kind::Enum)
+        result.emplace(node.kind, node.identity, node.shape);
+      if (current) {
+        // Follow fresh edges in the phase of the real path that got here,
+        // not the artificial executable seed that caused rechecking.
+        for (const auto &edge : newEdges[observed.roots.size() + *current])
+          pending.push_back(currentIndex[edge.target]);
+      } else {
+        for (const auto &edge : oldEdges[producer.roots.size() + id])
+          if (inPhase(edge.phase))
+            pending.push_back(edge.target);
+      }
+    }
+    return result;
+  };
+  if (shapes(Graph::Phase::Executable, false) !=
+      shapes(Graph::Phase::Executable, true))
+    return reject(12);
+  if (shapes(Graph::Phase::Diagnostic, false) !=
+      shapes(Graph::Phase::Diagnostic, true))
+    return reject(13);
+  return true;
 }
 
 bool ApplicationInventory::covers(const ApplicationInventory &edited) const {

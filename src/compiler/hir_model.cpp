@@ -7,6 +7,20 @@
 
 namespace lang {
 
+bool sourceOwnedGeneratedDefaultConstructor(const HirProgram &program,
+                                            const HirConstructorInstance &row) {
+  if (!row.generatedDefault || row.bodyOmitted || row.declaration ||
+      row.source || !row.owner || row.owner > program.classInstances().size())
+    return false;
+  const auto &owner = program.classInstances()[row.owner - 1];
+  if (!owner.source || row.sourceUnit != owner.sourceUnit ||
+      !owner.generatedDefaultRequiresSchedule ||
+      owner.defaultConstructor != SpecialMemberStatus::Generated)
+    return false;
+  const Token &name = owner.source->name();
+  return !name.generated && name.expansion == 0 && !name.source.text().empty();
+}
+
 const HirValue *HirBody::valueForSource(const Expr &source) const {
   for (auto value = values.rbegin(); value != values.rend(); ++value)
     if (value->source == &source)

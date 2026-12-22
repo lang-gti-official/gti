@@ -20,7 +20,7 @@ class HirProgram;
 // select a cross-build record or alias a different executable body.
 struct PersistentInstanceIdentities {
   std::vector<std::string> classes, functions, constructors, destructors,
-      lambdas;
+      lambdas, enums;
 };
 
 [[nodiscard]] PersistentInstanceIdentities
