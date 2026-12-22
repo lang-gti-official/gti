@@ -37,6 +37,18 @@ def run(name, *args, **settings):
     assert result.returncode == 0, log
     states = re.findall(r"^macro-library request=\d+ key=\w+ state=(\w+) ", log, re.M)
     assert len(states) == 1, log
+    # With resident libraries on, a refused record (damaged, truncated,
+    # swapped, linked, readable or a symlink) is never loaded: the one load is
+    # of the image this process compiled, not the store's (RFC 0020 Phase 5,
+    # R5-4). Only a hit loads a stored library.
+    summary = re.findall(r"^macro-resident summary compilations=(\d+) links=\d+ loads=(\d+) "
+                         r"resident_hits=\d+ store_hits=(\d+) ", log, re.M)
+    if resident == "on" and states[0] in ("hit", "miss", "invalid"):
+        assert len(summary) == 1, log
+        compiled, loads, stored = map(int, summary[0])
+        assert (compiled, loads, stored) == ((0, 1, 1) if states[0] == "hit" else (1, 1, 0)), log
+    elif resident == "off":
+        assert not summary, log
     return states[0]
 
 
