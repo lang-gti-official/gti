@@ -1575,10 +1575,22 @@ private:
     const auto instance = enqueueClass(type);
     if (!instance || output.program.classes[*instance - 1].polymorphic)
       return;
-    (void)enqueueConstructor({.constructor = info.id,
-                              .declaration = &declaration,
-                              .constructedType = type,
-                              .parameterTypes = info.parameterTypes});
+    // Package and edited bodies can be checked before any construction
+    // reaches them. Use the same declared suppliers as a source call.
+    ResolvedConstructionInfo construction{.constructor = info.id,
+                                          .declaration = &declaration,
+                                          .constructedType = type,
+                                          .parameterTypes =
+                                              info.parameterTypes};
+    auto referents =
+        info.declaredReferentParameters(info.parameterTypes.size());
+    if (!referents.empty()) {
+      construction.borrowOrigin = BorrowOriginKind::Argument;
+      construction.borrowArgument = referents.front();
+      if (referents.size() > 1)
+        construction.borrowArguments = std::move(referents);
+    }
+    (void)enqueueConstructor(construction);
   }
 
   void lowerEmbeddingPlan() {

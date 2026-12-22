@@ -831,6 +831,9 @@ borrows. A parameter with no written region cannot be stored this way
 element is built (`View<a>(y)` for `y` in `b`). Each argument must be the
 caller's own reference: an element of a local container
 (`Idx<_> idx{xs[0]};`) is GTI-S2045, as for a `mut` method.
+Package builds check the same declared stores even when the only calls
+to the constructor are in a consuming application.
+
 Some constructor stores are still refused:
 
 - A class that holds a reference field directly takes its constructor's

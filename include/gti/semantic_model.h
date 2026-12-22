@@ -1542,6 +1542,10 @@ struct ConstructorInfo {
   bool implicitConstruction = false;
   bool compilerPrivate = false;
   bool parameterPack = false;
+
+  // Zero-based formal parameters whose referents the object may retain.
+  [[nodiscard]] std::vector<std::size_t>
+  declaredReferentParameters(std::size_t parameterCount) const;
 };
 
 struct DestructorInfo {

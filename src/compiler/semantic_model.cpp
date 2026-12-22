@@ -2250,6 +2250,19 @@ SemanticModel::findGenericParameter(GenericParameterId id) const {
   return base == nullptr ? nullptr : base->findGenericParameter(id);
 }
 
+std::vector<std::size_t>
+ConstructorInfo::declaredReferentParameters(std::size_t parameterCount) const {
+  std::vector<std::size_t> referents;
+  for (const DeclaredStore &store : declaredStores)
+    if (store.referent && store.destination == 0 && store.source != 0 &&
+        store.source <= parameterCount &&
+        std::find(referents.begin(), referents.end(), store.source - 1) ==
+            referents.end())
+      referents.push_back(store.source - 1);
+  std::sort(referents.begin(), referents.end());
+  return referents;
+}
+
 [[nodiscard]] const ConstructorInfo *
 SemanticModel::findConstructor(const ConstructorDecl &declaration) const {
   if (const auto owner = constructorOwners.find(&declaration);
