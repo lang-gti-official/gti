@@ -185,8 +185,8 @@ gti_unit::Registration::Registration(const char *name, const char *file,
 
 int main(int argc, char **argv) {
   // The compiler-owned worker only accepts its own parent executable.
-  if (argc == 2 && std::string_view(argv[1]) == "--internal-procedural-worker")
-    return lang::driver::worker::workerMain();
+  if (auto status = lang::driver::worker::serveWorker(argc, argv))
+    return *status;
   const gti_test::MacroStoreNamespace macroStores;
   lang::configureNativeMacros();
   // A case that re-executes argv[0] reaches its own code again.
