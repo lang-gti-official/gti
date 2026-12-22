@@ -412,6 +412,8 @@ inline Store projectStore(std::string_view proof, const std::string &path,
   slot.add("directory", path);
   slot.add("instance", instance);
   binding.add("proof", proof);
+  // The HMAC also covers the record's name, which names the directory too.
+  // The binding names it again so as not to depend on how names are formed.
   binding.add("directory", path);
   binding.add("lifetime", lifetime);
   return Store(slot.finish(), Record::Project, binding.finish());
