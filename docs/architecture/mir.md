@@ -436,6 +436,10 @@ teardown. Ordinary constant requests stay on their existing path.
 
 The native profile consumes the same verified, unoptimized MIR as the
 interpreter. A restored program needs current failure metadata and verification.
+A restored ordinary constant program, with no procedural function, is trusted
+without verification. `GTI_COMPILER_VALIDATION` also verifies it, with no reuse
+session, so validation records nothing the build would not record without it.
+A stored program that fails this check stops the build with an internal error.
 The native path skips the fixed-dependency shortcut without that metadata.
 Normal staging can still rerun an authenticated dependency program after
 reverification. Only a restored program with the same input key and root

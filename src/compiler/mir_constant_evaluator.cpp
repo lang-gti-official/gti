@@ -4885,11 +4885,40 @@ StagedMirProgram::lower(const HirProgram &source,
       new StagedMirProgram(std::move(result.program)));
 }
 
-// An ordinary constant's stored program is used without verifying it again.
+// An ordinary constant's stored program is used without verifying it again,
+// whether or not the compiler validates itself, so validation changes no
+// receipt or effect a build records.
 static bool trustsStoredConstant(const MirProgram &program) {
-  return !loweredProgramSealValidation() &&
-         std::ranges::none_of(program.functionInstances(),
+  return std::ranges::none_of(program.functionInstances(),
                               &MirFunctionInstance::proceduralFunction);
+}
+// Under GTI_COMPILER_VALIDATION a trusted program is verified too, with no
+// reuse session, so the check records nothing. A stored record that does not
+// verify is what validation exists to find: it stops the build.
+static void checkTrustedStoredConstant(const MirProgram &program,
+                                       const SemanticModel &model,
+                                       const std::string &key) {
+  if (!loweredProgramSealValidation())
+    return;
+  const auto result =
+      mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr);
+  if (result.valid())
+    return;
+  std::string record, names;
+  for (const unsigned char byte : key) {
+    constexpr std::string_view hex = "0123456789abcdef";
+    record += hex[byte >> 4];
+    record += hex[byte & 15];
+  }
+  for (const auto &function : program.functionInstances())
+    if (const auto *info = model.findFunction(function.declaration))
+      names += (names.empty() ? "" : ", ") + info->qualifiedName;
+  std::fprintf(stderr,
+               "internal compiler error: the stored constant program %s "
+               "(%s) does not verify: %s\n",
+               record.c_str(), names.c_str(),
+               result.errors.front().message.c_str());
+  std::abort();
 }
 
 std::unique_ptr<StagedMirProgram>
@@ -4953,12 +4982,15 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
         auto *const effects = std::exchange(reuse.effects, nullptr);
         auto program = mir_detail::StagedProgramCodec::decode(
             *entry, hir, metadata, model, locals);
+        const bool trusted = program && program->valid() && !procedural &&
+                             trustsStoredConstant(*program);
+        if (trusted)
+          checkTrustedStoredConstant(*program, model, key);
         if (program && program->valid() &&
-            ((!procedural && trustsStoredConstant(*program)) ||
-             (verifyFailureMetadata(metadata).valid() &&
-              mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
-                                                             &reuse)
-                  .valid()))) {
+            (trusted || (verifyFailureMetadata(metadata).valid() &&
+                         mir_detail::verifyMirProgramWithVerifiedBodies(
+                             *program, nullptr, &reuse)
+                             .valid()))) {
           if (procedural)
             cache.recordStagedMacroReplay();
           else

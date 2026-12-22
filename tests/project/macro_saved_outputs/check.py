@@ -327,6 +327,75 @@ def restored():
                 shutil.rmtree(store / namespace, ignore_errors=True)
 
 
+# One project, its package beside its sources, whose builds keep their build
+# directory: the ordinary constants of the package are stored and restored.
+KEPT = {"gti.toml": """manifest-version = 1
+[package]
+name = "app"
+version = "1.0.0"
+[dependencies]
+lib = { path = "lib" }
+[targets.app]
+kind = "executable"
+root = "src/main.gti"
+""", "lib/gti.toml": """manifest-version = 1
+[package]
+name = "lib"
+version = "1.0.0"
+[modules]
+lib = "src/lib.gti"
+[targets.lib]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"
+""", "lib/src/lib.gti": "export module lib;\n" + SHARED,
+        "src/macro.gti": (MACRO % PROGRAMS["reanalysis"]).replace("module local;", "module app.macro;"),
+        "src/main.gti": 'import lib;\nimport "macro.gti";\nimport std.io;\n' + AROUND % ("early", 5, 5) +
+        "int main() { std::println(early<int>(1) + count!({42}) + late<int>(1) + late<int64_t>(1i64)); return 0; }\n" +
+        AROUND % ("late", 6, 6)}
+
+
+def validated():
+    """Under GTI_COMPILER_VALIDATION as well, saving from the first build on
+    changes nothing a build writes. A restored ordinary constant is checked
+    again there, without recording what a build without the check would not."""
+    namespace = secrets.token_hex(32)
+    kept = work / "kept"
+    shutil.rmtree(work, ignore_errors=True)
+    for path, text in KEPT.items():
+        (kept / path).parent.mkdir(parents=True, exist_ok=True)
+        (kept / path).write_text(text)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
+    env.update(GTI_MACRO_ENGINE="aot", GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_COMPILER_VALIDATION="1")
+    try:
+        for step in ("first", "edited", "back"):
+            if step != "first":
+                main = kept / "src/main.gti"
+                calls = ("count!({42})", "count!({41 + 1})")
+                text = main.read_text()
+                main.write_text(text.replace(*calls) if step == "edited" else text.replace(*reversed(calls)))
+            built = {}
+            for saving in ("off", "on"):
+                if (kept / f"build-{saving}").exists():
+                    (kept / f"build-{saving}").rename(kept / "build")
+                settings = {"GTI_PACKAGE_CACHE": str(kept / f"packages-{saving}"), **MODES["off" if saving == "off" else "cold"]}
+                result = subprocess.run([sys.argv[1], "build", "--offline", "--progress=never", "--color=never"],
+                                        cwd=kept, env={**env, **settings}, text=True, capture_output=True, timeout=120)
+                assert result.returncode == 0, result.stdout + result.stderr
+                built[saving] = {str(path.relative_to(kept / "build")): path.read_bytes()
+                                 for path in sorted((kept / "build/gti/cache").rglob("*"))
+                                 if path.is_file() and "checked-v1" not in path.parts and path.name != Path(LIFETIME).name}
+                (kept / "build").rename(kept / f"build-{saving}")
+            changed = [(path, len(built["off"].get(path, b"")), len(built["on"].get(path, b"")))
+                       for path in sorted(built["off"].keys() | built["on"].keys())
+                       if built["off"].get(path) != built["on"].get(path)]
+            assert not changed, (step, changed)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        for store in STORES:
+            shutil.rmtree(store / namespace, ignore_errors=True)
+
+
 def targets():
     """A target built second restores what the first one recorded. Its proofs
     are those of a build of that target alone, also of a macro of its own that
@@ -366,8 +435,9 @@ def targets():
 
 
 for case in sys.argv[2:]:
-    if case in ("records", "targets", "project", "restored"):
-        {"restored": restored, "records": records, "targets": targets, "project": project}[case]()
+    if case in ("records", "targets", "project", "restored", "validated"):
+        {"restored": restored, "records": records, "targets": targets, "project": project,
+         "validated": validated}[case]()
         continue
     edits = CASES[case]
     namespace = secrets.token_hex(32)
