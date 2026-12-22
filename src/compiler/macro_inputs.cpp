@@ -12,15 +12,15 @@
 #include <iomanip>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
 
 namespace lang {
 namespace {
 
-std::string hostFileDigest(std::string_view bytes) {
-  const auto hash =
-      llvm::SHA256::hash(llvm::arrayRefFromStringRef(llvm::StringRef(bytes)));
-  return llvm::toHex(hash, /*LowerCase=*/true);
+auto hostFileDigest(std::string_view bytes) {
+  return llvm::SHA256::hash(
+      llvm::arrayRefFromStringRef(llvm::StringRef(bytes)));
 }
 
 std::shared_ptr<const MacroPackage>
@@ -197,20 +197,34 @@ MacroInputSnapshot::package(std::string_view identity) const {
 MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
                                        std::string_view path) {
   const std::lock_guard lock(mutex_);
+  return readLocked(package, path);
+}
+
+MacroFileRead
+MacroInputSnapshot::readLocked(const MacroPackage &package,
+                               std::string_view path,
+                               std::vector<MacroHostInput> *recorded) {
   const auto key = std::pair{package.identity, std::string(path)};
   if (const auto found = reads_.find(key); found != reads_.end())
     return found->second;
   const auto remember = [&](MacroFileRead result) {
     return reads_.emplace(key, std::move(result)).first->second;
   };
+  const auto record = [&](MacroObservation::Kind kind, std::string digest) {
+    const auto [entry, inserted] =
+        hostInputs_.insert({.root = package.root,
+                            .path = std::string(path),
+                            .kind = kind,
+                            .digest = std::move(digest)});
+    if (recorded && inserted)
+      recorded->push_back(*entry);
+  };
   if (!package.unreadable.empty())
     return remember({.status = MacroFileRead::Status::Rejected,
                      .error = package.unreadable});
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
-    hostInputs_.insert({.root = package.root,
-                        .path = std::string(path),
-                        .kind = MacroObservation::Kind::Absent});
+    record(MacroObservation::Kind::Absent, {});
     return remember({.status = MacroFileRead::Status::Absent,
                      .hostPath = std::move(probe.hostPath)});
   }
@@ -232,15 +246,86 @@ MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
                      .error = std::move(probe.error)});
   bytesRead_ += bytes->size();
   const auto digest = sourceTextDigest(*bytes);
-  hostInputs_.insert({.root = package.root,
-                      .path = std::string(path),
-                      .kind = MacroObservation::Kind::File,
-                      .digest = hostFileDigest(*bytes)});
+  const auto sha256 = hostFileDigest(*bytes);
+  record(MacroObservation::Kind::File, llvm::toHex(sha256, /*LowerCase=*/true));
   return remember(
       {.status = MacroFileRead::Status::Found,
        .contents = std::make_shared<const std::string>(std::move(*bytes)),
        .digest = digest,
+       .contentSha256 = {reinterpret_cast<const char *>(sha256.data()),
+                         sha256.size()},
        .hostPath = std::move(probe.hostPath)});
+}
+
+MacroInputSnapshot::Checkpoint MacroInputSnapshot::checkpoint() const {
+  const std::lock_guard lock(mutex_);
+  Checkpoint saved;
+  saved.owner = this;
+  saved.reads = reads_;
+  saved.inputs = hostInputs_;
+  saved.bytes = bytesRead_;
+  return saved;
+}
+
+void MacroInputSnapshot::restore(Checkpoint saved) {
+  if (saved.owner != this)
+    throw std::invalid_argument(
+        "macro input checkpoint belongs to another compilation");
+  const std::lock_guard lock(mutex_);
+  reads_ = std::move(saved.reads);
+  hostInputs_ = std::move(saved.inputs);
+  bytesRead_ = saved.bytes;
+}
+
+bool MacroInputSnapshot::replay(
+    const std::vector<MacroObservation> &observations) {
+  if (observations.size() > MacroInputAccess::observationLimit)
+    return false;
+  std::vector<std::shared_ptr<const MacroPackage>> observedPackages;
+  observedPackages.reserve(observations.size());
+  for (const auto &observation : observations) {
+    // Paths in the build output tree can issue warnings. A warning may
+    // have been suppressed by an earlier invocation at the producer.
+    if (!macroPathError(observation.path).empty() ||
+        observation.path.starts_with("build/gti/") ||
+        (observation.kind != MacroObservation::Kind::File &&
+         observation.kind != MacroObservation::Kind::Absent) ||
+        (observation.kind == MacroObservation::Kind::File
+             ? observation.contentSha256.size() != 32
+             : !observation.contentSha256.empty()))
+      return false;
+    auto owner = package(observation.package);
+    if (!owner)
+      return false;
+    observedPackages.push_back(std::move(owner));
+  }
+
+  const std::lock_guard lock(mutex_);
+  const auto previousBytes = bytesRead_;
+  std::vector<std::pair<std::string, std::string>> newReads;
+  std::vector<MacroHostInput> newInputs;
+  for (std::size_t i = 0; i < observations.size(); ++i) {
+    const auto &observation = observations[i];
+    const auto &owner = *observedPackages[i];
+    auto key = std::pair{owner.identity, observation.path};
+    if (!reads_.contains(key))
+      newReads.push_back(std::move(key));
+    const auto result = readLocked(owner, observation.path, &newInputs);
+    if ((observation.kind == MacroObservation::Kind::File &&
+         result.status == MacroFileRead::Status::Found &&
+         result.contentSha256 == observation.contentSha256) ||
+        (observation.kind == MacroObservation::Kind::Absent &&
+         result.status == MacroFileRead::Status::Absent &&
+         observation.digest == 0))
+      continue;
+    for (const auto &read : newReads)
+      reads_.erase(read);
+    for (const auto &input : newInputs)
+      hostInputs_.erase(input);
+    bytesRead_ = previousBytes;
+    return false;
+  }
+  return true;
 }
 
 std::vector<MacroHostInput> MacroInputSnapshot::hostInputs() const {
@@ -261,10 +346,11 @@ currentMacroHostInput(const std::filesystem::path &root,
   const auto bytes = readProbed(probe, path);
   if (!bytes)
     return std::nullopt;
-  return MacroHostInput{.root = root,
-                        .path = std::string(path),
-                        .kind = MacroObservation::Kind::File,
-                        .digest = hostFileDigest(*bytes)};
+  return MacroHostInput{
+      .root = root,
+      .path = std::string(path),
+      .kind = MacroObservation::Kind::File,
+      .digest = llvm::toHex(hostFileDigest(*bytes), /*LowerCase=*/true)};
 }
 
 namespace {

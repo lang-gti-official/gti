@@ -1,5 +1,5 @@
 // libFuzzer harness for the production GTI lexer and parser
-// (Q-FUZZ-01B, docs/plans/compiler-bug-finding-and-triage.md).
+// (Q-FUZZ-01B, docs/plans/archive/compiler-bug-finding-and-triage.md).
 //
 // Properties enforced per iteration:
 //   - no crash, sanitizer report, assertion, or hang on arbitrary bytes;

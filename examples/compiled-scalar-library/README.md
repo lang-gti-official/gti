@@ -42,8 +42,8 @@ profile as the artifact, validates its imports without producing native files,
 and works without producer sources or native tools on PATH. Native emission and
 linking still require a build. LSP analysis, build reports, debug/instrumentation,
 automatic dependency/cache management and
-broader interfaces remain subsequent milestones in
-[the build plan](../../docs/plans/build-system.md#compiled-library-and-separate-compilation-stages).
+broader interfaces are discussed in
+[the archived build plan](../../docs/plans/archive/build-system.md#compiled-library-and-separate-compilation-stages).
 
 From an optimized repository build, the owning regression is:
 

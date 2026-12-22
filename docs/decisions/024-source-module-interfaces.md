@@ -15,8 +15,8 @@
 > to `stdlib/std/name.gti`. Wrapper interfaces and republished legacy includes are
 > removed. Useful graph/loading/cache machinery remains shared; recognizing an
 > obsolete directive for a targeted error does not accept it. See the
-> [two-phase plan](../plans/implementation-sequence.md#module-only-source-campaign-2026-10-29)
-> for outstanding obligations. This amendment does not promise that every
+> [two-phase plan](../plans/archive/implementation-sequence.md#module-only-source-campaign-2026-10-29)
+> for the obligations recorded at the time. This amendment does not promise that every
 > historical include program has a semantics-preserving automatic rewrite.
 
 Status: Accepted and implemented in 0.362.0, with combined release validation.

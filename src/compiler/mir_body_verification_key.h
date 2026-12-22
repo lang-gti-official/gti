@@ -54,9 +54,13 @@ std::string
 functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
                             const FunctionReceiptIdentities *identities);
 std::string
-functionLoanVerificationKey(std::string_view structuralKey,
+functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
+                            const MirProgram *program,
                             const MirCarrierFlow &carried,
                             const FunctionReceiptIdentities *identities);
+bool immutableStaticLoan(const MirBody &body, MirLoanId id,
+                         const MirProgram *program);
+bool isStaticTextSymbol(const MirProgram *program, SymbolId symbol);
 bool copiedReferenceCallResult(const MirInstruction &producer,
                                const MirProgram *program);
 } // namespace lang::mir_detail

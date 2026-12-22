@@ -2067,24 +2067,21 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   }
 
   if (objectIdentity) {
-    // Never accept a legacy key that omitted the macro observations.
+    // Keep the compiler queries available when an unresolved library forces
+    // a relink. Native inputs are rebuilt and never authorized by this key.
     identity.add("artifact.kind", "llvm-compilation-object-v2");
-    *objectIdentity = identity;
-    return compilationObjectKey(identity, macroInputs);
+  } else {
+    if (!native) {
+      native =
+          nativeInputsIdentity(fingerprints, request, policy, linkPlan,
+                               errorMessage, policyBypassDetail, nativeKeys);
+      if (!native)
+        return std::nullopt;
+    }
+    identity.add("native.inputs", *native);
   }
-
-  if (!native) {
-    native = nativeInputsIdentity(fingerprints, request, policy, linkPlan,
-                                  errorMessage, policyBypassDetail, nativeKeys);
-    if (!native)
-      return std::nullopt;
-  }
-  identity.add("native.inputs", *native);
-  // RFC 0018: the current state of each file this target's procedural macros
-  // read last time. Projects whose macros read nothing keep their keys.
-  const bool testRecords =
-      editable && request.compilation().program().testSuite;
-  if (!testRecords && !macroInputs.empty())
+  // The standalone object and the executable both observe macro reads.
+  if (!objectIdentity && !editable && !macroInputs.empty())
     identity.add("macro.inputs", macroInputs);
   if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
@@ -2138,12 +2135,22 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
       locator.add("import.resolution",
                   static_cast<std::uint64_t>(edge.resolution));
     }
-    // Suite records compare their observed macro files independently, so
-    // the first complete build can record the files it has just discovered.
+    // A complete application record stores and independently revalidates
+    // the files it discovered. Locate it even on the first subsequent edit.
+    // Verified unit proofs still depend on the current file observations.
+    editable->recordKey = locator.finish();
+    if (!macroInputs.empty()) {
+      locator.add("macro.inputs", macroInputs);
+      if (!objectIdentity)
+        identity.add("macro.inputs", macroInputs);
+    }
     editable->key = locator.finish();
-    if (testRecords && !macroInputs.empty())
-      identity.add("macro.inputs", macroInputs);
     detail::appendBuildSourceMaterialsIdentity(identity, editable->materials);
+  }
+  if (objectIdentity) {
+    // Finalize with the same source snapshot when compilation discovers files.
+    *objectIdentity = identity;
+    return compilationObjectKey(identity, macroInputs);
   }
   return identity.finish();
 }
@@ -2847,11 +2854,10 @@ std::string compilationObjectsPayload(const std::vector<std::string> &objects) {
   return payload;
 }
 
-std::optional<std::vector<std::string>>
-readCompilationObjects(const std::filesystem::path &path, std::string_view key,
-                       std::size_t expectedObjects,
-                       std::optional<std::string> &warning,
-                       bool allowEmptyLastPart = false) {
+std::optional<std::vector<std::string>> readCompilationObjects(
+    const std::filesystem::path &path, std::string_view key,
+    std::size_t expectedObjects, std::optional<std::string> &warning,
+    bool allowEmptyLastPart = false, bool allowEditObject = false) {
   std::error_code error;
   if (!std::filesystem::is_regular_file(path, error))
     return std::nullopt;
@@ -2876,7 +2882,9 @@ readCompilationObjects(const std::filesystem::path &path, std::string_view key,
         return value;
       };
       const auto count = length();
-      if (count && *count != 0 && *count == expectedObjects) {
+      if (count && *count != 0 &&
+          (*count == expectedObjects ||
+           (allowEditObject && *count == expectedObjects + 1))) {
         std::vector<std::string> objects;
         for (std::size_t index = 0; index < *count; ++index) {
           const auto size = length();
@@ -2986,7 +2994,9 @@ verifiedFunctionStamp(std::string_view key) {
 // payload.
 class ProjectCheckedInputs final : public StagedMacroStore {
 public:
-  static constexpr std::string_view unitKey = "verified-unit-closure-v1";
+  static constexpr std::string_view observedExpansionKey =
+      "observed-expansions-v1";
+  static constexpr std::string_view sourceRetryKey = "package-source-retry-v1";
   static constexpr std::string_view evaluationKey = "verified-evaluations-v1";
   ProjectCheckedInputs(const ManagedOutputPolicy &policy,
                        std::filesystem::path root, std::string producer)
@@ -3065,7 +3075,8 @@ private:
     return readTextFile(slot.stamp, error, 128);
   }
   static unsigned ways(std::string_view key) {
-    return key == unitKey || key == evaluationKey ||
+    return key == sourceRetryKey || key == evaluationKey ||
+                   key == observedExpansionKey ||
                    key.starts_with(constantKeyPrefix)
                ? 1
                : 4;
@@ -3080,8 +3091,9 @@ private:
     if (probe)
       bucket[1] = hex[hex.find(bucket[1]) ^ probe];
     auto path = root / bucket.substr(0, 2);
-    const auto suffix = key == evaluationKey                 ? ".evaluations"
-                        : key == unitKey                     ? ".units"
+    const auto suffix = key == sourceRetryKey                ? ".source-retry"
+                        : key == observedExpansionKey        ? ".expansions"
+                        : key == evaluationKey               ? ".evaluations"
                         : key.starts_with(constantKeyPrefix) ? ".constexpr"
                                                              : ".macro";
     if (ways(key) == 1)
@@ -5244,7 +5256,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         if (const auto key = buildCacheKey(
                 fingerprints, request, compilationInputs, *request.cache(),
                 linkIdentityPlan, error, policyDetail, &objectIdentity,
-                &unitProducer, nullptr, nullptr, macroInputIdentity)) {
+                &unitProducer, nullptr,
+                reusesChecks ? &editableInputs : nullptr, macroInputIdentity)) {
           objectEntry = request.cache()->root / "compile-object-v2" / *key;
           if (const auto diagnostic = managedPathDiagnostic(
                   *request.managedOutput(), *objectEntry, false)) {
@@ -5253,7 +5266,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             return result;
           }
           if (auto object = readCompilationObjects(
-                  *objectEntry, *key, codegen.units, result.cache.warning)) {
+                  *objectEntry, *key, codegen.units, result.cache.warning,
+                  false, keepsRecords)) {
             result.compilation.artifact =
                 BackendArtifact{.kind = BackendArtifactKind::Object,
                                 .extension = ".o",
@@ -5661,15 +5675,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
     std::optional<detail::ApplicationRecords> records;
     const bool testSuite = compilation.program().testSuite;
-    if (keepsRecords && cacheEntry && !unitProducer.empty() &&
-        (!testSuite ||
-         (!editableInputs.key.empty() && keyedMacroInputsReadable))) {
+    if (keepsRecords && (cacheEntry || objectEntry) && !unitProducer.empty() &&
+        !editableInputs.key.empty() && macroInputRecord &&
+        keyedMacroInputsReadable) {
       IdentityBuilder name;
       name.add("output", request.output().string());
       IdentityBuilder producer;
       producer.add("objects", unitProducer);
-      if (testSuite) {
-        producer.add("test inputs", editableInputs.key);
+      if (testSuite || objectEntry) {
+        producer.add("checked inputs", editableInputs.recordKey);
         for (const auto &unit : editableInputs.materials.units)
           if (!editableInputs.localById.at(unit.id)) {
             producer.add("dependency source", unit.logicalIdentity);
@@ -5695,19 +5709,28 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     auto packageCode = compilationInputs.packageCode;
-    std::optional<ProjectCheckedInputs> unitStore;
+    std::optional<ProjectCheckedInputs> unitStore, expansionStore;
     detail::VerifiedUnitQueries unitQueries{.inputs = editableInputs};
-    if (cacheEntry && !editableInputs.key.empty() && !corruptCacheEntry &&
-        !compilation.applicationBodies() && !testSuite &&
+    if ((cacheEntry || objectEntry) && !editableInputs.key.empty() &&
+        !corruptCacheEntry && !compilation.applicationBodies() && !testSuite &&
         compilation.rawPointerAudit() == RawPointerAuditMode::Off) {
       unitStore.emplace(*request.managedOutput(),
                         request.cache()->root / "verified-units-v1",
                         editableInputs.key);
-      unitQueries.previous =
-          unitStore->read(ProjectCheckedInputs::unitKey).value_or("");
       if (auto mir = compilation.frontendReuse().mir) {
         unitQueries.previousEvaluations =
             unitStore->read(ProjectCheckedInputs::evaluationKey).value_or("");
+        // These rows validate the ordered observations of each expansion,
+        // so a different macro's file edit need not discard them all.
+        expansionStore.emplace(*request.managedOutput(),
+                               request.cache()->root / "verified-expansions-v1",
+                               editableInputs.recordKey);
+        unitQueries.previousSourceRetry =
+            expansionStore->read(ProjectCheckedInputs::sourceRetryKey)
+                .value_or("");
+        unitQueries.previousObservedExpansions =
+            expansionStore->read(ProjectCheckedInputs::observedExpansionKey)
+                .value_or("");
         unitQueries.evaluations = std::make_shared<StagedDependencyCache>();
         mir->stagedDependencies = unitQueries.evaluations;
       }
@@ -5738,11 +5761,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     hasEditObject = records && result.compilation.succeeded() &&
                     result.compilation.artifact->objects.size() > codegen.units;
     if (macroInputRecord && macroSnapshot && result.compilation.succeeded()) {
-      // A partial test build can omit the macros that read these files.
+      // A partial build can omit the macros that read these files.
       // The edit validated the complete observations before reusing code.
-      const auto observed = testSuite && hasEditObject
-                                ? records->macroInputs()
-                                : macroSnapshot->hostInputs();
+      const auto observed =
+          hasEditObject ? records->macroInputs() : macroSnapshot->hostInputs();
       if (!keyedMacroInputsReadable || observed != keyedMacroInputs) {
         // The keys above did not cover what this build read. Remember the
         // new set for the next build and publish nothing under them.
@@ -5764,24 +5786,27 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
     if (records)
       result.cache.edit = records->outcome();
-    if (unitStore && macroInputsHeld && result.compilation.succeeded() &&
+    if (unitStore && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
-        !unitQueries.current.empty()) {
-      unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
+        !unitQueries.sourceOutline.empty()) {
+      result.cache.preferredPackageSources = unitQueries.preferredSources;
+      if (expansionStore && unitQueries.retriedSources &&
+          unitQueries.sourceOutline != unitQueries.previousSourceRetry)
+        expansionStore->write(ProjectCheckedInputs::sourceRetryKey,
+                              unitQueries.sourceOutline);
       if (unitQueries.evaluations) {
-        unitStore->write(ProjectCheckedInputs::evaluationKey,
-                         unitQueries.evaluations->snapshot());
+        if (expansionStore)
+          expansionStore->write(
+              ProjectCheckedInputs::observedExpansionKey,
+              unitQueries.evaluations->observedExpansionSnapshot());
+        if (macroInputsHeld)
+          unitStore->write(ProjectCheckedInputs::evaluationKey,
+                           unitQueries.evaluations->snapshot());
         result.cache.rerunDependencyPrograms =
             unitQueries.evaluations->programs;
         result.cache.restoredExpansions = unitQueries.evaluations->expansions;
         result.cache.restoredEvaluations = unitQueries.evaluations->constants;
       }
-      if (unitQueries.reused)
-        result.cache.detail =
-            "reused application checks for " +
-            std::to_string(unitQueries.reused) +
-            (unitQueries.reused == 1 ? " unchanged source unit"
-                                     : " unchanged source units");
     }
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;

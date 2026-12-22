@@ -1,0 +1,4 @@
+interface:
+  display_name: "GTI Incremental Compilation"
+  short_description: "Reuse work across edits and check invalidation"
+  default_prompt: "Use $incremental-compilation to improve reuse on ordinary project edits and compare results against a clean build."

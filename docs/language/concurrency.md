@@ -4,9 +4,7 @@ Status: Current language contract for the bounded production safe concurrent
 profile and the separate unsafe C-style threading surface.
 
 Rationale is recorded in
-[ADR 008](../decisions/008-safe-concurrency-memory-model.md). Remaining safe
-condition-variable, worker-pool, and arbitrary foreign-entry work is tracked
-in the [concurrency plan](../plans/concurrency-memory-model.md).
+[ADR 008](../decisions/008-safe-concurrency-memory-model.md).
 
 ## Profiles And Availability
 

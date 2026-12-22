@@ -12,13 +12,13 @@ exact qualified class specialization, mutable field groups, static assertions,
 and bounded mutable temporary receivers.
 The backend-authority campaign's
 per-release record lives in
-[`implementation-sequence.md`](../implementation-sequence.md).
+[`implementation-sequence.md`](implementation-sequence.md).
 
 This document records the historical checkpoint above, not today's compiler.
 Its "current", "next", "remaining" and milestone statements are scoped to
 that checkpoint and must not be used to reopen delivered foundations.
-[`roadmap-to-1.0.md`](../roadmap-to-1.0.md) now owns the durable capability goals;
-[`implementation-sequence.md`](../implementation-sequence.md) owns current
+[`roadmap-to-1.0.md`](https://github.com/lang-gti-official/gti/blob/a7a05988f55092ad632b40cadb3898778c8a9eff/docs/plans/roadmap-to-1.0.md) now owns the durable capability goals;
+[`implementation-sequence.md`](implementation-sequence.md) owns current
 operational ordering. Update those and canonical architecture/language
 contracts as new work lands; preserve this checkpoint's original evidence.
 
@@ -764,7 +764,7 @@ add pointer-to-pointer source types, borrowed native storage, environment
 access, or general compiler-provided vector behavior.
 
 The checkpoint also completes D-MEM-01 and D-MEM-02. The
-[concurrency and memory-model proposal](../concurrency-memory-model.md) is retained
+[concurrency and memory-model proposal](concurrency-memory-model.md) is retained
 as design evidence, while
 [ADR 008](../../decisions/008-safe-concurrency-memory-model.md),
 [Execution §4.9](../../language/execution.md#49-concurrency-boundary), and
@@ -916,7 +916,7 @@ pointer-to-pointer output and annotated ownership transfer remain client-gated
 S-FFI-02 sub-slices.
 
 M-OWN-01 and the bounded M-OWN-02 implementation are complete in
-[`place-and-ownership-state.md`](../place-and-ownership-state.md). It selects one
+[`place-and-ownership-state.md`](place-and-ownership-state.md). It selects one
 snapshot/body-scoped value key for program, body, formal, receiver, temporary,
 materialized, raw, and opaque roots; exact field/constant-index and
 conservative dynamic/raw/opaque projections; and one exhaustive equal,
@@ -930,7 +930,7 @@ now consumes that ownership foundation for explicit temporary and active-drop
 obligations.
 
 Design-only D-CALL-01 is complete in the accepted
-[callable ownership and escape contract](../callable-ownership-and-escape.md).
+[callable ownership and escape contract](callable-ownership-and-escape.md).
 Lexical closures, nominal callable objects, and future exact function items
 share one GTI-owned concrete identity/signature model; read-callable,
 mut-callable, and once-callable distinguish receiver access and invocation
@@ -971,7 +971,7 @@ state, generated hosted containment, descriptor emission, and complete
 failure-capable M-BACK-02 body migration land; M-LIFE-01 is complete.
 
 D-LANG-01 is now complete in the maintained
-[language restriction ledger](../language-alignment.md). It classifies every
+[language restriction ledger](language-alignment.md). It classifies every
 external language-audit finding, original alignment question, explicit
 language-specification gap, and backend-visible restriction with one reason,
 readiness role, user-facing client, owner, and evidence gate. ADR 012
@@ -1339,7 +1339,7 @@ lifetime work are incomplete.
 ## Operational Queue
 
 The sole maintained work queue is
-[`implementation-sequence.md`](../implementation-sequence.md).
+[`implementation-sequence.md`](implementation-sequence.md).
 `M-BACK-01`/`scalar-leaf-v1`, `M-BACK-02`/`scalar-cfg-v1`, and
 `M-BACK-02`/`scalar-direct-call-v1` plus
 `M-BACK-02`/`class-default-cleanup-v1` and

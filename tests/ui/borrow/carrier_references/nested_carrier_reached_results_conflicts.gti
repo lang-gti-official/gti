@@ -1,0 +1,203 @@
+// A further call on a result reached through a carrier's stored reference
+// borrows that result, so the result's owner stays borrowed while the
+// further result is live. Growing the owner directly, through the carrier,
+// or through interior mutability could reallocate the element, so each is
+// rejected at the growing access.
+import std.ref_cell;
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+  std::vector<int32_t>& items_ro() mut { return this.h.items; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+
+int32_t field_alias_then_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& items = o.v.get().items;
+  o.v.get().items.push_back(2);  //~ ERROR GTI-S2017
+  return items[0];
+}
+
+int32_t read_only_result_then_holder_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.items_ro()[0];
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t read_only_result_then_carrier_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.items_ro()[0];
+  o.v.h.items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t read_only_result_then_view_push() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.items_ro()[0];
+  view.get().items.push_back(2);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t read_only_carrier_then_holder_write() {
+  mut Holder holder{};
+  mut View view{holder};
+  Outer o{view};
+  auto& n = o.v.peek().n;
+  holder.n = 3;  //~ ERROR GTI-S2017
+  return n;
+}
+
+struct CellHolder {
+  mut std::ref_cell<std::vector<int32_t>> cell =
+      std::ref_cell<std::vector<int32_t>>(std::vector<int32_t>());
+  CellHolder() = default;
+  std::vector<int32_t>& peek_mut() mut { return this.cell.get_mut(); }
+  void grow() {
+    mut auto g = this.cell.borrow_mut();
+    for (mut int32_t i = 0; i < 64; i += 1) {
+      g->push_back(i);
+    }
+  }
+};
+struct CellView {
+  mut CellHolder& h;
+  CellView(mut CellHolder& h) : h(h) {}
+  mut CellHolder& get() mut { return this.h; }
+  CellHolder& peek() { return this.h; }
+  std::vector<int32_t>& items_mut() mut { return this.h.cell.get_mut(); }
+  void bump() { this.h.grow(); }
+};
+struct CellOuter {
+  mut CellView& v;
+  CellOuter(mut CellView& v) : v(v) {}
+  void poke() { this.v.h.grow(); }
+};
+
+// `bump` grows the vector through the cell, behind a shared receiver.
+int32_t cell_element_then_bump() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& r = o.v.items_mut()[0];
+  o.v.bump();  //~ ERROR GTI-S2017
+  return r;
+}
+
+int32_t cell_element_then_view_bump() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& r = o.v.items_mut()[0];
+  view.bump();  //~ ERROR GTI-S2017
+  return r;
+}
+
+int32_t cell_element_then_poke() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& r = o.v.get().peek_mut()[0];
+  o.poke();  //~ ERROR GTI-S2017
+  return r;
+}
+
+int32_t cell_element_then_holder_grow() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& r = o.v.get().peek_mut()[0];
+  holder.grow();  //~ ERROR GTI-S2017
+  return r;
+}
+
+int32_t cell_alias_then_peek_grow() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& r = o.v.get().peek_mut();
+  o.v.peek().grow();  //~ ERROR GTI-S2017
+  return r[0];
+}
+
+int32_t cell_items_then_bump() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& items = o.v.items_mut();
+  o.v.bump();  //~ ERROR GTI-S2017
+  return int32_t(items.size());
+}
+
+int32_t cell_items_then_holder_grow() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& items = o.v.items_mut();
+  holder.grow();  //~ ERROR GTI-S2017
+  return int32_t(items.size());
+}
+
+int32_t cell_items_then_poke() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& items = o.v.items_mut();
+  o.poke();  //~ ERROR GTI-S2017
+  return int32_t(items.size());
+}
+
+int32_t cell_items_then_peek_grow() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& items = o.v.items_mut();
+  o.v.peek().grow();  //~ ERROR GTI-S2017
+  return int32_t(items.size());
+}
+
+int32_t cell_items_then_view_bump() {
+  mut CellHolder holder{};
+  holder.grow();
+  mut CellView view{holder};
+  mut CellOuter o{view};
+  auto& items = o.v.items_mut();
+  view.bump();  //~ ERROR GTI-S2017
+  return int32_t(items.size());
+}
+
+int main() { return 0; }

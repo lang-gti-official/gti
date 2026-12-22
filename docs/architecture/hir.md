@@ -1410,7 +1410,4 @@ only after semantics owns its meaning. New body-local dataflow generally
 belongs in MIR. HIR is an input to `LoweredProgramBuilder`, not an input to a
 production backend.
 
-Current gaps and future instance/backend work are tracked in the maintained
-[`docs/plans/implementation-sequence.md`](../plans/implementation-sequence.md),
-the [language restriction ledger](../plans/language-alignment.md), and the
-[optimization plan](../plans/optimization.md).
+See [MIR](mir.md) and [backend](backend.md) for the downstream contracts.

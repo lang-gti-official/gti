@@ -3,32 +3,30 @@
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
 #include "runtime_abi.h"
+#include "type_index.h"
 
 #include <algorithm>
 #include <llvm/IR/Intrinsics.h>
 
 namespace lang::native_llvm {
 
-std::optional<SemanticType>
-nativeMutexElement(const MirProgram &program, const SemanticType &type,
-                   CompilerCapabilityTypeKind kind) {
+namespace {
+bool mutexType(const MirProgram &program, const SemanticType &type,
+               CompilerCapabilityTypeKind kind) {
   const auto &target = program.target();
-  if (!((target.os == "macos" && target.arch == "arm64") ||
-        (target.os == "linux" && target.arch == "x86_64")) ||
-      (kind != CompilerCapabilityTypeKind::MutexStorage &&
-       kind != CompilerCapabilityTypeKind::MutexLockToken) ||
-      type.kind != SemanticType::Class || type.arguments.size() != 1 ||
-      type.arguments[0] == SemanticType::Void ||
-      type.arguments[0].kind == SemanticType::Reference ||
-      type.arguments[0].kind == SemanticType::RawPointer)
-    return {};
-  const MirClassInstance *owner = nullptr;
-  for (const auto &candidate : program.classInstances())
-    if (candidate.type == type) {
-      if (owner)
-        return {};
-      owner = &candidate;
-    }
+  return ((target.os == "macos" && target.arch == "arm64") ||
+          (target.os == "linux" && target.arch == "x86_64")) &&
+         (kind == CompilerCapabilityTypeKind::MutexStorage ||
+          kind == CompilerCapabilityTypeKind::MutexLockToken) &&
+         type.kind == SemanticType::Class && type.arguments.size() == 1 &&
+         type.arguments[0] != SemanticType::Void &&
+         type.arguments[0].kind != SemanticType::Reference &&
+         type.arguments[0].kind != SemanticType::RawPointer;
+}
+
+std::optional<SemanticType> mutexElement(const SemanticType &type,
+                                         CompilerCapabilityTypeKind kind,
+                                         const MirClassInstance *owner) {
   if (!owner || owner->compilerCapability != kind || owner->abstract ||
       owner->polymorphic || owner->cOpaqueHandle || owner->cAbiRecord ||
       owner->cAbiLayout || owner->unionLayout || owner->destructor ||
@@ -41,8 +39,26 @@ nativeMutexElement(const MirProgram &program, const SemanticType &type,
   return type.arguments[0];
 }
 
+} // namespace
+
+std::optional<SemanticType>
+nativeMutexElement(const MirProgram &program, const SemanticType &type,
+                   CompilerCapabilityTypeKind kind) {
+  if (!mutexType(program, type, kind))
+    return {};
+  const MirClassInstance *owner = nullptr;
+  for (const auto &candidate : program.classInstances())
+    if (candidate.type == type) {
+      if (owner)
+        return {};
+      owner = &candidate;
+    }
+  return mutexElement(type, kind, owner);
+}
+
 std::optional<MutexComposition>
-mutexComposition(const MirProgram &program, const SemanticType &type,
+mutexComposition(const MirProgram &program, const AdmissionTypeIndex &types,
+                 const SemanticType &type,
                  const std::function<bool(const SemanticType &)> &leaf) {
   if (program.executionProfile() != ExecutionProfile::Concurrent ||
       !program.target().runtimeCapabilities.threads)
@@ -62,7 +78,7 @@ mutexComposition(const MirProgram &program, const SemanticType &type,
     else if (selected.kind == SemanticType::Array &&
              selected.arguments.size() == 1 && !selected.arrayLengthParameterId)
       valid = self(self, selected.arguments[0]);
-    else if (const auto *payload = program.findPayloadEnum(selected)) {
+    else if (const auto *payload = types.payloadEnum(selected)) {
       valid = true;
       for (const auto &variant : payload->variants)
         for (const auto &element : variant.payloadTypes)
@@ -84,21 +100,20 @@ mutexComposition(const MirProgram &program, const SemanticType &type,
                     : self(self, environment->captureTypes[index]);
       result.closure |= valid;
     } else if (selected.kind == SemanticType::Class) {
-      const MirClassInstance *owner = nullptr;
-      for (const auto &candidate : program.classInstances())
-        if (candidate.type == selected) {
-          if (owner) {
-            visiting.pop_back();
-            return false;
-          }
-          owner = &candidate;
-        }
+      const auto matches = types.classes(selected);
+      if (matches.size() > 1) {
+        visiting.pop_back();
+        return false;
+      }
+      const auto *owner = matches.empty() ? nullptr : matches.front();
       if (owner && (owner->compilerCapability ==
                         CompilerCapabilityTypeKind::MutexStorage ||
                     owner->compilerCapability ==
                         CompilerCapabilityTypeKind::MutexLockToken)) {
         const auto element =
-            nativeMutexElement(program, selected, owner->compilerCapability);
+            mutexType(program, selected, owner->compilerCapability)
+                ? mutexElement(selected, owner->compilerCapability, owner)
+                : std::nullopt;
         valid = element && self(self, *element);
         mutex |= valid;
       } else if (owner &&

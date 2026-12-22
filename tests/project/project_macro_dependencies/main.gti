@@ -1,0 +1,7 @@
+// A runtime edit outside the macro's import closure leaves its expansion valid.
+import "selection.gti";
+
+int main() {
+  int local = 23;
+  return select!({local}) + 2;
+}

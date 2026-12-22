@@ -1,0 +1,11 @@
+export module theme;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr theme(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, uint64_t(0), uint64_t(1));
+  auto file = std::macro::caller().read("theme.css");
+  if (!file)
+    return std::syntax::parse(std::syntax::string_literal("absent", at));
+  return std::syntax::parse(std::syntax::string_literal(file->contents(), at));
+}

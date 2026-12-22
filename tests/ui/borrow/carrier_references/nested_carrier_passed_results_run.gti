@@ -1,0 +1,61 @@
+// A call result reached through a carrier's stored reference, passed to a
+// function that returns a reference into it, is the returned reference's
+// owner. The result borrows the call's receiver (`o.v.*`), not the view the
+// carrier names, so MIR is valid and the program runs correctly.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 1;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+  std::vector<int32_t>& items_ro() mut { return this.h.items; }
+};
+struct Outer {
+  mut View& v;
+  Outer(mut View& v) : v(v) {}
+};
+int32_t& first(std::vector<int32_t>& items) { return items[0]; }
+Holder& pick(Holder& h) { return h; }
+
+// A read-only result of a `mut` method, a shared result and an exclusive
+// result's field, each passed to a function and used while `o` is live.
+int32_t passed_results() {
+  mut Holder holder{};
+  holder.items.push_back(2);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  int32_t a = e;
+  auto& f = pick(o.v.peek()).items[0];
+  int32_t b = f;
+  auto& g = first(o.v.get().items);
+  return a + b + g;
+}
+
+// The owner may be grown once the returned reference is no longer used.
+int32_t grow_after_last_use() {
+  mut Holder holder{};
+  holder.items.push_back(5);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = first(o.v.items_ro());
+  int32_t a = e;
+  o.v.get().items.push_back(6);
+  return a + int32_t(holder.items.size());
+}
+
+int main() {
+  if (passed_results() != 6)
+    return 1;
+  if (grow_after_last_use() != 7)
+    return 2;
+  return 0;
+}

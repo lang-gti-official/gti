@@ -1,0 +1,126 @@
+// A reference reached through a carrier's stored `mut` reference also borrows
+// the carrier's stored reference until its last use: moves, helper and lambda
+// calls, writes on any path, and second carriers of the referent are
+// rejected. A shared result of a `mut` method counts as exclusive access.
+import std.utility;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int32_t> items{};
+  mut int32_t n = 0;
+  Holder() = default;
+};
+struct View {
+  mut Holder& h;
+  mut int32_t tag = 0;
+  View(mut Holder& h) : h(h) {}
+  mut Holder& get() mut { return this.h; }
+  Holder& peek() { return this.h; }
+  Holder& peekMut() mut { return this.h; }
+};
+struct Outer {
+  mut View& v;
+  mut int32_t tag = 0;
+  Outer(mut View& v) : v(v) {}
+};
+void grow(mut Outer& o) { o.v.get().items.push_back(2); }
+
+int32_t move_view() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  View moved = std::move(view);  //~ ERROR GTI-S2017
+  return e;
+}
+
+// The reached reference also borrows the carrier's stored reference.
+int32_t move_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  Outer moved = std::move(o);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t helper() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  grow(o);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t lambda() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  auto g = [](mut Outer& w) { w.v.get().items.push_back(2); };
+  g(o);  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t branch(bool reach) {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  if (reach)
+    o.v.get().items.clear();  //~ ERROR GTI-S2017
+  return e;
+}
+
+int32_t loop() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  mut int32_t t = 0;
+  for (mut std::size_t i = 0; i < 2; ++i) {
+    auto& e = o.v.get().items[0];
+    o.v.get().items.push_back(e);  //~ ERROR GTI-S2017
+    t = t + e;
+  }
+  return t;
+}
+
+// A shared result of a `mut` method still came from exclusive access.
+int32_t exclusive_shared_result_then_view() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Holder& p = o.v.peekMut();
+  int32_t c = view.tag;  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+
+int32_t exclusive_shared_result_then_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  Holder& p = o.v.peekMut();
+  int32_t c = o.v.tag;  //~ ERROR GTI-S2017
+  return p.n + c;
+}
+
+int32_t second_carrier() {
+  mut Holder holder{};
+  holder.items.push_back(1);
+  mut View view{holder};
+  mut Outer o{view};
+  auto& e = o.v.get().items[0];
+  Outer other{view};  //~ ERROR GTI-S2017
+  return e + other.tag;
+}
+
+int main() { return 0; }

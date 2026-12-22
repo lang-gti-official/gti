@@ -1,0 +1,16 @@
+import std.functional;
+import dep;
+
+using Fn = std::function_ptr<int(int)>;
+
+int invoke(Fn f, int value) {
+  return f(value) + 1;
+}
+
+int main() {
+  Fn callback = Fn(dep::writer);
+  mut int& held = dep::state;
+  int result = invoke(callback, 8);
+  held = held + result;
+  return held;
+}

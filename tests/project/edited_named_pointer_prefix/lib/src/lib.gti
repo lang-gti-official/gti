@@ -1,0 +1,12 @@
+export module dep;
+import std.functional;
+export namespace dep {
+mut int state = 0;
+int writer(int value) {
+  state = state + 1;
+  return value;
+}
+std::function_ptr<int(int)> unused() {
+  return std::function_ptr<int(int)>([](int value) -> int { return value; });
+}
+}
