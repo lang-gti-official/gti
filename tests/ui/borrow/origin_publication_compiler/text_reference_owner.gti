@@ -1,0 +1,16 @@
+//@ run-pass
+import std.memory;
+
+bool inspect(std::string_view source) {
+  unsafe {
+    auto alias = std::assume_string_view(nullptr, std::size_t(0), source);
+    return alias.empty();
+  }
+}
+bool inspect_c(c_string source) {
+  unsafe {
+    auto alias = std::assume_c_string(nullptr, source);
+    return alias == nullptr;
+  }
+}
+int main() { return inspect("abc") && inspect_c(nullptr) ? 0 : 1; }

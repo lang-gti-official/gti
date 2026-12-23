@@ -2913,6 +2913,12 @@ dependency the caller's value holds in that field:
   temporary-receiver check admits that target over a publishing construction
   or call in place of an ephemeral-borrow result.
 
+A fresh scalar text value can borrow a shared reference to a text owner
+of the same type. For example, `assume_string_view` can use a view binding
+as its lifetime witness. The staged read borrow must identify that exact
+binding and the new loan must retain its independently verified stored
+owner. A by-value text argument still follows the separate copy relay proof.
+
 A function's `publishedTextFields` (phase 2a) are formals its returned fresh
 value holds in a direct text field. Semantics declares them, and the HIR
 cross-check compares them with the semantic relay proof
