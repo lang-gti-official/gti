@@ -12,6 +12,39 @@ import tempfile
 import time
 
 
+def data_only_module(compiler, output):
+    """Context creation must work even when there is no module body to call."""
+    import ctypes
+
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        project = Path(directory)
+        (project / "gti.toml").write_text("""manifest-version = 1
+[package]
+name = "scalar"
+version = "0.1.0"
+[targets.scalar]
+kind = "library"
+linkage = "shared"
+root = "scalar.gti"
+[[targets.scalar.exports]]
+function = "echo"
+symbol = "scalar_echo"
+""")
+        (project / "scalar.gti").write_text("uint64_t echo(uint64_t n) { return n; }\n")
+        subprocess.run([compiler, "build", "scalar", "--backend", "llvm"],
+                       cwd=project, check=True, timeout=180)
+        suffix = ".dylib" if sys.platform == "darwin" else ".so"
+        library = next(project.glob("build/gti/**/*.generation/libscalar" + suffix))
+        module = ctypes.CDLL(str(library))
+        context = ctypes.c_void_p()
+        failure = (ctypes.c_uint64 * 512)()
+        value = ctypes.c_uint64()
+        assert module.gti_context_create_v1(1, None, None, ctypes.byref(context), failure) == 0
+        assert module.scalar_echo(context, ctypes.c_uint64(42), ctypes.byref(value), failure) == 0
+        assert value.value == 42
+        assert module.gti_context_destroy_v1(context, failure) == 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -25,6 +58,7 @@ def main():
     project = Path(tempfile.mkdtemp(prefix="project-", dir=output))
     shutil.copytree(root / "examples/infallible-embedding", project, dirs_exist_ok=True)
     compiler = args.compiler.resolve()
+    data_only_module(compiler, output)
     report = {"head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
               "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root)),
               "compiler_sha256": sha256(compiler.read_bytes()).hexdigest(), "project": str(project), "steps": []}
