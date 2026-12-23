@@ -1314,21 +1314,34 @@ that asks more than 262,144 questions of values it already has (`size`, `kind`,
 in both engines, so 31 MiB of it needs nearly the whole default step budget.
 
 `constexpr-depth` bounds the calls, not the size of their frames, so frames are
-counted. Each body's frame gets a byte count from its module as it is emitted,
-before code generation: its stack slots, twice the values that are used in
-another block or after a call, the arguments of its largest call, 1 KiB, and
-the generated helpers it calls (`boundProceduralFrames`). After its depth check
-a body adds the count to `StackBytes` in the packet, or refuses to run, and it
-gives the count back when it completes. The count is the same on every host for
-one compiler version, and may change between versions. It is an upper bound of
-the machine frame: code generation compares every real frame with it
-(`warn-stack-size`) and ends the emission if one is larger. The worker runs
-each request on a thread of its own whose stack is `stackLimit` and 64 MiB for
-the entry and host services, committed only where touched, so no admitted
-program can reach its end. The deepest host service, the parser over nested
-groups, uses 0.7 MiB. The guard page below the stack is only a net. Reaching it
-is a compiler defect and ends as a worker that died. The largest count in
-Agency, Glazier and std is 262,696 bytes, for a machine frame of 186,608.
+counted. A macro's body is two native functions. The gate has the body's
+symbol. It makes the checks the evaluator makes before it enters a body (the
+receiver, a refused construction, the call depth), adds the body's count to
+`StackBytes` in the packet or stops the request, calls the function that holds
+the body, and gives the count back when that completes (`emitProceduralGate`).
+The check must be outside the body: a function's prologue moves the stack
+pointer over its whole frame before any of its code runs. So no frame exists
+before it is counted, whatever its size, and a single frame larger than the
+limit is refused in the same way.
+
+A count covers the gate, the body and the generated helpers the body calls
+(`boundProceduralFrames`). It is taken from the module as it is emitted, after
+large copies are expanded and before code generation: the stack slots, twice
+the values that are used in another block or after a call, the arguments of the
+largest call, and 1 KiB for each function. Every slot is in its function's
+entry block. The count is an upper bound of the machine frame: code generation
+compares every real frame with it (`warn-stack-size`) and ends the emission if
+one is larger. It depends on the compiler version and the target's data layout,
+never on the host, so the first program past the limit may differ between two
+targets.
+
+The worker runs each request on a thread of its own whose stack is `stackLimit`
+and 64 MiB, committed only where touched. The 64 MiB hold what is not counted:
+the entry, one gate (at most 1 MiB) and one host service. The deepest service,
+the parser over nested groups, uses 0.7 MiB. So no admitted program reaches the
+end of the stack. The guard page below it is only a net; reaching it is a
+compiler defect and ends as a worker that died. The largest count in Agency,
+Glazier and std is about 0.3 MB.
 
 If the system refuses the stack or memory for an object below the limits, the
 service fails, the macro's code stops there, and the engine reports that it

@@ -69,6 +69,19 @@ PLACES = {
 }
 
 
+def frames(name, size, locals_, calls):
+    """A recursion of `calls` calls, each with `locals_` values of its own."""
+    where = program(name, size, "deep", calls)
+    text = (where / "library.gti").read_text()
+    old = "{ mut Tok t = Tok::Num(1); if (d == 0) return tag(t); return deep(d - 1) + tag(t); }"
+    values = " ".join(f"mut Tok t{i} = Tok::Num(1);" for i in range(locals_))
+    total = " + ".join(f"tag(t{i})" for i in range(locals_))
+    assert text.count(old) == 1 and text.count(f"helper() == {calls} ") == 1
+    text = text.replace(old, f"{{ {values} if (d == 0) return {total}; return deep(d - 1) + {total}; }}")
+    (where / "library.gti").write_text(text.replace(f"helper() == {calls} ", f"helper() == {calls * locals_} "))
+    return where
+
+
 def program(name, size, place, count, calls=0):
     where = Path("work", name)
     where.mkdir(parents=True, exist_ok=True)
@@ -195,6 +208,25 @@ def limits():
     assert 1 << 30 < needed < (1 << 30) + (1 << 20), needed
     passes(where, STOPPED + STACK, needed)
     fits(program("plain", 8, "plain", 16000), "--constexpr-depth=16384")
+    # Frames far above what the stack holds beside the limit (64 MiB): 40 values
+    # of just under 8 MiB in each call, the last call that fits and the first
+    # that does not; then one frame above the whole limit.
+    fits(frames("wide", OBJECT // 4 - 2, 40, 3))
+    for where in (frames("wide", OBJECT // 4 - 2, 40, 4), frames("single", OBJECT // 4 - 2, 130, 1)):
+        needed = int(re.search(STACK, "\n".join(run(where, "aot")[2]), re.M)[1])
+        assert needed > (1 << 30) + (80 << 20), needed
+        passes(where, STOPPED + STACK, needed)
+    # The call depth wins where one call passes both limits.
+    where, seen = frames("both", OBJECT // 4 - 2, 40, 4), []
+    for depth in range(3, 9):
+        options = [f"--constexpr-depth={depth}"]
+        expected, actual = run(where, "interpreter", options=options), run(where, "aot", options=options)
+        seen.append(expected[0])
+        if expected[0]:
+            assert actual == expected and "call depth" in "\n".join(actual[2]), (depth, expected, actual)
+        else:
+            assert re.search(STOPPED + STACK, "\n".join(actual[2]), re.M), (depth, actual)
+    assert seen[0] and not seen[-1], seen
     # Calls of the services: these, and the two that make the result.
     fits(program("calls", 8, "local", 1, (1 << 18) - 2))
     passes(program("calls", 8, "local", 1, (1 << 18) - 1), STOPPED + CALLS, (1 << 18) + 1)

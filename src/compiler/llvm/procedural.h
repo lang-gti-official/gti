@@ -21,8 +21,8 @@ public:
                        llvm::Value *value = nullptr, uint64_t type = 0,
                        llvm::Value *aux = nullptr);
   void enter(MirBlockId);
-  // Counts the body's frame against macro_abi::stackLimit, or ends the
-  // request (procedural_limits.cpp).
+  // Counts the frame of the body a gate calls next against
+  // macro_abi::stackLimit, or ends the request (procedural_limits.cpp).
   void reserveFrame();
   void observeLayout(size_t);
   void refuseCall(
@@ -84,6 +84,7 @@ public:
   ProceduralWork(Session &, llvm::IRBuilder<> &, llvm::Value *, MirBodyAddress,
                  const MirBody &, Places &, llvm::Value *,
                  const std::vector<llvm::Value *> &);
+  void admit(const SemanticType *receiver);
   void enter(const FunctionAbi &, std::span<const ParameterLane>,
              const SemanticType *);
   void before(MirBlockId, const MirInstruction &);
@@ -256,11 +257,19 @@ private:
   void readThrough(const MirInstruction &);
   void writeThrough(const MirInstruction &);
 };
+// A macro's body is two functions. The gate has the body's symbol and
+// signature: it makes the checks the evaluator makes before it enters the
+// body, counts the body's frame and calls `inner`, which holds the body. So
+// a frame is counted, or refused, before it exists: a function's own code runs
+// only after its prologue has moved the stack pointer over its whole frame.
+void emitProceduralGate(Session &, llvm::Function &gate, llvm::Function &inner,
+                        MirBodyAddress, const MirBody &, const FunctionAbi &,
+                        const SemanticType *receiver);
 // The native limits decided before code generation (procedural_limits.cpp).
 // Refuses a unit with a value, local or owned object of
 // macro_abi::objectLimit bytes or more, before any of it is emitted.
 void checkProceduralSizes(Session &);
-// Once every body is emitted: gives each its frame's byte count, and has code
-// generation check that no machine frame is larger.
+// Once every body is emitted: gives each gate the byte count of the frames
+// below it, and has code generation check that no machine frame is larger.
 void boundProceduralFrames(Session &);
 } // namespace lang::native_llvm

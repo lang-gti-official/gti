@@ -10,6 +10,7 @@ namespace lang::native_llvm {
 using namespace macro_abi;
 namespace {
 constexpr llvm::StringLiteral reserveName = "gti.frame";
+constexpr std::uint64_t gateFrame = std::uint64_t{1} << 20;
 
 std::string bodyName(const ProceduralLowering &plan, MirBodyAddress id) {
   switch (id.kind) {
@@ -59,8 +60,8 @@ std::uint64_t frameBytes(const llvm::Function &function,
   for (const auto &op : llvm::instructions(function)) {
     if (const auto *slot = llvm::dyn_cast<llvm::AllocaInst>(&op)) {
       const auto size = slot->getAllocationSize(layout);
-      if (!size)
-        throw BackendUnsupportedError("procedural frame has no fixed size");
+      if (!size || !slot->isStaticAlloca())
+        throw std::logic_error("procedural frame has no fixed size");
       slots +=
           llvm::alignTo(size->getFixedValue(),
                         std::max<std::uint64_t>(8, slot->getAlign().value()));
@@ -83,8 +84,9 @@ std::uint64_t frameBytes(const llvm::Function &function,
 
 // Every function of a macro's module but its entry and the two leaf helpers
 // of its accounting, which run on the stack the host adds to the limit.
-// Generated helpers (the moves of a type's parts) do not count their frames:
-// a body that calls one counts it, and what it calls in turn, as its own.
+// Only a gate counts: its own frame, then whatever it reaches before the next
+// gate, the body and the generated helpers the body calls (the moves of a
+// type's parts, the services, the copies).
 class Frames {
   const llvm::DataLayout &layout;
   std::map<const llvm::Function *, std::optional<std::uint64_t>> helpers;
@@ -104,7 +106,7 @@ public:
     return function.getName() == reserveName ||
            function.getName() == "gti.budget";
   }
-  // The call by which a body counts its frame, null in a helper.
+  // The call by which a gate counts, null in any other function.
   static const llvm::CallInst *reservation(const llvm::Function &function) {
     const llvm::CallInst *found = nullptr;
     for (const auto &op : llvm::instructions(function))
@@ -112,7 +114,7 @@ public:
           call && call->getCalledFunction() &&
           call->getCalledFunction()->getName() == reserveName) {
         if (found)
-          throw std::logic_error("procedural body counts its frame twice");
+          throw std::logic_error("procedural gate counts twice");
         found = call;
       }
     return found;
@@ -220,7 +222,7 @@ void ProceduralFrame::reserveFrame() {
                   at(b, fn->getArg(0)));
     b.CreateRet(b.getFalse());
   }
-  // boundProceduralFrames writes the count once the body is complete.
+  // boundProceduralFrames writes the count once every body is complete.
   auto *reserved = ir.CreateCall(fn, {request, ir.getInt64(0)});
   auto *refused =
       llvm::BasicBlock::Create(ir.getContext(), "frame.refused", body);
@@ -235,6 +237,23 @@ void boundProceduralFrames(Session &session) {
   const auto &plan = *session.procedural();
   if (!plan.isMacro())
     return;
+  for (auto &function : session.module()) {
+    if (function.isDeclaration())
+      continue;
+    // A body inlined into its gate would have its frame before the check.
+    function.removeFnAttr(llvm::Attribute::AlwaysInline);
+    function.addFnAttr(llvm::Attribute::NoInline);
+    // A slot outside the entry block moves the stack pointer each time it is
+    // reached. In the entry block it is part of the one frame.
+    std::vector<llvm::AllocaInst *> later;
+    for (auto &op : llvm::instructions(function))
+      if (auto *slot = llvm::dyn_cast<llvm::AllocaInst>(&op);
+          slot && slot->getParent() != &function.getEntryBlock() &&
+          llvm::isa<llvm::ConstantInt>(slot->getArraySize()))
+        later.push_back(slot);
+    for (auto *slot : later)
+      slot->moveBefore(function.getEntryBlock().getFirstInsertionPt());
+  }
   // Every count comes from the module as it was emitted, before any changes.
   struct Counted {
     llvm::CallInst *reserved;
@@ -249,12 +268,17 @@ void boundProceduralFrames(Session &session) {
     // and a larger machine frame ends the emission (Session's diagnostics).
     const auto own = frameBytes(function, session.dataLayout());
     function.addFnAttr("warn-stack-size", std::to_string(own));
-    if (const auto *reserved = Frames::reservation(function))
+    if (const auto *reserved = Frames::reservation(function)) {
+      // A gate runs before its count, on the stack the host adds to the limit.
+      if (own > gateFrame)
+        throw BackendUnsupportedError("procedural receiver check needs " +
+                                      std::to_string(own) + " bytes of stack");
       bodies.push_back(
           {const_cast<llvm::CallInst *>(reserved), frames.bytes(function)});
+    }
   }
   if (bodies.size() != plan.bodies().size())
-    throw std::logic_error("procedural body does not count its frame");
+    throw std::logic_error("procedural body has no gate");
   for (const auto &[reserved, bytes] : bodies) {
     auto *packet = reserved->getArgOperand(0);
     reserved->setArgOperand(

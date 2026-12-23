@@ -693,15 +693,11 @@ llvm::Value *ProceduralWork::exact(const SemanticType &type,
   ir.SetInsertPoint(done);
   return total;
 }
-void ProceduralWork::enter(const FunctionAbi &abi,
-                           std::span<const ParameterLane> parameters,
-                           const SemanticType *type) {
-  if (address.kind == MirBodyKind::Destructor)
-    receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
-  if (type && address.kind == MirBodyKind::Function) {
-    receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
+// What the evaluator does before it enters a body, in its order: the
+// receiver's check, a construction it refuses, the call depth.
+void ProceduralWork::admit(const SemanticType *type) {
+  if (type && address.kind == MirBodyKind::Function)
     budget.debit(0, 0, exact(*type, self), ReceiverBudget);
-  }
   if (plan.refusesConstruction(address)) {
     budget.refuseCall(body.entry, 0,
                       ConstantEvaluationFailure::UnsupportedExpression);
@@ -710,7 +706,45 @@ void ProceduralWork::enter(const FunctionAbi &abi,
                                  ir.GetInsertBlock()->getParent()));
   }
   budget.enter(body.entry);
-  budget.reserveFrame();
+}
+void emitProceduralGate(Session &session, llvm::Function &gate,
+                        llvm::Function &inner, MirBodyAddress address,
+                        const MirBody &body, const FunctionAbi &abi,
+                        const SemanticType *receiver) {
+  llvm::IRBuilder<> ir(
+      llvm::BasicBlock::Create(session.context(), "entry", &gate));
+  llvm::Value *request = nullptr, *self = nullptr;
+  std::vector<llvm::Value *> arguments;
+  for (size_t i = 0; i < abi.parameters.size(); ++i) {
+    auto *argument = gate.getArg(i);
+    arguments.push_back(argument);
+    if (abi.parameters[i].channel == AbiChannel::FailureDestination)
+      request = argument;
+    else if (abi.parameters[i].channel == AbiChannel::Receiver)
+      self = argument;
+  }
+  if (!request || arguments.size() != gate.arg_size())
+    throw std::logic_error("invalid procedural gate");
+  std::vector<llvm::Value *> values(body.values.size() + 1);
+  Places places(session, ir, body, values, {});
+  ProceduralWork(session, ir, request, address, body, places, self, values)
+      .admit(receiver);
+  ProceduralFrame(ir, request, session.procedural()->frame(address))
+      .reserveFrame();
+  auto *result = ir.CreateCall(&inner, arguments);
+  abi.applyTo(*result);
+  // boundProceduralFrames gives the frame back here.
+  ir.CreateRet(result);
+}
+void ProceduralWork::enter(const FunctionAbi &abi,
+                           std::span<const ParameterLane> parameters,
+                           const SemanticType *type) {
+  if (address.kind == MirBodyKind::Destructor ||
+      (type && address.kind == MirBodyKind::Function))
+    receiver = ir.CreateLoad(ir.getInt64Ty(), slot(0));
+  // A macro's body is only reached through its gate, which did this.
+  if (!plan.isMacro())
+    admit(type);
   // The evaluator refuses some bodies as it enters them, before any
   // argument (ProceduralLowering::refusesEntry).
   if (plan.refusesEntry(address)) {

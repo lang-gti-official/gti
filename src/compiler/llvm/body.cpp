@@ -5546,13 +5546,22 @@ void Bodies::body(MirBodyAddress address) {
   else if (lambda && !lambda->captureTypes.empty())
     receiverType = lambda->type;
   auto *output = function(address);
+  auto *definition = output;
+  if (session.procedural() && session.procedural()->isMacro()) {
+    definition = llvm::Function::Create(
+        output->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+        output->getName() + ".body", session.module());
+    plan.applyTo(*definition);
+    emitProceduralGate(session, *output, *definition, address, input, plan,
+                       receiverType ? &*receiverType : nullptr);
+  }
   if (auto *debug = session.debugInfo())
     debug->begin(address, *output);
   Body emission(
-      session, failures, dispatch, lifetimes, threadLocals, *output, address,
-      input, plan, parameters.concrete.lanes, parameters.concrete.packs,
-      parameters.sourceBindings, globals, callables, threads,
-      [&](MirBodyAddress target) { return function(target); },
+      session, failures, dispatch, lifetimes, threadLocals, *definition,
+      address, input, plan, parameters.concrete.lanes,
+      parameters.concrete.packs, parameters.sourceBindings, globals, callables,
+      threads, [&](MirBodyAddress target) { return function(target); },
       [&](MirBodyAddress target) { return signature(target); }, classOwner,
       address.kind == MirBodyKind::Constructor
           ? session.mir().findConstructorInstance(address.owner)

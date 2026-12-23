@@ -146,6 +146,19 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_limits) {
     completes(inTurn);
     require(addresses.size() == owners);
   }
+  // Every allocation a request may make, each a mapping of its own: far fewer
+  // than Linux allows a process (65,530 by default).
+  require(MirConstantLimits{}.allocations == 1024);
+  auto many = q;
+  many.input.steps = 5000;
+  ownerBytes = 65536;
+  owners = 1024;
+  for (const auto entry : {together, inTurn}) {
+    addresses.clear();
+    const auto reply = execute(many, entry);
+    require(reply.status == abi::Failed && reply.error.empty() &&
+            reached == owners);
+  }
   // One object of the limit never reaches the worker.
   ownerBytes = abi::objectLimit;
   const auto refused = execute(q, together);
