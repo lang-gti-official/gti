@@ -2832,6 +2832,20 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
     if (!take(operandFact(body, state, input),
               operandFact(body, state, input, true)))
       return std::nullopt;
+    // RFC 0003 M6: a callee given `mut` access can store into the referent
+    // itself. A reference operand need not carry a loan that names it, so
+    // record its storage here: otherwise the targets would be only what
+    // the held loans happen to reach.
+    const auto &declared = input.type.kind == SemanticType::Unknown && place
+                               ? place->type
+                               : input.type;
+    if (declared.kind == SemanticType::Reference &&
+        declared.referenceAccess == AccessMode::Mutable) {
+      const auto storage = operandStorage(body, state, input);
+      if (!storage)
+        return std::nullopt;
+      reached.insert(storage->roots.begin(), storage->roots.end());
+    }
   }
   while (!pending.empty()) {
     const auto id = pending.back();
@@ -4881,41 +4895,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               callee->body.kind == MirBodyKind::Constructor) {
             targets = cachedTargets(callee, id, context.activeConstructorStores,
                                     context.constructorTargets, context);
-            // A record argument passed whole whose storage names no borrow,
-            // as a by-value `RH<std::string_view>` holding a `T&`, may still
-            // hold one this flow does not model: its stores cannot be placed
-            // either, so they stay unknown.
-            const auto unmodelledArgument = [&] {
-              for (std::size_t index = 0; index < instruction.operands.size() &&
-                                          index < callee->parameterTypes.size();
-                   ++index) {
-                const auto &formal = callee->parameterTypes[index];
-                if (formal.kind != SemanticType::Class ||
-                    holdsNoBorrow(context, formal) ||
-                    mirOwnerlessTextOnlyType(*program, formal))
-                  continue;
-                const auto *record = findMirClassByType(
-                    *program, formal, MirClassTypeMatch::First);
-                if (record == nullptr ||
-                    record->compilerCapability !=
-                        CompilerCapabilityTypeKind::None)
-                  continue;
-                const auto storage =
-                    operandStorage(body, state, instruction.operands[index]);
-                if (!storage || std::all_of(storage->roots.begin(),
-                                            storage->roots.end(),
-                                            [&](const Root &root) {
-                                              const auto held =
-                                                  state.roots.find(root);
-                                              return held != state.roots.end() &&
-                                                     held->second &&
-                                                     held->second->empty();
-                                            }))
-                  return true;
-              }
-              return false;
-            };
-            if (!targets && !unmodelledArgument())
+            if (!targets)
               targets = unknownStores(*callee, false);
           }
           if (targets) {

@@ -1,7 +1,6 @@
 // A constructor parameter that carries text and a reference to storage is not
 // treated as text alone. An array of such holders is rejected at the
-// parameter; the by-value holder, base, member, optional and pair forms stop
-// in MIR construction for now (see the PR's remaining issues).
+// parameter; holders_rejected.gti covers the forms rejected at their use.
 //@ check-fail
 import std.vector;
 import std.string_view;

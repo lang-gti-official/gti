@@ -1,4 +1,4 @@
-// What an argument stores in a region may meet that region wherever it flows: through a comma, a move, a helper call, a written local or assignment, an explicit region argument, an out-parameter, a container's element type or a lambda, and an element's reference field supplies it too.
+// What an argument stores in a region may meet that region wherever it flows: through a comma, a move, a helper call, a written local or assignment, an explicit region argument, an out-parameter, a container's element type or a lambda. element_storage_accepted.gti covers an element's reference field.
 //@ run-pass
 import std.vector;
 import std.utility;
@@ -32,11 +32,6 @@ int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
 int& relay(int& r) { return r; }
 View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
 int&<a> id<lifetime a>(int&<a> r) { return r; }
-struct Box2<lifetime a> {
-  int&<a> target;
-  mut int own = 9;
-  Box2(int&<a> t) : target(t) {}
-};
 
 int&<a> comma<lifetime a>(Pair<a>& p, int&<a> x) { return (x, pick(p)); }
 View<a> carrier_comma<lifetime a>(Pair<a>& p, int&<a> x) { return (x, View<_>(pick(p))); }
@@ -72,13 +67,6 @@ public:
 int&<a> lambda<lifetime a>(Pair<a>& p) {
   auto g = [](Pair<a>& q) -> int&<a> { return pick(q); };
   return g(p);
-}
-// The definitions are what this test checks: calls through a vector of
-// carriers belong to the multi-region result tests.
-int&<a> element_target<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].target; }
-int& element_own<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }
-int&<b> element_own_in<lifetime a, lifetime b>(std::vector<Box2<a>>&<b> v) {
-  return v[0u64].own;
 }
 int main() {
   int x = 5;
