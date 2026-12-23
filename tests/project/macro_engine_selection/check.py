@@ -72,7 +72,7 @@ for resident in ("on", "off", "compare", "on"):
 assert len(texts) == 1, texts
 shown, = texts
 assert "The native macro engine does not support procedural macro 'choose': procedural host: " in shown, shown
-assert "This is a gap in the native engine" in shown and ESCAPE in shown, shown
+assert "It has no native form for something the macro uses." in shown and ESCAPE in shown, shown
 code, shown, engines, text = run(COMPILE, refused, "interpreter")
 assert code == 0 and engines == {"interpreter"}, text
 
@@ -88,7 +88,7 @@ for temporary, reason in ((str(accepted / "absent"), "there is no temporary dire
                                          GTI_MACRO_DISABLE_CACHE="1")
         assert code == 65 and engines == {"aot"}, (temporary, code, text)
         assert ("The native macro engine could not run procedural macro 'choose': " + reason) in shown, shown
-        assert "gap in the native engine" not in shown and ESCAPE in shown, shown
+        assert "native form" not in shown and ESCAPE in shown, shown
 
 # A used-up limit is the program's, in the interpreter's words.
 limited = [*COMPILE, "--constexpr-steps", "40"]

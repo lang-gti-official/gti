@@ -7,6 +7,9 @@ void disableLibraryCache();
 // Run before the host starts analysis threads. An engaged result exits
 // immediately (child invocation or invalid configuration).
 std::optional<int> configure(int argc, char **argv);
+// Whether requests may write saved records, true at start. Reading goes on. An
+// editor turns it off while its text is not what is on disk.
+void allowSaving(bool allowed);
 // Ends the idle workers of this process now. For a host that leaves without
 // running exit handlers; elsewhere they do the same.
 void endWorkers();

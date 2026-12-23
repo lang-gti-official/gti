@@ -5,7 +5,8 @@ usage: native_macro_lsp_test.py GTI_LSP
 
 Against the real server and its workers: the engine is native by default; a
 macro native code refuses and a lost worker are diagnostics, after which the
-next edit works; a result of a replaced version is neither published nor saved;
+next edit works; a result of a replaced version is never published; nothing is
+saved while an open document differs from its file;
 and no worker or temporary file outlives the server, however it ends.
 """
 import json
@@ -153,10 +154,6 @@ def records(namespace):
             for file in (HOME / f".gti-macro-{kind}-v1" / namespace).glob("[0-9a-f]*")}
 
 
-def libraries(namespace):
-    return {file for file in records(namespace) if "libraries" in str(file)}
-
-
 def program(root, name, gap="", start=0):
     directory = root / name
     directory.mkdir()
@@ -167,6 +164,7 @@ def program(root, name, gap="", start=0):
 
 def default_engine(root, namespace):
     main, _ = program(root, "default")
+    main.write_text(MACRO % (1, ""))
     for engine, used in ((None, "aot"), ("interpreter", "interpreter")):
         server = Server(root, namespace, engine)
         assert server.diagnostics(main, server.write(main, MACRO % (1, ""))) == []
@@ -223,7 +221,7 @@ def replaced_versions(root, namespace):
     server = Server(root, namespace, GTI_MACRO_DISABLE_REPLAY="1", GTI_COMPILER_VALIDATION="1",
                     GTI_TEST_PROCEDURAL_COMPILE_DELAY_MS="150")
     server.write(library, LIBRARY % ("", 100))
-    before, wrong = libraries(namespace), {}
+    before, wrong = records(namespace), {}
     for step in range(12):
         # Odd versions have an error whose text names the version.
         name = f"missing{step}"
@@ -249,8 +247,53 @@ def replaced_versions(root, namespace):
     done = re.findall(r"^macro-library request=\d+ .* published=(\d)", log, re.M)
     assert len(done) < len(re.findall(r"^macro-request ", log, re.M)), "no request was interrupted"
     server.stop()
-    # Every library saved here is one a finished request says it published.
-    assert len(libraries(namespace) - before) == done.count("1"), (done, before)
+    # No version was on disk.
+    assert set(done) <= {"0"} and records(namespace) == before, done
+
+
+def saving(root, namespace):
+    """Records are written only while every open document is its file's text."""
+    main, library = program(root, "saving", start=200)
+    other, second = main.with_name("other.gti"), main.with_name("second.gti")
+    main.write_text(MACRO % (1, ""))
+    second.write_text(MACRO % (5, ""))
+    other.write_text("int main() { return 0; }\n")
+    before = records(namespace)
+    # An unsaved document that has nothing to do with the macro.
+    server = Server(root, namespace)
+    assert server.diagnostics(other, server.write(other, "int main() { return 1; }\n")) == []
+    assert server.diagnostics(main, server.write(main, main.read_text())) == []
+    assert "aot" in server.wait_log(r"^macro-execution engine=(\w+)"), server.text()
+    # The macro's own unsaved text: used, and not saved.
+    server.write(library, LIBRARY % (GAP, 200))
+    found = server.diagnostics(main, server.write(main, MACRO % (2, "")))
+    assert any("does not support procedural macro" in text for text in found), found
+    server.write(library, LIBRARY % ("", 201))
+    assert server.diagnostics(main, server.write(main, MACRO % (3, ""))) == []
+    assert records(namespace) == before, records(namespace) - before
+    # Saving starts no analysis, so by itself it saves no macro.
+    requests = len(re.findall("^macro-request ", server.text(), re.M))
+    for path, text in ((other, "int main() { return 1; }\n"), (library, LIBRARY % ("", 201)), (main, MACRO % (3, ""))):
+        path.write_text(text)
+        server.send(method="textDocument/didSave", params={"textDocument": {"uri": path.as_uri()}})
+    until = time.monotonic() + 1
+    while time.monotonic() < until:
+        server.pump()
+    assert len(re.findall("^macro-request ", server.text(), re.M)) == requests
+    assert records(namespace) == before
+    # The next analysis that runs the library saves it, with every file saved.
+    assert server.diagnostics(second, server.write(second, second.read_text())) == []
+    server.stop()
+    assert any("libraries" in str(file) for file in records(namespace) - before)
+    # Clean from the start: proof, library and expansion.
+    library.write_text(LIBRARY % ("", 202))
+    before = records(namespace)
+    server = Server(root, namespace)
+    for path in (library, main):
+        assert server.diagnostics(path, server.write(path, path.read_text())) == []
+    server.stop()
+    kinds = {file.parent.parent.name for file in records(namespace) - before}
+    assert len(kinds) == 3, kinds
 
 
 def ends(root, namespace):
@@ -277,7 +320,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="gti-native-lsp-") as directory:
             root = Path(directory).resolve()
-            for case in (default_engine, refusal, lost_worker, replaced_versions, ends):
+            for case in (default_engine, refusal, lost_worker, replaced_versions, saving, ends):
                 case(root, namespace)
                 print(f"{case.__name__} passed", flush=True)
     finally:

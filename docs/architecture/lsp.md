@@ -1633,6 +1633,14 @@ request by killing its worker. Nothing a cancelled request made is published to
 the client or saved. Saved libraries, producer proofs and expansions are keyed
 on the executable, so the server and `gti` each keep their own.
 
+The server saves such records only while every open document holds the text of
+its file. With any unsaved document, whichever it is, it reads saved records
+and writes none: otherwise each pause while typing in a large macro would leave
+some 50 MB that nothing reads again. A save starts no analysis. What the unsaved
+text compiled stays in the server's memory, and its library is saved only if a
+later analysis runs it. So a macro edited in one session can be compiled once
+more in the next.
+
 Workers belong to the server. They end when it exits, and a killed server's
 end by themselves.
 

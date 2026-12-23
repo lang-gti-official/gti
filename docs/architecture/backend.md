@@ -1285,8 +1285,8 @@ Nothing falls back from native to the interpreter. A macro without a native
 result fails its call in one of three ways, each with its own diagnostic:
 
 - The native engine does not support the macro: its lowering has no form for
-  something the macro uses. This is a gap in the engine. Nothing ran and
-  nothing is saved.
+  something the macro uses. The macro may be a correct program this engine
+  cannot run yet, or an ill-formed one. Nothing ran and nothing is saved.
 - The native engine could not run the macro here: no temporary directory or
   linker, a failed link, a worker that could not start, was killed, crashed or
   answered wrongly, or a deadline.

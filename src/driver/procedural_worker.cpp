@@ -45,6 +45,7 @@ constexpr bool nativeEngine = true;
 constexpr bool nativeEngine = false;
 #endif
 bool cacheEnabled = true;
+std::atomic<bool> savingAllowed{true};
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 long long micros(Clock::time_point t) {
@@ -93,6 +94,8 @@ const MacroProofAccess proofAccess{
     },
     [](std::string_view key, std::string_view instance, std::string_view bytes,
        MacroProofAccess::Reach reach) {
+      if (!savingAllowed)
+        return;
       auto store = reach == MacroProofAccess::Reach::Shared
                        ? saved::Store(proofKey(key), saved::Record::Producer)
                        : projectProof(key, instance, true);
@@ -1309,7 +1312,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           response.edges.size(), result.execution.steps, emission, link,
           t.ready, t.loading, s.execution, t.sent, s.received, t.transfer,
           t.sentBytes, s.reply.size());
-    if (recording)
+    if (recording && savingAllowed)
       expansion->save(response, q, observations, r.cancelled);
   };
   // A fresh worker for this one request: it loads the image from `image`,
@@ -1589,8 +1592,9 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     }
     // Publish a compiled image only after a request it served completed and
     // validated, as a one-shot worker's image is.
-    if (image->unpublished.exchange(false) && store && store->available() &&
-        proceduralLinker()->current() && !(r.cancelled && r.cancelled()))
+    if (savingAllowed && image->unpublished.exchange(false) && store &&
+        store->available() && proceduralLinker()->current() &&
+        !(r.cancelled && r.cancelled()))
       published = store->publish(image->bytes, r.cancelled);
     const auto generation = image->generation;
     image.reset();
@@ -1683,8 +1687,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           // Publish only after worker exit, response validation and the final
           // cancellation check. No compiler error is retried via an
           // interpreter.
-          if (store && store->available() && proceduralLinker()->current() &&
-              !(r.cancelled && r.cancelled()))
+          if (savingAllowed && store && store->available() &&
+              proceduralLinker()->current() && !(r.cancelled && r.cancelled()))
             published = store->publish(bytes, r.cancelled);
         });
   }
@@ -1898,6 +1902,7 @@ void delayResidentCompilationForTest(unsigned milliseconds) {
 }
 #endif
 void disableLibraryCache() { cacheEnabled = false; }
+void allowSaving(bool allowed) { savingAllowed = allowed; }
 void endWorkers() {
 #if defined(__APPLE__) || defined(__linux__)
   residentHost().shutdown();

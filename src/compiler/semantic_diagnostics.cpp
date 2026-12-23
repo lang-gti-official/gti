@@ -65,8 +65,9 @@ ProceduralFailureText proceduralFailureText(std::string_view macro,
                                 : "The native macro engine could not run ") +
                    subject + ": " + detail;
     text.hint =
-        std::string(unsupported ? "This is a gap in the native engine, not an "
-                                  "error in the macro. "
+        std::string(unsupported ? "It has no native form for something the "
+                                  "macro uses. The interpreter may accept the "
+                                  "macro or say what is wrong with it. "
                                 : "The macro has no result on this host. ") +
         "Set GTI_MACRO_ENGINE=interpreter to run macros in the "
         "interpreter.";
