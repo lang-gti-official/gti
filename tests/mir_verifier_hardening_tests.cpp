@@ -178,6 +178,94 @@ int main() {
          "#339 fixture has this.<field>.<field>.* places");
 }
 
+// A view's clear aggregate trait cannot erase the exact Stored dependency
+// its producer published. The temporary shell still belongs to that producer.
+void checkTemporaryTextArgumentDependencies() {
+  const auto frontend =
+      analyzeWithStandardLibrary("temporary-text-arguments.gti", R"(
+import std.string_view;
+int observe(std::string_view& value) { return int(value.size()); }
+int main() {
+  std::string_view[2] values = {"hello", "world"};
+  return observe(values[0].substr(0, 2)) +
+         observe(values[1].substr(0, 3));
+}
+)");
+  expect(frontend.canGenerateCode(),
+         "#1111 temporary array view arguments verify");
+  if (!frontend.canGenerateCode())
+    return;
+  const lang::MirFunctionInstance *owner = nullptr;
+  std::vector<lang::MirLoanId> arguments;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto *declaration =
+        frontend.semantics.findFunction(function.declaration);
+    if (!declaration || declaration->qualifiedName != "main")
+      continue;
+    std::vector<lang::MirLoanId> found;
+    for (const auto &loan : function.body.loans)
+      if (loan.kind == lang::MirLoanKind::CallArgument && loan.storedDependency)
+        found.push_back(loan.id);
+    if (found.size() == 2) {
+      owner = &function;
+      arguments = std::move(found);
+      break;
+    }
+  }
+  expect(owner != nullptr, "both temporary text shells retain producer groups");
+  if (!owner)
+    return;
+  const auto first = arguments.front();
+  const auto second = arguments.back();
+  const auto *place =
+      owner->body.findPlace(owner->body.findLoan(first)->source);
+  expect(place && !place->traits.containsBorrowedState,
+         "the regression exercises a clear trait with a real Stored group");
+  const auto rejected = [&](auto mutation) {
+    auto forged = frontend.mir;
+    auto *function = const_cast<lang::MirFunctionInstance *>(
+        forged.findFunctionInstance(owner->id));
+    mutation(function->body);
+    expect(lang::rebuildMirValueUses(function->body),
+           "temporary text mutation keeps a valid SSA use inventory");
+    return !lang::verifyMirProgram(forged).valid();
+  };
+  expect(rejected([&](auto &body) {
+           body.loans[first - 1].storedDependency =
+               body.loans[second - 1].storedDependency;
+         }),
+         "a temporary text shell cannot retain another producer's group");
+  expect(rejected([&](auto &body) {
+           body.loans[first - 1].storedDependency = 0;
+           expect(!lang::verifyMirBody(body).valid(),
+                  "body verification independently requires the proven text "
+                  "dependency despite its clear trait");
+         }),
+         "a temporary text shell cannot omit its producer dependency");
+  expect(rejected([&](auto &body) {
+           body.loans[first - 1].producedBy = body.loans[second - 1].producedBy;
+         }),
+         "a temporary text shell keeps its exact producing call identity");
+  expect(rejected([&](auto &body) {
+           lang::MirInstructionId next = 1;
+           for (const auto &block : body.blocks)
+             for (const auto &instruction : block.instructions)
+               next = std::max(next, instruction.id + 1);
+           for (auto &block : body.blocks)
+             for (auto stage = block.instructions.begin();
+                  stage != block.instructions.end(); ++stage)
+               if (stage->kind == lang::MirInstructionKind::CallInput &&
+                   stage->loan == first) {
+                 block.instructions.insert(
+                     stage, {.id = next,
+                             .kind = lang::MirInstructionKind::EndBorrow,
+                             .loan = body.loans[first - 1].storedDependency});
+                 return;
+               }
+         }),
+         "a producer dependency cannot end before its temporary argument");
+}
+
 // Issue #340: a stage-publishing field initializer cannot be completed by an
 // untagged Initialize, including lexical fields whose stage is optional.
 void checkConstructorFieldStages() {
@@ -804,6 +892,7 @@ int main() {
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
+  checkTemporaryTextArgumentDependencies();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
   checkIntegerLiteralRange();

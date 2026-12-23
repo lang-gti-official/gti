@@ -11574,12 +11574,12 @@ private:
       } else {
         inputLoan = createLoan(MirLoanKind::CallArgument, source->id,
                                AccessMode::ReadOnly, callSite);
-        if (source->traits.containsBorrowedState &&
+        const auto dependency =
+            findMirTemporaryCarrierDependency(output, *source);
+        if ((source->traits.containsBorrowedState || dependency) &&
             !mirJoinedView(*source, materialization)) {
           // A fresh borrowed carrier keeps its producer's stored dependency
           // live through the call, as a capturing lambda keeps its captures.
-          const auto dependency =
-              findMirTemporaryCarrierDependency(output, *source);
           if (!dependency || (source->type.kind != SemanticType::Lambda &&
                               source->type.kind != SemanticType::Class &&
                               source->type.kind != SemanticType::StringView))

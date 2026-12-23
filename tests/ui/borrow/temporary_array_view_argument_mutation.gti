@@ -1,0 +1,11 @@
+// A prepared temporary view protects its external owner while later arguments evaluate.
+//@ check-fail
+import std.string;
+import std.string_view;
+int invalidate(mut std::string& owner) { owner.clear(); return 0; }
+int observe(std::string_view& value, int extra) { return int(value.size()) + extra; }
+int main() {
+  mut std::string owner{"hello"};
+  std::string_view[2] values = {owner.view(), "world"};
+  return observe(values[0].substr(0, 2), invalidate(owner)); //~ ERROR GTI-S2017
+}
