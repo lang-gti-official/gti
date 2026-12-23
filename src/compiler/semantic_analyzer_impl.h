@@ -7381,6 +7381,9 @@ private:
   [[nodiscard]] std::vector<std::optional<ResultUseStep>>
   argumentResultUses(const Call &expr, const SemanticType &calleeType,
                      const std::optional<Symbol> &callee) const;
+  [[nodiscard]] std::vector<std::optional<ResultUseStep>>
+  constructorArgumentResultUses(const SemanticType &type,
+                                std::size_t argumentCount) const;
 
   [[nodiscard]] const MemberInfo *findMember(const SemanticType &objectType,
                                              const Token &name) const;
