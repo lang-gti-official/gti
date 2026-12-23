@@ -1,0 +1,11 @@
+// Deferring a default cannot certify a closed false constexpr concept predicate.
+constexpr bool accept<T>() { return true; }
+constexpr bool deny<T>() { return false; }
+concept Allowed<T> = accept<T>();
+concept Denied<T> = deny<T>();
+class Good<Allowed T> { public: Good() = default; };
+class Bad<Denied T> { public: Bad() = default; };
+void valid<T, U = Good<int>>(T input) {}
+void unused<T, U = Bad<int>>(T input); //~ ERROR GTI-S2029
+void overridden<T, U = Bad<int>>(T input) {} //~ ERROR GTI-S2029
+int main() { valid(1); overridden<int, bool>(1); return 0; }

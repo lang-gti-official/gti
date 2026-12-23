@@ -1,0 +1,20 @@
+// Selecting an invalid dependent default rejects at its call.
+//@ check-fail
+class Ordered<std::totally_ordered T> {
+public:
+  Ordered() = default;
+  int marker() { return 7; }
+};
+class Key {
+public:
+  Key() = default;
+  bool operator==(Key& other) { return true; }
+  bool operator!=(Key& other) { return false; }
+  bool operator<(Key& other) { return false; }
+  bool operator<=(Key& other) { return true; }
+  bool operator>(Key& other) { return false; }
+  bool operator>=(Key& other) { return true; }
+};
+class Bad { public: Bad() = default; };
+void selected<T, U = Ordered<T>>(T input) {}
+int main() { Bad bad{}; selected(bad); return 0; } //~ ERROR GTI-S2029

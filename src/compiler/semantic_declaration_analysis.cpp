@@ -5319,8 +5319,15 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           return true;
         });
       } else {
-        genericParameters = makeGenericParameters(function->genericParameters(),
-                                                  function->name(), scope);
+        genericParameters = makeGenericParameters(
+            function->genericParameters(), function->name(), scope, false);
+        // Only defaults wait for the completed class/concept catalog. Keep
+        // binder and inline-constraint validation at their ordinary phase.
+        const bool enclosingDeferral = deferringNominalDefaultConstraints;
+        deferringNominalDefaultConstraints = true;
+        resolveGenericParameterDefaults(function->genericParameters(),
+                                        genericParameters, scope);
+        deferringNominalDefaultConstraints = enclosingDeferral;
       }
       functionGenericParameters.insert_or_assign(function, genericParameters);
       const IntrinsicKind intrinsic = trustedIntrinsicKind(

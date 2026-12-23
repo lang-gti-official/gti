@@ -3740,6 +3740,8 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const std::vector<GenericParameterInfo> &genericParameters =
       genericParametersFor(stmt);
   beginTypeParameterScope(genericParameters);
+  if (!instanceAnalysisActive)
+    validateNominalGenericDefaults(stmt.genericParameters(), genericParameters);
   const FunctionInfo *functionInfo = semanticModel.findFunction(stmt);
   const bool staticMethod =
       functionInfo != nullptr && functionInfo->staticMember;
