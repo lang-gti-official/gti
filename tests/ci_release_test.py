@@ -526,7 +526,9 @@ def nightly_contract(root):
                   "atomic_runtime_test.py", "installed_library_smoke"):
         assert check in package, check
     assert '-DGTI_BUILD_ID="${GTI_NIGHTLY_SHA}"' in package and "-DGTI_EXPECTED_TAG=nightly" in package
-    assert "CMakeFiles/gti_driver.dir/src/driver/build.cpp.o" in package
+    assert 'run: cmake --build build --config Release --parallel "${GTI_JOBS}"\n' in package
+    assert "CMakeFiles/gti_driver.dir/src/driver/build.cpp.o" not in package, \
+        "packaging must let Ninja schedule the driver alongside other build dependencies"
     key = ("gti-ccache-v2-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', "
            "'cmake/**', 'scripts/configure_ci_toolchain.sh') }}")
     assert f"key: {key}" in package and f"key: {key}" in suite, "package and shards restore the prebuilt LLVM cache"

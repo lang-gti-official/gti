@@ -148,10 +148,6 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DGTI_RELEASE_BUILD=ON
           -DGTI_ENABLE_THREAD_SANITIZER_TESTS=OFF
-      - name: Check native driver compilation before LLVM/Clang
-        run: >-
-          cmake --build build --config Release --parallel "${GTI_JOBS}"
-          --target CMakeFiles/gti_driver.dir/src/driver/build.cpp.o
       - name: Build
         run: cmake --build build --config Release --parallel "${GTI_JOBS}"
       - name: Stage toolchain
