@@ -1011,6 +1011,16 @@ threads on one machine. The queue retains its six concurrent candidate builds,
 leaving headroom for PRs, full validation and daily jobs within the 50-macOS-job
 capacity. Publication concurrency remains serialized to protect channel state.
 
+Full-validation concurrency is grouped by commit SHA, with no three- or five-run
+cap. Each main head can validate concurrently within the organization's runner
+quota: up to 500 standard jobs total, including at most 50 macOS jobs. One full
+matrix uses up to 13 Linux and 7 macOS workers for packaging and integration,
+plus lightweight planning and reporting jobs. Packaging starts one complete,
+resource-budgeted build so Ninja can schedule the native driver alongside other
+dependencies; a separate driver-object preflight would serialize that work
+before the rest of the build. Installed-toolchain tests and all integration
+shards still gate publication.
+
 `validation_checks.py shard` executes one cost-balanced shard of a test set.
 The frozen C++ backend is separated from default builds, tests and CI
 ([ADR 031](../decisions/031-native-llvm-backend-foundation.md#c-backend-separation-2026-11-10));
