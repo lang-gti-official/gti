@@ -1,0 +1,27 @@
+// The RHS cannot read the owner while the writer holds it exclusively.
+struct Counter {
+  mut int value = 0;
+
+public:
+  Counter() = default;
+};
+
+class Writer {
+  mut Counter& counter;
+
+public:
+  Writer(mut Counter& counter) : counter(counter) {}
+  Writer(Writer& other) = delete;
+  Writer(Writer&& other) = default;
+  Counter&<this> operator->() { return this.counter; }
+  mut Counter&<this> operator->() mut { return this.counter; }
+  ~Writer() {}
+};
+
+Writer write(mut Counter& counter) { return Writer(counter); }
+
+int main() {
+  mut Counter counter{};
+  write(counter)->value = counter.value;  //~ ERROR GTI-S2017
+  return 0;
+}

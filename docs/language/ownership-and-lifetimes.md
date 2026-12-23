@@ -940,8 +940,14 @@ own fields; it does not upgrade that shared dependency to exclusive access.
 
 The same rule covers a member that such a carrier's `operator->` reaches. The
 method it calls must also return `void`, a scalar or an owned value, and the
-member cannot be assigned: `make_guard(owner)->view()` and
-`make_guard(owner)->field = value` are `GTI-S2081`. Name the guard first. A
+call `make_guard(owner)->view()` that borrows the temporary is
+`GTI-S2081`. A mutable projection can be an assignment target, including
+`make_guard(owner)->field = value`. The checked access runs once before the
+right operand. The guard stays alive through the write and the remainder
+of the full expression. A failure unwinds it without committing the store.
+An exclusive owner remains unavailable to the right operand. The stored
+value must be independent of short-lived borrows. Owned strings and text
+literals are allowed. A
 carrier whose `operator->` returns one of its class regions supplies its
 owner's storage instead and is not limited this way.
 
