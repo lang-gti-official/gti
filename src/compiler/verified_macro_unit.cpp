@@ -29,6 +29,9 @@ void installProceduralExecutor(ProceduralExecutor executor,
   proofHost.store(host);
 }
 ProceduralExecutor proceduralExecutor() { return forced.load(); }
+const char *proceduralEngine() {
+  return proceduralExecutor() ? "aot" : "interpreter";
+}
 
 namespace {
 // Inventory, never permission to emit an arbitrary runtime call. These

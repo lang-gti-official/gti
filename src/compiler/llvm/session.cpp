@@ -442,8 +442,6 @@ InstrumentationMode diagnosticMode(LlvmInstrumentationMode mode) {
 
 } // namespace
 
-void initializeHostTarget() { initializeTarget(); }
-
 std::unique_ptr<llvm::TargetMachine> makeMachine(const TargetInfo &target,
                                                  LlvmBackendOptions options) {
   const auto host = TargetInfo::host();

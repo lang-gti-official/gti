@@ -1943,20 +1943,18 @@ std::optional<int> configure(int argc, char **argv) {
     validateServices();
     return workerMain(true);
   }
+  // The in-process engine these variables controlled is gone. Naming one is
+  // an error, so no build runs on another engine than the one it asked for.
+  for (const char *removed : {"GTI_NATIVE_MACROS", "GTI_NATIVE_MACRO_TRACE"})
+    if (std::getenv(removed)) {
+      std::fprintf(stderr,
+                   "gti: %s was removed; unset it and select the macro engine "
+                   "with GTI_MACRO_ENGINE\n",
+                   removed);
+      return 1;
+    }
   if (const char *engine = std::getenv("GTI_MACRO_ENGINE")) {
     if (std::string_view(engine) == "aot") {
-      // The worker engine and the in-process engine (GTI_NATIVE_MACROS) are
-      // separate opt-ins. Selecting both is a configuration error, not a
-      // precedence rule.
-      const char *inProcess = std::getenv("GTI_NATIVE_MACROS");
-      const std::string_view mode(inProcess ? inProcess : "");
-      if (mode == "force" || mode == "prefer") {
-        std::fprintf(stderr,
-                     "gti: GTI_MACRO_ENGINE=aot and GTI_NATIVE_MACROS=%s "
-                     "select two native macro engines; set only one\n",
-                     inProcess);
-        return 1;
-      }
       // Resident settings are read only by the worker engine.
       if (auto status = configureResident())
         return status;

@@ -1382,9 +1382,8 @@ access the key. Project files and build caches cannot supply an authority.
 Deleting the key invalidates existing records.
 
 Storage is used only with `GTI_MACRO_ENGINE=aot`, where it is on by default.
-The default engine, the interpreter, and the in-process engine neither read
-nor write it. Producer proofs, libraries and expansions live in
-`~/.gti-macro-{producers,libraries,expansions}-v1/default/`.
+The interpreter neither reads nor writes it. Producer proofs, libraries and
+expansions live in `~/.gti-macro-{producers,libraries,expansions}-v1/default/`.
 
 The record at `~/.gti-macro-libraries-v1/default/<library-key>` contains a
 64-character lowercase hex HMAC-SHA256 followed by the linked image.

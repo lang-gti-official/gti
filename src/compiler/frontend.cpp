@@ -2545,6 +2545,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   std::string frontendCacheContext =
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
+      "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       "\nsource-owners:" +

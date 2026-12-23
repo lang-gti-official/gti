@@ -2,7 +2,6 @@
 // in its own child process so that exits, aborts, crashes, signal handlers
 // and environment changes stay inside one case. See unit_test.h.
 
-#include "../../src/driver/native_macro.h"
 #include "../../src/driver/procedural_worker.h"
 #include "../macro_store_namespace.h"
 #include "unit_test.h"
@@ -192,7 +191,6 @@ int main(int argc, char **argv) {
     if (auto status = lang::driver::worker::configure(argc, argv))
       return *status;
   const gti_test::MacroStoreNamespace macroStores;
-  lang::configureNativeMacros();
   // A case that re-executes argv[0] reaches its own code again.
   if (const char *name = std::getenv(caseEnvironment)) {
     const Case *entry = findCase(name);
