@@ -1,4 +1,5 @@
 #include "gti/driver/compiled_scalar_library.h"
+#include "../compiler/verified_macro_unit.h"
 #include "build_source_identity.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
@@ -30,7 +31,12 @@
 namespace lang::driver {
 // A distinct row in the same bounded, authenticated package section as
 // staged MIR. Its decoded contents are scoped to the exact producer graph.
-static constexpr char expansionRow[] = "package-expansions-v1";
+// Named for the engine that made the expansions, so that a consumer can tell
+// its own from the other's.
+static constexpr std::string_view expansionRows = "package-expansions-v2:";
+static std::string expansionRow() {
+  return std::string(expansionRows) + proceduralEngine();
+}
 using compiled_module::appendEmbeddedInputs;
 using compiled_module::encodePackage;
 using compiled_module::field;
@@ -371,7 +377,8 @@ std::string templateLibraryIdentity(const CompiledLibraryTarget &target);
 LibraryBundleIdentity
 environment(const CompilationRequest &request,
             const std::filesystem::path &runtime,
-            LibraryProfile profile = LibraryProfile::Project) {
+            LibraryProfile profile = LibraryProfile::Project,
+            std::string *otherEngine = nullptr) {
   if (request.backend() != BackendKind::Llvm || request.debugInfo() ||
       request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
       request.program().kind != ProgramKind::Executable ||
@@ -424,6 +431,19 @@ environment(const CompilationRequest &request,
       field(config, "toolchain-package");
       field(config, package->digest);
     }
+  // A project's library holds what its macros expanded to. The toolchain's own
+  // serves programs of both engines.
+  if (profile == LibraryProfile::Project) {
+    const std::string_view engine = proceduralEngine();
+    if (otherEngine) {
+      auto other = config;
+      field(other, "macro-engine");
+      field(other, engine == "aot" ? "interpreter" : "aot");
+      *otherEngine = hash(other);
+    }
+    field(config, "macro-engine");
+    field(config, engine);
+  }
   id.configuration = hash(config);
   return id;
 }
@@ -1202,7 +1222,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
         archive.hirExpressions = reuse.hirExpressions->snapshot();
         if (expansions)
-          programs->write(expansionRow, expansions->snapshot());
+          programs->write(expansionRow(), expansions->snapshot());
         archive.stagedPrograms = programs->take();
       }
       compiled_module::collectCheckedFunctions(archive, frontend, *target,
@@ -1543,19 +1563,32 @@ struct AdmittedLibraries {
 
 struct AdmissionEnvironment {
   LibraryBundleIdentity identity;
+  // The configuration of the same library built with the other macro engine. A
+  // build makes its own libraries with its own engine
+  // (reusableCompiledScalarLibrarySnapshot). One it is given finished may come
+  // from either: selecting an engine must not make it unusable.
+  std::string otherEngine;
+  bool admitOtherEngine(LibraryBundleIdentity &expected,
+                        const LibraryBundle &bundle) const {
+    if (otherEngine.empty() || bundle.identity.configuration != otherEngine)
+      return false;
+    expected.configuration = otherEngine;
+    return true;
+  }
   std::vector<std::string> runtimeSymbols;
 };
 
 AdmissionEnvironment admissionEnvironment(const CompilationRequest &request,
                                           const std::filesystem::path &runtime,
                                           LibraryProfile profile) {
-  auto identity = environment(request, runtime, profile);
+  std::string otherEngine;
+  auto identity = environment(request, runtime, profile, &otherEngine);
   auto symbols = runtimeImports(runtime, request.target(), identity.runtime);
   if (profile == LibraryProfile::Project)
     if (const auto package = toolchainPackage(request, runtime))
       symbols.insert(symbols.end(), package->entries->symbols.begin(),
                      package->entries->symbols.end());
-  return {std::move(identity), std::move(symbols)};
+  return {std::move(identity), std::move(otherEngine), std::move(symbols)};
 }
 
 AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
@@ -1590,6 +1623,7 @@ AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
       auto expected = system.identity;
       expected.library = identity;
       expected.sources = input.bundle.identity.sources;
+      system.admitOtherEngine(expected, input.bundle);
       requireLibraryBundleCompatibility(input.bundle, expected, {});
       NativeModule module{input.bundle.interfaceMetadata};
       if (nativeModule)
@@ -1785,6 +1819,7 @@ AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
     auto expected = system.identity;
     expected.library = metadata.library;
     expected.sources = bundle.identity.sources;
+    system.admitOtherEngine(expected, bundle);
     requireLibraryBundleCompatibility(bundle, expected, expectedDependencies);
     if (metadata.recipe) {
       const auto &root = interfacePaths[index];
@@ -1939,9 +1974,14 @@ CompiledLibraryInputs prepareScalarConsumer(
     const bool detached = !selected.packageCode && !selected.automatic &&
                           !selected.interfacePath.empty() &&
                           selected.moduleName.empty();
+    auto expected = system.identity;
+    // The other engine's package supplies its sources alone. This build expands
+    // them itself, so that a macro its engine refuses is reported.
+    const bool foreign = detached && system.admitOtherEngine(expected, bundle);
     const bool mayLink =
-        compiledPackageMatches(selected.packageProof, input.digest) ||
-        findLocalCompiledPackage(input.digest);
+        !foreign &&
+        (compiledPackageMatches(selected.packageProof, input.digest) ||
+         findLocalCompiledPackage(input.digest));
     if (!detached && ((!selected.packageCode && !selected.automatic) ||
                       selected.sourceFiles.empty() || !mayLink))
       throw std::invalid_argument(
@@ -1962,7 +2002,6 @@ CompiledLibraryInputs prepareScalarConsumer(
     }
     const SourceOwnerRegistry registry(packageOwners);
     const auto *owner = registry.ownerForPath(root);
-    auto expected = system.identity;
     expected.library =
         templateLibraryIdentity({selected.package, selected.target, {}});
     expected.sources = bundle.identity.sources;
@@ -2144,7 +2183,7 @@ CompiledLibraryInputs prepareScalarConsumer(
               std::move(record.hirExpressions));
         // Keep each authenticated table scoped to its own proven sources.
         // Do not pool expansion rows across packages or with project MIR.
-        if (auto row = record.stagedPrograms.extract(expansionRow);
+        if (auto row = record.stagedPrograms.extract(expansionRow());
             !row.empty()) {
           auto expansions = std::make_shared<StagedDependencyCache>();
           expansions->prepare(record.digest, {}, row.mapped());
@@ -2153,6 +2192,9 @@ CompiledLibraryInputs prepareScalarConsumer(
                 unit && current.closure.contains(unit))
               inputs.compilation.packageExpansions.emplace(unit, expansions);
         }
+        std::erase_if(record.stagedPrograms, [](const auto &row) {
+          return row.first.starts_with(expansionRows);
+        });
         inputs.compilation.packageStagedPrograms.merge(record.stagedPrograms);
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());

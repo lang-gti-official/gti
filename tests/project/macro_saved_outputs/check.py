@@ -17,7 +17,14 @@ work = source / "work"  # Records name absolute paths, so every mode builds here
 # off: nothing is saved. warm: proofs and results are restored. libraries:
 # proofs and native libraries are restored, and every request executes.
 # no-libraries and no-proofs: the store has only the other of the two.
+# A build without replay runs every invocation, so it keeps no expansion in the
+# project's records either, and it saves the proof of every macro, where one
+# with replay prepares only the macros it runs. The modes without replay are
+# therefore compared with each other: executed-off saves nothing, executed-cold
+# saves everything.
 MODES = {"off": {"GTI_MACRO_DISABLE_CACHE": "1"}, "cold": {}, "warm": {},
+         "executed-off": {"GTI_MACRO_DISABLE_CACHE": "1", "GTI_MACRO_DISABLE_REPLAY": "1"},
+         "executed-cold": {"GTI_MACRO_DISABLE_REPLAY": "1"},
          "libraries": {"GTI_MACRO_DISABLE_REPLAY": "1"},
          "no-libraries": {"GTI_MACRO_DISABLE_REPLAY": "1"},
          "no-proofs": {"GTI_MACRO_DISABLE_REPLAY": "1"}}
@@ -211,8 +218,10 @@ def project():
     store = STORES[0] / namespace
     home = work
 
+    # Every macro runs, so every proof is needed. The build that does replay
+    # what is unchanged is checked on its own below.
     def run(expected, **options):
-        status, report, states = build(namespace, options.pop("settings", {}), "project", **options)
+        status, report, states = build(namespace, options.pop("settings", MODES["executed-cold"]), "project", **options)
         assert status == 0 and states == expected, (states, "\n".join(report))
 
     try:
@@ -222,6 +231,16 @@ def project():
         clean = shared(namespace)
         # One in the package, and two in the application, which calls it as well.
         assert len(clean) == 3 and not proofs(namespace, True) and not (work / LIFETIME).exists()
+        for kind in STORES:
+            shutil.rmtree(kind / namespace)
+
+        # Replay leaves out the macro the edit does not touch, so only the
+        # edited invocation's proof is prepared and saved.
+        fresh(())
+        run({"bypass"}, settings=MODES["off"])
+        edit(*EDIT)
+        run({"miss"}, settings=MODES["cold"])
+        assert len(proofs(namespace, True)) == 1, proofs(namespace, True)
         for kind in STORES:
             shutil.rmtree(kind / namespace)
 
@@ -458,17 +477,19 @@ def run(case):
         return
     # clean-early and clean-late split the clean case's modes in two, each
     # in its own transcript to keep it under half its time limit. The first
-    # mode a run builds is the one the others must equal; clean-late builds
-    # cold again for the stores its later modes read.
+    # mode a run builds with replay, and the first without, is the one the
+    # others of its kind must equal; clean-late builds cold for the stores its
+    # later modes read.
     modes = {"clean-early": ("off", "cold", "warm"),
-             "clean-late": ("cold", "libraries", "no-libraries", "no-proofs")}.get(case, tuple(MODES))
+             "clean-late": ("executed-off", "executed-cold", "libraries", "no-libraries", "no-proofs")}.get(case, tuple(MODES))
     case = "clean" if case.startswith("clean-") else case
     edits = CASES[case]
     namespace = secrets.token_hex(32)
     try:
-        expected = None
+        kept_by = {}  # Whether replay is on: what the first such mode wrote.
         for mode in modes:
             settings = MODES[mode]
+            expected = kept_by.get("GTI_MACRO_DISABLE_REPLAY" in settings)
             if case == "seeded" and mode == "cold":
                 # A project that already holds records saves no proof: the
                 # next build, which starts with none, prepares its own.
@@ -478,6 +499,11 @@ def run(case):
                 status, report, states = build(namespace, settings, case)
                 assert status == 0 and "miss" in states, "\n".join(report)
                 assert not proofs(namespace)
+            if mode == "executed-off":
+                # A package built with replay holds other records, so other
+                # proofs rest on it. Start without them.
+                for store in STORES:
+                    shutil.rmtree(store / namespace, ignore_errors=True)
             if mode == "no-libraries":
                 shutil.rmtree(STORES[1] / namespace, ignore_errors=True)
             if mode == "no-proofs":
@@ -501,7 +527,7 @@ def run(case):
                     assert mode != "no-proofs" or shared(namespace) == kept
                 seen.append((report, files()))
             if expected is None:
-                expected = seen
+                kept_by["GTI_MACRO_DISABLE_REPLAY" in settings] = seen
                 built = "\n".join(line for report, _ in seen for line in report)
                 # The fixture must reach what it compares.
                 needed = {"clean": ("compiled procedural macro program",),
