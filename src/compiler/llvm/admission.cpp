@@ -501,7 +501,8 @@ public:
               freshTransfer(body, stage) &&
               publishedElement(address, body, placement, stage);
           const bool initialization =
-              freshInitialization(address, body, placement, stage);
+              freshInitialization(address, body, placement, stage) ||
+              native_llvm::publishesHierarchyTemporary(body, stage);
           const bool declaration = declarationOnlyField(address, body, stage);
           const bool materialization = materializedTemporary(body, stage);
           // An assignment replacing a whole hierarchy object and its paired
@@ -2919,6 +2920,13 @@ private:
       if (declarationOnlyField(address, body, stage) &&
           metadata(stage.info.type))
         return Shape::NativeStaticDispatchStorage;
+      if (native_llvm::publishesHierarchyTemporary(body, stage) &&
+          contains(stage.operands.front().type)) {
+        const auto &type = stage.operands.front().type;
+        return metadata(type) && generatedRelocation(type)
+                   ? std::optional(Shape::NativeFreshHierarchyTransfer)
+                   : std::nullopt;
+      }
       if (freshTransfer(body, stage)) {
         if (!metadata(stage.info.type))
           return {};

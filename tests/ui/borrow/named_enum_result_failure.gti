@@ -1,0 +1,26 @@
+// A later payload argument failure retires the moved enum before owner cleanup.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: cleanup
+//@ stderr-contains: GTI-R0002
+import std.string;
+import std.utility;
+enum Inner { some(int& value) };
+enum Outer { wrapped(Inner value, int marker) };
+struct Owner {
+  int value;
+  Owner(int value) : value(value) {}
+  ~Owner() { std::println("cleanup"); }
+};
+mut int divisor = 0;
+int fail() { return 10 / divisor; }
+Inner one(int& value) { return Inner::some(value); }
+Outer nested(Owner& owner) {
+  auto inner = one(owner.value);
+  return Outer::wrapped(std::move(inner), fail());
+}
+int main() {
+  Owner owner{3};
+  [[discard]] nested(owner);
+  return 0;
+}

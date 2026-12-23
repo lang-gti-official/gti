@@ -764,6 +764,14 @@ argument and cleanup handoff. The enum keeps the owner borrowed through
 destruction. A pattern borrowing the object in place depends on the
 enum's guarded loan. An empty local alternative can omit this dependency
 only when its payload-free construction and absence of writes are proved.
+A passive class result returned by a factory can also move directly into a
+payload through `MoveBorrowedTemporary`. The body proof requires its exact
+call result, materialized value/drop, single executable argument use, prepared
+parameter and unconditional reparent/transfer events in the same full
+expression. Every shared reference field retains its original source,
+parent, access and path under the selected payload field and variant guard.
+The program verifier independently checks the complete ordered field mapping;
+this ancestry adapter supplies no proof for missing or unknown owners.
 
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
@@ -1298,6 +1306,17 @@ and immediate producer-loan retirement preserve the entire conditional
 dependency group. The native enum value already carries the selected reference
 payload. Publication emits no separate pointer and never reads an inactive
 alternative to reconstruct provenance.
+A passive enum moved from a whole named binding into another payload may
+retain that binding's local `Stored` authority. Complete-set reconstruction
+recognizes the exact value-stage/`Move` chain and recovers one retained group
+only when all its owners, parents, permissions, field paths and conditions
+match the independently reconstructed input contents. The existing binding
+index bounds this lookup. Field and variant prefixes are then applied by the
+ordinary typed payload mapping. Missing or ambiguous witnesses grant no new
+authority, and ordinary loan activity and retirement checks remain required.
+Owned transfer stages and fresh class results keep their existing proofs.
+Source stored-reference selection still requires its separate complete
+external-dependency and active-carrier proof.
 When another alternative owns cleanup, constructor staging may use the enum's
 private inactive native state: it has no active payload and therefore no borrow
 or cleanup to observe. Containing classes qualify only through recursive exact
@@ -4052,6 +4071,14 @@ several after a join root the result at the local itself. Lowering publishes
 the same source: a text result borrowed from a joined view whose groups are all
 root loans of one owner borrows that owner, so it survives rebinding the local
 or the end of its scope, while any other joined set stays rooted at the local.
+For a hidden conditional text slot copied by value into a text-returning call,
+the verifier identifies the exact load and staging input through same-type
+identity operations. Known nonempty retained groups and known empty expired
+facts must agree at both reads. It compares every retained owner with the
+result loan, including when one arm is ownerless and the other has one owner;
+the descriptor slot itself is not that owner. This lane requires unguarded
+primary and additional dependencies; it does not prove enum guard preservation.
+Unknown or expired contents do not establish this identity.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the
