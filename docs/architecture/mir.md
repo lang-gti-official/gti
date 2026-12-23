@@ -764,6 +764,14 @@ argument and cleanup handoff. The enum keeps the owner borrowed through
 destruction. A pattern borrowing the object in place depends on the
 enum's guarded loan. An empty local alternative can omit this dependency
 only when its payload-free construction and absence of writes are proved.
+A passive class result returned by a factory can also move directly into a
+payload through `MoveBorrowedTemporary`. The body proof requires its exact
+call result, materialized value/drop, single executable argument use, prepared
+parameter and unconditional reparent/transfer events in the same full
+expression. Every shared reference field retains its original source,
+parent, access and path under the selected payload field and variant guard.
+The program verifier independently checks the complete ordered field mapping;
+this ancestry adapter supplies no proof for missing or unknown owners.
 
 A by-value conditional carrier formal, such as a payload enum with a reference
 alternative, names no single stored reference. When such a function's complete
