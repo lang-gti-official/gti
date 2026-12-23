@@ -1,1 +1,1 @@
-Accept function generic defaults whose concrete class arguments satisfy constraints through their declared members, while retaining declaration-time validation of closed invalid defaults.
+Accept function generic defaults whose concrete class arguments satisfy constraints through their declared members. Validate closed concept and atomic default constraints after member collection, including unused defaults.
