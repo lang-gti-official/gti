@@ -1,0 +1,36 @@
+// Function defaults validate member-based constraints after registration.
+//@ run-pass
+class Ordered<std::totally_ordered T> {
+public:
+  Ordered() = default;
+  int marker() { return 7; }
+};
+class Key {
+public:
+  Key() = default;
+  bool operator==(Key& other) { return true; }
+  bool operator!=(Key& other) { return false; }
+  bool operator<(Key& other) { return false; }
+  bool operator<=(Key& other) { return true; }
+  bool operator>(Key& other) { return false; }
+  bool operator>=(Key& other) { return true; }
+};
+int early() { return nested(1); }
+int nested<T, U = Ordered<Key>>(T x) { return 7; }
+int direct<T, std::totally_ordered U = Key>(T x) { return 7; }
+class Wrapper<T> { public: Wrapper() = default; int marker() { return 7; } };
+int wrapped<T, U = Wrapper<Ordered<Key>>>(T x) { return 7; }
+namespace scoped {
+  int make<T, U = Ordered<Key>>(T x) { return 7; }
+}
+class Maker {
+public:
+  Maker() = default;
+  int make<T, U = Ordered<Key>>(T x) { return 7; }
+  static int create<T, U = Ordered<Key>>(T x) { return 7; }
+};
+int main() {
+  Maker maker{};
+  return early() + nested<int, Ordered<Key>>(1) + direct(1) + wrapped(1) +
+         scoped::make(1) + maker.make(1) + Maker::create(1) - 49;
+}

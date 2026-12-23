@@ -1,0 +1,23 @@
+// Imported member-defined constraints apply to a function default.
+//@ run-pass
+// --- main.gti
+import "key.gti";
+int make<T, U = Ordered<Key>>(T x) { return 7; }
+int main() { return make(1) - 7; }
+// --- key.gti
+export module key;
+export class Ordered<std::totally_ordered T> {
+public:
+  Ordered() = default;
+  int marker() { return 7; }
+};
+export class Key {
+public:
+  Key() = default;
+  bool operator==(Key& other) { return true; }
+  bool operator!=(Key& other) { return false; }
+  bool operator<(Key& other) { return false; }
+  bool operator<=(Key& other) { return true; }
+  bool operator>(Key& other) { return false; }
+  bool operator>=(Key& other) { return true; }
+};
