@@ -4613,7 +4613,11 @@ same programs as compiling it. Raw dereferences and native callees keep their
 explicit unsafe obligations in both forms. LLVM independently follows direct
 calls and accesses, including cycles, and emits an entry only if the summary
 covers what the code can reach. A summary may say that the function can access
-any storage, as one that calls unknown code does; the caller then assumes so.
+any storage. A function-pointer invocation has this effect in a checked
+package because the consumer can supply targets absent from the producer.
+The producer repeats the ambient loan check with that effect and leaves
+functions with conflicting internal loans on the source path, including
+their transitive callers.
 If a summary makes borrow checking reject the caller, the program is judged by
 the package's sources instead, which say which part of the storage is used.
 An artifact build can first lower those source bodies from its current semantic

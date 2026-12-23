@@ -1,0 +1,12 @@
+import gears;
+
+mut int total = 0;
+
+int reader(int value) { return total + value; }
+
+int main() {
+    gears::Step step{reader};
+    int& live = total;
+    int result = gears::forward(step, 9);
+    return live + result;
+}

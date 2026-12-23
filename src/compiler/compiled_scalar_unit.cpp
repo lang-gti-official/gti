@@ -24,7 +24,7 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
                       PackageRetentions &retentions,
                       std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
-  const auto summaries = packageStorageSummaries(mir);
+  const auto summaries = nativePackageStorageSummaries(mir);
   const auto &closed = summaries.functions;
   MirCarrierAnalysis carriers(mir);
   std::set<std::string> names, duplicates;
@@ -70,7 +70,8 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
       continue;
     // An access to a part counts as one to the whole.
     const auto &summary = closed[f.id - 1];
-    if (summary.requiresClassInventory)
+    if (summary.requiresClassInventory ||
+        summary.requiresSourceForCallbackStorage)
       continue;
     std::map<std::string, bool> effects;
     if (summary.unknown)
@@ -123,7 +124,8 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
                           const MirBody &body) {
     const auto *type = mir.findClassInstance(owner);
     return id && id <= rows.size() && !rows[id - 1].unknown &&
-           !rows[id - 1].requiresClassInventory && type &&
+           !rows[id - 1].requiresClassInventory &&
+           !rows[id - 1].requiresSourceForCallbackStorage && type &&
            !type->traits.containsBorrowedState && !type->unionLayout &&
            std::ranges::all_of(rows[id - 1].accesses,
                                [&](const auto &access) {
