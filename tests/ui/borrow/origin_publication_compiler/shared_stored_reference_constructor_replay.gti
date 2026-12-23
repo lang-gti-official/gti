@@ -1,0 +1,15 @@
+// A constructor can copy a shared reference out of another local carrier.
+//@ check-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  int x = 3;
+  View<_> v = View<_>(x);
+  View<_> w = View<_>(v.value);
+  return w.get() == 3 ? 0 : 1;
+}

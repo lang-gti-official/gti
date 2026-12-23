@@ -1,0 +1,23 @@
+// A shared element reference keeps its source borrowed through the carrier.
+import std.vector;
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> items;
+  Keep(std::vector<int>&<a> items) : items(items) {}
+};
+
+struct Holder<lifetime a> {
+  mut std::vector<int>&<a> items;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  void grow() mut { this.items.push_back(1); }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  Keep<_> keep{holder.items};
+  int& element = keep.items[0u64];
+  holder.grow();  //~ ERROR GTI-S2017
+  return element - 41;
+}
