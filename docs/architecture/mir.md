@@ -501,55 +501,31 @@ the source language.
 
 ### Native procedural execution
 
-The CLI, language server and test hosts can install an LLVM execution
-service at startup. The ordinary interpreter is the default.
-`GTI_NATIVE_MACROS=force` requires a native image for each procedural
-execution. `GTI_NATIVE_MACROS=prefer` permits interpretation if compilation
-fails before execution starts. Once a native body starts, failure propagates
-without a retry. Existing expansion hits still skip execution. To see which
-engine ran, set `GTI_NATIVE_MACRO_TRACE=1`. Each completed evaluation reports
-the engine, compiled body count, native entries, charged steps, native
-arithmetic count and separate compilation and execution times in microseconds.
-Those timings exclude staging, result sealing, caller checking and image
-teardown. Under `GTI_TRACE_MACRO_UNITS` the `macro-execution` record names
-this engine `engine=jit` when its image entered any body of the request
-(`interpreter` and `aot` are the other two). Ordinary constant requests stay
-on their existing path.
+A procedural macro runs either in this interpreter or as a native library in a
+separate worker process, described in
+[Native procedural macro worker](backend.md#native-procedural-macro-worker).
+`GTI_MACRO_ENGINE` selects the engine for the whole process. Both consume the
+same verified, unoptimized MIR. Ordinary constant requests always run in the
+interpreter. Under `GTI_TRACE_MACRO_UNITS` the `macro-execution` record names
+the engine that ran a request, `engine=interpreter` or `engine=aot`.
 
-The native profile consumes the same verified, unoptimized MIR as the
-interpreter. A restored program needs current failure metadata and verification.
+The interpreter dispatches each instruction and terminator to an operation
+specialized for its kind. A failed operation, an exhausted budget or an
+exception ends the body there. There is no engine that generates code inside
+the compiler process. The one that existed until 2026-12 was removed, and a
+tool started with `GTI_NATIVE_MACROS` or `GTI_NATIVE_MACRO_TRACE` set stops with
+an error.
+
+A restored program needs current failure metadata and verification.
 A restored ordinary constant program, with no procedural function, is trusted
 without verification. `GTI_COMPILER_VALIDATION` also verifies it, with no reuse
 session, so validation records nothing the build would not record without it.
 A stored program that fails this check stops the build with an internal error.
-The native path skips the fixed-dependency shortcut without that metadata.
+Procedural staging skips the fixed-dependency shortcut without that metadata.
 Normal staging can still rerun an authenticated dependency program after
 reverification. Only a restored program with the same input key and root
 counts as a replay. The application backend's admission rules
-are unchanged. This implements the execution part of
-[draft RFC 0019](https://github.com/lang-gti-official/rfcs/pull/21) with an
-invocation-local ORC JIT in the host process. It does not implement the
-proposed worker process, persistent images or image reuse. The image and its
-bound addresses die with the evaluation. Each fresh expansion pays the full
-cost of native generation, even for a repeated macro.
-
-LLVM emits a host function for each nonempty body, with direct control-flow
-edges, checked exits and calls to statically selected operation services.
-Calls, constructors, destruction and storage initialization enter the
-corresponding native functions through the same checked frame setup. Exact
-integer addition, subtraction and multiplication use LLVM overflow intrinsics
-at the GTI width. Other numeric and text operations use the existing constant
-kernels. Target layout queries, invocation-local syntax handles, ownership,
-memory, diagnostics, cancellation and work limits remain in the compiler
-services. A failed operation stops the generated frame before its next edge.
-Exceptions are captured at the service boundary and rethrown in the host.
-
-The generated module cannot name arbitrary symbols or receive GTI pointers
-as host pointers. Its only calls are to generated arithmetic and compiler
-operations bound at lowering. Process-symbol lookup is disabled. This keeps
-the language's operation restrictions in force but does not isolate the
-compiler from bugs in generated code or LLVM. The in-process engine is
-experimental and opt-in.
+are unchanged.
 
 ### Runtime representation
 

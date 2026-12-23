@@ -142,7 +142,6 @@ GTI_UNIT_TEST(procedural_store_clean_build) {
       space += "0123456789abcdef"[digit];
   require(!setenv("GTI_MACRO_CACHE_NAMESPACE", space.c_str(), 1) &&
               !setenv("GTI_MACRO_ENGINE", "aot", 1) &&
-              !unsetenv("GTI_NATIVE_MACROS") &&
               !unsetenv("GTI_MACRO_DISABLE_CACHE"),
           "no environment");
   char program[] = "gti";

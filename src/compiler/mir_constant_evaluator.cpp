@@ -9,7 +9,6 @@
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
-#include "mir_native_macro.h"
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
@@ -33,10 +32,6 @@
 #include <unordered_set>
 
 namespace lang {
-namespace macro_native {
-static Options options;
-void configure(Options value) { options = value; }
-} // namespace macro_native
 namespace {
 
 bool scalarType(const SemanticType &type) {
@@ -128,9 +123,6 @@ public:
     verified = true;
     procedural = request;
   }
-
-  // Whether the in-process native image entered any body.
-  [[nodiscard]] bool ranNative() const { return nativeEntries != 0; }
 
   MirProceduralEvaluation runProcedural(HirFunctionInstanceId root) {
     MirProceduralEvaluation output;
@@ -259,45 +251,9 @@ public:
         return {.failure = imported.failure, .body = root};
       importedReceiver = std::move(imported.value);
     }
-    // Both the public MIR API and staged source entry reach this point
-    // only after verification. Ordinary constexpr stays interpreter-only.
-    const auto options = macro_native::options;
-    using Clock = std::chrono::steady_clock;
-    Clock::time_point start, ready;
-    const bool trace = procedural && options.trace;
-    if (trace)
-      start = ready = Clock::now();
-    if (procedural && options.compile) {
-      try {
-        const PhaseTimeScope timing("macro-native-compile");
-        native =
-            options.compile(program, {instructionService, terminatorService});
-      } catch (const std::exception &error) {
-        if (options.required)
-          return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-                  .function = root.owner,
-                  .body = root,
-                  .detail = std::string("Native macro compilation failed: ") +
-                            error.what()};
-        if (options.trace)
-          std::fprintf(stderr, "native macro unavailable: %s\n", error.what());
-      }
-      if (trace)
-        ready = Clock::now();
-    }
     auto result = root.kind == MirBodyKind::Constructor
                       ? construct(root.owner, arguments, 0)
                       : invoke(root.owner, arguments, 0, importedReceiver);
-    if (trace) {
-      using Micros = std::chrono::duration<double, std::micro>;
-      std::fprintf(stderr,
-                   "%s macro: bodies=%zu entries=%zu steps=%zu arithmetic=%zu "
-                   "compile_us=%.0f execute_us=%.0f\n",
-                   native ? "native" : "interpreted",
-                   native ? native->bodies.size() : 0, nativeEntries, steps,
-                   nativeArithmetic, Micros(ready - start).count(),
-                   Micros(Clock::now() - ready).count());
-    }
     const auto *function = root.kind == MirBodyKind::Function
                                ? program.findFunctionInstance(root.owner)
                                : nullptr;
@@ -2293,30 +2249,8 @@ private:
   }
 
   ConstantEvaluation compute(Frame &frame, const MirInstruction &instruction,
-                             std::span<const ConstantValue> values,
-                             macro_native::Binary binary) {
+                             std::span<const ConstantValue> values) {
     const auto &type = instruction.info.type;
-    // The LLVM arithmetic kernel is only valid for two exact operands.
-    // Mixed-domain operations use the same checked runtime as conversions.
-    if (binary && values.size() == 2) {
-      const auto *left = std::get_if<ConstantInteger>(&values[0]);
-      const auto *right = std::get_if<ConstantInteger>(&values[1]);
-      const auto domain = constantIntegerDomain(type);
-      if (left && right && domain && left->domain == *domain &&
-          right->domain == *domain) {
-        const auto bits = [](const ConstantInteger &v) {
-          return v.negative ? 0 - v.magnitude : v.magnitude;
-        };
-        std::uint64_t overflow = 0;
-        ++nativeArithmetic;
-        const auto raw = binary(bits(*left), bits(*right), &overflow);
-        if (overflow)
-          return {.failure = ConstantEvaluationFailure::IntegerOverflow};
-        const bool negative = domain->signedValue && (raw >> 63);
-        return {.value = makeConstantInteger(
-                    {negative, negative ? 0 - raw : raw}, *domain)};
-      }
-    }
     if (instruction.operation == MirOperation::PayloadConstruct &&
         instruction.enumVariant) {
       ConstantAggregate node{.kind = ConstantAggregateKind::PayloadEnum,
@@ -2649,9 +2583,9 @@ private:
   }
 
   template <MirInstructionKind Kind>
-  MirConstantEvaluation
-  operation(Frame &frame, const MirInstruction &instruction, std::size_t depth,
-            macro_native::Binary binary) {
+  MirConstantEvaluation operation(Frame &frame,
+                                  const MirInstruction &instruction,
+                                  std::size_t depth) {
     // The ordinary verifier owns loan conflicts and endpoints. Execution
     // retains their exact constant-cell origins rather than freezing copies.
     if (Kind == MirInstructionKind::EndBorrow && instruction.loan) {
@@ -2968,7 +2902,7 @@ private:
       }
       break;
     case MirInstructionKind::Compute:
-      evaluated = compute(frame, instruction, arguments, binary);
+      evaluated = compute(frame, instruction, arguments);
       if (evaluated && instruction.operation == MirOperation::PayloadExtract &&
           instruction.payloadExtractionKind ==
               PayloadExtractionKind::BorrowValue) {
@@ -4186,32 +4120,19 @@ private:
       frame.loans[loan.id] = Loan{std::move(location), true};
     }
     Activation activation{*this, frame, depth, returnType, referenceResult};
-    if (native) {
-      const auto found = native->bodies.find(&body);
-      if (found == native->bodies.end())
-        return fail(frame, ConstantEvaluationFailure::UnsupportedExpression,
-                    "Native macro image has no entry for this MIR body.");
-      ++nativeEntries;
-      found->second(&activation);
-    } else {
-      while (const auto *block = body.findBlock(frame.block)) {
-        for (const auto &instruction : block->instructions) {
-          if (!instructionService(instruction.kind)(&activation, &instruction,
-                                                    nullptr))
-            return activation.finish();
-        }
-        if (!terminatorService(block->terminator.kind)(&activation, block,
-                                                       nullptr))
-          return activation.finish();
+    while (const auto *block = body.findBlock(frame.block)) {
+      for (const auto &instruction : block->instructions) {
+        if (!instructionStep(instruction.kind)(activation, instruction))
+          return std::move(activation.result);
       }
-      return fail(frame, ConstantEvaluationFailure::UnsupportedExpression);
+      if (!blockEdge(block->terminator.kind)(activation, *block))
+        return std::move(activation.result);
     }
-    return activation.finish();
+    return fail(frame, ConstantEvaluationFailure::UnsupportedExpression);
   }
 
-  // Both engines use these specialized operations. The interpreter picks a
-  // service dynamically. LLVM fixes each service and its verified descriptor
-  // at lowering time and emits the actual control flow of each body.
+  // One body's execution. Each instruction and terminator kind has its own
+  // specialized operation, picked once per dispatch.
   struct Activation {
     Evaluation &owner;
     Frame &frame;
@@ -4219,68 +4140,48 @@ private:
     const SemanticType &returnType;
     std::optional<Location> *referenceResult;
     MirConstantEvaluation result;
-    std::exception_ptr exception;
-
-    MirConstantEvaluation finish() {
-      if (exception)
-        std::rethrow_exception(exception);
-      return std::move(result);
-    }
   };
+  // False stops the body: the activation holds its result or failure.
+  using InstructionStep = bool (*)(Activation &, const MirInstruction &);
+  using BlockEdge = bool (*)(Activation &, const MirBlock &);
 
   template <MirInstructionKind Kind>
-  static std::size_t step(void *context, const void *node,
-                          macro_native::Binary binary) noexcept {
-    auto &a = *static_cast<Activation *>(context);
-    const auto &instruction = *static_cast<const MirInstruction *>(node);
+  static bool step(Activation &a, const MirInstruction &instruction) {
     auto &e = a.owner;
-    try {
-      a.frame.instruction = instruction.id;
-      if (e.procedural && e.procedural->cancelled && e.procedural->cancelled())
-        throw SyntaxError("Syntax request cancelled.");
-      if (e.traceSteps)
-        e.traceStep(1, e.steps + 1, &a.frame, TraceMessage::MirSteps);
-      if (e.steps++ >= e.limits.steps) {
-        a.result = e.stepLimitFailure(a.frame);
-        return 0;
-      }
-      auto result = e.operation<Kind>(a.frame, instruction, a.depth, binary);
-      if (result.failure != ConstantEvaluationFailure::None) {
-        a.result = std::move(result);
-        return 0;
-      }
-      e.applyLifecycle(a.frame, instruction.lifecycle);
-      return 1;
-    } catch (...) {
-      // Never unwind through generated code.
-      a.exception = std::current_exception();
-      return 0;
+    a.frame.instruction = instruction.id;
+    if (e.procedural && e.procedural->cancelled && e.procedural->cancelled())
+      throw SyntaxError("Syntax request cancelled.");
+    if (e.traceSteps)
+      e.traceStep(1, e.steps + 1, &a.frame, TraceMessage::MirSteps);
+    if (e.steps++ >= e.limits.steps) {
+      a.result = e.stepLimitFailure(a.frame);
+      return false;
     }
+    auto result = e.operation<Kind>(a.frame, instruction, a.depth);
+    if (result.failure != ConstantEvaluationFailure::None) {
+      a.result = std::move(result);
+      return false;
+    }
+    e.applyLifecycle(a.frame, instruction.lifecycle);
+    return true;
   }
 
   template <MirTerminatorKind Kind>
-  static std::size_t edge(void *context, const void *node,
-                          macro_native::Binary) noexcept {
-    auto &a = *static_cast<Activation *>(context);
-    try {
-      auto result =
-          a.owner.terminate<Kind>(a.frame, *static_cast<const MirBlock *>(node),
-                                  a.returnType, a.referenceResult);
-      if constexpr (Kind == MirTerminatorKind::Goto ||
-                    Kind == MirTerminatorKind::Invoke ||
-                    Kind == MirTerminatorKind::Branch ||
-                    Kind == MirTerminatorKind::Switch) {
-        if (result.failure == ConstantEvaluationFailure::None)
-          return a.frame.block;
-      }
-      a.result = std::move(result);
-    } catch (...) {
-      a.exception = std::current_exception();
+  static bool edge(Activation &a, const MirBlock &block) {
+    auto result = a.owner.terminate<Kind>(a.frame, block, a.returnType,
+                                          a.referenceResult);
+    if constexpr (Kind == MirTerminatorKind::Goto ||
+                  Kind == MirTerminatorKind::Invoke ||
+                  Kind == MirTerminatorKind::Branch ||
+                  Kind == MirTerminatorKind::Switch) {
+      if (result.failure == ConstantEvaluationFailure::None)
+        return true;
     }
-    return 0;
+    a.result = std::move(result);
+    return false;
   }
 
-  static macro_native::Operation instructionService(MirInstructionKind kind) {
+  static InstructionStep instructionStep(MirInstructionKind kind) {
     using K = MirInstructionKind;
     switch (kind) {
     case K::Compute:
@@ -4323,7 +4224,7 @@ private:
       return step<K::CallBody>;
     }
   }
-  static macro_native::Operation terminatorService(MirTerminatorKind kind) {
+  static BlockEdge blockEdge(MirTerminatorKind kind) {
     using K = MirTerminatorKind;
     switch (kind) {
     case K::None:
@@ -4646,9 +4547,6 @@ private:
   const MirProgram &program;
   MirConstantLimits limits;
   bool verified = false;
-  std::unique_ptr<macro_native::Image> native;
-  std::size_t nativeEntries = 0;
-  std::size_t nativeArithmetic = 0;
   MirProceduralRequest *procedural = nullptr;
   mutable bool recordsIndexed = false;
   mutable std::unordered_map<std::uint64_t,
@@ -5117,7 +5015,6 @@ VerifiedMacroUnit::evaluate(MirProceduralRequest &request, std::size_t steps,
   };
   Evaluation evaluation(*this, limits, &request);
   auto result = evaluation.runProcedural(root);
-  result.inProcessNative = evaluation.ranNative();
   if (std::getenv("GTI_TRACE_MACRO_UNITS"))
     std::fprintf(stderr, "macro-run %s steps=%zu\n", identity.c_str(),
                  result.execution.steps);
