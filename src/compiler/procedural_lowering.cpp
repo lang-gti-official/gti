@@ -29,7 +29,19 @@ struct TypePath {
   const TypePath *parent;
 };
 bool supported(const SemanticType &type, const ProceduralLowering &plan,
-               const TypePath *path = nullptr) {
+               const TypePath *path = nullptr);
+// A type's answer depends on the unit alone, so a walk from the type itself
+// is kept. A walk inside another type's depends on the path that led to it.
+bool supportedType(const SemanticType &type, const ProceduralLowering &plan) {
+  using Fact = ProceduralLowering::TypeFact;
+  if (auto known = plan.knownFact(type, Fact::Supported))
+    return *known;
+  const bool result = supported(type, plan, nullptr);
+  plan.noteFact(type, Fact::Supported, result);
+  return result;
+}
+bool supported(const SemanticType &type, const ProceduralLowering &plan,
+               const TypePath *path) {
   TypePath current{&type, path};
   if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
     for (auto *p = path; p; p = p->parent)
@@ -65,7 +77,7 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan,
       return plan.mir().findIntegralEnum(type) != nullptr;
     }
     if (type.kind == SemanticType::Class && !plan.isHandle(type)) {
-      auto *item = record(plan.mir(), type);
+      auto *item = plan.classRecord(type);
       return item && item->bases.empty() && item->structuralBases.empty() &&
              !item->polymorphic && !item->lifecycleBoundBorrowCarrier &&
              !item->unionLayout && !item->cOpaqueHandle &&
@@ -93,12 +105,22 @@ bool supported(const SemanticType &type, const ProceduralLowering &plan,
 // representation there. A reference or raw pointer is a request-local
 // designator, so only its own shape is checked here.
 bool evaluatorStorage(const SemanticType &type, const ProceduralLowering &plan,
-                      const TypePath *path = nullptr) {
+                      const TypePath *path = nullptr);
+bool storageType(const SemanticType &type, const ProceduralLowering &plan) {
+  using Fact = ProceduralLowering::TypeFact;
+  if (auto known = plan.knownFact(type, Fact::Storage))
+    return *known;
+  const bool result = evaluatorStorage(type, plan, nullptr);
+  plan.noteFact(type, Fact::Storage, result);
+  return result;
+}
+bool evaluatorStorage(const SemanticType &type, const ProceduralLowering &plan,
+                      const TypePath *path) {
   for (auto *p = path; p; p = p->parent)
     if (*p->type == type)
       return false;
   TypePath current{&type, path};
-  const auto *item = record(plan.mir(), type);
+  const auto *item = plan.classRecord(type);
   if (item && item->syntaxKind != CompileTimeSyntaxKind::None)
     return plan.isHandle(type);
   if (constantIntegerDomain(type) || semanticFloatFormat(type) ||
@@ -153,7 +175,7 @@ bool evaluatorObserves(const SemanticType &type,
   const auto &observed = reference ? type.arguments.front() : type;
   return (reference && type.referenceAccess == AccessMode::ReadOnly &&
           plan.erasedObject(observed)) ||
-         evaluatorStorage(observed, plan);
+         storageType(observed, plan);
 }
 
 // Walk concrete edges, including those in untaken branches. The macro itself
@@ -372,7 +394,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
   const bool arrayEndpoint = plan.isMacro() && op.receiver &&
                              op.operands.empty() &&
                              op.receiver->type.kind == SemanticType::Array &&
-                             supported(op.receiver->type, plan) &&
+                             supportedType(op.receiver->type, plan) &&
                              (op.intrinsic == IntrinsicKind::ArraySize ||
                               op.intrinsic == IntrinsicKind::ArrayRangeBegin);
   const bool size =
@@ -389,7 +411,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
                       ? plan.mir().findClassInstance(*method->owner)
                       : nullptr;
     if (!owner || method->staticMember || !plan.isMacro() ||
-        !supported(owner->type, plan) || op.receiver->type != owner->type)
+        !supportedType(owner->type, plan) || op.receiver->type != owner->type)
       reject("unsupported method receiver");
   }
   const bool move = plan.isMacro() && op.kind == MirInstructionKind::Move &&
@@ -480,7 +502,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
       plan.isMacro() && op.kind == MirInstructionKind::Call &&
       op.intrinsic == IntrinsicKind::DefaultTypeParameterConstruction &&
       !op.receiver && !op.functionTarget && op.operands.empty() && op.result &&
-      supported(op.info.type, plan);
+      supportedType(op.info.type, plan);
   const bool storage = plan.isMacro() && plan.storageCall(op);
   if (storage &&
       (op.intrinsic == IntrinsicKind::RawBorrow ||
@@ -581,19 +603,19 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
             std::to_string(static_cast<unsigned>(op.intrinsic)) + ")")
                .c_str());
   for (const auto &operand : op.operands)
-    if (!supported(operand.type, plan) && !plan.erasedObject(operand.type))
+    if (!supportedType(operand.type, plan) && !plan.erasedObject(operand.type))
       reject("unsupported operand type");
   switch (op.kind) {
   case MirInstructionKind::CleanupBeforeAssign:
     if (!plan.isMacro() || !op.destination || !op.replacementCleanup ||
-        !supported(op.replacementCleanup->type, plan) ||
+        !supportedType(op.replacementCleanup->type, plan) ||
         !ordinaryCleanup(*op.replacementCleanup))
       reject("unsupported replacement");
     break;
   case MirInstructionKind::AllocateObject:
     if (!plan.isMacro() || !op.destination || !op.objectAllocation ||
         op.info.type.kind != SemanticType::UniqueOwner ||
-        !supported(op.info.type, plan))
+        !supportedType(op.info.type, plan))
       reject("unsupported uninitialized allocation");
     break;
   case MirInstructionKind::Drop:
@@ -653,7 +675,7 @@ void admit(const MirInstruction &op, const ProceduralLowering &plan,
     break;
   case MirOperation::Aggregate:
     if (!plan.isMacro() || op.info.type.kind != SemanticType::Array ||
-        !supported(op.info.type, plan) ||
+        !supportedType(op.info.type, plan) ||
         op.operands.size() > op.info.type.arrayLength)
       reject("unsupported aggregate");
     if (op.operands.size() < op.info.type.arrayLength) {
@@ -803,7 +825,7 @@ bool ordinaryCleanup(const MirDropType &item) {
 
 void admit(MirBodyAddress address, const ProceduralLowering &plan, bool root,
            std::vector<Site> &services) {
-  auto local = [&](const SemanticType &t) { return supported(t, plan); };
+  auto local = [&](const SemanticType &t) { return supportedType(t, plan); };
   // A place or value of a type constant execution cannot store at all: the
   // evaluator fails at whatever instruction would produce it (refusal).
   std::set<std::size_t> guardedPlaces, guardedValues;
@@ -1222,7 +1244,7 @@ bool ProceduralLowering::mayHoldCell(const SemanticType &type) const {
   if (type.kind != SemanticType::Class)
     return false;
   // An unknown record is treated as holding one, never as exempt.
-  const auto *object = record(mir(), type);
+  const auto *object = classRecord(type);
   if (!object)
     return true;
   return std::ranges::any_of(object->declaredFields, [&](const auto &field) {
@@ -1266,7 +1288,7 @@ ProceduralLowering::trackedLocals(const MirBody &body) const {
 }
 bool ProceduralLowering::byteValue(const SemanticType &type) const {
   using enum SemanticType::Kind;
-  if (!isMacro() || localScalar(type) || !supported(type, *this))
+  if (!isMacro() || localScalar(type) || !supportedType(type, *this))
     return false;
   if (type.kind == Enum) {
     const auto *payload = mir().findPayloadEnum(type);
@@ -1293,9 +1315,9 @@ uint64_t ProceduralLowering::elementKey(const SemanticType &type) const {
            (payload && payload->requiresActiveCleanup ? macro_abi::liveCleanup
                                                       : 0);
   }
-  if (type.kind != SemanticType::Class || !isMacro() || !supported(type, *this))
+  if (type.kind != SemanticType::Class || !isMacro() || !supportedType(type, *this))
     return 0;
-  auto *object = record(mir(), type);
+  auto *object = classRecord(type);
   if (!object || object->id >= macro_abi::opaqueTag)
     return 0;
   return macro_abi::recordTag | object->id |
@@ -1305,7 +1327,7 @@ uint64_t ProceduralLowering::regionKey(const SemanticType &type) const {
   if (const auto key = elementKey(type))
     return key;
   if (!isMacro() || type == SemanticType::Void ||
-      evaluatorStorage(type, *this))
+      storageType(type, *this))
     return 0;
   auto it = std::ranges::find(opaqueTypes_, type);
   if (it == opaqueTypes_.end()) {
@@ -1466,7 +1488,7 @@ const char *ProceduralLowering::refusesEntry(MirBodyAddress address) const {
   if (!body)
     return nullptr;
   for (const auto &drop : body->dropObligations)
-    if (!evaluatorStorage(drop.dropType.type, *this))
+    if (!storageType(drop.dropType.type, *this))
       return procedural::unheldCleanup;
   for (const auto &loan : body->loans) {
     const auto *source = body->findPlace(loan.source);
@@ -1594,7 +1616,7 @@ bool ProceduralLowering::refusesType(const MirInstruction &op) const {
     return false;
   case MirInstructionKind::CleanupBeforeAssign:
     return !op.destination || !op.replacementCleanup ||
-           !evaluatorStorage(op.replacementCleanup->type, *this);
+           !storageType(op.replacementCleanup->type, *this);
   default:
     break;
   }
@@ -1656,8 +1678,56 @@ bool ProceduralLowering::refusesCall(const MirInstruction &op) const {
   auto *fn = mir().findFunctionInstance(*op.functionTarget);
   return fn && procedural::runtimeOnly(*fn, true);
 }
+namespace {
+std::pair<unsigned, std::uint64_t> typeBucket(const SemanticType &type) {
+  const auto id = type.kind == SemanticType::Class  ? std::uint64_t(type.classId)
+                  : type.kind == SemanticType::Enum ? std::uint64_t(type.enumId)
+                                                    : 0;
+  return {unsigned(type.kind), id};
+}
+} // namespace
+const MirClassInstance *
+ProceduralLowering::classRecord(const SemanticType &type) const {
+  if (type.kind != SemanticType::Class)
+    return nullptr;
+  const auto &instances = mir().classInstances();
+  if (!classIndexed_) {
+    for (size_t i = 0; i < instances.size(); ++i)
+      classIndex_.emplace(std::uint64_t(instances[i].type.classId), i);
+    classIndexed_ = true;
+  }
+  // Equal types have equal class ids; a multimap keeps program order
+  // among equal keys, so the first match is record()'s.
+  auto [first, last] = classIndex_.equal_range(std::uint64_t(type.classId));
+  for (auto it = first; it != last; ++it)
+    if (instances[it->second].type == type)
+      return &instances[it->second];
+  return nullptr;
+}
+std::optional<bool> ProceduralLowering::knownFact(const SemanticType &type,
+                                                  TypeFact fact) const {
+  auto found = knownTypes_.find(typeBucket(type));
+  if (found != knownTypes_.end())
+    for (const auto &known : found->second)
+      if (known.type == type) {
+        const auto value = known.facts[static_cast<size_t>(fact)];
+        if (value >= 0)
+          return value != 0;
+        return std::nullopt;
+      }
+  return std::nullopt;
+}
+void ProceduralLowering::noteFact(const SemanticType &type, TypeFact fact,
+                                  bool value) const {
+  auto &bucket = knownTypes_[typeBucket(type)];
+  auto known = std::ranges::find_if(
+      bucket, [&](const KnownType &k) { return k.type == type; });
+  if (known == bucket.end())
+    known = bucket.insert(bucket.end(), KnownType{type});
+  known->facts[static_cast<size_t>(fact)] = value ? 1 : 0;
+}
 bool ProceduralLowering::erasedObject(const SemanticType &type) const {
-  auto *item = isMacro() ? record(mir(), type) : nullptr;
+  auto *item = isMacro() ? classRecord(type) : nullptr;
   return item &&
          item->compilerCapability == CompilerCapabilityTypeKind::ErasedObject;
 }
@@ -1833,7 +1903,7 @@ ProceduralLowering::ProceduralLowering(
               const auto members = [&](auto &self, const SemanticType &type,
                                        size_t depth) -> void {
                 const auto *item = type.kind == SemanticType::Class
-                                       ? record(mir(), type)
+                                       ? classRecord(type)
                                        : nullptr;
                 if (!item || depth > 16)
                   return;
@@ -1937,7 +2007,7 @@ ProceduralLowering::ProceduralLowering(
       for (const auto &element : node.elements)
         self(self, element, type.arguments.front());
     if (node.kind == ConstantAggregateKind::Object)
-      if (const auto *owner = record(mir(), type))
+      if (const auto *owner = classRecord(type))
         for (const auto &field : node.fields)
           if (auto declared = std::ranges::find_if(
                   owner->declaredFields,
@@ -2090,7 +2160,7 @@ bool ProceduralLowering::endsWithCleanup(const SemanticType &type) const {
   if (const auto *payload = mir().findPayloadEnum(type))
     return payload->requiresActiveCleanup;
   const auto *item =
-      type.kind == SemanticType::Class ? record(mir(), type) : nullptr;
+      type.kind == SemanticType::Class ? classRecord(type) : nullptr;
   return item && item->requiresActiveCleanup;
 }
 const MirDropType *ProceduralLowering::cleanup(MirBodyAddress address,

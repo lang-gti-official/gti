@@ -1219,6 +1219,91 @@ ResidentHost &residentHost() {
   }();
   return *host;
 }
+// What a request needs from its unit before it runs: the plan and the
+// identities made from it. A unit is immutable, so they are made once for each
+// unit in this process, by its first request; concurrent requests for the
+// unit wait for that one. A refusal is the plan's own outcome and is given
+// again, the same, to every later request. Nothing here is stored outside
+// the process.
+class PreparedMacro {
+public:
+  // The plan for one request. Every request gets its own copy of a plan that
+  // nothing has used, because using a plan numbers the types it meets.
+  ProceduralLowering plan(std::shared_ptr<const VerifiedMacroUnit> unit) const {
+    return pristine_->attached(std::move(unit));
+  }
+  const std::string &resident() const { return resident_; }
+  // Made on first use, because it reads the compiler executable.
+  std::optional<std::string>
+  library(const std::shared_ptr<const VerifiedMacroUnit> &unit) {
+    std::call_once(libraryOnce_,
+                   [&] { library_ = libraryIdentity(plan(unit)); });
+    return library_;
+  }
+  // `made`: whether this call made the plan; `wait`: microseconds spent
+  // waiting for or making it.
+  static std::shared_ptr<PreparedMacro>
+  of(const std::shared_ptr<const VerifiedMacroUnit> &unit, bool &made,
+     long long &wait);
+
+private:
+  std::optional<ProceduralLowering> pristine_;
+  std::string resident_;
+  std::once_flag libraryOnce_;
+  std::optional<std::string> library_;
+};
+std::shared_ptr<PreparedMacro>
+PreparedMacro::of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
+                  bool &made, long long &wait) {
+  struct Slot {
+    std::weak_ptr<const VerifiedMacroUnit> unit;
+    std::mutex mutex;
+    bool done = false;
+    std::shared_ptr<PreparedMacro> prepared;
+    std::exception_ptr refusal;
+  };
+  static std::mutex mutex;
+  static std::map<const VerifiedMacroUnit *, std::shared_ptr<Slot>> slots;
+  static size_t pruneAt = 64;
+  made = false;
+  std::shared_ptr<Slot> slot;
+  {
+    std::lock_guard lock(mutex);
+    auto &found = slots[unit.get()];
+    // A slot whose unit is gone belongs to an earlier unit at this address.
+    if (!found || found->unit.lock() != unit) {
+      found = std::make_shared<Slot>();
+      found->unit = unit;
+    }
+    slot = found;
+    if (slots.size() >= pruneAt) {
+      std::erase_if(slots,
+                    [](const auto &entry) { return entry.second->unit.expired(); });
+      pruneAt = std::max<size_t>(64, 2 * slots.size());
+    }
+  }
+  auto start = Clock::now();
+  std::lock_guard lock(slot->mutex);
+  if (!slot->done) {
+    made = true;
+    try {
+      auto plan = ProceduralLowering::macro(unit);
+      auto prepared = std::make_shared<PreparedMacro>();
+      prepared->resident_ = residentIdentity(plan);
+      prepared->pristine_.emplace(plan.detached());
+      slot->prepared = std::move(prepared);
+    } catch (const BackendUnsupportedError &) {
+      slot->refusal = std::current_exception();
+    }
+    // Any other failure is not the plan's outcome: the next request tries
+    // again.
+    slot->done = true;
+  }
+  wait = micros(start);
+  if (slot->refusal)
+    std::rethrow_exception(slot->refusal);
+  return slot->prepared;
+}
 MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                             MirProceduralRequest &r, size_t steps, size_t depth,
                             Inspection *inspection = nullptr,
@@ -1234,15 +1319,20 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   if (r.cancelled && r.cancelled())
     throw SyntaxError("Syntax request cancelled.");
   auto start = Clock::now();
-  auto plan = ProceduralLowering::macro(unit);
+  const auto began = start;
+  bool prepared = false;
+  long long preparation = 0;
+  auto macro = PreparedMacro::of(unit, prepared, preparation);
+  auto plan = macro->plan(unit);
   if (steps == UINT64_MAX || plan.services().size() > maxEdges)
     throw std::runtime_error("unsupported worker budget or service count");
   const bool enabled =
       cacheEnabled && !inspection && !std::getenv("GTI_MACRO_DISABLE_CACHE");
   const bool traceKeys = std::getenv("GTI_TRACE_MACRO_LIBRARY_KEYS");
   const bool resident = residentMode != Resident::Off && !inspection;
-  const auto key = enabled || traceKeys ? libraryIdentity(plan) : std::nullopt;
-  long long emission = 0, link = 0;
+  const auto key =
+      enabled || traceKeys ? macro->library(unit) : std::nullopt;
+  long long emission = 0, link = 0, completion = 0;
   Request q{};
   q.generation = next.fetch_add(1);
   q.id = requestId ? requestId : epoch ^ q.generation;
@@ -1337,6 +1427,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
   const auto complete = [&](Served &s, const std::string &binding,
                             std::string_view bytes, const Timing &t,
                             bool *served) {
+    const auto completing = Clock::now();
     auto response = Response::decode(s.reply, binding);
     if (served)
       *served = true;
@@ -1371,6 +1462,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           response.edges.size(), result.execution.steps, emission, link,
           t.ready, t.loading, s.execution, t.sent, s.received, t.transfer,
           t.sentBytes, s.reply.size());
+    completion = micros(completing);
     if (recording)
       saveExpansion = [&, response = std::move(response),
                        observations = std::move(observations)]() mutable {
@@ -1420,6 +1512,19 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     std::string binding;
     auto s = oneShot(image, bytes, t, binding);
     complete(s, binding, bytes, t, nullptr);
+  };
+  // Where the request's time went outside the worker, emission and link
+  // (macro-native): every part of run() from its entry is in one field.
+  const auto phases = [&](long long image, long long acquire,
+                          long long exchange, long long after) {
+    if (trace)
+      std::fprintf(stderr,
+                   "macro-phases request=%llu prepared=%u prepare_us=%lld "
+                   "image_us=%lld acquire_us=%lld exchange_us=%lld "
+                   "complete_us=%lld after_us=%lld total_us=%lld\n",
+                   static_cast<unsigned long long>(q.id), unsigned(prepared),
+                   preparation, image, acquire, exchange, completion, after,
+                   micros(began));
   };
   if (resident) {
     // Resident: one compilation per library key in this process, run on a
@@ -1484,12 +1589,14 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                      static_cast<unsigned long long>(q.id), plan.scratchSize());
       return image;
     };
-    const auto residentKey = residentIdentity(plan);
+    const auto &residentKey = macro->resident();
     bool produced = false, waited = false;
     // The request's entry is active, never evicted, until it lets it go.
     const ClaimsOwner claims(new Claims(host, residentKey, q.id, trace));
+    auto phase = Clock::now();
     std::shared_ptr<const ResidentImage> image =
         host.image(*claims, produce, r.cancelled, produced, waited);
+    const auto imageTime = micros(phase);
     if (!produced)
       state = "resident";
     else if (image->saved)
@@ -1497,11 +1604,13 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     q.image = image->digest;
     auto raw = q.encode();
     auto binding = digest(raw);
-    // Compare mode: emit and link again (never the table or the store), run
-    // that image on a one-shot worker, and require the same image and the
-    // same reply byte for byte.
+    // Compare mode: make the plan again from the unit (never the prepared
+    // one), emit and link it (never the table or the store), run that image
+    // on a one-shot worker, and require the same image and the same reply
+    // byte for byte.
     const auto compareFresh = [&](const std::string &reply) {
-      auto object = ProceduralObject::emit(plan, nullptr);
+      const auto fresh = ProceduralLowering::macro(unit);
+      auto object = ProceduralObject::emit(fresh, nullptr);
       std::string freshReply;
       linkProcedural(
           object, nullptr, [&](const auto &path, std::string_view bytes) {
@@ -1522,7 +1631,11 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
             "resident response differs from a fresh worker's");
     };
     auto *&worker = claims->worker;
+    phase = Clock::now();
     worker = host.acquire(image->digest, r.cancelled, q.id, trace);
+    const auto acquireTime = micros(phase);
+    phase = Clock::now();
+    long long exchangeTime = 0;
     bool served = false, injected = false;
     const auto execution = host.count();
     const auto workerSerial = worker->serial;
@@ -1577,6 +1690,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         compareFresh(s.reply);
       complete(s, binding, image->bytes, t, &served);
       onQuery = nullptr;
+      exchangeTime = micros(phase);
     } catch (const std::exception &e) {
       onQuery = nullptr;
       const bool cancelled = r.cancelled && r.cancelled();
@@ -1630,6 +1744,9 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                    "fresh worker after: %s\n",
                    static_cast<unsigned long long>(q.id), reason.c_str());
     }
+    if (!exchangeTime)
+      exchangeTime = micros(phase); // the retry on a fresh worker included
+    phase = Clock::now();
     if (worker) {
       auto *kept = std::exchange(worker, nullptr);
       host.release(kept, true, nullptr, q.id, trace);
@@ -1668,6 +1785,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           static_cast<unsigned long long>(retries ? 0 : workerSerial),
           static_cast<unsigned long long>(generation), unsigned(waited),
           comparing ? "compare" : "on", residentKey.c_str());
+    phases(imageTime, acquireTime, exchangeTime, micros(phase));
     return result;
   }
   const char *state = enabled ? "unavailable" : "disabled";
@@ -1750,6 +1868,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                  static_cast<unsigned long long>(q.id),
                  key ? key->c_str() : "unavailable", state, unsigned(!hit),
                  unsigned(!hit), unsigned(published));
+  phases(0, 0, 0, 0);
   return result;
 }
 #endif
