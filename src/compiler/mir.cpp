@@ -4492,6 +4492,27 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           tie(instance->borrowParameter);
         for (const auto index : instance->borrowParameters)
           tie(index);
+        // RFC 0003 M6: a parameter whose written regions let it be stored
+        // in the object, or in an input the object is tied to, lives as long
+        // as the object's region, as `std::vector<View<a>>&<a> src` beside
+        // `mut std::vector<View<a>>&<a> out` does. The object may keep what
+        // it holds as well.
+        const auto tiedInput = [&](std::size_t input) {
+          return input == 0 ||
+                 (input <= instance->parameterBindings.size() &&
+                  std::find(tied.begin(), tied.end(),
+                            instance->parameterBindings[input - 1]) !=
+                      tied.end());
+        };
+        for (bool grew = true; grew;) {
+          grew = false;
+          for (const auto &store : instance->declaredStores)
+            if (store.permitted && store.source != 0 &&
+                !tiedInput(store.source) && tiedInput(store.destination)) {
+              tie(store.source - 1);
+              grew = true;
+            }
+        }
       }
     }
   const auto tiedFormal = [&](HirBindingId binding) {

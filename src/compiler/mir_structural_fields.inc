@@ -331,9 +331,9 @@ MIR_RECEIPT_FIELDS(MirConstructorInstance, codegenAttributes, id, owner,
                    constexprConstructor, requiresUnsafe, generatedDefault,
                    typeArguments, valueArguments, parameterTypes,
                    parameterBindings, borrowOrigin, borrowParameter,
-                   borrowAccess, borrowParameters, completeBorrow,
-                   definitionKind, mayRaiseDefinedFailure, effectSummary,
-                   initializers, dispatchState, body)
+                   borrowAccess, borrowParameters, declaredStores,
+                   completeBorrow, definitionKind, mayRaiseDefinedFailure,
+                   effectSummary, initializers, dispatchState, body)
 MIR_RECEIPT_FIELDS(MirDestructorDispatchState, activeClass)
 MIR_RECEIPT_FIELDS(MirDestructorInstance, codegenAttributes, id, owner,
                    definitionKind, mayRaiseDefinedFailure, effectSummary,

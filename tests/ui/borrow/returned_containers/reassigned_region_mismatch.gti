@@ -9,19 +9,19 @@ public:
 Pair<a, b> rebuilt<lifetime a, lifetime b>(Pair<a, b> source, bool replace) {
   mut Pair<_, _> made = Pair<_, _>(source.first, source.second);
   if (replace) {
-    made = Pair<_, _>(source.first, source.first);
+    made = Pair<_, _>(source.first, source.first);  //~ ERROR GTI-S2127
   }
-  return made;  //~ ERROR GTI-S2017
+  return made;
 }
 
 Pair<a, b> nested<lifetime a, lifetime b>(Pair<a, b> source, bool replace, bool twice) {
   mut Pair<_, _> made = Pair<_, _>(source.first, source.second);
   if (replace) {
     if (twice) {
-      made = Pair<_, _>(source.second, source.second);
+      made = Pair<_, _>(source.second, source.second);  //~ ERROR GTI-S2127
     }
   }
-  return made;  //~ ERROR GTI-S2017
+  return made;
 }
 
 int main() { return 0; }

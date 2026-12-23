@@ -1919,6 +1919,9 @@ struct MirConstructorInstance {
   std::size_t borrowParameter = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
+  // Which inputs the constructor's written lifetimes let it store in the
+  // object (destination 0) or another input (RFC 0003 M6).
+  std::vector<DeclaredStore> declaredStores;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
   MirDefinitionKind definitionKind = MirDefinitionKind::Declaration;
   bool mayRaiseDefinedFailure = true;

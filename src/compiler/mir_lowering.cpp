@@ -697,6 +697,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
          .borrowParameter = instance.borrowParameter,
          .borrowAccess = instance.borrowAccess,
          .borrowParameters = instance.borrowParameters,
+         .declaredStores = instance.declaredStores,
          .completeBorrow = instance.completeBorrow,
          .definitionKind =
              !instance.bodyOmitted && (instance.generatedDefault ||
