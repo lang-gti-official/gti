@@ -1,0 +1,122 @@
+// Disjoint payload reference bindings keep their identities in either order.
+//@ run-pass
+enum class Pair { empty, pair(int a, int b) };
+enum class Triple { empty, triple(int a, int b, int c) };
+enum class Filled { pair(int a, int b) };
+enum GenericPair<T> { values(T first, T second) };
+
+int generic() {
+  mut GenericPair<int32_t> pair = GenericPair<int32_t>::values(1, 2);
+  switch (pair) {
+  case GenericPair<int32_t>::values(mut auto& first, mut auto& second):
+    first = 3;
+    second = 4;
+    return first + second;
+  }
+}
+
+mut int& left(mut Filled& value) {
+  switch (value) {
+  case Filled::pair(mut auto& a, mut auto& b):
+    b = 9;
+    return a;
+  }
+}
+
+int first(mut Pair& value) {
+  switch (value) {
+  case Pair::pair(mut auto& a, auto& b):
+    a = 5;
+    return a * 10 + b;
+  default: return -1;
+  }
+}
+
+int second(mut Pair& value) {
+  switch (value) {
+  case Pair::pair(auto& a, mut auto& b):
+    b = 7;
+    return a * 10 + b;
+  default: return -1;
+  }
+}
+
+int both(mut Pair& value) {
+  mut Pair& alias = value;
+  switch (alias) {
+  case Pair::pair(mut auto& a, mut auto& b):
+    a = 4;
+    b = 6;
+    return a * 10 + b;
+  default: return -1;
+  }
+}
+
+int encoded(Pair& value) {
+  switch (value) {
+  case Pair::pair(auto& a, auto& b): return a * 10 + b;
+  default: return -1;
+  }
+}
+
+int triple(mut Triple& value, int selected) {
+  if (selected == 0) {
+    switch (value) {
+    case Triple::triple(mut auto& a, auto& b, auto& c):
+      a = 4;
+      return a * 100 + b * 10 + c;
+    default: return -1;
+    }
+  }
+  if (selected == 1) {
+    switch (value) {
+    case Triple::triple(auto& a, mut auto& b, auto& c):
+      b = 5;
+      return a * 100 + b * 10 + c;
+    default: return -1;
+    }
+  }
+  switch (value) {
+  case Triple::triple(auto& a, auto& b, mut auto& c):
+    c = 6;
+    return a * 100 + b * 10 + c;
+  default: return -1;
+  }
+}
+
+int main() {
+  if (generic() != 7) return 8;
+  mut Pair a = Pair::pair(1, 2);
+  mut Pair b = Pair::pair(1, 2);
+  mut Pair c = Pair::pair(1, 2);
+  if (first(a) != 52 || second(b) != 17 || both(c) != 46)
+    return 1;
+  if (encoded(a) != 52 || encoded(b) != 17 || encoded(c) != 46)
+    return 7;
+  mut Pair empty = Pair::empty;
+  if (first(empty) != -1 || second(empty) != -1 || both(empty) != -1)
+    return 6;
+  mut Triple x = Triple::triple(1, 2, 3);
+  mut Triple y = Triple::triple(1, 2, 3);
+  mut Triple z = Triple::triple(1, 2, 3);
+  if (triple(x, 0) != 423 || triple(y, 1) != 153 || triple(z, 2) != 126)
+    return 2;
+  mut Filled d = Filled::pair(1, 2);
+  left(d) = 4;
+  switch (d) {
+  case Filled::pair(auto& left, auto& right):
+    if (left * 10 + right != 49)
+      return 5;
+    break;
+  }
+  // A named local subject follows the same staging as a reference formal.
+  switch (a) {
+  case Pair::pair(mut auto& left, auto& right):
+    left = 8;
+    if (left * 10 + right != 82)
+      return 3;
+    break;
+  default: return 4;
+  }
+  return 0;
+}

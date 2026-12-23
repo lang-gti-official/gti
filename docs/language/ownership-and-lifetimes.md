@@ -1009,9 +1009,10 @@ use, such as `read(make_owner().get())` or `parse(make_text().view())`.
 The returned loan ends before the temporary is destroyed, including when a
 later argument or the consuming call fails. Binding that result beyond the
 full expression or returning it remains rejected; no temporary lifetime is
-extended. One mutable borrowed result is part of this capability: a mutable
-`operator->` on a fresh temporary reaches the member it names, as in
-`cell.borrow_mut()->add(1)`. Other mutable borrowed results remain outside it.
+extended. Mutable `operator->` and `operator*` on a fresh temporary may project
+receiver-tied references, as in `cell.borrow_mut()->add(1)` and
+`(*cell.borrow_mut())[0].push_back('s')`. The projected borrow keeps the
+materialized receiver alive through its enclosing full expression.
 
 A fresh class or struct containing a statically proven set of stored owner
 dependencies may also supply one immediate ordinary read-only or mutable method
@@ -1025,8 +1026,10 @@ user-defined services and views, not a special case for any library type.
 
 The compiler retains two distinct kinds of borrows: the carrier's stored
 dependencies on its external owners, and the immediate receiver borrow of its own
-storage. The receiver borrow ends after invocation. The carrier is destroyed
-at the full-expression boundary, then its stored owner dependencies end. The
+storage. A call yielding an owned result ends its receiver borrow after
+invocation; projected borrowed results retain the carrier through their checked
+loan ancestry. The carrier is destroyed at the full-expression boundary after
+its dependent loans end, then its stored owner dependencies end. The
 same ordering applies to argument failure, method failure, and propagated
 errors. Consequently, a later argument of the same call cannot read an
 exclusively borrowed owner merely because the immediate service method already
@@ -1037,10 +1040,13 @@ scalar-operand rule later in this section describes.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
 
-The same rule covers a member that such a carrier's `operator->` reaches. The
-method it calls must also return `void`, a scalar or an owned value, and the
-call `make_guard(owner)->view()` that borrows the temporary is
-`GTI-S2081`. A mutable projection can be an assignment target, including
+References projected by `operator->` or `operator*` can supply further checked
+member and element accesses. A method on that projected place may return a
+reference or view for use within the full expression, such as
+`cell.borrow()->at(0u64).view().size()`. A reference or view tied to the guard
+cannot be stored or returned beyond that boundary. A read guard continues to
+supply read-only access. A mutable projection can be an assignment target,
+including
 `make_guard(owner)->field = value`. The checked access runs once before the
 right operand. The guard stays alive through the write and the remainder
 of the full expression. A failure unwinds it without committing the store.
@@ -3302,8 +3308,10 @@ retain this same contract. MIR records active-variant/field cleanup selectors
 and finite recursion through concrete class cleanup; a failing destructor does
 not skip remaining sibling cleanup. Borrowed payload patterns introduce
 arm-scoped shared (`auto&`) or exclusive (`mut auto&`) loans into stable enum
-storage. Their conflict root is conservatively the whole enum, and a checked
-return derived from the receiver or a reference parameter retains its
+storage. Distinct fields of the selected alternative may be borrowed together,
+including mutable bindings before or after shared siblings. Every such borrow
+prevents replacement or movement of the whole enum while it remains live.
+A checked return derived from the receiver or a reference parameter retains its
 original owner dependency. A switch over
 a consumed enum, a prvalue or an explicit `std::move`, instead owns the enum
 until the selected arm's entry: by-value bindings take its fields by move and
@@ -3335,6 +3343,14 @@ factories establish that complete fact through their return expressions; a bare
 declaration or missing dependency metadata does not establish an empty proof.
 A shared-reference enum may be copied when its other fields permit copying. An exclusive-reference field makes
 the complete enum move-only, including when nested in another enum.
+
+A named local class with unconditional checked-reference fields retains its
+initializer's complete field-to-owner map when every stored reference path and
+access mode is known. Moving that local into an enum payload preserves the
+same external owners as constructing the payload directly from the call.
+Whole-value assignment replaces the map; field writes, mutable calls and
+uncertain control flow invalidate it. A partial map or local owner cannot
+prove a caller-owned return.
 
 A source class can retain that conditional dependency set in a field. The
 current structural slice requires every retained dependency and alternative

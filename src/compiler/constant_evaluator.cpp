@@ -97,11 +97,11 @@ ConstantEvaluation convertConstantToType(const ConstantValue &value,
     }
     return {.failure = ConstantEvaluationFailure::UnsupportedType};
   }
-  if (target == SemanticType::UInt8) {
+  if (target == SemanticType::UInt8 || target == SemanticType::UInt32) {
     if (const auto *character = std::get_if<CharacterLiteral>(&value)) {
       return {.value = ConstantValue{
                   makeConstantInteger({.magnitude = character->value},
-                                      CheckedIntegerDomain{.width = 8})}};
+                                      *constantIntegerDomain(target))}};
     }
   }
   if (target == SemanticType::Char) {

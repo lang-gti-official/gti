@@ -1,0 +1,25 @@
+// at() and [] keep a temporary reader through chained views and later arguments.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+
+using Names = std::ref_cell<std::vector<std::string>>;
+
+int state(Names& names) { return names.try_borrow_mut() ? 100 : 40; }
+int observe(std::string_view text, int held) { return int(text.size()) + held; }
+
+int main() {
+  Names names{std::vector<std::string>()};
+  names.borrow_mut()->push_back(std::string("one"));
+  uint64_t size = names.borrow()->at(uint64_t(0)).view().size();
+  uint64_t same = (*names.borrow())[0].view().size();
+  if (size + same != uint64_t(6)) return 1;
+  if (observe(names.borrow()->at(uint64_t(0)).view(), state(names)) != 43)
+    return 2;
+  if (!names.try_borrow_mut()) return 3;
+  if (observe((*names.borrow())[0].view(), state(names)) != 43) return 4;
+  if (!names.try_borrow_mut()) return 5;
+  return 0;
+}

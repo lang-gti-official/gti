@@ -1728,7 +1728,9 @@ void run(const std::filesystem::path &repository,
                     llvm::dyn_cast<llvm::StoreInst>(&instruction))
               fieldStore |= store->getValueOperand()->getType()->isIntegerTy(8);
           } else if (const auto *copy =
-                         llvm::dyn_cast<llvm::MemCpyInst>(&instruction)) {
+                         llvm::dyn_cast<llvm::MemTransferInst>(&instruction)) {
+            // The field may share storage with its input. Both memcpy and
+            // overlap-safe memmove must initialize only the active field.
             const auto *size =
                 llvm::dyn_cast<llvm::ConstantInt>(copy->getLength());
             require(size && size->getZExtValue() == 8,

@@ -1,0 +1,19 @@
+// Whole-value replacement updates every supplier; a local supplier cannot escape.
+//@ check-fail
+import std.utility;
+class Cell { public: int value = 3; Cell() = default; View view() { return View(this); } };
+class View { public: Cell& cell; View(Cell& cell) : cell(cell) {} int get() { return this.cell.value; } };
+enum Maybe { none, some(View view) };
+Maybe replaced(Cell& outer) {
+  Cell local{};
+  mut auto view = outer.view();
+  view = local.view();
+  return Maybe::some(std::move(view)); //~ ERROR GTI-S2045
+}
+Maybe branched(Cell& outer, bool bad) {
+  Cell local{};
+  mut auto view = outer.view();
+  if (bad) view = local.view();
+  return Maybe::some(std::move(view)); //~ ERROR GTI-S2045
+}
+int main() { return 0; }
