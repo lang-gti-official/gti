@@ -1,0 +1,10 @@
+import indices;
+import std.vector;
+int main() {
+    int first = 40;
+    mut std::vector<int> values{};
+    values.push_back(2);
+    indices::Index<_> index{first, values[0]};
+    values.push_back(3);
+    return index.sum() == 42 ? 0 : 1;
+}

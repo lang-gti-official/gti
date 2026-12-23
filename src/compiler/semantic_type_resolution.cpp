@@ -2830,6 +2830,9 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
         continue;
       }
       const SemanticType &parameter = selected.parameterTypes[index];
+      ResultUseScope argumentUse(*this, argument.expression->get(),
+                                 std::vector{bindResultUseStep({parameter})},
+                                 ResultUseAccess::Unknown);
       if (isDesignatedArgument(*argument.expression)) {
         argument.type = analyzeInitializer(*argument.expression, parameter);
         if (argument.type == SemanticType::Unknown)
