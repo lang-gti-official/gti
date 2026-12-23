@@ -1274,11 +1274,10 @@ bounds worker lifetime to 30 seconds. Each new request starts fresh.
 
 A macro meets the interpreter's limits first: steps, call depth, 1,024
 allocations, 65,536 value nodes and the syntax limits. Native execution has
-five limits of its own, which come from how native code runs. Each is a fixed
-number, the same on every host, and none is charged to a budget or changes
-one. A program past one of them completes in the interpreter, so the
-diagnostic gives the limit and the size that passed it and names
-`GTI_MACRO_ENGINE=interpreter`. It is never saved.
+five limits of its own. Each is a fixed number, the same on every host, and
+none is charged to a budget or changes one. A program past one of them
+completes in the interpreter, so the diagnostic gives the limit and the size
+that passed it and names `GTI_MACRO_ENGINE=interpreter`. It is never saved.
 
 | Limit | Constant | Decided |
 | --- | --- | --- |
@@ -1294,43 +1293,42 @@ its input and the compiler, never on the host.
 
 The first limit is a choice, not something the machine imposes: it is the size
 at which a Rust procedural macro, whose locals share one 8 MiB stack, stops
-working, and a copy of a larger value costs much native code or time. It counts a whole
-object in the host layout, wherever it is: a local, a temporary, an argument, an
-owned object, a vector's element. An array, a class or a payload enum counts
-with all it holds, the unused variants included. A vector is not one value: its
-elements are. A constant that is only read in place is not counted: it stays in
-the image. Of objects just under the limit, 128 fit in the live objects' limit;
-all 1,024 allocations fit there at up to 1 MiB each.
+working, and a copy of a larger value costs much native code or time. It counts
+a whole object in the host layout, wherever it is: a local, a temporary, an
+argument, an owned object, a vector's element. An array, a class or a payload
+enum counts with all it holds, the unused variants included. A vector is not
+one value: its elements are. A constant that is only read in place is not
+counted: it stays in the image. Of objects just under the limit, 128 fit in the
+live objects' limit; all 1,024 allocations fit there at up to 1 MiB each.
 
-The last two bound the derivation in the reply, which must fit in one frame; the
-number of calls is a property of the reply's format, not of native code, and is
-temporary. The interpreter has no such count. It stops a macro that makes a
-syntax value in each round at 65,536 nodes or tokens (the default
-`syntax-nodes` and `syntax-tokens`), long before native does, so only a
-macro that asks more than 262,144 questions of values it already has (`size`,
-`kind`, `adjacent`, `text`) differs. Text the macro builds costs a step for each byte in
-both engines, so 31 MiB of it needs nearly the whole default step budget.
+The last two bound the derivation in the reply, which must fit in one frame;
+the number of calls is a property of the reply's format, not of native code,
+and is temporary. The interpreter has no such count. It stops a macro that
+makes a syntax value in each round at 65,536 nodes or tokens (the default
+`syntax-nodes` and `syntax-tokens`), long before native does, so only a macro
+that asks more than 262,144 questions of values it already has (`size`, `kind`,
+`adjacent`, `text`) differs. Text the macro builds costs a step for each byte
+in both engines, so 31 MiB of it needs nearly the whole default step budget.
 
-`constexpr-depth` bounds the calls, not the size of their frames, so frames
-are counted. Each body's frame gets a byte count from its module as it is
-emitted, before code generation: its stack slots, twice the values that are
-used in another block or after a call, the arguments of its largest call, 1 KiB,
-and the generated helpers it calls (`boundProceduralFrames`). After its
-depth check a body adds the count to `StackBytes` in the packet, or
-refuses to run, and it gives the count back when it completes. The count is
-the same on every host for one compiler version, and may change between
-versions. It is an upper bound of the machine frame: code generation
-compares every real frame with it (`warn-stack-size`) and ends the emission if
-one is larger. The worker runs each request on a thread of its own whose
-stack is `stackLimit` and 64 MiB for the entry and host services, committed only
-where touched, so no admitted program can reach its end. The deepest host
-service, the parser over nested groups, uses 0.7 MiB. The guard page below
-the stack is only a net. Reaching it is a compiler defect and ends as a worker
-that died. The largest count in
+`constexpr-depth` bounds the calls, not the size of their frames, so frames are
+counted. Each body's frame gets a byte count from its module as it is emitted,
+before code generation: its stack slots, twice the values that are used in
+another block or after a call, the arguments of its largest call, 1 KiB, and
+the generated helpers it calls (`boundProceduralFrames`). After its depth check
+a body adds the count to `StackBytes` in the packet, or refuses to run, and it
+gives the count back when it completes. The count is the same on every host for
+one compiler version, and may change between versions. It is an upper bound of
+the machine frame: code generation compares every real frame with it
+(`warn-stack-size`) and ends the emission if one is larger. The worker runs
+each request on a thread of its own whose stack is `stackLimit` and 64 MiB for
+the entry and host services, committed only where touched, so no admitted
+program can reach its end. The deepest host service, the parser over nested
+groups, uses 0.7 MiB. The guard page below the stack is only a net. Reaching it
+is a compiler defect and ends as a worker that died. The largest count in
 Agency, Glazier and std is 262,696 bytes, for a machine frame of 186,608.
 
-If the system refuses the stack or memory for an object below the limits,
-the service fails, the macro's code stops there, and the engine reports that it
+If the system refuses the stack or memory for an object below the limits, the
+service fails, the macro's code stops there, and the engine reports that it
 could not run the macro on this host. That is no limit and is not saved either.
 
 This is a restricted compiler profile, not an OS sandbox for arbitrary
