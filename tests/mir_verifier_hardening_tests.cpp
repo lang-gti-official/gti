@@ -459,6 +459,32 @@ int main() { return selected(true) + selected(false) - 14; }
             },
             "#1280 a group ended before the joined read is not available "
             "authority");
+        for (bool additional : {false, true})
+          rejects(
+              [&](auto &changed) {
+                const auto held = std::find_if(
+                    changed.loans.begin(), changed.loans.end(),
+                    [&](const auto &candidate) {
+                      return candidate.id != result->id &&
+                             candidate.kind == lang::MirLoanKind::Stored &&
+                             candidate.source == owner->id;
+                    });
+                expect(held != changed.loans.end(),
+                       "#1280 has its joined supplier's group");
+                if (held == changed.loans.end())
+                  return;
+                if (additional)
+                  held->additionalDependencies.push_back(
+                      {.source = owner->id,
+                       .access = lang::AccessMode::ReadOnly,
+                       .conditions = {{}}});
+                else
+                  held->conditions.push_back({});
+              },
+              additional ? "#1280 a guarded additional dependency cannot use "
+                           "the unguarded join proof"
+                         : "#1280 a guarded primary dependency cannot use the "
+                           "unguarded join proof");
         // Turn the owner arm into the existing literal arm, leaving the
         // claimed result owner intact. Known-empty is not a nonempty proof.
         rejects(

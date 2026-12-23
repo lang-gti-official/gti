@@ -5745,7 +5745,21 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                      expired != carriedValues->unavailableReads.end() &&
                      expired->second && expired->second->empty() &&
                      stagedExpired != carriedValues->unavailableReads.end() &&
-                     stagedExpired->second && stagedExpired->second->empty();
+                     stagedExpired->second && stagedExpired->second->empty() &&
+                     // This lane proves owner identity, not guarded enum
+                     // alternatives. Keep those on their existing path.
+                     std::all_of(
+                         read->second->begin(), read->second->end(),
+                         [&](MirLoanId id) {
+                           const auto *held = body.findLoan(id);
+                           return held && held->conditions.empty() &&
+                                  std::all_of(
+                                      held->additionalDependencies.begin(),
+                                      held->additionalDependencies.end(),
+                                      [](const auto &dependency) {
+                                        return dependency.conditions.empty();
+                                      });
+                         });
             });
       };
       // Reconstruct inline value dependencies at each checked argument

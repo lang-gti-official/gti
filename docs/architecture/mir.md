@@ -4028,8 +4028,9 @@ the verifier identifies the exact load and staging input through same-type
 identity operations. Known nonempty retained groups and known empty expired
 facts must agree at both reads. It compares every retained owner with the
 result loan, including when one arm is ownerless and the other has one owner;
-the descriptor slot itself is not that owner. Unknown or expired contents do
-not establish this identity.
+the descriptor slot itself is not that owner. This lane requires unguarded
+primary and additional dependencies; it does not prove enum guard preservation.
+Unknown or expired contents do not establish this identity.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the
