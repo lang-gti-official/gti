@@ -1521,7 +1521,12 @@ bool localConstructor(const MirConstructorInstance &constructor,
   for (const auto &[site, targets] : construction.storeTargets) {
     (void)site;
     for (const auto &target : targets) {
-      if (target.kind == MirPlaceRootKind::This && target != callerReach)
+      // The new object itself. The caller, override and input reaches are
+      // `This` roots too, but name storage outside it: an override call on
+      // a `mut` parameter (`F1(mut Bin& y) { y.flush(); }`) may store in the
+      // caller's objects.
+      if (target.kind == MirPlaceRootKind::This && target != callerReach &&
+          target != overrideReach && target != inputReach)
         continue;
       if (target.kind != MirPlaceRootKind::Binding ||
           std::find(constructor.parameterBindings.begin(),
@@ -5459,7 +5464,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       if ((instruction.kind == MirInstructionKind::Call &&
            !checkedCallEffects) ||
           (instruction.kind == MirInstructionKind::Construct &&
-           !localConstruction && !noStoreDestination) ||
+           !localConstruction && !noStoreDestination && !assumedEffects) ||
           (instruction.kind == MirInstructionKind::Drop &&
            !nonRetainingCleanup && !noStoreDestination && !assumedEffects) ||
           (instruction.kind == MirInstructionKind::CleanupBeforeAssign &&

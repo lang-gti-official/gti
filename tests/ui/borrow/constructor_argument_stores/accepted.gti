@@ -18,6 +18,8 @@ public:
   int length() { return int(this.s.size()); }
 };
 struct Reader { int n; Reader(Sink<_>& y) : n(y.length()) {} };
+struct Wrapper { Reader r; Wrapper(Sink<_>& y) : r(Reader(y)) {} };
+Reader read_of(Sink<_>& y) { return Reader(y); }
 struct Counter { int n; Counter(mut int& total, int add) : n(add) { total = total + add; } };
 int main() {
   mut std::vector<std::string> xs{};
@@ -27,7 +29,9 @@ int main() {
   {
     Sink<_> b{out, xs[0u64]};
     Reader r{b};
-    n = r.n;
+    Wrapper w{b};
+    Reader q = read_of(b);
+    n = r.n + w.r.n + q.n - 6;
   }
   xs.clear();
   mut int total = 1;
