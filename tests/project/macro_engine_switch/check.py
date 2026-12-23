@@ -1,6 +1,6 @@
 """Build one project with both macro engines in turn.
 
-usage: check.py GTI switched|refused|detached|failed|limits
+usage: check.py GTI switched|refused|detached|failed|limits|nested
        check.py GTI records interpreter|aot
 """
 from hashlib import sha256
@@ -168,7 +168,7 @@ def records():
     kept = Path("kept").resolve()
     for maker in sys.argv[3:]:
         write()
-        toolchain(run(maker, "app", "check", "-v")[2])
+        toolchain(run(maker, "app", "check", "-v", "--progress=plain")[2])
         for _ in range(2):  # Some records wait for the files the first one read.
             status, ran, log = run(maker, "app", "run", "-v")
             assert status == 0 and printed(log), log
@@ -281,17 +281,21 @@ def errors(log):
 def failed():
     """A lost worker and a used-up limit are reported by every build that meets
     them. None is kept as the invocation's result."""
-    call = "local!({1}) == \"mark-one\" ? 0 : 3"
-    alone(call)
-    # Under validation a lost worker is not replaced, and the delay keeps the
-    # request open until the worker is stopped.
-    lost = dict(kill=True, GTI_COMPILER_VALIDATION="1", GTI_TEST_PROCEDURAL_QUERY_DELAY_MS="1000")
+    # Under validation a lost worker is not replaced. This macro asks for a file,
+    # and the compiler holds that answer back until long after the worker is stopped.
+    alone("0")
+    for name in ("app/src/file.gti", "app/theme.txt"):
+        (work / name).write_text(FILES[name])
+    (work / "app/src/main.gti").write_text(
+        'import "file.gti";\nint main() { return observed!({1}) == "mark-one" ? 0 : 3; }\n')
+    lost = dict(kill=True, GTI_COMPILER_VALIDATION="1", GTI_TEST_PROCEDURAL_QUERY_DELAY_MS="5000")
     for again in range(2):
         status, ran, log = run("aot", "app", "run", "-v", **lost)
-        assert status and ran == ["local"], (ran, log)
-        assert "could not run procedural macro 'local'" in log and "SIGKILL" in log, log
+        assert status and ran == ["observed"], (ran, log)
+        assert "could not run procedural macro 'observed'" in log and "SIGKILL" in log, log
     status, ran, log = run("aot", "app", "run", "-v")
-    assert status == 0 and ran == ["local"] and "macro-native " in log, log
+    assert status == 0 and ran == ["observed"] and "macro-native " in log, log
+    call = "local!({1}) == \"mark-one\" ? 0 : 3"
     # The home store keeps a used-up limit under the exact limit and answers
     # with it (macro_native_replay). The project's records never do.
     for engine, stored in (("aot", {}), ("aot", {"GTI_MACRO_DISABLE_CACHE": "1"}), ("interpreter", {})):
@@ -346,9 +350,89 @@ def limits():
         replayed = build("aot", limit, 2)
         assert replayed[:2] == executed[:2] and replayed[2] == 2 * (limit >= high), (limit, replayed, executed)
 
+# The expansion holds its argument twice, so both inner invocations are the
+# same tokens and the second repeats the first.
+PAIR = """
+export #macro(proc) std::syntax::expr pair(std::syntax::tokens input) {
+  auto inner = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  mut auto output = std::syntax::join(inner, std::syntax::punctuation("+", std::syntax::location(input, 0u64, 1u64)));
+  output = std::syntax::join(output, inner);
+  return std::syntax::parse(output);
+}
+"""
+
+
+def nested():
+    """Inner invocations share the outer one's step budget. A repeated one
+    charges what running it would, and no earlier build or package answers one."""
+    call = "pair!({local!({1}).size()}) == 16u64 ? 0 : 3"
+
+    def order(log):
+        """What ran by name, and "replay", in the order of the trace."""
+        return [name or "replay" for name in re.findall(r"^macro-(?:request .* name=(\w+) |replay$)", log, re.M)]
+
+    def build(limit, *flags, **settings):
+        # The home stores, which would answer an execution, stay out.
+        return run("aot", "app", "run", "-v", "--constexpr-steps", str(limit), *flags,
+                   GTI_MACRO_DISABLE_CACHE="1", **settings)
+
+    def fresh():
+        alone(call)
+        path = work / "app/src/local.gti"
+        path.write_text(path.read_text() + PAIR)
+
+    # The lowest limit at which the call fits when everything runs.
+    executing = {"GTI_MACRO_DISABLE_REPLAY": "1"}
+    fresh()
+    steps = [int(n) for n in re.findall(r"^macro-execution engine=aot steps=(\d+) failure=0 ",
+                                        build(1 << 20, **executing)[2], re.M)]
+    assert len(steps) == 3, steps
+    # Preparing the three calls takes a few steps more than the macros.
+    low, high = sum(steps) - 1, sum(steps) + 512
+    while high - low > 1:
+        middle = (low + high) // 2
+        fresh()
+        low, high = (middle, high) if build(middle, **executing)[0] else (low, middle)
+    # It is the lowest with replay too. A repeated call that charged less than
+    # its run would fit one step below, one that charged more would not fit.
+    for settings, ran in ((executing, ["pair", "local", "local"]), ({}, ["pair", "local", "replay"])):
+        for limit in (high - 1, high):
+            fresh()
+            status, _, log = build(limit, **settings)
+            assert (status == 0) == (limit == high) and (not status or "limit" in errors(log)[0]), (limit, high, log)
+            assert order(log) == ran, (limit, order(log), log)
+
+    # The next build finds the outer invocation in the records, not the inner.
+    fresh()
+    assert build(1 << 20)[0] == 0
+    main = work / "app/src/main.gti"
+    main.write_text(main.read_text().replace("int main() {\n", "int main() {\n  int edited = 1;\n"))
+    status, _, log = build(1 << 20)
+    assert status == 0 and order(log) == ["replay", "local", "replay"], (order(log), log)
+    assert "reused 1 dependency macro expansion" in log, log
+
+    # So does a program that checks a package's generic body for itself. The
+    # second build has only the package file left to look in.
+    write()
+    (work / "app/gti.toml").write_text(FILES["app/gti.toml"].replace(
+        '[package.build-script]\nsource = "build.gti"\n', ""))
+    macros, library = work / "words/src/macros.gti", work / "words/src/lib.gti"
+    macros.write_text(macros.read_text() + PAIR)
+    library.write_text("export module words;\nimport macros;\nimport std.string_view;\nexport namespace words {\n"
+                       "int kept<T>(T n) { return int(sizeof(T)) + int(pair!({word!({0}).size()})); }\n}\n")
+    (work / "app/src/main.gti").write_text("import words;\nint main() { return words::kept<int>(1) - 20; }\n")
+    assert build(1 << 20)[0] == 0
+    for place in ("app/build/gti/cache", "app/build/gti/dev"):
+        shutil.rmtree(work / place)
+    status, _, log = build(1 << 20)
+    assert status == 0, log
+    assert order(log)[:3] == ["replay", "word", "replay"] and "pair" not in order(log), (order(log), log)
+    assert re.search(r"reused \d+ dependency macro expansion", log), log
+
+
 try:
     {"switched": switched, "records": records, "refused": refused, "detached": detached,
-     "failed": failed, "limits": limits}[sys.argv[2]]()
+     "failed": failed, "limits": limits, "nested": nested}[sys.argv[2]]()
 finally:
     for store in stores:
         shutil.rmtree(store, ignore_errors=True)

@@ -1,0 +1,2 @@
+// A repeated inner invocation charges what running it would, and only outer ones are answered by an earlier build or a package.
+$ python3 check.py "$GTI" nested
