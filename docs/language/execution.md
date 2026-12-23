@@ -1400,6 +1400,8 @@ A native union retains only overlapping bytes and no active-field tag. A union
 member operation performs the requested native access inside `unsafe`; the
 program is responsible for selecting a field whose object representation and
 lifetime satisfy that access. GTI inserts no runtime check or hidden tag.
+Assigning one member to another that overlaps it stores the value the source
+had before the assignment.
 
 ## 4.6 Arrays And Checked Access
 

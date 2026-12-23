@@ -414,6 +414,16 @@ request becomes the primary location and the library location a related note:
 an error inside prelude or standard-library internals is reported where the
 caller can act on it, including in the editor's per-document diagnostics.
 
+MIR retention rejections discovered after instance checking follow the selected
+HIR call and construction edges as well. A trusted library instance reports
+each first application request, retaining its internal location as a related
+note. Reports from the same application call and rejection kind are combined;
+independent construction or call sites remain separate diagnostics. A library
+error with no traceable written application request keeps its original location.
+Erased-callable errors also name source target arguments which may retain the
+borrow. An incomplete effect summary names possible mutable retaining inputs
+without claiming that a particular store was proven.
+
 Concrete storage-effect queries retain invalid-body diagnostics for this same
 ordinary instance-publication path. They must not short-circuit independent
 body/result-type assertion discovery or publish library-internal locations in

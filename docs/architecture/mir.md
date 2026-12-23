@@ -1569,7 +1569,12 @@ including concrete-class recursive back-edges. Program verification independentl
 derives and compares the complete recipe. Borrowed `PayloadExtract` values are
 places, not owning copies: the verifier checks the exact selected switch edge,
 payload type/access, and source loan; backends spell an address into that original
-variant. Loan conflicts conservatively protect the whole matched enum.
+variant. Switch lowering copies value bindings first, then selects all borrowed
+payload addresses before publishing any sibling loan. Address selection uses
+the original subject authority; an exclusive sibling may suspend it once its
+loan is published. Each subsequent `Borrow` still proves its exact parent and
+selected field. Distinct fields of the same checked alternative are disjoint;
+each payload loan conflicts with replacement or movement of the whole enum.
 Projected payload reborrows name their immediate live parent loan as the
 `Borrow` operand, rather than a read of the parent's value. Identity-only
 canonical containment follows place-valued reference forwarding while still
@@ -2573,6 +2578,15 @@ it in a hidden slot. Verification checks the exact producer, materialization
 and drop before accepting the reference. A local loan found through the
 guard does not by itself identify a range cursor.
 
+Temporary `operator->` and `operator*` projections use this same tracked
+call-result chain. A further accessor such as `at()` can lend a reference to a
+member or element while retaining the exact materialized guard and its stored
+dependency. Descendant reference and view loans end before full-expression
+guard cleanup, on successful execution and failure paths. The ordinary escape,
+access and overlap checks also apply when a mutable dereference operator is
+selected for a fresh receiver; freshness supplies no permission upgrade to a
+read-only projected place.
+
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
 `operator*` step from the binding's use (static semantics, accessor pairs), so
@@ -2912,6 +2926,12 @@ dependency the caller's value holds in that field:
 - A dependent temporary may be the receiver of a text field result. The
   temporary-receiver check admits that target over a publishing construction
   or call in place of an ephemeral-borrow result.
+
+A fresh scalar text value can borrow a shared reference to a text owner
+of the same type. For example, `assume_string_view` can use a view binding
+as its lifetime witness. The staged read borrow must identify that exact
+binding and the new loan must retain its independently verified stored
+owner. A by-value text argument still follows the separate copy relay proof.
 
 A function's `publishedTextFields` (phase 2a) are formals its returned fresh
 value holds in a direct text field. Semantics declares them, and the HIR
@@ -4555,7 +4575,9 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A local shell with a concrete `Stored` owner loan, such as a
+capture, that capture). A borrowing capture through a reference to a carrier
+reborrows the shell and keeps the reference's existing stored dependency alive
+for the lifetime of the closure. A local shell with a concrete `Stored` owner loan, such as a
 view of an owner, a class holding a reference or a borrowing lambda, carries
 the `Stored` loan protecting its owners rather than its own storage. Borrowing
 it lends the shell as an owned local, with no parent, and adds each owner that
@@ -7261,7 +7283,11 @@ end of the full expression.
 
 For a conditional `std::string_view`, lowering keeps the union of the arms'
 stored loans on the loaded result. Each completing arm initializes the same
-hidden slot. The verifier reconstructs the possible shared groups from the
+hidden slot. Actual arm groups are retained even when an earlier expression
+trait describes the view as ownerless. When classifying a call input's held
+loans, a fixed-array initializer contributes the union of its element inputs;
+an unknown element remains unknown and an exclusive element remains exclusive.
+The verifier reconstructs the possible shared groups from the
 initialization operands. This permits conditional join and cleanup only.
 An arm's view made through a transient reference (`r->view()`,
 `holder.get().view()`, a reference local) is a reborrow of that reference,

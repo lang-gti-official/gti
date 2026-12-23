@@ -1,0 +1,17 @@
+// A mutable capture through a local reference retains the carrier and its owner.
+//@ check-pass
+struct Holder { mut int n = 1; Holder() = default; };
+struct C1 {
+  mut Holder& r;
+  C1(mut Holder& r) : r(r) {}
+  mut Holder& get() mut { return this.r; }
+};
+
+int main() {
+  mut Holder holder{};
+  mut C1 c1{holder};
+  mut C1& rc = c1;
+  mut auto f = [mut &rc]() -> void { rc.get().n = 5; };
+  f();
+  return holder.n - 5;
+}

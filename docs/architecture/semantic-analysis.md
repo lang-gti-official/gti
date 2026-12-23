@@ -136,7 +136,9 @@ expansions share the outer macro limits. Procedural MIR work and syntax copying
 share the request's `constexpr-steps`; syntax nodes, bytes, tokens and nesting
 have separate configurable bounds. Cancellation is checked at instruction and
 syntax traversal boundaries. A library failure retains invocation and definition
-traces, and a resource failure identifies its configurable limit.
+traces, and a resource failure identifies its configurable limit. A limit
+reached while validating a call argument or receiver remains a resource failure
+with its execution location; it does not become an argument type error.
 
 A successful procedural result is reused within one analysis. A procedural body
 observes only its definition, the compile limits and its argument tokens (kinds,

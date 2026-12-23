@@ -1,0 +1,37 @@
+// User-defined guards retain the same indirection capability and nested places.
+//@ run-pass
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Row {
+  mut std::string label;
+  Row(std::string label) : label(std::move(label)) {}
+};
+thread_local mut int ended = 0;
+
+class Writer {
+  mut std::vector<Row>& rows;
+public:
+  Writer(mut std::vector<Row>& rows) : rows(rows) {}
+  Writer(Writer& other) = delete;
+  Writer(Writer&& other) = default;
+  std::vector<Row>&<this> operator*() { return this.rows; }
+  mut std::vector<Row>&<this> operator*() mut { return this.rows; }
+  std::vector<Row>&<this> operator->() { return this.rows; }
+  mut std::vector<Row>&<this> operator->() mut { return this.rows; }
+  ~Writer() { ended += 1; }
+};
+Writer write(mut std::vector<Row>& rows) { return Writer(rows); }
+
+int main() {
+  mut std::vector<Row> rows{};
+  rows.push_back(Row(std::string("one")));
+  (*write(rows))[0].label.push_back('s');
+  if (ended != 1 || rows[0].label != "ones") return 1;
+  write(rows)->at(uint64_t(0)).label.push_back('!');
+  if (ended != 2 || rows[0].label != "ones!") return 2;
+  if (write(rows)->at(uint64_t(0)).label.view().size() != uint64_t(5))
+    return 3;
+  return ended - 3;
+}

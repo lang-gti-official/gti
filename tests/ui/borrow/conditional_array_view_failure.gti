@@ -1,0 +1,17 @@
+// Only the selected arm evaluates the view's checked substring operation.
+//@ run-pass
+//@ revisions: literal bounds
+//@[bounds] args: bounds
+//@[bounds] run-fail
+//@[bounds] exit-code: 70
+//@[bounds] stderr-contains: GTI-R0007
+import std.string;
+import std.string_view;
+import std.vector;
+int main(int argc, std::vector<std::string> argv) {
+  std::string owner{"hello"};
+  std::string_view[2] values = {owner.view(), "world"};
+  bool choose = argc > 1;
+  std::string_view result = choose ? values[0].substr(8, 1) : "no";
+  return result == "no" ? 0 : 1;
+}

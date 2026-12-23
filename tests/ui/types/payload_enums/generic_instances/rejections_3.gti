@@ -61,7 +61,7 @@ enum Pair<T> { values(T first, T second) };
 int entry() {
   mut Pair<int32_t> pair = Pair<int32_t>::values(1, 2);
   switch (pair) {
-    case Pair<int32_t>::values(mut auto& first, mut auto& second):  //~ ERROR GTI-S2017
+    case Pair<int32_t>::values(mut auto& first, mut auto& second):
       first = 3;
       second = 4;
       return first + second;

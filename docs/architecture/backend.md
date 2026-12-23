@@ -230,6 +230,13 @@ ABI or permit converting between distinct opaque handle types.
 
 ### Raw Address Representation
 
+LLVM reference formation from a raw class field uses the verified typed raw
+projection chain and the borrow instruction's exact source loan. Shared and
+mutable bindings preserve their checked access; the native reference points at
+the selected field, including nested fields and fixed-array elements. Forming
+the reference does not copy its enclosing object or remove the source-level
+lexical `unsafe` requirement.
+
 An `AddressOf` result with no uses in the verified body's use table needs no
 SSA storage. The C++ backend still evaluates its address expression and emits
 every checked projection and failure successor in MIR order, but discards the

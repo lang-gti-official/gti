@@ -52,7 +52,11 @@ Output is normalised before matching: the copied directory becomes `$DIR`,
 the home `$HOME`,
 the standard library root `$STD`, the `gti` path `gti`, and durations such
 as `0.63s` or `12 ms` become `<time>`. All commands together get 20 s of CPU
-(scaled by `GTI_TEST_TIME_SCALE`); a test that needs more belongs in
+(scaled by `GTI_TEST_TIME_SCALE`). The aggregate includes completed child
+processes and the final command; exceeding it is a CPU timeout even when each
+command exits successfully. Each command also has a wall backstop of four times
+the transcript CPU limit. Reaching that backstop reports a wall timeout rather
+than claiming the measured CPU was over budget. A test that needs more belongs in
 `tests/slow/project/` with a `slow` line (120 s). `--bless` runs every command and rewrites only what it can
 know: each `? N` becomes the actual exit code, and a command with no
 `stdout:`/`stderr:` lines gains a `stderr:` line per diagnostic header it

@@ -1,0 +1,16 @@
+// Sibling payload references keep their owning enum borrowed until last use.
+import std.string;
+import std.utility;
+
+enum class Message { none, text(std::string body, int number) };
+
+int main() {
+  mut Message value = Message::text(std::string("note"), 7);
+  switch (value) {
+  case Message::text(mut auto& body, auto& number): {
+    Message moved = std::move(value); //~ ERROR GTI-S2017
+    return int(body.size()) + number;
+  }
+  default: return 0;
+  }
+}
