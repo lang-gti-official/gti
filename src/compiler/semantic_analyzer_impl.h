@@ -3320,6 +3320,10 @@ private:
   completeBorrowDependencySet(const Expr *expression) const;
 
   [[nodiscard]] std::optional<SemanticBorrowDependencySet>
+  retainedValueBorrowDependencySet(const SemanticType &type,
+                                   const ExprPtr &expression);
+
+  [[nodiscard]] std::optional<SemanticBorrowDependencySet>
   payloadBorrowDependencySet(const Call &call,
                              const EnumeratorRecord &enumerator);
   [[nodiscard]] std::optional<SemanticBorrowDependencySet>
@@ -3391,12 +3395,28 @@ private:
     // When none does, only the parameters written in it supply the result.
     bool classStoresRegion = false;
     // Expanded parameter positions whose written regions supply the result.
+    // For a by-value result naming several regions, the union of theirs.
     std::vector<std::size_t> parameters;
+    // Each region a by-value result names, as `Pair<a, b>` names `a` and
+    // `b`, with the expanded positions that supply that region alone. Holds
+    // only `region` when the result names one region, and also when a class
+    // binder, `this`, `static` or `_` appears among several (the first
+    // region then decides the whole contract).
+    std::vector<std::pair<std::string, std::vector<std::size_t>>>
+        regionParameters;
   };
   [[nodiscard]] ExplicitLifetimeResult
   explicitLifetimeResult(const FunctionDecl &syntax,
                          std::span<const SemanticType> parameterTypes,
                          ClassId ownerClass) const;
+  // The region, in the written result's own names, that a stored reference
+  // path of a by-value result belongs to: read through each carrier field's
+  // lifetime arguments from the class the result names. Empty when the walk
+  // cannot name it (an elided slot, a type parameter, a payload or capture).
+  [[nodiscard]] std::optional<std::string>
+  storedPathResultRegion(const TypeRef &written, const SemanticType &result,
+                         std::span<const StoredField> fields,
+                         bool referent = false) const;
   // A result written with a region.
   [[nodiscard]] static bool
   hasExplicitBorrowContract(const FunctionDecl &syntax);
@@ -3439,6 +3459,15 @@ private:
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
+  // As above for a constructor, whose object under construction is its
+  // mutable receiver.
+  [[nodiscard]] std::vector<DeclaredStore>
+  declaredStores(const ConstructorDecl &syntax, ClassId ownerClass) const;
+  [[nodiscard]] std::vector<DeclaredStore>
+  declaredStores(std::span<const Parameter> parameters,
+                 std::span<const GenericParameter> genericParameters,
+                 const std::optional<RequiresClause> &requiresClause,
+                 ClassId ownerClass, bool receiver, bool mutableReceiver) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;
@@ -3494,6 +3523,75 @@ private:
   // lifetime arguments into the constructor's parameter regions.
   void validateWrittenPatternRegions(const TypeRef &use, const Token &site);
   void validateWrittenConstructionRegions(const VariableDecl &declaration);
+  // RFC 0004 written regions of a value: what the written types it is read
+  // or built from say each reference it carries may live for. A value lives
+  // no longer than every region listed at a position; an empty list knows
+  // nothing about that position.
+  struct WrittenRegionTree {
+    bool known = false;
+    std::string name; // last segment of the written type's name
+    std::vector<std::string> reference;
+    std::vector<std::vector<std::string>> lifetimes;
+    std::vector<WrittenRegionTree> types;
+  };
+  using WrittenRegionBindings =
+      std::vector<std::pair<std::string, std::vector<std::string>>>;
+  using WrittenTypeBindings =
+      std::vector<std::pair<std::string, WrittenRegionTree>>;
+  // The body whose written regions are in scope: its parameters, its
+  // binders and the class's, and the relations it may assume (declared in
+  // each `||` alternative, plus those its signature's types imply).
+  struct WrittenRegionContext {
+    std::vector<const Parameter *> parameters;
+    WrittenRegionBindings scope;
+    std::vector<std::vector<std::pair<std::string, std::string>>> alternatives;
+  };
+  [[nodiscard]] std::optional<WrittenRegionContext> writtenRegionContext();
+  [[nodiscard]] WrittenRegionTree
+  writtenTypeRegions(const TypeRef &type,
+                     const WrittenRegionBindings &lifetimes,
+                     const WrittenTypeBindings &types) const;
+  [[nodiscard]] WrittenRegionTree
+  writtenValueRegions(const WrittenRegionContext &context, const Expr *value,
+                      std::size_t depth = 0);
+  [[nodiscard]] WrittenRegionTree
+  writtenFieldRegions(const WrittenRegionContext &context, const Expr &object,
+                      const Token &field, std::size_t depth);
+  // Binds a member's class binders and type parameters from its receiver's
+  // written regions; false when the receiver's class is not `owner`.
+  bool bindReceiverRegions(const WrittenRegionContext &context,
+                           const Expr &receiver, ClassId owner,
+                           WrittenRegionBindings &lifetimes,
+                           WrittenTypeBindings &types, std::size_t depth);
+  // Binds callee binders from written lifetime arguments; `infer` also
+  // binds the others from the arguments' written regions.
+  void bindCallRegions(const WrittenRegionContext &context,
+                       const std::vector<GenericParameter> &binders,
+                       std::span<const Parameter> parameters,
+                       const std::vector<TypeRef> &written,
+                       std::span<const ExprPtr> arguments, bool infer,
+                       WrittenRegionBindings &lifetimes, std::size_t depth);
+  [[nodiscard]] bool writtenRegionOutlives(const WrittenRegionContext &context,
+                                           const std::string &longer,
+                                           const std::string &shorter) const;
+  // The first region of `value` that does not outlive the region `target`
+  // requires at the same position: {value region, target region}.
+  [[nodiscard]] std::optional<std::pair<std::string, std::string>>
+  writtenRegionMismatch(const WrittenRegionContext &context,
+                        const WrittenRegionTree &value,
+                        const WrittenRegionTree &target) const;
+  // A written region a value holds must outlive the written region of the
+  // place it flows into: a constructor, method or function parameter, a
+  // field it is assigned to, a declared local or the result (GTI-S2127).
+  void validateWrittenRegionFlow(const Expr &expression);
+  void validateWrittenDeclarationRegions(const VariableDecl &declaration);
+  void validateWrittenReturnRegions(const ExprPtr &value);
+  // Whether the construction recorded for this expression selects a
+  // constructor that keeps an argument's referent in the new object through
+  // a declared store, as `Idx(int&<a> x) { this.items.push_back(...); }`.
+  [[nodiscard]] bool constructionKeepsArgumentReferent(const Expr &call) const;
+  // Reports allocating or raw-constructing such an object (GTI-S2045).
+  void reportAllocatedConstructorStore(const Token &at);
   // A receiver written with class lifetime arguments substitutes them into
   // the selected method's parameter regions.
   void validateReceiverCallRegions(const Expr &receiver,
@@ -7267,11 +7365,8 @@ private:
   freshTemporaryMethodSupported(const CallableCandidate &function) const;
 
   [[nodiscard]] bool
-  freshTemporaryMutableArrow(const CallableCandidate &function) const;
+  freshTemporaryMutableIndirection(const CallableCandidate &function) const;
 
-  // `temporary->`, where `operator->` borrows a temporary that itself stores
-  // a reference.
-  [[nodiscard]] bool temporaryCarrierArrow(const Get &member) const;
   // A read-only method that returns one direct text field of its receiver
   // (L-OWN-02).
   [[nodiscard]] bool

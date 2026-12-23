@@ -1,0 +1,12 @@
+// Disjoint payload bindings still exclude replacing their entire owner.
+enum class Pair { empty, pair(int a, int b) };
+
+int main() {
+  mut Pair value = Pair::pair(1, 2);
+  switch (value) {
+  case Pair::pair(mut auto& a, auto& b):
+    value = Pair::empty; //~ ERROR GTI-S2017
+    return a + b;
+  default: return 0;
+  }
+}

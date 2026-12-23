@@ -8,6 +8,29 @@
 
 namespace lang {
 namespace {
+// An unconditional class map must cover its entire reference inventory. This
+// checks shape and access only; callers still prove each source's lifetime.
+template <class Inventory, class FieldSymbols>
+bool normalizeUnconditionalBorrowMap(
+    const Inventory &inventory, FieldSymbols fieldSymbols,
+    std::vector<SemanticLoanDependency> &dependencies) {
+  if (dependencies.size() != inventory.size())
+    return false;
+  for (std::size_t path = 0; path < inventory.size(); ++path) {
+    const auto &required = inventory[path];
+    auto &dependency = dependencies[path];
+    const auto fields = fieldSymbols(required.fields);
+    if (!required.conditions.empty() || !dependency.conditions.empty() ||
+        fields.size() != required.fields.size() ||
+        (dependency.designatedFields != fields &&
+         !(inventory.size() == 1 && dependency.designatedFields.empty())) ||
+        dependency.access != required.reference.referenceAccess)
+      return false;
+    dependency.designatedFields = fields;
+  }
+  return true;
+}
+
 // Inline text storage has one external dependency region shared by its
 // elements. Array nesting changes storage shape, not the signature's region.
 // This classifies capacity only; MIR must still prove each actual publication.
@@ -5525,6 +5548,33 @@ auto SemanticVisitor::Impl::completeBorrowDependencySet(const Expr *expression)
   return std::nullopt;
 }
 
+auto SemanticVisitor::Impl::retainedValueBorrowDependencySet(
+    const SemanticType &type, const ExprPtr &expression)
+    -> std::optional<SemanticBorrowDependencySet> {
+  // Keep the producer's external field origins before binding a local shell.
+  // A later move cannot recover those origins from the shell's own place.
+  auto complete = completeBorrowDependencySet(expression);
+  if (complete && !complete->possibleAlternatives.empty())
+    return complete;
+  if (type.kind != SemanticType::Class || !containsBorrowedState(type))
+    return std::nullopt;
+  const auto inventory = storedReferenceInventory(type);
+  if (!inventory || inventory->empty())
+    return std::nullopt;
+  SemanticBorrowDependencySet retained;
+  retained.dependencies =
+      complete ? complete->dependencies : storedBorrowDependencies(expression);
+  if (!normalizeUnconditionalBorrowMap(
+          *inventory,
+          [&](const auto &fields) { return storedFieldSymbols(type, fields); },
+          retained.dependencies) ||
+      std::any_of(
+          retained.dependencies.begin(), retained.dependencies.end(),
+          [](const auto &dependency) { return !dependency.place.valid(); }))
+    return std::nullopt;
+  return retained;
+}
+
 auto SemanticVisitor::Impl::conditionalReferenceReturn(
     const SemanticType &result, std::span<const SemanticType> parameters,
     const SemanticType &receiver) const -> bool {
@@ -6551,21 +6601,13 @@ auto SemanticVisitor::Impl::payloadBorrowDependencySet(
         // Existing unconditional class carriers supply exact field-origin
         // maps. Conditional inputs require their producer's complete set;
         // a missing map never proves the selected alternative empty.
-        if (input.dependencies.size() != inventory->size())
+        if (!normalizeUnconditionalBorrowMap(
+                *inventory,
+                [&](const auto &fields) {
+                  return storedFieldSymbols(field, fields);
+                },
+                input.dependencies))
           return std::nullopt;
-        for (std::size_t path = 0; path < inventory->size(); ++path) {
-          const auto &required = (*inventory)[path];
-          auto &dependency = input.dependencies[path];
-          const auto fields = storedFieldSymbols(field, required.fields);
-          if (!required.conditions.empty() || !dependency.conditions.empty() ||
-              fields.size() != required.fields.size() ||
-              (dependency.designatedFields != fields &&
-               !(inventory->size() == 1 &&
-                 dependency.designatedFields.empty())) ||
-              dependency.access != required.reference.referenceAccess)
-            return std::nullopt;
-          dependency.designatedFields = fields;
-        }
       }
     }
     for (auto &dependency : input.dependencies) {
@@ -7707,9 +7749,28 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       std::vector<SemanticType> expanded;
       for (const SemanticType &type : parameterTypes)
         SemanticType::appendExpandedArgument(expanded, type);
+      // A result naming several regions relies on its complete per-part
+      // contract. One with an unconditional mutable stored path has none
+      // (see signatureCompleteReturnBorrow), so it keeps its first region's
+      // suppliers alone, which may reject but never permits a swapped part.
+      std::vector<std::size_t> named = lifetime.parameters;
+      if (lifetime.regionParameters.size() > 1 && !reference) {
+        const auto inventory = storedReferenceInventory(returnType);
+        if (!inventory ||
+            (std::none_of(inventory->begin(), inventory->end(),
+                          [](const StoredReferencePath &path) {
+                            return !path.conditions.empty();
+                          }) &&
+             std::any_of(inventory->begin(), inventory->end(),
+                         [](const StoredReferencePath &path) {
+                           return path.reference.referenceAccess ==
+                                  AccessMode::Mutable;
+                         })))
+          named = lifetime.regionParameters.front().second;
+      }
       const auto regionSuppliers = [&] {
         std::vector<std::size_t> suppliers;
-        for (const std::size_t position : lifetime.parameters) {
+        for (const std::size_t position : named) {
           if (position >= expanded.size()) {
             suppliers.push_back(position);
             continue;
@@ -10644,6 +10705,11 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
   if (!expression) {
     return;
   }
+  // Sequenced read collection can revisit an entire flat operator tree,
+  // independently of the expression analysis that produced its facts.
+  if (nativeStackNearlyExhausted())
+    return onFreshNativeStack(
+        [&] { appendTransientReadPlaces(expression, places, productions); });
 
   const auto appendProduction = [&](TransientBorrowProduction production) {
     if (production.place.root == 0 && !production.place.receiver) {
@@ -15149,6 +15215,12 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
               expr, element.classId, element.arguments, element.valueArguments,
               constructorArguments, expr.paren(), false, false, nullptr, false,
               ownedConstruction);
+        if (!ownedConstruction && element.kind == SemanticType::Class &&
+            constructionKeepsArgumentReferent(expr)) {
+          reportAllocatedConstructorStore(expr.paren());
+          currentType = SemanticType::Unknown;
+          return;
+        }
         // An argument pack holds copies that last for the call, so the object
         // cannot keep a reference to one.
         const auto *construction =
@@ -16259,6 +16331,11 @@ auto SemanticVisitor::Impl::analyzeUniqueOwnerIntrinsicCall(
         analyzeConstructorCallArguments(
             expr, pointeeType.classId, pointeeType.arguments,
             pointeeType.valueArguments, *arguments, expr.paren());
+        if (constructionKeepsArgumentReferent(expr)) {
+          reportAllocatedConstructorStore(expr.paren());
+          currentType = SemanticType::Unknown;
+          return;
+        }
       }
     }
 

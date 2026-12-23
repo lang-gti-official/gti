@@ -4256,6 +4256,7 @@ public:
                            const MirInstruction &stage) const {
     if ((stage.kind != MirInstructionKind::Load &&
          stage.kind != MirInstructionKind::Assign &&
+         stage.kind != MirInstructionKind::Borrow &&
          stage.kind != MirInstructionKind::CallInput) ||
         stage.receiver || stage.functionTarget || stage.constructorTarget ||
         stage.bodyTarget || stage.lambdaTarget || stage.nativeCalleeType)
@@ -4272,6 +4273,23 @@ public:
       }
       return false;
     };
+    if (stage.kind == MirInstructionKind::Borrow) {
+      const auto *loan = stage.loan ? mir.findLoan(*stage.loan) : nullptr;
+      if (stage.tombstone || !stage.rawMemoryAccess || !loan ||
+          stage.info.category != ValueCategory::Place ||
+          stage.operands.size() != 1)
+        return false;
+      const auto &input = stage.operands.front();
+      const auto *place = mir.findPlace(input.place);
+      return place && field(place->id) && loan->source == place->id &&
+             input.kind == (loan->access == AccessMode::Mutable
+                                ? MirOperandKind::BorrowWrite
+                                : MirOperandKind::BorrowRead) &&
+             !input.value && !input.loan && !input.literal &&
+             input.type == place->type && stage.info.type == place->type &&
+             (loan->access != AccessMode::Mutable ||
+              place->access == AccessMode::Mutable);
+    }
     // A by-value argument copied from a field read through the pointer is the
     // same read a Load of that field performs, published into the argument's
     // prepared slot. Only a copyable field type reaches this stage; a

@@ -1,0 +1,49 @@
+// Failure releases the guard before earlier cleanup; a failed RHS keeps the element.
+//@ run-fail
+//@ revisions: bounds argument rhs
+//@[bounds] args: bounds
+//@[argument] args: argument
+//@[rhs] args: rhs
+//@ exit-code: 70
+//@ stdout: released
+//@ stdout: one
+//@[bounds] stderr-contains: index_out_of_bounds
+//@[argument] stderr-contains: division_by_zero
+//@[rhs] stderr-contains: division_by_zero
+import std.io;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+
+using Names = std::ref_cell<std::vector<std::string>>;
+
+class Probe {
+  std::shared_ptr<Names> cell;
+public:
+  Probe(std::shared_ptr<Names> cell) : cell(std::move(cell)) {}
+  ~Probe() {
+    std::println(this.cell->try_borrow_mut() ? "released" : "held");
+    auto reader = this.cell->borrow();
+    std::println(reader->at(uint64_t(0)).view());
+  }
+};
+int divide(int by) { return 1 / by; }
+int observe(std::string_view text, int later) { return int(text.size()) + later; }
+std::string replacement(int by) {
+  int checked = divide(by);
+  return std::string("changed");
+}
+
+int main(int argc, std::vector<std::string> argv) {
+  auto cell = std::make_shared<Names>(std::vector<std::string>());
+  cell->borrow_mut()->push_back(std::string("one"));
+  Probe probe{cell.clone()};
+  if (argv[1] == "bounds")
+    return int(cell->borrow()->at(uint64_t(4)).view().size());
+  if (argv[1] == "argument")
+    return observe(cell->borrow()->at(uint64_t(0)).view(), divide(0));
+  (*cell->borrow_mut())[0] = replacement(0);
+  return 0;
+}

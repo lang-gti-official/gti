@@ -1,0 +1,39 @@
+// A constructed object keeps every argument its constructor may store borrowed.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  Idx(int&<a> x, int&<a> y) {
+    this.items.push_back(View<a>(x));
+    this.items.push_back(View<a>(y));
+  }
+  int first() { return this.items[0].get(); }
+};
+int one_argument() {
+  mut int x = 40;
+  Idx<_> idx{x};
+  x = 1;  //~ ERROR GTI-S2017
+  return idx.first();
+}
+int second_argument() {
+  int x = 40;
+  mut int y = 2;
+  Idx<_> idx = Idx<_>(x, y);
+  y = 3;  //~ ERROR GTI-S2017
+  return idx.first();
+}
+int after_move() {
+  mut int x = 40;
+  Idx<_> idx{x};
+  Idx<_> moved = std::move(idx);
+  x = 4;  //~ ERROR GTI-S2017
+  return moved.first();
+}
+int main() { return one_argument() + second_argument() + after_move(); }

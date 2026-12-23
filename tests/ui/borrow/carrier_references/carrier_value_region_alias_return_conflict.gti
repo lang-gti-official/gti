@@ -1,0 +1,20 @@
+// A returned field alias still keeps its owner borrowed at the caller.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+
+int&<b> second_alias<lifetime a, lifetime b>(Pair<a, b> pair) {
+  int& selected = pair.second;
+  return selected;
+}
+
+int main() {
+  int one = 20;
+  mut int two = 300;
+  int& result = second_alias(Pair<_, _>(one, two));
+  two = 400; //~ ERROR GTI-S2017
+  return result;
+}

@@ -1,0 +1,14 @@
+// A conditional view keeps all possible live owner-backed suppliers.
+//@ run-pass
+import std.string;
+import std.string_view;
+int check(bool choose) {
+  std::string first{"hello"};
+  std::string second{"world"};
+  std::string_view[2] a = {first.view(), second.view()};
+  std::string_view result = choose ? a[0].substr(0, 2) : a[1].substr(0, 2);
+  std::string_view copy = result;
+  std::string_view mixed = choose ? a[0].substr(1, 3) : "literal";
+  return copy == (choose ? "he" : "wo") && mixed == (choose ? "ell" : "literal") ? 0 : 1;
+}
+int main() { return check(true) + check(false); }

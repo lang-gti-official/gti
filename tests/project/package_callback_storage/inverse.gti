@@ -1,0 +1,8 @@
+import gears;
+
+int writer(int value) {
+    gears::package_total = 1;
+    return value;
+}
+
+int main() { return gears::hold(gears::Step(writer), 9); }

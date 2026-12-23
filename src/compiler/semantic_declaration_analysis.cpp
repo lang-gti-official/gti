@@ -7985,6 +7985,15 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
     }
     const auto dependencies =
         storedReferencePaths(SemanticType::classType(owner.id));
+    // A class with a stored reference field takes its constructors' suppliers
+    // from their field initializers. Only a class without one lets a
+    // constructor's declared stores into the object name them.
+    if (!dependencies.empty())
+      for (ConstructorInfo &constructor : owner.constructors)
+        std::erase_if(constructor.declaredStores,
+                      [](const DeclaredStore &store) {
+                        return store.destination == 0 && store.referent;
+                      });
     if (std::any_of(
             dependencies.begin(), dependencies.end(),
             [](const auto &path) { return !path.conditions.empty(); })) {
@@ -10784,6 +10793,7 @@ auto SemanticVisitor::Impl::collectMembers(const StmtList &members,
         continue;
       }
 
+      info.declaredStores = declaredStores(*constructor, owner.id);
       owner.constructors.emplace_back(std::move(info));
       continue;
     }

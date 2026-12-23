@@ -1,0 +1,26 @@
+// A temporary writer lends mutable elements through both indirection forms.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+import std.vector;
+
+using Names = std::ref_cell<std::vector<std::string>>;
+
+std::string replacement(Names& names) {
+  return names.try_borrow() ? std::string("released") : std::string("kept");
+}
+
+int main() {
+  Names names{std::vector<std::string>()};
+  names.borrow_mut()->push_back(std::string("one"));
+  (*names.borrow_mut())[0].push_back('s');
+  if (names.borrow()->at(uint64_t(0)) != "ones") return 1;
+  names.borrow_mut()->at(uint64_t(0)).push_back('!');
+  if ((*names.borrow())[0] != "ones!") return 2;
+  (*names.borrow_mut())[0] = replacement(names);
+  if (names.borrow()->at(uint64_t(0)) != "kept") return 3;
+  names.borrow_mut()->at(uint64_t(0)) = std::string("final");
+  if ((*names.borrow())[0].view() != "final") return 4;
+  if (!names.try_borrow_mut()) return 5;
+  return 0;
+}

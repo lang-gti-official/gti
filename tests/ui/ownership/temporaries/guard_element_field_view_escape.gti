@@ -1,0 +1,17 @@
+// A user field-view result retains the temporary guard, independently of ref errors.
+import std.ref_cell;
+import std.string;
+import std.string_view;
+
+struct Text {
+  mut std::string value{};
+  Text() = default;
+  std::string_view view() { return this.value.view(); }
+};
+
+int main() {
+  std::ref_cell<Text> cell{Text()};
+  cell.borrow_mut()->value = std::string("one");
+  std::string_view held = cell.borrow()->view(); //~ ERROR GTI-S2045
+  return held[0] == 'o' ? 0 : 1;
+}

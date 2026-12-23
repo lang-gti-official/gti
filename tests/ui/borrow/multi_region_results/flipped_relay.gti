@@ -1,0 +1,34 @@
+// A result whose regions a callee lists in another order relays each part
+// to the caller's matching region. Rust accepts the same relays.
+//@ run-pass
+//@ exit-code: 0
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+Pair<d, c> flip<lifetime c, lifetime d>(int&<c> u, int&<d> v) {
+  return Pair<d, c>(v, u);
+}
+Pair<b, a> relay<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return flip(x, y);
+}
+Pair<a, a> same<lifetime a>(int&<a> x, int&<a> y) { return flip(x, x); }
+Pair<b, b> second_only<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return flip(y, y);
+}
+Pair<a, a> unnamed<lifetime a>(int& x, int&<a> y) { return flip(y, y); }
+int main() {
+  int x = 1;
+  int y = 20;
+  Pair<_, _> p = relay(x, y);
+  Pair<_, _> q = same(x, y);
+  Pair<_, _> r = second_only(x, y);
+  Pair<_, _> s = unnamed(x, y);
+  return p.first == 20 && p.second == 1 && q.sum() == 2 && r.sum() == 40 &&
+                 s.sum() == 40
+             ? 0
+             : 1;
+}

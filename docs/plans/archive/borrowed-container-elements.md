@@ -111,6 +111,76 @@ The explicit boundaries above remain unsupported; this does not claim the
 whole RFC is complete, or that the local implementation has been published,
 integrated or released.
 
+## M6 part B1: several result regions and constructor stores
+
+RFC 0003 slice M6 is split between returned containers (part A: the callee
+return check and caller loans for container and opaque results) and part B,
+which adds per-path precision for results with fields. B1 needs nothing from
+part A and covers:
+
+- By-value results naming several regions. Each stored-reference path of the
+  result is supplied only by its own region's parameters, so
+  `Pair<a, b> make<lifetime a, lifetime b>(int&<a>, int&<b>)` is accepted,
+  callers keep exactly the named suppliers borrowed, and swapped or unnamed
+  suppliers are GTI-S2127. MIR verifies each narrower per-path claim against
+  the reconstructed return flow. A claim it cannot reconstruct is refused
+  (GTI-S2127), not trusted. Every factory with two distinct regions was
+  GTI-S2085 before.
+- A return borrowing a parameter that no result region names, from a region
+  several parameters share, is GTI-S2127. It was an internal error.
+- Constructor declared stores into the object. A read-only reference
+  parameter in one of the class's regions may have its referent kept in the
+  object, such as in a container field's element. Each construction then
+  keeps the argument borrowed. An element of a local container cannot be
+  such an argument (GTI-S2045), as for a `mut` method. This applies only to
+  classes without a stored reference field.
+- Such an object fails closed at a container: passing it to a `mut` method
+  whose stores the analysis cannot follow (`push_back`, `insert`) is
+  GTI-S2045. This lifts once part A's transfer (#1202) moves a value's
+  borrow groups into the container it is stored in. Assigning it to an
+  element or a field reached through one, passing it to a `mut` reference
+  parameter (`std::swap(t, v[0])`) and allocating it
+  (`std::make_unique`, `std::make_shared`) are GTI-S2045 for the same
+  reason: `std::exchange` or `std::swap` could move it back out of the
+  element without its borrow. Part A also owns the same loss
+  for a `mut` method's store (`Idx2<_> i{}; i.add(x);
+  v.push_back(std::move(i));`), which main accepts.
+- A borrow read through an element such an object stores also fails closed
+  (GTI-S2045), because MIR cannot tell which constructor argument the
+  element borrows. Base rejected the construction itself (GTI-S2045), so
+  neither restriction removes an accepted program.
+- Written-region flow. Arguments, field assignments, local initializers and
+  returned values must outlive the destination's written regions
+  (GTI-S2127). This checks the element a constructor stores, and each part
+  of a by-value parameter with several regions, which now supplies only its
+  own region's result parts, including through an inferred, typed or
+  reference local, a getter or a generic relay (`T gid<T>(T)`): MIR follows
+  each part to the owner it came from, using a callee's own shown flow when
+  its contract is wider. Before this change both were unchecked:
+  `swap_parts(Pair<a, b> p)` returning `Pair<a, b>(p.second, p.first)` was
+  accepted and could leave a dangling reference.
+
+The tests are in `tests/ui/borrow/multi_region_results` and
+`tests/ui/borrow/constructor_declared_stores`.
+
+Part B2 builds on part A's caller loans and stays unpublished until part A is
+integrated. It covers aggregate, nested and by-value container results, a
+container moved through a by-value parameter and returned, and container
+results with several regions. The following are still rejected:
+
+- Results with several regions that are relayed through a recursive call
+  or a virtual call. B1 accepts those wrapped in another constructor or
+  relayed through a generic by-value function.
+- Method results that mix a class region with a region of their own.
+- Constructor stores of `mut` references, or of elements whose destructor
+  reads the borrow.
+- Returning an object built through constructor stores, borrowing
+  through an element it stores, or pushing one into a container.
+- A carrier whose second part borrows a container element keeps the
+  container borrowed for the binding's whole scope (GTI-S2017). Before this
+  change the `make(x, ys[0])` form was GTI-S2085 and the constructor form
+  (`Pair<_, _> p{x, ys[0]};`) an internal error.
+
 ## Integration reconciliation
 
 The local stage was completed at `248de0e9d`. Integration merges main at

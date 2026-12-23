@@ -1,0 +1,33 @@
+// A later operand observes the live writer and the assigned value.
+//@ run-pass
+struct Counter {
+  mut int value = 0;
+
+public:
+  Counter() = default;
+};
+
+thread_local mut int ended = 0;
+
+// Stores an exclusive borrow.
+class Writer {
+  mut Counter& counter;
+
+public:
+  Writer(mut Counter& counter) : counter(counter) {}
+  Writer(Writer& other) = delete;
+  Writer(Writer&& other) = default;
+  Counter& operator->() { return this.counter; }
+  mut Counter& operator->() mut { return this.counter; }
+  ~Writer() { ended += 1; }
+};
+
+Writer write(mut Counter& counter) { return Writer(counter); }
+
+int main() {
+  mut Counter counter{};
+  int result = (write(counter)->value = 42) + ended;
+  if (result != 42 || ended != 1) { return 1; }
+  if (counter.value != 42) { return 2; }
+  return 0;
+}

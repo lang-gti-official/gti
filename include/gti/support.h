@@ -28,8 +28,10 @@ void installCrashHandlers(std::string_view toolName);
 
 // Native stack for the compiler's recursive compile-time work.
 //
-// Constant evaluation, staged constexpr analysis, macro expansion and the
-// HIR/MIR lowering of expanded bodies recurse on the native stack once per
+// Semantic expression and transient-read analysis can follow flat operator
+// trees deeper than the parser's grammar-nesting limit. Constant evaluation,
+// staged constexpr analysis, macro expansion and the HIR/MIR lowering of
+// expanded bodies also recurse on the native stack once per
 // nested call or expansion, so how deep they may go is a configurable
 // language limit (CompileLimits), never a property of the host thread. Each
 // such recursion boundary checks nativeStackNearlyExhausted (or uses

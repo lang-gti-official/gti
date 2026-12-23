@@ -1271,6 +1271,26 @@ bool callBorrowsExclusiveInput(const MirBody &body, const MirInstruction &call,
       if (definition->kind == MirInstructionKind::Compute &&
           definition->operands.empty() && definition->literal)
         return held;
+      // A fixed-array value holds the union of its element inputs. Preserve
+      // unknown and exclusive elements; a literal-only initializer holds no
+      // loans, just as a direct literal does. Projected stores above still
+      // make an uncarried binding unknown.
+      if (definition->kind == MirInstructionKind::Compute &&
+          definition->operation == MirOperation::Aggregate &&
+          definition->info.type.kind == SemanticType::Array &&
+          definition->info.type.arguments.size() == 1 &&
+          definition->info.type.arrayLengthParameterId == 0 &&
+          definition->operands.size() == definition->info.type.arrayLength) {
+        for (const auto &element : definition->operands) {
+          if (element.type != definition->info.type.arguments.front())
+            return std::nullopt;
+          const HeldLoans contents = heldLoansFrom(element, step + 1);
+          if (!contents)
+            return std::nullopt;
+          held.insert(held.end(), contents->begin(), contents->end());
+        }
+        return held;
+      }
       if ((definition->kind != MirInstructionKind::CallInput &&
            definition->kind != MirInstructionKind::Move &&
            definition->kind != MirInstructionKind::Load) ||
@@ -4232,8 +4252,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         const auto *target = body.findPlace(*instruction.destination);
         if (target && target->root == MirPlaceRootKind::Temporary &&
             target->projections.empty() &&
-            target->type.kind == SemanticType::StringView &&
-            target->traits.containsBorrowedState)
+            target->type.kind == SemanticType::StringView)
           for (const auto id : *inputs->second)
             if (mirPlainSharedDependency(body.findLoan(id), false))
               conditionalViewDependencies.insert(id);
@@ -4925,10 +4944,47 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                formal.type.referenceAccess ==
                                    AccessMode::ReadOnly;
                       });
+              // The referent behind a stored reference of a by-value carrier
+              // formal is the caller's storage that the formal's entry group
+              // names. A shared additional dependency on it needs no loan of
+              // this body's own, as a reference formal's referent needs none.
+              const bool independentCarrierReferent =
+                  authority == 0 && sourcePlace != nullptr &&
+                  dependency != loan.additionalDependencies.end() &&
+                  dependency->access == AccessMode::ReadOnly &&
+                  sourcePlace->root == MirPlaceRootKind::Binding &&
+                  sourcePlace->initiallyAvailable &&
+                  sourcePlace->projections.size() >= 2 &&
+                  sourcePlace->projections.back().kind ==
+                      MirProjectionKind::Dereference &&
+                  std::all_of(sourcePlace->projections.begin(),
+                              std::prev(sourcePlace->projections.end()),
+                              [](const auto &projection) {
+                                return projection.kind ==
+                                       MirProjectionKind::Field;
+                              }) &&
+                  std::any_of(
+                      body.loans.begin(), body.loans.end(),
+                      [&](const MirLoan &group) {
+                        const auto *origin = body.findPlace(group.source);
+                        return group.entry &&
+                               group.kind == MirLoanKind::Stored &&
+                               origin != nullptr &&
+                               origin->root == MirPlaceRootKind::Binding &&
+                               origin->binding == sourcePlace->binding &&
+                               origin->projections.empty() &&
+                               origin->initiallyAvailable &&
+                               origin->type.kind != SemanticType::Reference &&
+                               std::find(group.carriers.begin(),
+                                         group.carriers.end(),
+                                         sourcePlace->binding) !=
+                                   group.carriers.end();
+                      });
               if (loan.kind == MirLoanKind::Stored && !loan.entry &&
                   !loan.escapes && child != loan.source &&
                   ((authority != 0 && authority != loan.parent) ||
-                   independentOwnedInput || independentReadOnlyFormal))
+                   independentOwnedInput || independentReadOnlyFormal ||
+                   independentCarrierReferent))
                 return false;
               // A call result several inputs may own retains each further
               // input under that input's own authority, as a stored loan
@@ -4937,7 +4993,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               if (loan.kind == MirLoanKind::CallResult && !loan.entry &&
                   !loan.escapes && child != loan.source &&
                   ((authority != 0 && authority != loan.parent) ||
-                   independentOwnedInput || independentReadOnlyFormal))
+                   independentOwnedInput || independentReadOnlyFormal ||
+                   independentCarrierReferent))
                 return false;
               return std::none_of(
                   parentSources.begin(), parentSources.end(),
@@ -8905,6 +8962,28 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                      instruction.borrowArgument < instruction.operands.size()) {
             selectedOriginFromParent = operandFromParent(
                 instruction.operands[instruction.borrowArgument]);
+            // A result whose parts several arguments supply publishes its
+            // primary path through that path's own supplier, which need not
+            // be the summary's first borrowed argument (`flip(x, y)` storing
+            // `y` in its first part).
+            const auto &derived = body.loans[loan - 1];
+            if (!selectedOriginFromParent &&
+                instruction.kind == MirInstructionKind::Call &&
+                derived.kind == MirLoanKind::Stored)
+              for (const auto &field : instruction.borrowFields)
+                if (field.origin == BorrowOriginKind::Argument &&
+                    field.parameter != instruction.borrowArgument &&
+                    field.parameter < instruction.operands.size() &&
+                    field.resultFields == derived.designatedFields &&
+                    field.resultConditions == derived.conditions &&
+                    std::find(instruction.borrowArguments.begin(),
+                              instruction.borrowArguments.end(),
+                              field.parameter) !=
+                        instruction.borrowArguments.end() &&
+                    operandFromParent(instruction.operands[field.parameter])) {
+                  selectedOriginFromParent = true;
+                  break;
+                }
           }
           // Payload fields are independently bound to their exact ordered
           // argument facts by program verification. This body-local check
@@ -18332,6 +18411,18 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       if (instruction.kind == MirInstructionKind::Borrow) {
         const MirLoan &produced = body.loans[*instruction.loan - 1];
         const MirOperand &source = instruction.operands.front();
+        if (const auto alias =
+                mir_detail::byValueFormalStoredFieldAlias(body, produced)) {
+          const bool exactField =
+              produced.parent == 0 || produced.parent == alias->entry->id;
+          if (source.value != 0 ||
+              (exactField
+                   ? source.place != alias->referent
+                   : source.place != 0 && source.place != produced.source))
+            return failure(body, owner,
+                           "stored field alias changes its referent address",
+                           block.id, instruction.id);
+        }
         if (produced.kind == MirLoanKind::Return &&
             source.kind == MirOperandKind::Loan &&
             body.loans[source.loan - 1].storedDependency !=
@@ -18649,6 +18740,10 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               instruction.hirValue != produced.producedBy)
             return false;
           const MirLoan *retained = body.findLoan(source.loan);
+          const auto storedFieldAlias =
+              retained == nullptr
+                  ? std::nullopt
+                  : mir_detail::byValueFormalStoredFieldAlias(body, *retained);
           // Local reference aliases and accessor results retain their
           // caller-owned entry ancestry. Each local selection/borrow keeps
           // its own activation proof until this exact publication boundary.
@@ -18690,11 +18785,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           if (retained == nullptr || retained->id == produced.id ||
               retained->kind != MirLoanKind::Local ||
               (!retained->referenceSelection && !parameterChild &&
-               !receiverChild) ||
+               !storedFieldAlias && !receiverChild) ||
               retained->entry || retained->escapes ||
               retained->producedBy == 0 ||
               retained->producedBy != instruction.hirValue ||
-              publicationSource != produced.source ||
+              (storedFieldAlias ? storedFieldAlias->referent
+                                : publicationSource) != produced.source ||
               retained->storedDependency != produced.storedDependency ||
               retained->additionalDependencies !=
                   produced.additionalDependencies ||

@@ -1,0 +1,18 @@
+// Raw reference formation still requires lexical unsafe and mutable pointer access.
+//@ check-fail
+struct Counter {
+  mut int value = 4;
+  Counter() = default;
+};
+struct Holder {
+  mut Counter counter{};
+  Holder() = default;
+};
+void outside(mut Holder* pointer) {
+  mut Counter& alias = pointer->counter; //~ ERROR GTI-S2055
+}
+void readonly(const Holder* pointer) {
+  unsafe {
+    mut Counter& alias = pointer->counter; //~ ERROR GTI-S2017
+  }
+}

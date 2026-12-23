@@ -1,0 +1,39 @@
+// Raw member references retain nested and array projections and shared access.
+//@ run-pass
+struct Counter {
+  mut int value = 4;
+  Counter() = default;
+  void operator+=(int n) mut { this.value += n; }
+};
+struct Nested {
+  mut int prefix = 90;
+  mut Counter counter{};
+  mut int values[2] = {7, 9};
+  Nested() = default;
+};
+struct Holder {
+  mut int prefix = 70;
+  mut Nested nested{};
+  Holder() = default;
+};
+void add(mut Counter& counter) { counter += 3; }
+int main() {
+  mut Holder holder{};
+  unsafe {
+    mut Holder* pointer = &holder;
+    {
+      mut Counter& alias = pointer->nested.counter;
+      add(alias);
+      alias += 2;
+    }
+    {
+      mut int& element = pointer->nested.values[1];
+      element += 5;
+    }
+    const Holder* shared = &holder;
+    Counter& read = shared->nested.counter;
+    int& first = shared->nested.values[0];
+    return read.value == 9 && first == 7 && holder.nested.values[1] == 14 &&
+           holder.prefix == 70 && holder.nested.prefix == 90 ? 0 : 1;
+  }
+}
