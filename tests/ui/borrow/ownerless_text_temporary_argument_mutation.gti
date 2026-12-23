@@ -1,0 +1,10 @@
+// One owner-backed branch cannot use the ownerless-input producer proof.
+import std.string;
+import std.string_view;
+int mutate(mut std::string& owner) { owner.clear(); return 0; }
+int observe(std::string_view& value, int extra) { return int(value.size()) + extra; }
+int selected(bool choose) {
+  mut std::string owner{"world"};
+  return observe((choose ? "hello" : owner.view()).substr(0, 2), mutate(owner)); //~ ERROR GTI-S2017
+}
+int main() { return selected(false); }

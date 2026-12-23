@@ -1,0 +1,31 @@
+// Bounds failure preserves the old view for observing cleanup; success publishes the new view.
+//@ run-pass
+//@ revisions: ok bounds
+//@[ok] stdout: old0
+//@[ok] stdout: new1
+//@[bounds] args: bounds
+//@[bounds] run-fail
+//@[bounds] exit-code: 70
+//@[bounds] stdout: old0
+//@[bounds] stdout: old1
+//@[bounds] stderr-contains: GTI-R0007
+import std.string;
+import std.string_view;
+import std.vector;
+struct Cells {
+  mut std::string_view[2] values;
+  Cells(std::string_view text) : values({text, text}) {}
+  ~Cells() {
+    if (this.values[0][0] == 'o') std::println("old0");
+    else std::println("new0");
+    if (this.values[1][0] == 'o') std::println("old1");
+    else std::println("new1");
+  }
+};
+int main(int argc, std::vector<std::string> argv) {
+  std::string first{"old"};
+  std::string second{"new"};
+  mut Cells cells{first.view()};
+  cells.values[argc] = second.view();
+  return 0;
+}

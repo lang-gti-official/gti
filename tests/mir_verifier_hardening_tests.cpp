@@ -1,8 +1,10 @@
 // MIR verification is the authority on what reaches a backend. Each check
 // forges one verified program the way its issue describes and requires
 // verification to reject it, so no backend admits the malformed MIR.
+#include "../src/compiler/mir_carrier_flow.h"
 #include "mir_test_fixture.h"
 
+#include <cstdlib>
 #include <functional>
 
 namespace {
@@ -174,6 +176,94 @@ int main() {
     }
   expect(dereferences != 0 && fields != 0,
          "#339 fixture has this.<field>.<field>.* places");
+}
+
+// A view's clear aggregate trait cannot erase the exact Stored dependency
+// its producer published. The temporary shell still belongs to that producer.
+void checkTemporaryTextArgumentDependencies() {
+  const auto frontend =
+      analyzeWithStandardLibrary("temporary-text-arguments.gti", R"(
+import std.string_view;
+int observe(std::string_view& value) { return int(value.size()); }
+int main() {
+  std::string_view[2] values = {"hello", "world"};
+  return observe(values[0].substr(0, 2)) +
+         observe(values[1].substr(0, 3));
+}
+)");
+  expect(frontend.canGenerateCode(),
+         "#1111 temporary array view arguments verify");
+  if (!frontend.canGenerateCode())
+    return;
+  const lang::MirFunctionInstance *owner = nullptr;
+  std::vector<lang::MirLoanId> arguments;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto *declaration =
+        frontend.semantics.findFunction(function.declaration);
+    if (!declaration || declaration->qualifiedName != "main")
+      continue;
+    std::vector<lang::MirLoanId> found;
+    for (const auto &loan : function.body.loans)
+      if (loan.kind == lang::MirLoanKind::CallArgument && loan.storedDependency)
+        found.push_back(loan.id);
+    if (found.size() == 2) {
+      owner = &function;
+      arguments = std::move(found);
+      break;
+    }
+  }
+  expect(owner != nullptr, "both temporary text shells retain producer groups");
+  if (!owner)
+    return;
+  const auto first = arguments.front();
+  const auto second = arguments.back();
+  const auto *place =
+      owner->body.findPlace(owner->body.findLoan(first)->source);
+  expect(place && !place->traits.containsBorrowedState,
+         "the regression exercises a clear trait with a real Stored group");
+  const auto rejected = [&](auto mutation) {
+    auto forged = frontend.mir;
+    auto *function = const_cast<lang::MirFunctionInstance *>(
+        forged.findFunctionInstance(owner->id));
+    mutation(function->body);
+    expect(lang::rebuildMirValueUses(function->body),
+           "temporary text mutation keeps a valid SSA use inventory");
+    return !lang::verifyMirProgram(forged).valid();
+  };
+  expect(rejected([&](auto &body) {
+           body.loans[first - 1].storedDependency =
+               body.loans[second - 1].storedDependency;
+         }),
+         "a temporary text shell cannot retain another producer's group");
+  expect(rejected([&](auto &body) {
+           body.loans[first - 1].storedDependency = 0;
+           expect(!lang::verifyMirBody(body).valid(),
+                  "body verification independently requires the proven text "
+                  "dependency despite its clear trait");
+         }),
+         "a temporary text shell cannot omit its producer dependency");
+  expect(rejected([&](auto &body) {
+           body.loans[first - 1].producedBy = body.loans[second - 1].producedBy;
+         }),
+         "a temporary text shell keeps its exact producing call identity");
+  expect(rejected([&](auto &body) {
+           lang::MirInstructionId next = 1;
+           for (const auto &block : body.blocks)
+             for (const auto &instruction : block.instructions)
+               next = std::max(next, instruction.id + 1);
+           for (auto &block : body.blocks)
+             for (auto stage = block.instructions.begin();
+                  stage != block.instructions.end(); ++stage)
+               if (stage->kind == lang::MirInstructionKind::CallInput &&
+                   stage->loan == first) {
+                 block.instructions.insert(
+                     stage, {.id = next,
+                             .kind = lang::MirInstructionKind::EndBorrow,
+                             .loan = body.loans[first - 1].storedDependency});
+                 return;
+               }
+         }),
+         "a producer dependency cannot end before its temporary argument");
 }
 
 // Issue #340: a stage-publishing field initializer cannot be completed by an
@@ -516,94 +606,6 @@ void checkStoredCarrierReferenceReturns() {
          "the fixture publishes a direct and an aliased carrier return");
 }
 
-// A view's clear aggregate trait cannot erase the exact Stored dependency
-// its producer published. The temporary shell still belongs to that producer.
-void checkTemporaryTextArgumentDependencies() {
-  const auto frontend =
-      analyzeWithStandardLibrary("temporary-text-arguments.gti", R"(
-import std.string_view;
-int observe(std::string_view& value) { return int(value.size()); }
-int main() {
-  std::string_view[2] values = {"hello", "world"};
-  return observe(values[0].substr(0, 2)) +
-         observe(values[1].substr(0, 3));
-}
-)");
-  expect(frontend.canGenerateCode(),
-         "#1111 temporary array view arguments verify");
-  if (!frontend.canGenerateCode())
-    return;
-  const lang::MirFunctionInstance *owner = nullptr;
-  std::vector<lang::MirLoanId> arguments;
-  for (const auto &function : frontend.mir.functionInstances()) {
-    const auto *declaration =
-        frontend.semantics.findFunction(function.declaration);
-    if (!declaration || declaration->qualifiedName != "main")
-      continue;
-    std::vector<lang::MirLoanId> found;
-    for (const auto &loan : function.body.loans)
-      if (loan.kind == lang::MirLoanKind::CallArgument && loan.storedDependency)
-        found.push_back(loan.id);
-    if (found.size() == 2) {
-      owner = &function;
-      arguments = std::move(found);
-      break;
-    }
-  }
-  expect(owner != nullptr, "both temporary text shells retain producer groups");
-  if (!owner)
-    return;
-  const auto first = arguments.front();
-  const auto second = arguments.back();
-  const auto *place =
-      owner->body.findPlace(owner->body.findLoan(first)->source);
-  expect(place && !place->traits.containsBorrowedState,
-         "the regression exercises a clear trait with a real Stored group");
-  const auto rejected = [&](auto mutation) {
-    auto forged = frontend.mir;
-    auto *function = const_cast<lang::MirFunctionInstance *>(
-        forged.findFunctionInstance(owner->id));
-    mutation(function->body);
-    expect(lang::rebuildMirValueUses(function->body),
-           "temporary text mutation keeps a valid SSA use inventory");
-    return !lang::verifyMirProgram(forged).valid();
-  };
-  expect(rejected([&](auto &body) {
-           body.loans[first - 1].storedDependency =
-               body.loans[second - 1].storedDependency;
-         }),
-         "a temporary text shell cannot retain another producer's group");
-  expect(rejected([&](auto &body) {
-           body.loans[first - 1].storedDependency = 0;
-           expect(!lang::verifyMirBody(body).valid(),
-                  "body verification independently requires the proven text "
-                  "dependency despite its clear trait");
-         }),
-         "a temporary text shell cannot omit its producer dependency");
-  expect(rejected([&](auto &body) {
-           body.loans[first - 1].producedBy = body.loans[second - 1].producedBy;
-         }),
-         "a temporary text shell keeps its exact producing call identity");
-  expect(rejected([&](auto &body) {
-           lang::MirInstructionId next = 1;
-           for (const auto &block : body.blocks)
-             for (const auto &instruction : block.instructions)
-               next = std::max(next, instruction.id + 1);
-           for (auto &block : body.blocks)
-             for (auto stage = block.instructions.begin();
-                  stage != block.instructions.end(); ++stage)
-               if (stage->kind == lang::MirInstructionKind::CallInput &&
-                   stage->loan == first) {
-                 block.instructions.insert(
-                     stage, {.id = next,
-                             .kind = lang::MirInstructionKind::EndBorrow,
-                             .loan = body.loans[first - 1].storedDependency});
-                 return;
-               }
-         }),
-         "a producer dependency cannot end before its temporary argument");
-}
-
 void checkByValueStoredFieldAliasReturn() {
   const auto frontend = analyzeWithStandardLibrary("stored-field-alias.gti", R"(
 struct Pair<lifetime a, lifetime b> {
@@ -667,16 +669,230 @@ int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
   expect(false, "#1221 the fixture has both same-typed stored field addresses");
 }
 
+void checkOwnerlessTextTemporaryArguments() {
+  const auto frontend =
+      analyzeWithStandardLibrary("ownerless-text-argument.gti", R"(
+import std.string_view;
+int inspect(std::string_view& value) { return int(value.size()); }
+std::string_view relay(std::string_view first, std::string_view second) {
+  return first;
+}
+int ignore(std::string_view value) { return 0; }
+int selected(bool choose, std::string_view external) {
+  int size = int(external.size());
+  [[discard]] ignore(external);
+  return inspect(relay(choose ? "he" : "hi", "wo")) + size;
+}
+int main() {
+  mut std::string_view external = "other";
+  return selected(true, external) - 7;
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1268 an independently ownerless text producer verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  auto baseline = frontend.mir;
+  // Broaden this relay's conservative declaration contract to both inputs.
+  // Keep effects coherent so the positive MIR control independently verifies.
+  lang::HirFunctionInstanceId relay = 0;
+  for (const auto &function : baseline.functionInstances())
+    if (function.returnType == lang::SemanticType::StringView &&
+        function.parameterTypes ==
+            std::vector<lang::SemanticType>{lang::SemanticType::StringView,
+                                            lang::SemanticType::StringView}) {
+      relay = function.id;
+      writable(function).returnBorrowParameters = {0, 1};
+    }
+  forEachInstruction(baseline, [&](const auto &instruction) {
+    if (instruction.functionTarget == relay)
+      writable(instruction).borrowArguments = {0, 1};
+  });
+  const auto effects = lang::deriveMirProgramEffectSummaries(baseline);
+  for (std::size_t index = 0; index < baseline.functionInstances().size();
+       ++index)
+    writable(baseline.functionInstances()[index]).effectSummary =
+        effects.functions[index];
+  const auto baselineVerification = lang::verifyMirProgram(baseline);
+  expect(relay && baselineVerification.valid(),
+         "#1268 a conservative two-supplier contract verifies");
+  if (!baselineVerification.valid()) {
+    for (const auto &error : baselineVerification.errors)
+      std::cerr << error.message << '\n';
+    return;
+  }
+  lang::HirFunctionInstanceId selected = 0;
+  lang::MirInstructionId producer = 0;
+  lang::MirInstructionId supplier = 0;
+  lang::MirValueId external = 0;
+  lang::MirLoanId entry = 0;
+  for (const auto &function : baseline.functionInstances()) {
+    if (function.parameterTypes.size() != 2 ||
+        function.parameterTypes[0] != lang::SemanticType::Bool ||
+        function.parameterTypes[1] != lang::SemanticType::StringView)
+      continue;
+    selected = function.id;
+    const auto &body = function.body;
+    for (const auto &loan : body.loans)
+      if (loan.entry && loan.kind == lang::MirLoanKind::Stored)
+        entry = loan.id;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.info.type == lang::SemanticType::StringView &&
+            instruction.operands.size() == 1) {
+          const auto *place = body.findPlace(instruction.operands[0].place);
+          if (instruction.kind == lang::MirInstructionKind::Load && place &&
+              place->root == lang::MirPlaceRootKind::Binding &&
+              place->binding == function.parameterBindings[1])
+            external = instruction.result.value_or(0);
+        }
+        if (instruction.kind == lang::MirInstructionKind::Call &&
+            instruction.info.type == lang::SemanticType::StringView &&
+            !instruction.loan && !instruction.operands.empty()) {
+          producer = instruction.id;
+          const auto index = instruction.borrowArguments.empty()
+                                 ? instruction.borrowArgument
+                                 : instruction.borrowArguments.back();
+          const auto value = instruction.operands[index].value;
+          for (const auto &inputBlock : body.blocks)
+            for (const auto &input : inputBlock.instructions)
+              if (input.result == value)
+                supplier = input.id;
+        }
+      }
+  }
+  expect(selected && producer && supplier && external && entry,
+         "#1268 fixture has an exact producer and an external supplier");
+  if (!selected || !producer || !supplier || !external || !entry) {
+    std::cerr << "#1268 fixture ids: function=" << selected
+              << " producer=" << producer << " supplier=" << supplier
+              << " external=" << external << " entry=" << entry << '\n';
+    return;
+  }
+  const auto reject = [&](auto mutate, const char *message) {
+    auto malformed = baseline;
+    auto *function = const_cast<lang::MirFunctionInstance *>(
+        malformed.findFunctionInstance(selected));
+    mutate(malformed, function->body);
+    expect(lang::rebuildMirValueUses(function->body),
+           "#1268 a mutation preserves its value-use index");
+    const auto result = lang::verifyMirProgram(malformed);
+    const bool rejected = std::any_of(
+        result.errors.begin(), result.errors.end(), [](const auto &error) {
+          return error.message.find(
+                     "temporary argument input does not match") !=
+                 std::string::npos;
+        });
+    expect(rejected, message);
+    if (!rejected) {
+      std::cerr << "#1268 mutation valid=" << result.valid() << '\n';
+      for (const auto &error : result.errors)
+        std::cerr << error.message << '\n';
+    }
+  };
+  const auto input = [&](lang::MirBody &body) -> lang::MirInstruction & {
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.id == supplier)
+          return instruction;
+    std::abort();
+  };
+  reject(
+      [&](auto &program, auto &body) {
+        input(body).operands[0].value = external;
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the external supplier has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.reads.find(supplier);
+        expect(fact != flow.reads.end() && fact->second &&
+                   !fact->second->empty(),
+               "#1268 only the secondary supplier carries an external owner");
+      },
+      "#1268 a nonempty external supplier is not ownerless");
+  reject(
+      [&](auto &program, auto &body) {
+        lang::MirValue missing;
+        missing.id = body.values.size() + 1;
+        missing.info = input(body).info;
+        missing.sourceValue = input(body).hirValue;
+        body.values.push_back(missing);
+        input(body).operands[0].value = missing.id;
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the typed missing producer has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.reads.find(supplier);
+        expect(fact != flow.reads.end() && !fact->second,
+               "#1268 the secondary supplier independently has unknown facts");
+      },
+      "#1268 an unknown secondary supplier is not ownerless");
+  reject(
+      [&](auto &program, auto &body) {
+        input(body).operands[0].value = external;
+        lang::MirInstructionId next = 1;
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            next = std::max(next, instruction.id + 1);
+        for (auto &block : body.blocks) {
+          const auto at =
+              std::find_if(block.instructions.begin(), block.instructions.end(),
+                           [&](const auto &instruction) {
+                             return instruction.id == supplier;
+                           });
+          if (at != block.instructions.end()) {
+            lang::MirInstruction end;
+            end.id = next;
+            end.kind = lang::MirInstructionKind::EndBorrow;
+            end.loan = entry;
+            block.instructions.insert(at, end);
+            break;
+          }
+        }
+        expect(lang::rebuildMirValueUses(body),
+               "#1268 the expired supplier has a coherent use index");
+        const auto flow = lang::deriveMirCarrierFlow(body, &program);
+        const auto fact = flow.unavailableReads.find(supplier);
+        expect(fact != flow.unavailableReads.end() && fact->second &&
+                   !fact->second->empty(),
+               "#1268 the secondary supplier independently has expired facts");
+      },
+      "#1268 an expired supplier is not ownerless");
+  reject([&](auto &, auto &body) { ++input(body).callInputIndex; },
+         "#1268 the supplier must have its exact argument index");
+  reject([&](auto &, auto &body) { ++input(body).callSite; },
+         "#1268 the supplier must belong to its exact producing call");
+  reject(
+      [&](auto &, auto &body) {
+        for (auto &block : body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.id == producer)
+              instruction.borrowArguments.clear();
+      },
+      "#1268 a mismatched declared supplier set cannot certify ownerlessness");
+  reject(
+      [&](auto &program, auto &body) {
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            if (instruction.id == producer) {
+              auto *target = const_cast<lang::MirFunctionInstance *>(
+                  program.findFunctionInstance(*instruction.functionTarget));
+              target->definitionKind = lang::MirDefinitionKind::Declaration;
+            }
+      },
+      "#1268 an unresolved producer cannot certify ownerlessness");
+}
+
 } // namespace
 
 int main() {
-  checkTemporaryTextArgumentDependencies();
+  checkOwnerlessTextTemporaryArguments();
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
   checkTextReferenceOwners();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
+  checkTemporaryTextArgumentDependencies();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
   checkIntegerLiteralRange();

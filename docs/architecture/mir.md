@@ -1053,7 +1053,13 @@ forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.
 A temporary carrier borrowed only by argument-role `CallArgument` loans may
 be consumed once those loans end; loan flow still rejects an earlier move. A
-temporary borrowed by a receiver stage or a call result keeps the drop-only
+text call result without a retained group can supply a read-only temporary
+argument when its exact static GTI target declares a by-value text supplier
+contract and every selected staged input independently has known-empty live
+and expired carrier facts. Missing facts, expression traits and absence of a
+result loan do not establish ownerlessness. The ordinary materialization,
+consumer result, argument loan and full-expression cleanup checks still apply.
+A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry
 loan's complete dependency to the key-matched place under its referent.
@@ -3829,6 +3835,20 @@ state per drop obligation into every block; a sparse representation remains
 future work for very long bodies.
 
 ### Body-local lifetime validity
+
+A store through fields and fixed-array elements of an owned local retains
+the written value's stored groups in that local. Projected writes widen the
+owner's retained groups: untouched elements, sibling fields and existing copies
+keep their dependencies. Indexed-path retention requires an owned binding; an
+indexed write through a reference or raw pointer does not acquire that proof.
+Field-only alias mappings keep their existing local-target requirements. An
+indexed store never replaces the retention obligations of the entire aggregate.
+
+For a directly owned passive text slot, a failed fixed-array bounds guard
+precedes the store. When those guards are the assignment's only failures and
+its SSA input is already evaluated, the failure edge keeps the pre-store
+contents for cleanup. Calls, raw effects, active cleanup and ownership
+transfers retain their conservative failure dependencies.
 
 MIR is the authority for lifetimes inside a body (RFC 0004). As part of the
 ownership and loan fixed-point it assigns a region to every loan and infers

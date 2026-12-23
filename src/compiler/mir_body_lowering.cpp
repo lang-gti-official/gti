@@ -17390,7 +17390,7 @@ private:
     HirBindingId binding = 0;
     bool projected = false;
   };
-  enum class StoredPart { Fields, Direct, Any };
+  enum class StoredPart { Aggregate, Direct, Any };
   std::optional<StoredLocal> storedLocal(const MirPlace &place,
                                          StoredPart part) const {
     if (place.root != MirPlaceRootKind::Binding)
@@ -17438,10 +17438,13 @@ private:
           projections->kind == MirProjectionKind::Dereference)
         ++projections;
     }
-    const auto allowed = [part](const auto &projection) {
+    const bool owningAggregate =
+        binding->info.type.kind != SemanticType::Reference;
+    const auto allowed = [part, owningAggregate](const auto &projection) {
       switch (part) {
-      case StoredPart::Fields:
-        return projection.kind == MirProjectionKind::Field;
+      case StoredPart::Aggregate:
+        return projection.kind == MirProjectionKind::Field ||
+               (owningAggregate && projection.kind == MirProjectionKind::Index);
       case StoredPart::Direct:
         return projection.kind != MirProjectionKind::Dereference &&
                projection.kind != MirProjectionKind::RawDereference &&
@@ -17694,11 +17697,11 @@ private:
     }
     if (!place || place->type.kind == SemanticType::Reference)
       return;
-    const auto stored = storedLocal(*place, StoredPart::Fields);
+    const auto stored = storedLocal(*place, StoredPart::Aggregate);
     if (!stored)
       return;
-    // Replacing a field changes only part of the owning record. Its other
-    // fields must keep their dependencies.
+    // Replacing a field or array element changes only part of its owner.
+    // Other fields/elements and copies keep their existing dependencies.
     projectedOwner = projectedOwner || stored->projected;
     BindingLoanSet contents = copiedContentsForValue(sourceValue);
     retainStoredGroups(stored->binding, std::move(contents), replacementStore,
