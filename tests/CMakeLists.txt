@@ -3368,7 +3368,7 @@ set_property(TEST ${gti_validation_tests} APPEND PROPERTY ENVIRONMENT
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
   "${PROJECT_SOURCE_DIR}/tests/macro_store_namespace.cmake")
 file(WRITE "${PROJECT_BINARY_DIR}/CTestCustom.cmake"
-  "set(CTEST_CUSTOM_POST_TEST \"\\\"${Python3_EXECUTABLE}\\\" \\\"${PROJECT_SOURCE_DIR}/tests/remove_macro_store_namespace.py\\\"\")\n")
+  "set(CTEST_CUSTOM_POST_TEST \"\\\"${Python3_EXECUTABLE}\\\" \\\"${PROJECT_SOURCE_DIR}/scripts/macro_store_namespace.py\\\"\")\n")
 
 # Release binaries intentionally contain no source-tree resource fallback.
 # Every build-tree test runs before staging, including newly registered CLI/LSP
