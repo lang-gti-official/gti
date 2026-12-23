@@ -18719,9 +18719,14 @@ private:
         const auto loan =
             createLoan(MirLoanKind::Stored, primary.source, primary.access,
                        value->id, 0, 0, primary.parent);
-        output.loans[loan - 1].designatedFields = primary.designatedFields;
-        output.loans[loan - 1].additionalDependencies.assign(
-            dependencies.begin() + 1, dependencies.end());
+        auto &retained = output.loans[loan - 1];
+        // Borrowing a reference to a carrier reborrows its shell and keeps
+        // the external authority that the reference already needs.
+        if (const auto *parent = output.findLoan(retained.parent))
+          retained.storedDependency = parent->storedDependency;
+        retained.designatedFields = primary.designatedFields;
+        retained.additionalDependencies.assign(dependencies.begin() + 1,
+                                               dependencies.end());
         instruction.loan = loan;
         instruction.borrowOrigin = BorrowOriginKind::Argument;
         for (std::size_t index = 0; index < target->captures.size(); ++index)

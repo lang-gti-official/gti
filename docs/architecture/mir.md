@@ -4555,7 +4555,9 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A local shell with a concrete `Stored` owner loan, such as a
+capture, that capture). A borrowing capture through a reference to a carrier
+reborrows the shell and keeps the reference's existing stored dependency alive
+for the lifetime of the closure. A local shell with a concrete `Stored` owner loan, such as a
 view of an owner, a class holding a reference or a borrowing lambda, carries
 the `Stored` loan protecting its owners rather than its own storage. Borrowing
 it lends the shell as an owned local, with no parent, and adds each owner that
