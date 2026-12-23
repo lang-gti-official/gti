@@ -1,0 +1,2 @@
+// A macro that native code refuses fails a native build also after the interpreter built it.
+$ python3 check.py "$GTI" refused

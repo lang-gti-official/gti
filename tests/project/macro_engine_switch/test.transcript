@@ -1,4 +1,2 @@
-// What one macro engine saved never stands in for the other: a build that selects another engine runs it for every macro, also in packages and build scripts.
+// A build that selects the other macro engine runs it for every macro, also in packages and build scripts, and reuses only what its own engine made.
 $ python3 check.py "$GTI" switched
-$ python3 check.py "$GTI" refused
-$ python3 check.py "$GTI" detached

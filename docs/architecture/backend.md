@@ -1312,9 +1312,41 @@ launch and send, time to readiness (including loading), loading,
 execution, receipt and total process/transport overhead excluding load
 and execution. The intervals overlap.
 
+#### Results of one engine
+
+Both engines share the frontend's
+[reuse of expansions and dependency programs](build-and-driver.md): in one
+analysis, across a project's builds and from compiled packages. An invocation
+answered there makes no request, starts no worker and saves no producer proof.
+What it charges and reports is what the run it repeats charged and reported.
+`GTI_MACRO_DISABLE_REPLAY=1` turns it off as well. Only a successful expansion is
+kept, never a refusal, an unavailable host or a used-up limit.
+
+What one engine made never answers for the other. The project's saved tables,
+objects and finished builds are keyed on the engine through the artifact
+identity, a compiled package through its library identity, and a GTI build script
+through the script's identity. After a switch the build makes them again. The
+file inventory in `macro-inputs-v1` and the verified programs in
+`staged-macros-v1` hold no results.
+
+A compiled package given as a file may come from either engine, since selecting
+one must not make a dependency unusable. A consumer with the other engine takes
+only the package's sources, expands them itself and does not link its object. The
+expansions in a package are stored under the name of the engine that made
+them, and a consumer drops the other's. A finished scalar or template library
+has no sources to expand and is linked as it is, like any native library.
+
+The toolchain's own standard library packages serve both engines. They hold no
+result of a procedural macro today: the standard library defines one
+(`std::concat`) and calls none, and their profile stores no expansions. If its
+bodies come to use one, they hold what the engine that built the toolchain made.
+That is accepted as part of the toolchain, on condition that a toolchain is
+built with the default engine.
+
 #### Native expansion replay
 
-After native admission the driver looks in `.gti-macro-expansions-v1`.
+An invocation the frontend cannot answer reaches the driver, which looks in
+`.gti-macro-expansions-v1` after native admission.
 Records use the private store described below with a separate authentication
 domain and a 32 MiB cap. The key binds the native library identity, input
 spelling and ranges, binding relationships, remaining steps, syntax charges

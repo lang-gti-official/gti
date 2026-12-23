@@ -2366,6 +2366,9 @@ GTI_UNIT_TEST(editor_macro_store_bounds) {
 }
 
 GTI_UNIT_TEST(imported_macro_edit_reuse) {
+  // This counts what the frontend itself keeps. The native engine's own saved
+  // results would answer a repeated attempt.
+  setenv("GTI_MACRO_DISABLE_CACHE", "1", 1);
   const std::string library = R"(
 export module portable_reuse;
 import std.syntax;

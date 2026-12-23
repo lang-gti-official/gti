@@ -1,6 +1,7 @@
 """Build one project with both macro engines in turn.
 
-usage: check.py GTI switched|records|refused|detached
+usage: check.py GTI switched|refused|detached
+       check.py GTI records interpreter|aot
 """
 from hashlib import sha256
 import os
@@ -34,7 +35,7 @@ export #macro(proc) std::syntax::expr NAME(std::syntax::tokens input) {
 # refuses the macro. See procedural_refusal_reported, whose REFUSED this is.
 HELPER = ("constexpr int helper() { mut int k = 0; if (k == 5) { "
           "std::string_view b = (k = 1, \"abc\"); return int(b.size()); } return 3; }\n")
-REFUSAL = "Forced AOT macro execution failed: procedural host: unsupported text producer"
+REFUSAL = "The native macro engine does not support procedural macro '%s': procedural host: unsupported text producer"
 FILES = {
     "words/gti.toml": """manifest-version = 1
 [package]
@@ -88,7 +89,7 @@ def run(engine, directory, *command, **settings):
     """The exit status, the engine and name of every invocation that ran, and the output."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE=engine, GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_TRACE_MACRO_UNITS="1", **settings)
-    result = subprocess.run([gti, *command, "--offline", "--progress=never", "--color=never"], cwd=work / directory,
+    result = subprocess.run([gti, *command, "--offline", "--color=never"], cwd=work / directory,
                             env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     # A switch is an ordinary rebuild. It never reads as a damaged package.
@@ -157,8 +158,9 @@ AHEAD = (CACHE + "records-v1", CACHE + "checked-v1", CACHE + "codegen-unit-v1", 
 def records():
     """With all of one engine's records there, the other engine runs every macro."""
     kept = Path("kept").resolve()
-    for maker in ENGINES:
+    for maker in sys.argv[3:]:
         write()
+        toolchain(run(maker, "app", "check", "-v")[2])
         for _ in range(2):  # Some records wait for the files the first one read.
             status, ran, log = run(maker, "app", "run", "-v")
             assert status == 0 and printed(log), log
@@ -187,6 +189,20 @@ def records():
                 assert started == (len(ran) if user == "aot" else 0), (maker, missing, user, ran, log)
 
 
+def toolchain(log):
+    """The precompiled standard library serves both engines, because no
+    procedural macro has a result in it: its sources call none, and its
+    packages name no expansions."""
+    sources = Path(re.search(r"Parsing +(\S+)/prelude\.gti", log)[1])
+    texts = [path.read_text() for path in sources.rglob("*.gti")]
+    macros = {name for text in texts for name in re.findall(r"#macro\(proc\)[^(;]*?(\w+)(?:<[^(]*>)?\(", text)}
+    assert "concat" in macros, (sources, macros)
+    called = [name for text in texts for name in macros if re.search(rf"\b{name}!\s*[({{]", text)]
+    assert not called, called
+    for package in (Path(gti).parent / "precompiled-stdlib").rglob("*.gtilib"):
+        assert b"package-expansions" not in package.read_bytes(), package
+
+
 def refused():
     """An interpreter build does not hide a macro that native code refuses."""
     for place, name in (("words/src/macros.gti", "word"), ("app/src/local.gti", "local"), ("app/script.gti", "scripted")):
@@ -199,7 +215,7 @@ def refused():
         assert status == 0 and name in ran, log
         for again in range(2):  # Nor is the refusal itself saved as a result.
             status, ran, log = run("aot", "app", "run", "-v")
-            assert status and REFUSAL in log and name in log, log
+            assert status and REFUSAL % name in log, log
         status, ran, log = run("interpreter", "app", "run", "-v")
         assert status == 0 and printed(log), log
 

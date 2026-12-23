@@ -542,10 +542,10 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool reusable = allowReplay && !proceduralWork->stagingDepth &&
-                          !definition.name().generated &&
-                          !definition.name().expansion &&
-                          (!effects || effects->invalidInstances.empty());
+    const bool reusable =
+        allowReplay && !proceduralWork->stagingDepth &&
+        !definition.name().generated && !definition.name().expansion &&
+        (!effects || effects->invalidInstances.empty());
     const bool eligible = reusable && portable && macroExpansionDepth == 1;
     // Inside a compiled library the producer has checked this exact
     // invocation. Require both source files to be owned by the same table.
@@ -867,7 +867,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           .retainedBytes = retainedBytes,
           .nativeObjectLayout = context.proceduralNativeLayout,
           .hasWarnings = diagnostics.size() != warningsBefore};
-      if (allowReplay && produced->hasWarnings && fitsLocally(retainedBytes))
+      if (allowReplay && diagnostics.size() > warningsBefore &&
+          fitsLocally(retainedBytes))
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
                                        diagnostics.end());
     }
