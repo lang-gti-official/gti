@@ -57,6 +57,10 @@ semantics owns admissibility and consumes `ConstantValue`. Move execution
 toward verified MIR while preserving early evaluation.
 [Detailed engineering and safety checks](docs/decisions/012-outcome-first-systems-readiness.md#engineering-checks)
 
+For compiler and build reuse, use [reuse-architecture](.codex/skills/reuse-architecture/SKILL.md)
+to identify the [owning system](docs/architecture/build-and-driver.md#four-reuse-systems)
+before adding a cache or artifact.
+
 ## Proposals and Implementation
 
 Use [plan-feature](.codex/skills/plan-feature/SKILL.md) for new feature

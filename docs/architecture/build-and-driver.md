@@ -35,6 +35,32 @@ gti build|check|run|test|install|clean|metadata project mode
                          -> native toolchain when required
 ```
 
+## Four reuse systems
+
+Classify reuse by the question it answers. Extend the existing owner before
+introducing another store or a second set of invalidation rules.
+
+| System | Question | Owner and scope |
+| --- | --- | --- |
+| [Separate compilation](#compiled-packages-with-a-source-interface) | What can another target import and link? | A library producer publishes a `.gtilib` (Rust `.rlib` role) with compiler metadata and any compiled objects. Its private build cache stays local. |
+| Metadata-only compilation | What does a consumer need to check code without linking? | [Checking](#read-only-compiled-library-checking) can use a compatible bundle today. A standalone `.gtimeta` (Rust `.rmeta` role) would expose the same metadata without objects. GTI does not emit it yet. |
+| [Incremental compilation](#rebuilding-edited-functions) | Which work survives an edit within this target? | The compiler can reuse function records, query results and [code generation units](#llvm-code-generation-units). These private caches are disposable. |
+| [Build orchestration and caching](#whole-program-project-cache) | Which targets need rebuilding or relinking? | The driver checks input freshness, schedules dependencies and restores matching outputs. |
+
+### Rules for reuse
+
+- Give each fact one definition in its owning compiler phase. Source analysis,
+  library imports, incremental records and LSP snapshots must agree on its
+  meaning. Share the metadata schema across library and metadata-only builds.
+- Validate inputs, compatibility and required verification evidence before
+  skipping work. A package may still require source analysis. Recompute when
+  evidence is missing or reject an unusable import if no fallback exists.
+  Preserve borrow, lifetime and cleanup checks.
+- Track what each consumer observed. If a private Glazier edit changes no
+  facts Notes used, relinking should suffice. A changed borrow contract
+  requires rechecking affected callers. Inlining and constant evaluation can
+  depend on the body even when the signature stays the same.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache
