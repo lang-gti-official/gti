@@ -536,6 +536,11 @@ Session::Session(const ProceduralLowering &plan)
     : input_(plan), mir_(&plan.mir()), options_(),
       machine_(makeMachine(plan.host(), options_)),
       module_("gti.procedural", context_) {
+  // Macros are compiled while a build or an editor waits and run for
+  // milliseconds. LLVM's O0 selector on arm64 is GlobalISel, with which a large
+  // macro takes about 1.6 times as long to emit. x86-64 has FastISel already.
+  machine_->setGlobalISel(false);
+  machine_->setO0WantsFastISel(true);
   initialize(plan.host());
 }
 void Session::initialize(const TargetInfo &target) {
