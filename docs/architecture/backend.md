@@ -1510,9 +1510,11 @@ The caller's cancellation check may end its analysis by throwing. Inside the
 engine it only answers: the request gives back its worker, table entry and
 files, and then what the check threw goes on. A cancelled request kills the
 worker it was using, stops waiting for another request's worker or
-compilation, and publishes nothing. A wait for another request's compilation
-also ends after 120 seconds, as a host failure. The table never holds a
-request up for a producer that is gone.
+compilation, and saves neither a library nor an expansion. A request waits for
+another's compilation for as long as that one lives, whatever the clock says.
+However the compiling request ends, by a failure, an exception of any type or a
+crash the server recovers from, its waiters are released: they share its image
+or its failure, and if it left neither they compile the macro themselves.
 
 Each compiler process owns an image table and up to
 `GTI_MACRO_RESIDENT_WORKERS` (1 to 8, default 1) long-lived workers, started as

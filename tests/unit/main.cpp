@@ -287,8 +287,15 @@ int main(int argc, char **argv) {
   arguments.push_back(nullptr);
 
   if (!fork) {
-    // One process has one engine: the default, unless a case brings its own.
-    if (std::ranges::none_of(cases, &Case::ownEngine))
+    // One process has one engine, so cases that take the default do not run
+    // beside one that brings its own.
+    const auto own = std::ranges::count_if(cases, &Case::ownEngine);
+    if (own && own != static_cast<std::ptrdiff_t>(cases.size())) {
+      std::cerr << "gti_unit_tests: --no-fork cannot mix cases that install "
+                   "their own macro engine with others\n";
+      return 2;
+    }
+    if (!own)
       if (auto status = lang::driver::worker::configure(1, argv))
         return *status;
     int worst = 0;

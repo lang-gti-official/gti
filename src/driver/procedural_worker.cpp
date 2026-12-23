@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <llvm/Support/CrashRecoveryContext.h>
 #include <map>
 #include <mutex>
 #include <random>
@@ -704,9 +705,46 @@ struct ResidentWorker {
       removeImageFile(load.file);
   }
 };
-// How long a request waits for another one's compilation. A link alone is
-// stopped after 30 seconds.
-constexpr auto producerLimit = 120s;
+// A compilation ended without a result or a failure of its own. A request
+// that waited for it compiles the macro itself.
+struct ProducerGone {};
+class ResidentHost;
+// What one request holds of the resident state: its table entry, the
+// compilation others may wait for, and its worker. The destructor gives all of
+// it back, so a request that ends in any way settles what it started, and a
+// wait needs no clock. See ClaimsOwner.
+struct Claims {
+  ResidentHost &host;
+  const std::string key;
+  const Word id;
+  const bool trace;
+  std::uint64_t entry = 0;
+  std::optional<std::promise<std::shared_ptr<const ResidentImage>>> producing;
+  ResidentWorker *worker = nullptr;
+  Claims(ResidentHost &host, std::string key, Word id, bool trace)
+      : host(host), key(std::move(key)), id(id), trace(trace) {}
+  Claims(const Claims &) = delete;
+  ~Claims();
+};
+// An exception of any type runs this destructor. A crash that an editor
+// recovers from (runGuarded) abandons the stack without unwinding it, so the
+// claims are on the heap and the recovery context deletes them instead.
+class ClaimsOwner {
+  Claims *claims;
+  llvm::CrashRecoveryContextCleanupRegistrar<
+      Claims, llvm::CrashRecoveryContextDeleteCleanup<Claims>>
+      recovery;
+
+public:
+  explicit ClaimsOwner(Claims *owned) : claims(owned), recovery(owned) {}
+  ClaimsOwner(const ClaimsOwner &) = delete;
+  ~ClaimsOwner() {
+    recovery.unregister();
+    delete claims;
+  }
+  Claims *operator->() const { return claims; }
+  Claims &operator*() const { return *claims; }
+};
 // The compiler process's resident state: the image table (one compilation in
 // flight per key) and its own workers. Nothing is shared with another
 // process; it starts empty in every process and its workers end with it.
@@ -849,33 +887,27 @@ class ResidentHost {
 
 public:
   std::shared_ptr<const ResidentImage>
-  image(const std::string &key,
+  image(Claims &claims,
         const std::function<std::shared_ptr<ResidentImage>()> &produce,
-        const std::function<bool()> &cancelled, bool &produced, bool &waited,
-        std::uint64_t &holding) {
+        const std::function<bool()> &cancelled, bool &produced, bool &waited) {
     for (;;) {
-      std::promise<std::shared_ptr<const ResidentImage>> promise;
       std::shared_future<std::shared_ptr<const ResidentImage>> future;
-      bool mine = false, ready = false;
+      bool ready = false;
       {
         const std::lock_guard lock(mutex);
-        auto [it, inserted] = table.try_emplace(key);
+        auto [it, inserted] = table.try_emplace(claims.key);
         if (inserted) {
-          it->second.image = promise.get_future().share();
+          it->second.image = claims.producing.emplace().get_future().share();
           it->second.serial = ++entries;
-          mine = true;
         } else if (!it->second.ready)
           waited = true;
         ready = it->second.ready;
         future = it->second.image;
         it->second.used = ++clock;
         ++it->second.holders;
-        holding = it->second.serial;
+        claims.entry = it->second.serial;
       }
-      if (!mine && ready)
-        if (auto hold = takeLookupHold())
-          hold();
-      if (mine) {
+      if (claims.producing) {
         std::shared_ptr<ResidentImage> image;
         try {
           // Set only under validation (configureResident) or by a test.
@@ -883,50 +915,53 @@ public:
             std::this_thread::sleep_for(
                 std::chrono::milliseconds(residentLimits.compileDelay));
           image = produce();
-        } catch (...) {
-          {
-            const std::lock_guard lock(mutex);
-            table.erase(key);
-          }
-          promise.set_exception(std::current_exception());
+        } catch (const std::exception &) {
+          settle(claims, std::current_exception());
           throw;
         }
         {
           const std::lock_guard lock(mutex);
-          auto &entry = table.at(key);
+          auto &entry = table.at(claims.key);
           entry.ready = true;
           entry.size = image->bytes.size();
           tableBytes += entry.size;
-          image->key = key;
+          image->key = claims.key;
           image->generation = ++generations;
         }
-        promise.set_value(image);
+        claims.producing->set_value(image);
+        claims.producing.reset();
         produced = true;
         ++residentTotals.produced;
         return image;
       }
-      // The producer may be another document's analysis. A cancelled request
-      // leaves; and if the producer never finishes (its thread crashed in an
-      // editor), this one reports that instead of hanging.
-      const auto limit = Clock::now() + producerLimit;
-      while (future.wait_for(20ms) != std::future_status::ready) {
-        const bool stopped = cancelled && cancelled();
-        if (!stopped && Clock::now() < limit)
-          continue;
-        let(key, holding);
-        if (stopped)
+      if (ready)
+        if (auto hold = takeLookupHold())
+          hold();
+      // For as long as the producer lives: it settles the result however it
+      // ends. Only a cancelled request leaves earlier.
+      while (future.wait_for(20ms) != std::future_status::ready)
+        if (cancelled && cancelled())
           throw SyntaxError("Syntax request cancelled.");
-        throw ProceduralHostUnavailable(
-            "timed out waiting for another request to compile the macro");
-      }
       try {
         return future.get();
       } catch (const SyntaxError &) {
         // The producing request was cancelled; this one was not.
         if (cancelled && cancelled())
           throw;
+      } catch (const ProducerGone &) {
       }
     }
+  }
+  // Ends a compilation without an image: its entry goes, and everyone who
+  // waits gets `outcome`.
+  void settle(Claims &claims, std::exception_ptr outcome) {
+    {
+      const std::lock_guard lock(mutex);
+      table.erase(claims.key);
+    }
+    claims.entry = 0;
+    claims.producing->set_exception(std::move(outcome));
+    claims.producing.reset();
   }
   // The request that looked up `serial` lets its entry go.
   void let(const std::string &key, std::uint64_t serial) {
@@ -1150,6 +1185,17 @@ public:
     std::erase_if(workers, [](const auto &w) { return !w->busy; });
   }
 };
+Claims::~Claims() {
+  try {
+    if (worker)
+      host.release(worker, false, "stopped", id, trace);
+    if (producing)
+      host.settle(*this, std::make_exception_ptr(ProducerGone()));
+    if (entry)
+      host.let(key, entry);
+  } catch (...) {
+  }
+}
 // Tests: run once, on the next resident request after its request is sent,
 // with the worker's pid; true when it killed the worker.
 std::mutex residentHoldMutex;
@@ -1272,6 +1318,16 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     long long ready = 0, loading = 0, sent = 0, transfer = 0;
     size_t sentBytes = 0;
   };
+  // Whether a completed request saves what it made, decided once, at its last
+  // cancellation check. So a cancelled request saves neither its library nor
+  // its expansion.
+  std::optional<bool> decided;
+  const auto keeps = [&] {
+    if (!decided)
+      decided = savingAllowed && !(r.cancelled && r.cancelled());
+    return *decided;
+  };
+  std::function<void()> saveExpansion;
   // Decodes and checks the reply, then publishes it to the caller. `served`
   // is set once the reply decoded: what fails after that is the request's
   // own outcome, which a fresh worker gives as well.
@@ -1312,8 +1368,11 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           response.edges.size(), result.execution.steps, emission, link,
           t.ready, t.loading, s.execution, t.sent, s.received, t.transfer,
           t.sentBytes, s.reply.size());
-    if (recording && savingAllowed)
-      expansion->save(response, q, observations, r.cancelled);
+    if (recording)
+      saveExpansion = [&, response = std::move(response),
+                       observations = std::move(observations)]() mutable {
+        expansion->save(response, q, observations, {});
+      };
   };
   // A fresh worker for this one request: it loads the image from `image`,
   // serves the request and exits.
@@ -1424,22 +1483,10 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     };
     const auto residentKey = residentIdentity(plan);
     bool produced = false, waited = false;
-    std::uint64_t holding = 0;
-    std::shared_ptr<const ResidentImage> image = host.image(
-        residentKey, produce, r.cancelled, produced, waited, holding);
-    // This request holds its entry (active, never evicted) until it lets it
-    // go, also when it throws.
-    struct Holding {
-      ResidentHost &host;
-      const std::string &key;
-      std::uint64_t serial;
-      bool held = true;
-      void let() {
-        if (std::exchange(held, false))
-          host.let(key, serial);
-      }
-      ~Holding() { let(); }
-    } held{host, residentKey, holding};
+    // The request's entry is active, never evicted, until it lets it go.
+    const ClaimsOwner claims(new Claims(host, residentKey, q.id, trace));
+    std::shared_ptr<const ResidentImage> image =
+        host.image(*claims, produce, r.cancelled, produced, waited);
     if (!produced)
       state = "resident";
     else if (image->saved)
@@ -1471,7 +1518,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         throw std::runtime_error(
             "resident response differs from a fresh worker's");
     };
-    auto *worker = host.acquire(image->digest, r.cancelled, q.id, trace);
+    auto *&worker = claims->worker;
+    worker = host.acquire(image->digest, r.cancelled, q.id, trace);
     bool served = false, injected = false;
     const auto execution = host.count();
     const auto workerSerial = worker->serial;
@@ -1578,27 +1626,25 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
                    "gti: resident macro defect: request %llu succeeded on a "
                    "fresh worker after: %s\n",
                    static_cast<unsigned long long>(q.id), reason.c_str());
-    } catch (...) {
-      // Whatever ends a request, its worker is never left busy.
-      onQuery = nullptr;
-      if (worker)
-        host.release(worker, false, "stopped", q.id, trace);
-      throw;
     }
     if (worker) {
-      host.release(worker, true, nullptr, q.id, trace);
+      auto *kept = std::exchange(worker, nullptr);
+      host.release(kept, true, nullptr, q.id, trace);
       if (ResidentHost::stopAt(execution, KillPoint::Between))
-        host.stop(worker);
+        host.stop(kept);
     }
     // Publish a compiled image only after a request it served completed and
     // validated, as a one-shot worker's image is.
-    if (savingAllowed && image->unpublished.exchange(false) && store &&
-        store->available() && proceduralLinker()->current() &&
-        !(r.cancelled && r.cancelled()))
-      published = store->publish(image->bytes, r.cancelled);
+    if (keeps()) {
+      if (image->unpublished.exchange(false) && store && store->available() &&
+          proceduralLinker()->current())
+        published = store->publish(image->bytes, {});
+      if (saveExpansion)
+        saveExpansion();
+    }
     const auto generation = image->generation;
     image.reset();
-    held.let();
+    host.let(claims->key, std::exchange(claims->entry, 0));
     evicted = host.trim(q.id, trace);
     residentTotals.compilations += compiled;
     residentTotals.loads += loads;
@@ -1687,11 +1733,13 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
           // Publish only after worker exit, response validation and the final
           // cancellation check. No compiler error is retried via an
           // interpreter.
-          if (savingAllowed && store && store->available() &&
-              proceduralLinker()->current() && !(r.cancelled && r.cancelled()))
-            published = store->publish(bytes, r.cancelled);
+          if (keeps() && store && store->available() &&
+              proceduralLinker()->current())
+            published = store->publish(bytes, {});
         });
   }
+  if (saveExpansion && keeps())
+    saveExpansion();
   if (trace)
     std::fprintf(stderr,
                  "macro-library request=%llu key=%s state=%s compilations=%u "
@@ -1744,7 +1792,8 @@ evaluateNative(std::shared_ptr<const VerifiedMacroUnit> unit,
 // analysis. Inside the engine a check only answers: the engine then stops as
 // for any failure, giving back its worker, table entry and files, and another
 // request that waited for this one's compilation never sees the exception.
-// What the check threw continues once the engine is done.
+// What the check threw continues once the engine is done. Every check of a
+// request is made on the request's own thread: the engine starts none.
 class CancellationScope {
   MirProceduralRequest &request;
   std::function<bool()> check;

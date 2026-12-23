@@ -2,8 +2,10 @@
 // producer in a process, every request equal to a fresh worker's, under
 // concurrent callers, eviction and compare mode.
 #include "../../src/driver/procedural_protocol.h"
+#include "../../src/driver/procedural_worker.h"
 #include "gti/frontend.h"
 #include "gti/lexer.h"
+#include "gti/support.h"
 #include "unit_test.h"
 #include <algorithm>
 #include <cerrno>
@@ -11,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <pwd.h>
 #include <random>
 #include <signal.h>
 #include <sys/wait.h>
@@ -485,6 +488,163 @@ GTI_UNIT_TEST(procedural_resident_holders) {
 
 namespace {
 using namespace std::chrono_literals;
+// A request waits for another's compilation for as long as that one lives,
+// and is released however it ends: with an image, a cancellation, an
+// exception of any type, or a crash the thread recovers from.
+GTI_UNIT_TEST(procedural_resident_waiters) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto macro = macroOf(root, "main.gti");
+  configureResidentForTest(0, 1, 64);
+  const auto expected = run(macro, "{a}");
+  installCrashHandlers("gti_unit_tests");
+
+  enum class End { Image, Cancelled, Foreign, Crash };
+  for (const auto end :
+       {End::Image, End::Cancelled, End::Foreign, End::Crash}) {
+    configureResidentForTest(1, 1, 64);
+    delayResidentCompilationForTest(1500);
+    const auto base = residentCounters();
+    std::atomic<bool> stop{false}, foreign{false}, recovered{true};
+    Outcome first;
+    std::thread producer([&] {
+      Caller caller("{a}");
+      caller.request.cancelled = [&] {
+        if (stop && end == End::Foreign)
+          throw 7;
+        if (stop && end == End::Crash)
+          ::raise(SIGSEGV);
+        return stop && end == End::Cancelled;
+      };
+      recovered = runGuarded([&] {
+        try {
+          first.steps =
+              runProcedural(macro, caller.request, 1000, 2).execution.steps;
+        } catch (const SyntaxError &) {
+        } catch (int) {
+          foreign = true;
+        }
+      });
+    });
+    // The producer is in its compilation when the waiter arrives.
+    std::this_thread::sleep_for(500ms);
+    auto waiter = std::async(std::launch::async, [&] {
+      const auto start = std::chrono::steady_clock::now();
+      const auto outcome = run(macro, "{a}");
+      return std::pair(outcome, std::chrono::steady_clock::now() - start);
+    });
+    std::this_thread::sleep_for(500ms);
+    stop = end != End::Image;
+    producer.join();
+    require(recovered == (end != End::Crash) &&
+            foreign == (end == End::Foreign));
+    require(waiter.wait_for(60s) == std::future_status::ready);
+    const auto [outcome, waited] = waiter.get();
+    require(outcome == expected && waited >= 400ms);
+    require((first.steps == expected.steps) == (end == End::Image));
+    // One image was made: by the producer, or by the waiter after it.
+    require(residentCounters().produced - base.produced == 1);
+    require(run(macro, "{a}") == expected &&
+            residentCounters().produced - base.produced == 1);
+  }
+
+  // A request that ends the same ways while it has the only worker.
+  for (const bool crash : {false, true}) {
+    configureResidentForTest(1, 1, 64);
+    require(run(macro, "{a}") == expected);
+    holdResidentForTest([&](int) -> bool {
+      if (crash)
+        ::raise(SIGSEGV);
+      throw 7;
+    });
+    bool foreign = false;
+    std::thread([&] {
+      require(runGuarded([&] {
+                try {
+                  run(macro, "{b}");
+                } catch (int) {
+                  foreign = true;
+                }
+              }) != crash);
+    }).join();
+    require(foreign != crash);
+    auto next =
+        std::async(std::launch::async, [&] { return run(macro, "{a}"); });
+    require(next.wait_for(60s) == std::future_status::ready &&
+            next.get() == expected);
+  }
+  configureResidentForTest(1, 1, 64);
+  return 0;
+}
+
+// A cancelled request saves nothing and leaves nothing to a later one,
+// whichever of its cancellation checks stops it.
+GTI_UNIT_TEST_OWN_ENGINE(procedural_cancelled_saves_nothing) {
+  std::string space;
+  std::random_device random;
+  while (space.size() < 64)
+    space += "0123456789abcdef"[random() % 16];
+  require(!::setenv("GTI_MACRO_CACHE_NAMESPACE", space.c_str(), 1) &&
+          !::unsetenv("GTI_MACRO_ENGINE") &&
+          !::unsetenv("GTI_MACRO_DISABLE_CACHE"));
+  char program[] = "gti";
+  char *arguments[] = {program, nullptr};
+  require(!configure(1, arguments));
+  const std::filesystem::path home = ::getpwuid(::geteuid())->pw_dir;
+  const auto each = [&](const auto &visit) {
+    for (const char *kind : {"producers", "libraries", "expansions"})
+      visit(home / (".gti-macro-" + std::string(kind) + "-v1") / space);
+  };
+  const auto saved = [&] {
+    size_t count = 0;
+    each([&](const auto &directory) {
+      std::error_code none;
+      for (const auto &file :
+           std::filesystem::directory_iterator(directory, none))
+        count += file.path().filename().string().size() == 64;
+    });
+    return count;
+  };
+  const auto clear = [&] {
+    each([](const auto &directory) {
+      std::error_code none;
+      std::filesystem::remove_all(directory, none);
+    });
+  };
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto macro = macroOf(root, "main.gti");
+  struct Stop {};
+  for (const int mode : {1, 0}) {
+    clear();
+    unsigned stopped = 0;
+    for (unsigned at = 1;; ++at) {
+      configureResidentForTest(mode, 1, 64);
+      Caller caller("{a}");
+      unsigned checks = 0;
+      caller.request.cancelled = [&] {
+        if (++checks == at)
+          throw Stop{};
+        return false;
+      };
+      bool replayed = false;
+      try {
+        const auto result =
+            proceduralExecutor()(macro, caller.request, 1000, 2, 0, &replayed);
+        require(checks < at && result.execution && !replayed);
+        break;
+      } catch (const Stop &) {
+        ++stopped;
+        require(saved() == 0);
+      }
+    }
+    // Every stage was reached, and the request nothing stopped saves both.
+    require(stopped >= 8 && saved() == 2);
+  }
+  clear();
+  return 0;
+}
+
 // Whether a process has ended: gone, or (Linux) a zombie its new parent has
 // not reaped yet.
 bool ended(pid_t pid) {
