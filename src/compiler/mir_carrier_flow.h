@@ -393,6 +393,14 @@ public:
   // mirCallerReach. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   functionTargets(HirFunctionInstanceId function);
+  // A constructor's summary, as retainingStores gives a function's: what
+  // it stores in its parameters as well as in the new object.
+  [[nodiscard]] MirRetainingStoreEffects
+  constructorStores(HirConstructorInstanceId constructor);
+  // The parameters and caller reach a constructor may leave a borrow in, as
+  // functionTargets gives a function's. Nullopt if some store is unknown.
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  constructorTargets(HirConstructorInstanceId constructor);
   // A lambda's targets may name its captures, as symbol roots: storage its
   // closure reaches.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>

@@ -19138,6 +19138,64 @@ private:
     return constructorStoreGroup({groups.begin(), groups.end()});
   }
 
+  // A construction stores in its arguments as a call does: what its
+  // constructor's summary keeps in a parameter, or, where that summary is
+  // incomplete, what any input holds wherever the constructor may store it
+  // (`F1(mut Bin& y) { y.flush(); }`). What it keeps in the new object is
+  // the construction's own result, which constructedFrom answers.
+  void retainConstructionStores(const HirValue &value,
+                                const std::vector<HirValueId> &arguments) {
+    if (!retainingAnalysis || !value.constructorTarget)
+      return;
+    const auto *target =
+        retainingProgram->findConstructorInstance(*value.constructorTarget);
+    if (!target || target->definitionKind != MirDefinitionKind::Source ||
+        arguments.size() != target->parameterTypes.size())
+      return;
+    bool carries = false;
+    for (const auto argument : arguments)
+      carries = carries || !loansForValue(argument).groups.empty();
+    if (!carries)
+      return;
+    const auto effects =
+        retainingAnalysis->constructorStores(*value.constructorTarget);
+    if (!effects.complete)
+      retainAssumedStores(value, arguments, *target, [&] {
+        return retainingAnalysis->constructorTargets(*value.constructorTarget);
+      });
+    const auto actual = [&](MirCarrierRoot root) -> std::optional<HirValueId> {
+      if (root.kind != MirPlaceRootKind::Binding)
+        return std::nullopt;
+      const auto index =
+          mirRetainingParameterIndex(target->body, target->parameterTypes,
+                                     target->parameterBindings, root);
+      return index && *index < arguments.size()
+                 ? std::optional<HirValueId>{arguments[*index]}
+                 : std::nullopt;
+    };
+    std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
+    for (const auto &effect : effects.effects) {
+      if (effect.destination.kind != MirPlaceRootKind::Binding)
+        continue;
+      const auto destination = actual(effect.destination);
+      const auto input = actual(effect.source);
+      if (!destination || !input)
+        continue;
+      const auto *place = output.findPlace(placeForValue(*destination));
+      if (place && place->root == MirPlaceRootKind::Loan &&
+          place->projections.empty())
+        place = accessorOwner(*place);
+      const auto stored =
+          place ? storedLocal(*place, StoredPart::Direct) : std::nullopt;
+      if (!stored)
+        continue;
+      writes.emplace_back(stored->binding,
+                          withOwnerContents(loansForValue(*input)));
+    }
+    for (auto &[binding, groups] : writes)
+      retainStoredGroups(binding, std::move(groups), true, true);
+  }
+
   // A retaining source call transfers value dependencies into caller storage.
   // Keep the original groups and their scopes, just as for a direct store;
   // this does not create permission or infer retention from a nominal type.
@@ -19165,6 +19223,10 @@ private:
         retainAssumedStores(value, arguments, *target, [&] {
           return retainingAnalysis->lambdaTargets(target->id);
         });
+    if (value.constructorTarget && !value.functionTarget) {
+      retainConstructionStores(value, arguments);
+      return;
+    }
     if (!value.functionTarget)
       return;
     const auto *target =

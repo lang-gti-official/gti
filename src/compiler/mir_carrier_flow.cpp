@@ -512,6 +512,7 @@ struct AnalysisContext {
   std::set<HirDestructorInstanceId> activeDestructors;
   std::set<HirFunctionInstanceId> activeStores;
   std::set<HirLambdaId> activeLambdaStores;
+  std::set<HirConstructorInstanceId> activeConstructorStores;
   std::set<HirLambdaId> activeClosureResults;
   // Each activation is numbered in entry order; each cutoff records the
   // number of the activation it cut.
@@ -558,6 +559,7 @@ struct AnalysisContext {
   std::map<HirFunctionInstanceId, Cached<OuterTargets>> functionTargets;
   std::map<HirDestructorInstanceId, Cached<OuterTargets>> destructorTargets;
   std::map<HirLambdaId, Cached<OuterTargets>> lambdaTargets;
+  std::map<HirConstructorInstanceId, Cached<OuterTargets>> constructorTargets;
   // What a lambda's results hold: nothing (false), or only what
   // its closure and its arguments hold (true). Nullopt if unknown.
   std::map<HirLambdaId, Cached<std::optional<bool>>> closureResults;
@@ -4568,7 +4570,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                 instruction.lambdaTarget)) &&
           ((instruction.kind == MirInstructionKind::Call &&
             (!checkedCallEffects || unmappedWrites)) ||
-           instruction.kind == MirInstructionKind::Drop) &&
+           instruction.kind == MirInstructionKind::Drop ||
+           ((instruction.kind == MirInstructionKind::Construct ||
+             instruction.kind == MirInstructionKind::InitializeBase) &&
+            instruction.constructorTarget)) &&
           !noStoreDestination && instruction.intrinsic == IntrinsicKind::None &&
           !instruction.rawMemoryAccess) {
         OuterTargets targets;
@@ -4748,6 +4753,49 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             } else {
               targets = std::vector<Root>{callerReach};
             }
+          }
+        } else if (instruction.kind == MirInstructionKind::Construct ||
+                   instruction.kind == MirInstructionKind::InitializeBase) {
+          // A construction stores in its arguments as a call does (`F1(mut
+          // Bin& y) { y.flush(); }`), and so does a base class's constructor
+          // run by a derived one. What it keeps in the new object is its
+          // result's, modelled below.
+          const auto id = *instruction.constructorTarget;
+          const auto *callee = program->findConstructorInstance(id);
+          if (call(callee) &&
+              callee->definitionKind == MirDefinitionKind::Source &&
+              callee->body.kind == MirBodyKind::Constructor)
+            targets = cachedTargets(callee, id, context.activeConstructorStores,
+                                    context.constructorTargets, context);
+          if (targets) {
+            // RFC 0003 M6: one that stores in its caller only through
+            // override calls passes on what its inputs' referents hold.
+            if (targets->size() == 1 && targets->front() == overrideReach)
+              contentsOnly = true;
+            std::replace(targets->begin(), targets->end(), overrideReach,
+                         callerReach);
+            std::replace(targets->begin(), targets->end(), inputReach,
+                         callerReach);
+            const auto ownObject = [](const Root &root) {
+              return root.kind == MirPlaceRootKind::This &&
+                     root != callerReach;
+            };
+            // A base constructor that also writes the object it initializes
+            // stays unknown here: only its complete summary models that.
+            if (instruction.kind == MirInstructionKind::InitializeBase &&
+                std::any_of(targets->begin(), targets->end(), ownObject))
+              targets.reset();
+            else
+              std::erase_if(*targets, ownObject);
+          }
+          if (targets) {
+            std::sort(targets->begin(), targets->end());
+            targets->erase(std::unique(targets->begin(), targets->end()),
+                           targets->end());
+            // Nothing outside the new object: the construction's existing
+            // model answers for it.
+            if (targets->empty())
+              targets.reset();
           }
         } else if (overridden && call(overridden)) {
           // Storage a reference in the receiver names. What the receiver
@@ -5226,7 +5274,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       if (instruction.rawMemoryAccess ||
           instruction.kind == MirInstructionKind::CallBody ||
           (instruction.kind == MirInstructionKind::InitializeBase &&
-           !modeledBase) ||
+           !modeledBase && !assumedEffects) ||
           instruction.kind == MirInstructionKind::AllocateObject ||
           instruction.kind == MirInstructionKind::Modify ||
           instruction.kind == MirInstructionKind::EnsureThreadLocal ||
@@ -8381,6 +8429,29 @@ MirCarrierAnalysis::functionTargets(HirFunctionInstanceId id) {
     return std::nullopt;
   solveCallEffects(function->body, context, function);
   return callerTargets(functionCallTargets(function, id, context));
+}
+
+MirRetainingStoreEffects
+MirCarrierAnalysis::constructorStores(HirConstructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *constructor = context.program->findConstructorInstance(id);
+  if (!constructor)
+    return {};
+  solveCallEffects(constructor->body, context);
+  return deriveConstructorEffects(*constructor, context);
+}
+
+std::optional<std::vector<MirCarrierRoot>>
+MirCarrierAnalysis::constructorTargets(HirConstructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *constructor = context.program->findConstructorInstance(id);
+  if (!constructor || constructor->definitionKind != MirDefinitionKind::Source ||
+      constructor->body.kind != MirBodyKind::Constructor)
+    return std::nullopt;
+  solveCallEffects(constructor->body, context);
+  return callerTargets(cachedTargets(constructor, id,
+                                     context.activeConstructorStores,
+                                     context.constructorTargets, context));
 }
 
 std::optional<std::vector<MirCarrierRoot>>
