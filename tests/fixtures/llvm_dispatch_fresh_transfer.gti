@@ -56,7 +56,27 @@ int via_move_root(MoveRoot& value) { return value.kind(); }
 int via_reader(Reader& value, int extra) { return value.read(extra); }
 int via_front(Front& value) { return value.front(); }
 
+// The merge slot owns the chosen object until its one cleanup passes to
+// the local. Exercise both arms and observe the relocated interface views.
+MoveLeaf make_leaf(int input) {
+  record(input);
+  return MoveLeaf(input);
+}
+
+int conditional(bool first, int expected) {
+  trace = 0;
+  {
+    auto selected = first ? make_leaf(4) : make_leaf(7);
+    if (trace != expected || via_move_root(selected) != 3 ||
+        via_reader(selected, 2) != expected + 5 ||
+        via_front(selected) != 5) { return 5; }
+  }
+  return trace == expected * 1000 + 321 ? 0 : 6;
+}
+
 int main() {
+  if (conditional(true, 4) != 0 || conditional(false, 7) != 0) { return 7; }
+  trace = 0;
   Derived original{7};
   Root& view = original;
   Root direct_source{7};

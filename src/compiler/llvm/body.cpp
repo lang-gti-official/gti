@@ -2502,6 +2502,16 @@ private:
               "LLVM data initialization lost its sealed global");
         break;
       }
+      // A branch result lives in its own slot until this publication.
+      // Relocate the complete object and let the verified Reparent event
+      // hand the sole cleanup obligation to the local.
+      if (publishesHierarchyTemporary(input, instruction) &&
+          needsHierarchyTransfer(session.program().mir(), place.type)) {
+        ir.CreateCall(
+            lifetimes.generatedRelocation(place.type),
+            {memory.address(place.id), operand(instruction.operands.front())});
+        break;
+      }
       // A copied closure holding hierarchy storage is copied capture by
       // capture into the fresh local; owned hierarchy captures install their
       // own dispatch state through the generated logical-field copy.
