@@ -1,0 +1,30 @@
+// Checked owned subobjects supply exact field addresses and keep normal cleanup.
+//@ run-pass
+mut int drops = 0;
+struct Owner {
+  mut int value;
+  Owner(int value) : value(value) {}
+  ~Owner() { drops = drops + 1; }
+};
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+int sum(Pair<_>& value) {
+  switch (value) {
+    case Pair<_>::pair(auto& first, auto& second): return first + second;
+  }
+}
+int main() {
+  {
+    Owner first{17};
+    mut Owner second{25};
+    {
+      auto pair = make(first.value, second.value);
+      if (sum(pair) != 42 || drops != 0) return 1;
+    }
+    second.value = 9;
+    if (second.value != 9 || drops != 0) return 2;
+  }
+  return drops - 2;
+}

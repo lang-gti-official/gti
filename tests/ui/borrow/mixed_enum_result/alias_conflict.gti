@@ -1,0 +1,10 @@
+// A shared and mutable field cannot borrow the same owner simultaneously.
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+int main() {
+  mut int owner = 17;
+  auto pair = make(owner, owner); //~ ERROR GTI-S2017
+  return 0;
+}

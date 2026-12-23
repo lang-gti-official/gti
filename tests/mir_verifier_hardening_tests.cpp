@@ -132,6 +132,7 @@ struct Combined {
       : input(source), output(std::move(target)) {}
   int run() mut { output.value = input; return output.value; }
 };
+
 int main() {
   int a = 42; mut int b = 0;
   Exclusive item{b};
@@ -579,9 +580,154 @@ int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
   expect(false, "#1221 the fixture has both same-typed stored field addresses");
 }
 
+// A complete mixed enum result keeps the declaration's shared alternatives,
+// not just the mutable formal's primary permission or the attached claim.
+void checkMixedEnumResultContracts() {
+  const auto frontend = analyzeWithStandardLibrary("mixed-enum-result.gti", R"(
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+Pair<a> relay<lifetime a>(int&<a> first, mut int&<a> second) {
+  return make(first, second);
+}
+int main() {
+  int first = 17; mut int second = 25;
+  { auto pair = relay(first, second); }
+  second = 9;
+  return second - 9;
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1283 the mixed enum result retains all three declared rows");
+  if (!frontend.canGenerateCode())
+    return;
+
+  const auto mutate = [&](const auto &change) {
+    auto malformed = frontend.mir;
+    bool changed = false;
+    for (const auto &function : malformed.functionInstances()) {
+      auto &body = writable(function).body;
+      if (body.returnType.kind == lang::SemanticType::Enum)
+        continue;
+      for (auto &block : body.blocks)
+        for (auto &instruction : block.instructions) {
+          if (instruction.kind != lang::MirInstructionKind::Call ||
+              !instruction.functionTarget || !instruction.loan ||
+              !instruction.result ||
+              instruction.info.type.kind != lang::SemanticType::Enum)
+            continue;
+          auto &loan = body.loans[*instruction.loan - 1];
+          auto &value = body.values[*instruction.result - 1];
+          if (loan.additionalDependencies.size() != 2 ||
+              !value.borrowDependencies ||
+              value.borrowDependencies->dependencies.size() != 3)
+            continue;
+          expect(loan.additionalDependencies.front().source != loan.source &&
+                     loan.additionalDependencies.front().access ==
+                         lang::AccessMode::ReadOnly &&
+                     loan.additionalDependencies.back().source ==
+                         loan.additionalDependencies.front().source &&
+                     loan.additionalDependencies.back().access ==
+                         lang::AccessMode::Mutable,
+                 "#1283 the omitted row is the mutable input's shared OR "
+                 "alternative");
+          changed = true;
+          change(body, instruction, loan, *value.borrowDependencies);
+        }
+    }
+    expect(changed, "#1283 the forgery selected the mixed caller publication");
+    return !lang::verifyMirProgram(malformed).valid();
+  };
+  const auto alterSecondary = [](auto &loan, auto &fact, const auto &change) {
+    const auto original = loan.additionalDependencies.front();
+    change(loan.additionalDependencies.front());
+    for (auto &dependency : fact.dependencies)
+      if (dependency == original)
+        change(dependency);
+  };
+  expect(mutate([&](auto &, auto &, auto &loan, auto &fact) {
+           const auto removed = loan.additionalDependencies.front();
+           loan.additionalDependencies.erase(
+               loan.additionalDependencies.begin());
+           std::erase(fact.dependencies, removed);
+         }),
+         "#1283 omitting a permitted secondary supplier is rejected");
+  expect(mutate([&](auto &, auto &, auto &loan, auto &fact) {
+           alterSecondary(loan, fact, [&](auto &dependency) {
+             dependency.source = loan.source;
+           });
+         }),
+         "#1283 replacing a secondary supplier with the primary is rejected");
+  expect(mutate([&](auto &, auto &, auto &loan, auto &fact) {
+           alterSecondary(loan, fact, [&](auto &dependency) {
+             dependency.access = dependency.access == lang::AccessMode::ReadOnly
+                                     ? lang::AccessMode::Mutable
+                                     : lang::AccessMode::ReadOnly;
+           });
+         }),
+         "#1283 changing a secondary field permission is rejected");
+  expect(mutate([&](auto &, auto &, auto &loan, auto &fact) {
+           alterSecondary(loan, fact, [&](auto &dependency) {
+             dependency.designatedFields = {999999};
+           });
+         }),
+         "#1283 publishing a secondary supplier under a different field is "
+         "rejected");
+  expect(mutate([&](auto &, auto &, auto &loan, auto &fact) {
+           alterSecondary(loan, fact, [&](auto &dependency) {
+             dependency.conditions.clear();
+           });
+         }),
+         "#1283 a secondary supplier cannot lose its active-tag requirement");
+  expect(mutate([&](auto &, auto &, auto &loan, auto &fact) {
+           alterSecondary(loan, fact, [&](auto &dependency) {
+             dependency.parent = 999999;
+           });
+         }),
+         "#1283 an unavailable parent cannot authorize a secondary supplier");
+  expect(mutate([&](auto &body, auto &, auto &loan, auto &) {
+           body.places[loan.source - 1].foreignStorage = true;
+         }),
+         "#1283 foreign storage is not independent owned-address evidence");
+  expect(mutate([&](auto &body, auto &, auto &loan, auto &) {
+           body.places[loan.source - 1].projections.push_back(
+               {.kind = lang::MirProjectionKind::RawDereference});
+         }),
+         "#1283 a forged raw address cannot become checked owned storage");
+
+  auto recursive = frontend.mir;
+  bool changed = false;
+  for (const auto &function : recursive.functionInstances()) {
+    if (function.returnType.kind != lang::SemanticType::Enum)
+      continue;
+    for (auto &block : writable(function).body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.kind == lang::MirInstructionKind::Call &&
+            instruction.functionTarget &&
+            instruction.info.type == function.returnType) {
+          instruction.functionTarget = function.id;
+          changed = true;
+        }
+  }
+  expect(changed, "#1283 the recursive forgery selected the forwarding call");
+  const auto rejected = lang::verifyMirProgram(recursive);
+  expect(!rejected.valid(),
+         "#1283 an unresolved recursive claim cannot certify field mappings");
+  expect(
+      std::any_of(rejected.errors.begin(), rejected.errors.end(),
+                  [](const auto &error) {
+                    return error.message.find("composed borrow result") !=
+                           std::string::npos;
+                  }),
+      "#1283 the recursive claim leaves the strict composed proof unavailable");
+}
+
 } // namespace
 
 int main() {
+  checkMixedEnumResultContracts();
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
   checkTextReferenceOwners();
