@@ -319,6 +319,12 @@ void withinDerivation(bool fits, std::string_view what, Word needed,
                       std::to_string(limit));
 }
 constexpr Word maxDerivation = maxBytes - (Word{1} << 20);
+// The different texts of a request: the literals of its image (maxBytes), the
+// files it read (MacroInputSnapshot::compilationLimit), slices and decoded
+// strings of its syntax (at most syntax-bytes each) and the texts it sends
+// (maxDerivation). Together they stay below this.
+constexpr Word maxTexts = Word{256} << 20;
+static_assert(MacroInputSnapshot::compilationLimit <= maxTexts / 4);
 // The wire graph is a derivation from the captured input, not an AST.
 // Leaves are caller-owned token ranges, sealed literal sites and byte
 // strings produced at checked text construction sites. Bytes do not
@@ -368,10 +374,7 @@ struct Graph {
   Word intern(std::string text) {
     if (auto it = textIDs.find(text); it != textIDs.end())
       return it->second;
-    withinDerivation(text.size() <= maxBytes - bytes,
-                     "make different texts of this many bytes:",
-                     bytes + text.size(), maxBytes);
-    require(texts.size() < 2 * maxEdges);
+    require(text.size() <= maxTexts - bytes && texts.size() < 2 * maxEdges);
     bytes += text.size();
     texts.push_back(std::move(text));
     auto id = (q.generation << 24) | (Word(15) << 20) | texts.size();
@@ -3132,6 +3135,12 @@ struct Invocation {
       s->invalid = true;
       s->limit = e.what();
       return Invalid;
+    } catch (const std::bad_alloc &) {
+      // The system refused memory. The request ends here, as for its own
+      // objects (memoryRefused).
+      s->invalid = true;
+      s->limit = "the system refused memory for its bookkeeping";
+      return Invalid;
     } catch (const std::exception &e) {
       s->invalid = true;
       s->failedCheck = e.what();
@@ -3167,11 +3176,14 @@ Response finishServed(Graph &graph, Response &out, Invocation &ctx) {
   return out;
 }
 // The entry's stack: room for every frame a request may count
-// (macro_abi::stackLimit), the entry's own frame with the largest scratch it
-// keeps there, and the host services a body calls, whose own recursion moves
-// to other stacks when it nears the end (support.h). The same size for every
-// request and host. Pages cost memory only where touched.
-constexpr std::size_t serviceStack = std::size_t{4} << 20;
+// (macro_abi::stackLimit), then for the entry itself and the host service the
+// deepest body calls. Such a service is checking code of the compiler, whose
+// deepest recursion is the parser's over syntax-depth nested groups; it is
+// not counted, and serviceStack is far more than it uses (procedural_limits
+// tests both). The same size for every request and host. Pages cost memory
+// only where touched. The guard page below is a net: reaching it is a defect,
+// reported as a worker that died.
+constexpr std::size_t serviceStack = std::size_t{64} << 20;
 struct EntryCall {
   Entry entry;
   Packet &packet;

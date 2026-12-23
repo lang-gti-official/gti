@@ -1,0 +1,3 @@
+// The limits of macro_native_limits that take a gigabyte of live objects or more steps than the default budget.
+slow
+$ python3 check.py "$GTI" large

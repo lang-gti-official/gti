@@ -1286,15 +1286,30 @@ diagnostic gives the limit and the size that passed it and names
 | The frames of the calls in progress: 1 GiB together | `stackLimit` | by a count, before the call that would pass it runs |
 | Live objects: 1 GiB together (owned objects, constant allocations' records, constants' copies, and the host's tables of element pointers and erased references) | `memoryLimit` | by a count, before the allocation |
 | Calls of the syntax, macro input and text services: 262,144 | `maxEdges` | by a count, before the call |
-| The bytes of those calls: 31 MiB to send, at 64 bytes each and the text they carry, and 32 MiB of different texts | `maxDerivation`, `maxBytes` | by a count, before the call |
+| The bytes of those calls: 31 MiB, at 64 bytes each and the text the macro built and passed to them | `maxDerivation` | by a count, before the call |
 
 The first is reported as a macro the engine does not support, the others as a
-macro it could not run. The last two bound the derivation in the reply, which
-must fit in one frame. A size is that of the type in the host layout. A constant
-that is only read in place is not counted: it stays in the image. The first
-limit is that of a Rust procedural macro, whose locals share one 8 MiB
-stack; 128 values of just under it fit in the live objects' limit. All 1,024
-allocations fit there at up to 1 MiB each.
+macro it could not run. Reaching one is deterministic: it depends on the macro,
+its input and the compiler, never on the host.
+
+The first limit is a choice, not something the machine imposes: it is the size
+at which a Rust procedural macro, whose locals share one 8 MiB stack, stops
+working, and a copy of a larger value costs much native code or time. It counts a whole
+object in the host layout, wherever it is: a local, a temporary, an argument, an
+owned object, a vector's element. An array, a class or a payload enum counts
+with all it holds, the unused variants included. A vector is not one value: its
+elements are. A constant that is only read in place is not counted: it stays in
+the image. Of objects just under the limit, 128 fit in the live objects' limit;
+all 1,024 allocations fit there at up to 1 MiB each.
+
+The last two bound the derivation in the reply, which must fit in one frame; the
+number of calls is a property of the reply's format, not of native code, and is
+temporary. The interpreter has no such count. It stops a macro that makes a
+syntax value in each round at 65,536 nodes or tokens (the default
+`syntax-nodes` and `syntax-tokens`), long before native does, so only a
+macro that asks more than 262,144 questions of values it already has (`size`,
+`kind`, `adjacent`, `text`) differs. Text the macro builds costs a step for each byte in
+both engines, so 31 MiB of it needs nearly the whole default step budget.
 
 `constexpr-depth` bounds the calls, not the size of their frames, so frames
 are counted. Each body's frame gets a byte count from its module as it is
@@ -1307,12 +1322,16 @@ the same on every host for one compiler version, and may change between
 versions. It is an upper bound of the machine frame: code generation
 compares every real frame with it (`warn-stack-size`) and ends the emission if
 one is larger. The worker runs each request on a thread of its own whose
-stack is `stackLimit` and 4 MiB for host services, committed only where
-touched, so no admitted program can reach its end. The largest count in
+stack is `stackLimit` and 64 MiB for the entry and host services, committed only
+where touched, so no admitted program can reach its end. The deepest host
+service, the parser over nested groups, uses 0.7 MiB. The guard page below
+the stack is only a net. Reaching it is a compiler defect and ends as a worker
+that died. The largest count in
 Agency, Glazier and std is 262,696 bytes, for a machine frame of 186,608.
 
-If the system refuses the stack or an object's memory, the engine could
-not run the macro there. That is a failure of the host, not a limit.
+If the system refuses the stack or memory for an object below the limits,
+the service fails, the macro's code stops there, and the engine reports that it
+could not run the macro on this host. That is no limit and is not saved either.
 
 This is a restricted compiler profile, not an OS sandbox for arbitrary
 native libraries. The system compiler, linker, compiler installation and

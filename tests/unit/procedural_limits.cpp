@@ -6,7 +6,13 @@
 #include "gti/lexer.h"
 #include "unit_test.h"
 #include <cstring>
+#include <fstream>
 #include <set>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace {
 using namespace lang;
@@ -64,15 +70,18 @@ std::uint32_t exhaustsStack(std::uint64_t *p, std::uint64_t) {
   p[abi::StackBytes] = abi::stackExhausted | (abi::stackLimit + 16);
   return abi::Failed;
 }
-// Touches the whole of what the counted frames may use.
-[[gnu::noinline]] std::uint32_t descend(std::uint64_t left) {
+// Uses all that the counted frames may, and calls a service from there.
+[[gnu::noinline]] std::uint32_t descend(std::uint64_t *p, std::uint64_t left) {
   volatile unsigned char frame[1 << 20];
   frame[0] = 1;
-  return left <= sizeof frame ? frame[0]
-                              : descend(left - sizeof frame) + frame[0];
+  if (left > sizeof frame)
+    return descend(p, left - sizeof frame) + frame[0];
+  return storage(p, abi::Storage::AllocateOwner, 0, 24) == abi::Success
+             ? frame[0]
+             : 0;
 }
-std::uint32_t usesStack(std::uint64_t *, std::uint64_t) {
-  reached = descend(abi::stackLimit);
+std::uint32_t usesStack(std::uint64_t *p, std::uint64_t) {
+  reached = descend(p, abi::stackLimit);
   return abi::Failed;
 }
 
@@ -148,6 +157,36 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_limits) {
   reached = 0;
   const auto deep = execute(q, usesStack);
   require(deep.status == abi::Failed && deep.error.empty() && reached == 1024);
+
+#if defined(__linux__)
+  // Memory the system refuses below the limits (macOS has no such setting) is
+  // a failure of the host: the service fails and nothing goes on.
+  const auto refusing = [&](std::uint64_t room, std::string_view text) {
+    const auto child = fork();
+    if (!child) {
+      std::uint64_t pages = 0;
+      std::ifstream("/proc/self/statm") >> pages;
+      const rlim_t most = pages * sysconf(_SC_PAGESIZE) + room;
+      const rlimit limit{most, most};
+      try {
+        require(!setrlimit(RLIMIT_AS, &limit));
+        ownerBytes = abi::objectLimit - 8;
+        owners = 128;
+        limited(together, text);
+        _exit(reached < 128 ? 0 : 1);
+      } catch (...) {
+        _exit(2);
+      }
+    }
+    int status = 0;
+    require(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+            WEXITSTATUS(status) == 0);
+  };
+  refusing(std::uint64_t{100} << 20, "the system refused its native stack");
+  refusing(
+      std::uint64_t{1500} << 20,
+      "the system refused 8388608 bytes of memory for the macro's objects");
+#endif
   return 0;
 }
 } // namespace
