@@ -553,6 +553,183 @@ int main() { int x=3; int y=7; C<_,_> c{Pair<_,_>(x,y)}; return c.seen-10; }
   expect(secondary != 0, "#1213 fixture retains both independent field owners");
 }
 
+// A fresh two-region factory result is moved through its exact prepared
+// argument into an enum. Neither the staged value nor a secondary owner may
+// be substituted merely because another live loan has the same type.
+void checkFreshFactoryPayloadAncestry() {
+  const auto frontend =
+      analyzeWithStandardLibrary("fresh-factory-payload.gti", R"(
+class Pair<lifetime a, lifetime b> {
+  int&<a> first; int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a,b> value) };
+Pair<a,b> make<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  return Pair<a,b>(x,y);
+}
+Choice<a,b> wrap<lifetime a,lifetime b>(int&<a> x,int&<b> y) {
+  return Choice<a,b>::some(make(x,y));
+}
+int main() { int x=40; int y=2; auto c=wrap(x,y);
+  switch(c) { case Choice::none: return 1;
+    case Choice::some(auto& p): return p.sum()-42; }
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1273 the exact fresh factory payload verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    for (const auto &block : body.blocks)
+      for (const auto &stage : block.instructions) {
+        if (stage.kind != lang::MirInstructionKind::CallInput ||
+            stage.callInputKind !=
+                lang::HirCallInputKind::MoveBorrowedTemporary ||
+            !stage.result || stage.operands.size() != 1)
+          continue;
+        const lang::MirInstruction *payload = nullptr;
+        const lang::MirInstruction *producer = nullptr;
+        for (const auto &b : body.blocks)
+          for (const auto &i : b.instructions) {
+            if (i.result == stage.operands.front().value)
+              producer = &i;
+            if (i.enumVariant && i.operands.size() == 1 &&
+                i.operands.front().value == *stage.result)
+              payload = &i;
+          }
+        if (!producer || !payload || !producer->loan || !payload->loan)
+          continue;
+        const auto *source = body.findLoan(*producer->loan);
+        const auto *result = body.findLoan(*payload->loan);
+        if (!source || !result || source->additionalDependencies.size() != 1 ||
+            result->additionalDependencies.size() != 1)
+          continue;
+        const auto rejects =
+            [&](const std::function<void(lang::MirBody &)> &change) {
+              auto malformed = frontend.mir;
+              auto &copy =
+                  writable(malformed.functionInstances()[function]).body;
+              change(copy);
+              return !lang::verifyMirProgram(malformed).valid();
+            };
+        const auto instruction =
+            [&](lang::MirBody &copy,
+                lang::MirInstructionId id) -> lang::MirInstruction & {
+          for (auto &b : copy.blocks)
+            for (auto &i : b.instructions)
+              if (i.id == id)
+                return i;
+          std::abort();
+        };
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1].additionalDependencies.clear();
+               }),
+               "#1273 a missing secondary payload owner is rejected");
+        expect(
+            rejects([&](auto &copy) {
+              copy.loans[result->id - 1].additionalDependencies.front().source =
+                  result->source;
+            }),
+            "#1273 substituting the primary owner for the secondary is "
+            "rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1]
+                     .additionalDependencies.front()
+                     .designatedFields = result->designatedFields;
+               }),
+               "#1273 a secondary owner mapped to the wrong field is rejected");
+        expect(
+            rejects([&](auto &copy) {
+              copy.loans[result->id - 1].additionalDependencies.front().access =
+                  lang::AccessMode::Mutable;
+            }),
+            "#1273 a secondary access upgrade is rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1].parent =
+                     source->additionalDependencies.front().parent;
+               }),
+               "#1273 the wrong primary parent is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).hirValue = payload->hirValue;
+               }),
+               "#1273 a stage claiming another producer is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).lifecycle.clear();
+               }),
+               "#1273 a missing reparent event is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id).lifecycle.clear();
+               }),
+               "#1273 a missing prepared argument transfer is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, producer->id).loan.reset();
+               }),
+               "#1273 an unknown factory supplier is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id)
+                     .operands.push_back(payload->operands.front());
+               }),
+               "#1273 a duplicate staged payload input is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, payload->id).operands.clear();
+               }),
+               "#1273 a missing staged payload input is rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result->id - 1]
+                     .additionalDependencies.front()
+                     .conditions.clear();
+               }),
+               "#1273 a missing secondary variant guard is rejected");
+        expect(rejects([&](auto &copy) {
+                 instruction(copy, stage.id).preparedParameterDrop =
+                     producer->successResultDrop;
+               }),
+               "#1273 a stage naming the source drop as its prepared drop is "
+               "rejected");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[source->id - 1].additionalDependencies.clear();
+               }),
+               "#1273 an incomplete factory dependency set is rejected");
+        expect(rejects([&](auto &copy) {
+                 std::optional<lang::MirInstruction> ended;
+                 for (auto &b : copy.blocks) {
+                   const auto found = std::find_if(
+                       b.instructions.begin(), b.instructions.end(),
+                       [&](const auto &i) {
+                         return i.kind == lang::MirInstructionKind::EndBorrow &&
+                                i.loan == source->parent;
+                       });
+                   if (found != b.instructions.end()) {
+                     ended = *found;
+                     b.instructions.erase(found);
+                     break;
+                   }
+                 }
+                 expect(ended.has_value(),
+                        "#1273 the fixture ends its primary parent");
+                 if (ended)
+                   for (auto &b : copy.blocks) {
+                     const auto found = std::find_if(
+                         b.instructions.begin(), b.instructions.end(),
+                         [&](const auto &i) { return i.id == payload->id; });
+                     if (found != b.instructions.end()) {
+                       b.instructions.insert(found, *ended);
+                       break;
+                     }
+                   }
+               }),
+               "#1273 a parent ended before payload publication is rejected");
+        return;
+      }
+  }
+  expect(false, "#1273 the fixture contains the exact fresh two-region stage");
+}
+
 // Issue #340: a stage-publishing field initializer cannot be completed by an
 // untagged Initialize, including lexical fields whose stage is optional.
 void checkConstructorFieldStages() {
@@ -1124,6 +1301,197 @@ void checkBorrowedShellCaptureOwners() {
   expect(forged == 3, "the fixture forges the closure's owner dependency");
 }
 
+void checkNamedEnumPayloadOrigins() {
+  const auto frontend = analyzeWithStandardLibrary("named-enum-payload.gti", R"(
+import std.utility;
+enum Inner<lifetime a> { none, pair(int&<a> first, int&<a> second) };
+enum Outer<lifetime a> { none, wrapped(Inner<a> value) };
+Inner<a> two<lifetime a>(int&<a> first, int&<a> second) {
+  return Inner<a>::pair(first, second);
+}
+Outer<a> nested<lifetime a>(int&<a> first, int&<a> second) {
+  auto inner = two(first, second);
+  return Outer<a>::wrapped(std::move(inner));
+}
+int main() { int first = 3; int second = 7; auto outer = nested(first, second); return 0; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1272 a named two-owner enum moves into a nested payload");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::HirFunctionInstanceId owner = 0;
+  lang::MirInstructionId move = 0;
+  lang::MirInstructionId stage = 0;
+  lang::MirLoanId named = 0;
+  lang::MirLoanId result = 0;
+  lang::MirValueId payload = 0;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto *info = frontend.semantics.findFunction(function.declaration);
+    if (!info || info->qualifiedName != "nested")
+      continue;
+    owner = function.id;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.kind == lang::MirInstructionKind::Move)
+          move = instruction.id;
+        if (instruction.kind == lang::MirInstructionKind::CallInput &&
+            instruction.info.type.kind == lang::SemanticType::Enum)
+          stage = instruction.id;
+        if (instruction.operation == lang::MirOperation::PayloadConstruct) {
+          result = instruction.loan.value_or(0);
+          payload = instruction.result.value_or(0);
+        }
+      }
+    for (const auto &loan : function.body.loans)
+      if (loan.kind == lang::MirLoanKind::Stored && !loan.entry &&
+          !loan.carriers.empty())
+        named = loan.id;
+  }
+  expect(owner && move && stage && named && result && payload,
+         "#1272 fixture has the exact named Move and payload group");
+  if (!owner || !move || !stage || !named || !result || !payload)
+    return;
+  const auto instruction =
+      [](lang::MirBody &body,
+         lang::MirInstructionId id) -> lang::MirInstruction & {
+    for (auto &block : body.blocks)
+      for (auto &candidate : block.instructions)
+        if (candidate.id == id)
+          return candidate;
+    std::abort();
+  };
+  const auto reject = [&](auto mutate, const char *message) {
+    auto malformed = frontend.mir;
+    auto &body = writable(malformed.findFunctionInstance(owner)->body);
+    mutate(body);
+    expect(lang::rebuildMirValueUses(body),
+           "#1272 a forged origin keeps a coherent value-use index");
+    expect(!lang::verifyMirProgram(malformed).valid(), message);
+  };
+  reject([&](auto &body) { writable(*body.findLoan(named)).carriers.clear(); },
+         "#1272 missing named carrier identity is rejected");
+  reject(
+      [&](auto &body) {
+        auto duplicate = *body.findLoan(named);
+        duplicate.id = body.loans.size() + 1;
+        body.loans.push_back(std::move(duplicate));
+      },
+      "#1272 ambiguous retained groups are rejected");
+  reject(
+      [&](auto &body) {
+        auto &group = writable(*body.findLoan(named));
+        group.source = group.additionalDependencies.front().source;
+      },
+      "#1272 the primary owner must match reconstructed contents");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.clear();
+      },
+      "#1272 an omitted secondary owner is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.front().parent =
+            0;
+      },
+      "#1272 a substituted secondary authority is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.front().access =
+            lang::AccessMode::Mutable;
+      },
+      "#1272 a secondary permission upgrade is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named))
+            .additionalDependencies.front()
+            .conditions.clear();
+      },
+      "#1272 a missing secondary tag condition is rejected");
+  reject(
+      [&](auto &body) { writable(*body.findLoan(named)).storedDependency = 1; },
+      "#1272 a hidden retained dependency is rejected");
+  reject([&](auto &body) { writable(*body.findLoan(named)).storedField = 1; },
+         "#1272 a stored-field group is not a named whole-enum group");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(result)).additionalDependencies.clear();
+        writable(*body.findValue(payload))
+            .borrowDependencies->dependencies.resize(1);
+      },
+      "#1272 the outer payload cannot omit its secondary owner");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(result)).conditions.front().variant = 0;
+        writable(*body.findValue(payload))
+            .borrowDependencies->dependencies.front()
+            .conditions.front()
+            .variant = 0;
+      },
+      "#1272 the exact outer active alternative is retained");
+  reject(
+      [&](auto &body) {
+        auto &fields = writable(*body.findLoan(result)).designatedFields;
+        fields.erase(fields.begin());
+        auto &annotated = writable(*body.findValue(payload))
+                              .borrowDependencies->dependencies.front()
+                              .designatedFields;
+        annotated.erase(annotated.begin());
+      },
+      "#1272 the outer payload field prefix cannot disappear");
+  reject([&](auto &body) { ++instruction(body, move).hirValue; },
+         "#1272 the stage must identify its exact Move producer");
+  reject(
+      [&](auto &body) {
+        auto projected =
+            *body.findPlace(instruction(body, move).operands.front().place);
+        projected.id = body.places.size() + 1;
+        projected.projections.push_back(
+            {.kind = lang::MirProjectionKind::Field,
+             .field = body.findLoan(named)->designatedFields.front()});
+        body.places.push_back(std::move(projected));
+        instruction(body, move).operands.front().place = body.places.back().id;
+      },
+      "#1272 a projected place cannot substitute for the whole named enum");
+  reject(
+      [&](auto &body) {
+        lang::MirValue missing;
+        missing.id = body.values.size() + 1;
+        missing.sourceValue = instruction(body, stage).hirValue;
+        missing.info = instruction(body, stage).info;
+        body.values.push_back(missing);
+        instruction(body, stage).operands.front().value = missing.id;
+      },
+      "#1272 unknown staged contents cannot be replaced by retained claims");
+  reject(
+      [&](auto &body) {
+        instruction(body, stage).callInputKind =
+            lang::HirCallInputKind::MoveValue;
+      },
+      "#1272 owned transfer staging cannot borrow the passive named exception");
+  reject(
+      [&](auto &body) {
+        lang::MirInstructionId next = 1;
+        for (const auto &block : body.blocks)
+          for (const auto &item : block.instructions)
+            next = std::max(next, item.id + 1);
+        for (auto &block : body.blocks) {
+          const auto at =
+              std::find_if(block.instructions.begin(), block.instructions.end(),
+                           [&](const auto &item) { return item.id == move; });
+          if (at == block.instructions.end())
+            continue;
+          lang::MirInstruction end;
+          end.id = next;
+          end.kind = lang::MirInstructionKind::EndBorrow;
+          end.loan = named;
+          block.instructions.insert(at, end);
+          break;
+        }
+      },
+      "#1272 historical matching claims cannot revive an ended source group");
+}
+
 // A borrowed carrier returned through a reference formal's stored reference
 // publishes the formal's entry Stored group as its stored dependency, from
 // the formal's Parameter loan, which retires at once. Each fact is required.
@@ -1501,6 +1869,7 @@ int main() {
   checkOwnerlessTextTemporaryArguments();
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
+  checkNamedEnumPayloadOrigins();
   checkTextReferenceOwners();
   checkJoinedTextSupplierOwners();
   checkJoinedTextAlternativeOwners();
@@ -1508,6 +1877,7 @@ int main() {
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
   checkConstructorFieldCopies();
+  checkFreshFactoryPayloadAncestry();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
   checkIntegerLiteralRange();

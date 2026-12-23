@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Disposable real Git/process tests for the SSH runner (no network required)."""
 import importlib.util
+import contextlib
 import io
 import json
 import os
@@ -273,6 +274,291 @@ class RemoteRunner(unittest.TestCase):
         with mock.patch.object(runner, "resolve_links", return_value={"a/b/root": "a"}):
             with self.assertRaisesRegex(runner.RunnerError, "resolves to"):
                 self.snapshot_of()
+
+    def test_snapshot_rejects_restored_leaf_symlink_read_race(self):
+        # The old pathname read follows this link, then sees the original
+        # inode/size/mtime again after restoration and accepts outside bytes.
+        leaf, saved = self.repo / "tracked.txt", self.directory / "saved"
+        outside = self.directory / "outside"
+        outside.write_bytes(b"outside sentinel\n")
+        archive_open, read_bytes = tarfile.open, Path.read_bytes
+        fired = []
+
+        def begin(*args, **kwargs):
+            if Path(args[0]).name == "source.tar" and args[1] == "w":
+                leaf.rename(saved)
+                leaf.symlink_to(outside)
+                fired.append(True)
+            return archive_open(*args, **kwargs)
+
+        def restore_after_read(path):
+            try:
+                return read_bytes(path)
+            finally:
+                if path == leaf and saved.exists():
+                    leaf.unlink()
+                    saved.rename(leaf)
+
+        try:
+            with mock.patch.object(runner.tarfile, "open", side_effect=begin), \
+                    mock.patch.object(Path, "read_bytes", restore_after_read):
+                with self.assertRaises(runner.RunnerError):
+                    self.snapshot_of()
+            self.assertEqual(fired, [True])
+        finally:
+            if saved.exists():
+                leaf.unlink()
+                saved.rename(leaf)
+
+    def test_snapshot_unchanged_archive_modes_and_empty_files(self):
+        (self.repo / "tracked.txt").chmod(0o755)
+        (self.repo / "empty").write_bytes(b"")
+        identity, first = self.snapshot_of()
+        repeated, second = self.snapshot_of()
+        self.assertEqual(identity, repeated)
+        self.assertEqual((first / "source.tar").read_bytes(), (second / "source.tar").read_bytes())
+        with tarfile.open(first / "source.tar") as archive:
+            self.assertEqual(archive.getmember("tracked.txt").mode, 0o755)
+            self.assertEqual(archive.extractfile("empty").read(), b"")
+
+    def test_snapshot_requires_nofollow_descriptor_support(self):
+        with mock.patch.object(runner.os, "supports_dir_fd", set()):
+            with self.assertRaisesRegex(runner.RunnerError, "descriptor-relative nofollow"):
+                self.snapshot_of()
+
+    def test_snapshot_descriptor_open_rejects_leaf_and_ancestor_swaps(self):
+        directory = self.repo / "a/b"
+        directory.mkdir(parents=True)
+        leaf = directory / "value"
+        leaf.write_bytes(b"inside\n")
+        runner.git(self.repo, "add", "a/b/value")
+        runner.git(self.repo, "commit", "-m", "nested file")
+        outside = self.directory / "outside"
+        (outside / "b").mkdir(parents=True)
+        (outside / "value").write_bytes(b"outside\n")
+        (outside / "b/value").write_bytes(b"outside\n")
+        original_open = os.open
+        for selected in ("value", "a", "b", "replacement", "fifo"):
+            with self.subTest(selected=selected):
+                saved = self.directory / "saved"
+                victim = {"a": self.repo / "a", "b": directory}.get(selected, leaf)
+                info = victim.stat()
+                fired, read_inodes = [], []
+                original_fdopen = os.fdopen
+
+                def opening(path, flags, *args, **kwargs):
+                    if not fired and kwargs.get("dir_fd") is not None and path == (
+                            "value" if selected in ("replacement", "fifo") else selected):
+                        victim.rename(saved)
+                        if selected == "replacement":
+                            victim.write_bytes(b"unsafe\n")  # same length, mode and mtime
+                            victim.chmod(info.st_mode & 0o777)
+                            os.utime(victim, ns=(info.st_atime_ns, info.st_mtime_ns))
+                        elif selected == "fifo":
+                            os.mkfifo(victim)
+                        else:
+                            target = outside / "value" if selected == "value" else outside
+                            victim.symlink_to(target, target_is_directory=selected in ("a", "b"))
+                        fired.append(True)
+                        try:
+                            return original_open(path, flags, *args, **kwargs)
+                        finally:
+                            victim.unlink()
+                            saved.rename(victim)
+                    return original_open(path, flags, *args, **kwargs)
+
+                def reading(fd, *args, **kwargs):
+                    read_inodes.append(os.fstat(fd).st_ino)
+                    return original_fdopen(fd, *args, **kwargs)
+
+                def timed_out(signum, frame):
+                    raise AssertionError("snapshot blocked while opening a substituted special file")
+
+                previous = signal.signal(signal.SIGALRM, timed_out)
+                signal.alarm(2)
+                try:
+                    with mock.patch.object(runner.os, "open", side_effect=opening) as patched, \
+                            mock.patch.object(runner.os, "supports_dir_fd", os.supports_dir_fd | {patched}), \
+                            mock.patch.object(runner.os, "fdopen", side_effect=reading):
+                        with self.assertRaises(runner.RunnerError):
+                            self.snapshot_of()
+                finally:
+                    signal.alarm(0)
+                    signal.signal(signal.SIGALRM, previous)
+                self.assertEqual(fired, [True])
+                self.assertNotIn((outside / "value").stat().st_ino, read_inodes)
+                self.assertNotIn((outside / "b/value").stat().st_ino, read_inodes)
+
+    def test_snapshot_bounded_read_rejects_truncate_and_growth(self):
+        original_fdopen = os.fdopen
+        leaf = self.repo / "tracked.txt"
+        inode = leaf.stat().st_ino
+        for replacement in (b"", b"original\nextra"):
+            with self.subTest(replacement=replacement):
+                fired = []
+
+                def opening(fd, *args, **kwargs):
+                    if os.fstat(fd).st_ino == inode and not fired:
+                        leaf.write_bytes(replacement)
+                        fired.append(True)
+                    return original_fdopen(fd, *args, **kwargs)
+
+                with mock.patch.object(runner.os, "fdopen", side_effect=opening):
+                    with self.assertRaises(runner.RunnerError):
+                        self.snapshot_of()
+                self.assertEqual(fired, [True])
+                leaf.write_bytes(b"original\n")
+
+    def test_snapshot_reused_parent_reads_only_pinned_contents(self):
+        directory = self.repo / "zz"
+        directory.mkdir()
+        (directory / "value").write_bytes(b"inside\n")
+        runner.git(self.repo, "add", "zz/value")
+        runner.git(self.repo, "commit", "-m", "pinned parent")
+        outside, saved = self.directory / "outside", self.directory / "saved"
+        outside.mkdir()
+        (outside / "value").write_bytes(b"outside\n")
+        original_read, original_git = runner.SnapshotTree.read, runner.git
+        for replacement in ("symlink", "directory"):
+            with self.subTest(replacement=replacement):
+                data, bundles = [], []
+
+                def read(tree, name, stamp):
+                    if name != "zz/value":
+                        return original_read(tree, name, stamp)
+                    tree.inspect(name)  # ensure the lexical parent is cached
+                    directory.rename(saved)
+                    if replacement == "symlink":
+                        directory.symlink_to(outside, target_is_directory=True)
+                    else:
+                        outside.rename(directory)
+                    try:
+                        result = original_read(tree, name, stamp)
+                        data.append(result)
+                        return result
+                    finally:
+                        if replacement == "symlink":
+                            directory.unlink()
+                        else:
+                            directory.rename(outside)
+                        saved.rename(directory)
+
+                def git(repo, *args):
+                    if args[:2] == ("bundle", "create"):
+                        bundles.append(True)
+                    return original_git(repo, *args)
+
+                with mock.patch.object(runner.SnapshotTree, "read", read), \
+                        mock.patch.object(runner, "git", side_effect=git):
+                    with self.assertRaises(runner.RunnerError):
+                        self.snapshot_of()
+                self.assertEqual(data, [b"inside\n"])
+                self.assertEqual(bundles, [True])  # final namespace check rejects
+
+    def test_snapshot_parent_eviction_revisit_and_descriptor_bound(self):
+        for index in range(40):
+            directory = self.repo / f"dir{index}/nested"
+            directory.mkdir(parents=True)
+            (directory / "value").write_bytes(b"inside\n")
+        original_open, original_dup, original_close = os.open, os.dup, os.close
+        active, peaks = set(), []
+
+        def record(fd):
+            self.assertNotIn(fd, active)
+            active.add(fd)
+            peaks.append(len(active))
+            return fd
+
+        def opening(*args, **kwargs):
+            return record(original_open(*args, **kwargs))
+
+        def duplicate(fd):
+            return record(original_dup(fd))
+
+        def close(fd):
+            active.discard(fd)
+            return original_close(fd)
+
+        with mock.patch.object(runner.os, "open", side_effect=opening) as patched, \
+                mock.patch.object(runner.os, "supports_dir_fd", os.supports_dir_fd | {patched}), \
+                mock.patch.object(runner.os, "dup", side_effect=duplicate), \
+                mock.patch.object(runner.os, "close", side_effect=close):
+            with contextlib.closing(runner.SnapshotTree(self.repo)) as tree:
+                for index in [*range(40), 0, 39, 0]:
+                    previous = tree.cached_parent
+                    name = f"dir{index}/nested/value"
+                    stamp = runner.snapshot_stamp(tree.inspect(name)[0])
+                    self.assertEqual(tree.read(name, stamp), b"inside\n")
+                    if previous is not None and previous != tree.cached_parent:
+                        with self.assertRaises(OSError):
+                            os.fstat(previous)
+            self.assertFalse(active)
+            self.snapshot_of()  # includes original+fresh-root final traversal
+            self.assertFalse(active)
+        self.assertLessEqual(max(peaks), 6)
+
+    def test_snapshot_final_revalidation_and_descriptor_cleanup(self):
+        original_open, original_dup, original_fstat, original_git = os.open, os.dup, os.fstat, runner.git
+        original_fdopen = os.fdopen
+        for failure in ("open", "fstat", "read", "archive", "bundle-edit"):
+            with self.subTest(failure=failure):
+                descriptors = []
+
+                def opening(path, flags, *args, **kwargs):
+                    if failure == "open" and path == "tracked.txt":
+                        raise OSError("injected leaf open failure")
+                    fd = original_open(path, flags, *args, **kwargs)
+                    descriptors.append(fd)
+                    return fd
+
+                def duplicate(fd):
+                    result = original_dup(fd)
+                    descriptors.append(result)
+                    return result
+
+                def inspect(fd):
+                    if failure == "fstat":
+                        raise OSError("injected descriptor stat failure")
+                    return original_fstat(fd)
+
+                def git(repo, *args):
+                    result = original_git(repo, *args)
+                    if failure == "bundle-edit" and args[:2] == ("bundle", "create"):
+                        (self.repo / "tracked.txt").write_bytes(b"changed\n")
+                    return result
+
+                def unreadable(fd, *args, **kwargs):
+                    stream = original_fdopen(fd, *args, **kwargs)
+
+                    class FailedRead:
+                        def __enter__(self):
+                            return self
+
+                        def read(self, size):
+                            raise OSError("injected read failure")
+
+                        def __exit__(self, *args):
+                            stream.close()
+
+                    return FailedRead()
+
+                with mock.patch.object(runner.os, "open", side_effect=opening) as patched, \
+                        mock.patch.object(runner.os, "supports_dir_fd", os.supports_dir_fd | {patched}), \
+                        mock.patch.object(runner.os, "dup", side_effect=duplicate), \
+                        mock.patch.object(runner.os, "fstat", side_effect=inspect), \
+                        mock.patch.object(runner, "git", side_effect=git), \
+                        contextlib.ExitStack() as stack:
+                    if failure == "read":
+                        stack.enter_context(mock.patch.object(runner.os, "fdopen", side_effect=unreadable))
+                    if failure == "archive":
+                        stack.enter_context(mock.patch.object(runner, "add_bytes", side_effect=OSError("archive")))
+                    with self.assertRaises(runner.RunnerError):
+                        self.snapshot_of()
+                self.assertTrue(descriptors)
+                for fd in set(descriptors):
+                    with self.assertRaises(OSError):
+                        original_fstat(fd)
+                (self.repo / "tracked.txt").write_bytes(b"original\n")
 
     def test_source_extraction_refuses_forged_symlink_members(self):
         cases = {

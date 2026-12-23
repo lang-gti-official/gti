@@ -8608,8 +8608,144 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                       active[guard->id - 1] != MirLoanFlowState::Active)
                     return false;
                   if (!guard->lifecycleBound &&
-                      guard->access == AccessMode::ReadOnly)
-                    return stage->callInputKind == HirCallInputKind::MoveValue;
+                      guard->access == AccessMode::ReadOnly) {
+                    if (stage->callInputKind == HirCallInputKind::MoveValue)
+                      return true;
+                    // A fresh factory result is reparented into its prepared
+                    // argument before the payload takes it. Prove that exact
+                    // producer/value/drop chain, not just a live loan with an
+                    // overlapping source. Both independently supplied fields
+                    // must cross this handoff with their original authority.
+                    const auto *sourceDrop =
+                        producer->successResultDrop
+                            ? body.findDropObligation(
+                                  *producer->successResultDrop)
+                            : nullptr;
+                    const auto *sourcePlace =
+                        sourceDrop ? body.findPlace(sourceDrop->place)
+                                   : nullptr;
+                    const auto carrier =
+                        sourcePlace ? findMirTemporaryCarrierDependency(
+                                          body, *sourcePlace)
+                                    : MirTemporaryCarrierDependency{};
+                    const auto *prepared =
+                        stage->preparedParameterDrop
+                            ? body.findDropObligation(
+                                  *stage->preparedParameterDrop)
+                            : nullptr;
+                    const auto oneUse = [&](MirValueId value,
+                                            MirInstructionId consumer,
+                                            std::size_t index,
+                                            MirPlaceId materialized = 0) {
+                      std::size_t executableUses = 0;
+                      for (const auto &use : body.usesOf(value)) {
+                        if (use.kind == MirValueUseKind::InstructionOperand &&
+                            use.instruction == consumer &&
+                            use.operandIndex == index) {
+                          ++executableUses;
+                        } else if (use.kind != MirValueUseKind::PlaceRoot ||
+                                   materialized == 0 ||
+                                   use.place != materialized) {
+                          return false;
+                        }
+                      }
+                      return executableUses == 1;
+                    };
+                    if (producer->kind != MirInstructionKind::Call ||
+                        !producer->functionTarget || !producer->result ||
+                        producer->result != resolved->value ||
+                        producer->info.type.kind != SemanticType::Class ||
+                        stage->callInputKind !=
+                            HirCallInputKind::MoveBorrowedTemporary ||
+                        stage->hirValue != producer->hirValue ||
+                        !stage->result ||
+                        stage->callInputIndex >=
+                            instruction.parameterTypes.size() ||
+                        instruction.parameterTypes[stage->callInputIndex] !=
+                            producer->info.type ||
+                        stage->info.type != producer->info.type ||
+                        stage->operands.size() != 1 ||
+                        stage->operands.front() != *resolved || !carrier ||
+                        carrier.materialization.producer != producer ||
+                        carrier.materialization.value->id !=
+                            *producer->result ||
+                        carrier.loan->id != guard->id ||
+                        carrier.drop != sourceDrop || !prepared ||
+                        prepared->kind !=
+                            MirDropObligationKind::PreparedParameter ||
+                        prepared->dropType.type != producer->info.type ||
+                        prepared->hirFullExpression !=
+                            sourceDrop->hirFullExpression ||
+                        stage->destination != prepared->place ||
+                        !oneUse(*producer->result, stage->id, 0,
+                                sourcePlace->id) ||
+                        !oneUse(*stage->result, instruction.id,
+                                stage->callInputIndex) ||
+                        !std::any_of(
+                            stage->lifecycle.begin(), stage->lifecycle.end(),
+                            [&](const auto &event) {
+                              return event.kind ==
+                                         MirLifecycleEventKind::Reparent &&
+                                     event.source == sourceDrop->id &&
+                                     event.target == prepared->id &&
+                                     !event.conditional &&
+                                     !event.failureCleanup;
+                            }) ||
+                        !std::any_of(
+                            instruction.lifecycle.begin(),
+                            instruction.lifecycle.end(),
+                            [&](const auto &event) {
+                              return event.kind ==
+                                         MirLifecycleEventKind::TransferOut &&
+                                     event.source == prepared->id &&
+                                     !event.conditional &&
+                                     !event.failureCleanup;
+                            }) ||
+                        result.entry || result.escapes ||
+                        result.producedBy != instruction.hirValue ||
+                        !instruction.enumVariant ||
+                        guard->storedDependency != 0 ||
+                        result.storedDependency != 0 ||
+                        guard->exclusiveSource != result.exclusiveSource ||
+                        !guard->conditions.empty() ||
+                        guard->designatedFields.empty() ||
+                        result.designatedFields.size() !=
+                            guard->designatedFields.size() + 1 ||
+                        result.additionalDependencies.size() !=
+                            guard->additionalDependencies.size())
+                      return false;
+                    const auto field = result.designatedFields.front();
+                    const std::vector<BorrowDependencyCondition> conditions{
+                        {.enumeration = instruction.info.type,
+                         .variant = *instruction.enumVariant}};
+                    const auto mapped = [&](const std::vector<SymbolId> &from,
+                                            const std::vector<SymbolId> &to) {
+                      return field != 0 && to.size() == from.size() + 1 &&
+                             to.front() == field &&
+                             std::equal(from.begin(), from.end(),
+                                        to.begin() + 1);
+                    };
+                    if (!mapped(guard->designatedFields,
+                                result.designatedFields) ||
+                        result.conditions != conditions)
+                      return false;
+                    for (std::size_t index = 0;
+                         index < guard->additionalDependencies.size();
+                         ++index) {
+                      const auto &from = guard->additionalDependencies[index];
+                      const auto &to = result.additionalDependencies[index];
+                      if (from.access != AccessMode::ReadOnly ||
+                          from.designatedFields.empty() ||
+                          !from.conditions.empty() ||
+                          from.source != to.source ||
+                          from.parent != to.parent ||
+                          from.access != to.access ||
+                          !mapped(from.designatedFields, to.designatedFields) ||
+                          to.conditions != conditions)
+                        return false;
+                    }
+                    return true;
+                  }
                   const auto publication = std::find_if(
                       block.instructions.begin(), block.instructions.end(),
                       [&](const auto &candidate) {

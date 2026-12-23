@@ -1,0 +1,47 @@
+// Named factory enum moves preserve nested variants and compile through native cleanup.
+//@ run-pass
+import std.utility;
+enum Inner { none, some(int& value) };
+enum Outer { none, wrapped(Inner value) };
+enum Deep { wrapped(Outer value) };
+Inner one(int& value, bool active) {
+  if (active) return Inner::some(value);
+  return Inner::none;
+}
+Outer nested(int& value, bool active) {
+  auto inner = one(value, active);
+  return Outer::wrapped(std::move(inner));
+}
+Outer twice(int& value) {
+  auto inner = one(value, true);
+  auto next = std::move(inner);
+  return Outer::wrapped(std::move(next));
+}
+Deep deeper(int& value, bool active) {
+  auto outer = nested(value, active);
+  return Deep::wrapped(std::move(outer));
+}
+int read(Outer outer) {
+  switch (outer) {
+  case Outer::wrapped(inner):
+    switch (inner) {
+    case Inner::some: return 1;
+    case Inner::none: return 0;
+    }
+  case Outer::none: return -1;
+  }
+}
+int read_deep(Deep deep) {
+  switch (deep) { case Deep::wrapped(outer): return read(outer); }
+}
+int main() {
+  int owner = 7;
+  auto some = nested(owner, true);
+  auto none = nested(owner, false);
+  auto moved_twice = twice(owner);
+  auto deep_some = deeper(owner, true);
+  auto deep_none = deeper(owner, false);
+  auto fresh = Outer::wrapped(one(owner, true));
+  return read(some) == 1 && read(none) == 0 && read(moved_twice) == 1 &&
+         read_deep(deep_some) == 1 && read_deep(deep_none) == 0 && read(fresh) == 1 ? 0 : 1;
+}
