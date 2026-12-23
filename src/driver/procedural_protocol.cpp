@@ -14,6 +14,11 @@
 #include <set>
 #include <tuple>
 #include <variant>
+#if defined(__APPLE__) || defined(__linux__)
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace lang {
 StagedExpansion ProceduralTransport::snapshot(MirProceduralRequest &r) {
@@ -53,6 +58,11 @@ void require(bool ok, std::source_location at) {
 void requireServedHost(const Response &out) {
   if (out.status != Invalid)
     return;
+  // One of the engine's own limits, or memory the system refused: no result,
+  // and no fault of the image or the worker.
+  if (out.error.starts_with(nativeLimitResponse) && out.edges.empty())
+    throw ProceduralHostUnavailable(
+        out.error.substr(nativeLimitResponse.size()));
   require(out.error.starts_with(invalidHostResponse) && out.edges.empty());
   throw std::runtime_error(out.error);
 }
@@ -292,6 +302,29 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
 }
 
 namespace {
+// A request that would pass a native limit, or whose memory the system
+// refused. dispatch() ends the request with its text.
+struct NativeLimit : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+// The derivation a request sends its compiler: so many service calls, and so
+// many bytes for them and the text they carry. One frame holds it with the
+// packet (maxBytes).
+void withinDerivation(bool fits, std::string_view what, Word needed,
+                      Word limit) {
+  if (!fits)
+    throw NativeLimit("its calls of std.syntax, std.macro and text services " +
+                      std::string(what) + " " + std::to_string(needed) +
+                      "; the native engine allows at most " +
+                      std::to_string(limit));
+}
+constexpr Word maxDerivation = maxBytes - (Word{1} << 20);
+// The different texts of a request: the literals of its image (maxBytes), the
+// files it read (MacroInputSnapshot::compilationLimit), slices and decoded
+// strings of its syntax (at most syntax-bytes each) and the texts it sends
+// (maxDerivation). Together they stay below this.
+constexpr Word maxTexts = Word{256} << 20;
+static_assert(MacroInputSnapshot::compilationLimit <= maxTexts / 4);
 // The wire graph is a derivation from the captured input, not an AST.
 // Leaves are caller-owned token ranges, sealed literal sites and byte
 // strings produced at checked text construction sites. Bytes do not
@@ -341,7 +374,7 @@ struct Graph {
   Word intern(std::string text) {
     if (auto it = textIDs.find(text); it != textIDs.end())
       return it->second;
-    require(text.size() <= maxBytes - bytes && texts.size() < 2 * maxEdges);
+    require(text.size() <= maxTexts - bytes && texts.size() < 2 * maxEdges);
     bytes += text.size();
     texts.push_back(std::move(text));
     auto id = (q.generation << 24) | (Word(15) << 20) | texts.size();
@@ -537,6 +570,90 @@ bool external(const Graph &g, Word site) {
 }
 using File = std::shared_ptr<const procedural::MacroFileValue>;
 
+[[noreturn]] void memoryRefused(Word bytes) {
+  throw NativeLimit("the system refused " + std::to_string(bytes) +
+                    " bytes of memory for the macro's objects");
+}
+// Zeroed words from the system. Large blocks cost memory only where touched.
+class Words {
+  struct Free {
+    void operator()(Word *words) const { std::free(words); }
+  };
+  std::unique_ptr<Word, Free> words;
+  Word count = 0;
+
+public:
+  Words() = default;
+  explicit Words(Word count)
+      : words(static_cast<Word *>(std::calloc(count, sizeof(Word)))),
+        count(count) {
+    if (!words)
+      memoryRefused(count * sizeof(Word));
+  }
+  Words(Words &&other) noexcept
+      : words(std::move(other.words)), count(std::exchange(other.count, 0)) {}
+  Words &operator=(Words &&other) noexcept {
+    words = std::move(other.words);
+    count = std::exchange(other.count, 0);
+    return *this;
+  }
+  bool empty() const { return !count; }
+  Word size() const { return count; }
+  Word *data() const { return words.get(); }
+};
+// The storage of one owned object. Its addresses belong to the object until
+// the request ends: a later object never has the address of a retired one,
+// so a pointer kept past its owner names nothing else. A small object keeps
+// its memory as well. A large one is its own mapping, and retiring it gives
+// the memory back while the mapping stays, inaccessible.
+class OwnerStorage {
+  Words small;
+  Word base = 0, bytes = 0, mapped = 0;
+
+public:
+  explicit OwnerStorage(Word words) : bytes(words * sizeof(Word)) {
+#if defined(__APPLE__) || defined(__linux__)
+    // Validation maps every object, so any access to a retired one faults.
+    if (bytes >= (validatingServices() ? 1 : largeObject)) {
+      const auto page = static_cast<Word>(sysconf(_SC_PAGESIZE));
+      mapped = (bytes + page - 1) / page * page;
+      void *at = mmap(nullptr, mapped, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+      if (at == MAP_FAILED)
+        memoryRefused(mapped);
+      base = reinterpret_cast<uintptr_t>(at);
+      return;
+    }
+#endif
+    small = Words(words);
+    base = reinterpret_cast<uintptr_t>(small.data());
+  }
+  OwnerStorage(OwnerStorage &&other) noexcept
+      : small(std::move(other.small)), base(std::exchange(other.base, 0)),
+        bytes(std::exchange(other.bytes, 0)),
+        mapped(std::exchange(other.mapped, 0)) {}
+  OwnerStorage &operator=(OwnerStorage &&) = delete;
+  ~OwnerStorage() {
+#if defined(__APPLE__) || defined(__linux__)
+    if (mapped)
+      munmap(reinterpret_cast<void *>(base), mapped);
+#endif
+  }
+  Word address() const { return base; }
+  Word size() const { return bytes; }
+  void retire() {
+#if defined(__APPLE__) || defined(__linux__)
+    // Replacing the mapping in place leaves no moment in which another
+    // allocation could take the range.
+    if (mapped && mmap(reinterpret_cast<void *>(base), mapped, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1,
+                       0) == MAP_FAILED)
+      memoryRefused(mapped);
+#endif
+  }
+  static constexpr Word largeObject = Word{64} << 10;
+};
+
 // Raw values in native GTI code are opaque, invocation-local designators.
 // Only compiler-generated address-of can register a frame cell. A storage
 // service cannot read, write or export its bytes. Native code accesses them
@@ -549,13 +666,29 @@ struct RequestStorage {
   // determines element counts. The host layout determines copy width.
   struct Slot {
     Word scalar = 0;
-    std::vector<Word> record{};
+    Words record{};
     uintptr_t address() {
       return reinterpret_cast<uintptr_t>(record.empty() ? &scalar
                                                         : record.data());
     }
   };
+  // The native bytes of the live objects: owned objects, the records of
+  // constant allocations and the constants' copies. An object's bytes come
+  // back when it ends. The tables of element pointers and erased references
+  // count as well, until the request ends. The evaluator's own bounds
+  // (MirConstantLimits) count allocations and value nodes and are checked
+  // first; this one is the engine's own (macro_abi::memoryLimit).
   Word nativeBytes = 0;
+  // What the host keeps for a pointer to an array's element, about.
+  static constexpr Word pointerBytes = 96;
+  void take(Word bytes) {
+    if (bytes > memoryLimit - nativeBytes)
+      throw NativeLimit("its live objects and pointers need " +
+                        std::to_string(nativeBytes + bytes) +
+                        " bytes; the native engine allows at most " +
+                        std::to_string(memoryLimit));
+    nativeBytes += bytes;
+  }
   // The request's copies of constants whose values hold addresses
   // (HolderCopy), with their read tables, kept until the request ends.
   struct Holder {
@@ -564,9 +697,8 @@ struct RequestStorage {
   };
   std::vector<Holder> holders;
   std::vector<std::unique_ptr<std::byte[]>> holderMemory;
-  Word holderBytes = 0;
   struct Owned {
-    std::vector<Word> data;
+    OwnerStorage data;
     Word units, nodes;
   };
   std::map<Word, Owned> owners;
@@ -657,7 +789,7 @@ struct RequestStorage {
   std::optional<std::pair<Word, Word>> ownerHolding(Word address) {
     if (auto it = owners.upper_bound(address); it != owners.begin()) {
       --it;
-      const Word bytes = it->second.data.size() * sizeof(Word);
+      const Word bytes = it->second.data.size();
       if (it->second.units && address - it->first < bytes)
         return std::pair{it->first, bytes};
     }
@@ -780,8 +912,8 @@ struct RequestStorage {
     const auto [it, added] = elementIds.try_emplace(std::pair{cell, index},
                                                     arrayTag | elements.size());
     if (added) {
-      require(elements.size() < limit &&
-              elements.size() < maxBytes / sizeof(Element));
+      require(elements.size() < limit);
+      take(pointerBytes);
       elements.push_back({cell, index});
     }
     return it->second;
@@ -915,8 +1047,12 @@ struct RequestStorage {
       // A vacant slot's root has no object: it is not live, and names the
       // slot itself, until a construction fills the slot (follow()).
       auto &object = region(slot)->slots[offset(slot)];
-      Root root{0,     0,      object ? object->address() : slot,
-                object ? slotBytes(*object) : 0, bool(object), ++stamp};
+      Root root{0,
+                0,
+                object ? object->address() : slot,
+                object ? slotBytes(*object) : 0,
+                bool(object),
+                ++stamp};
       root.slot = slot;
       root.epoch = region(slot)->epochs[offset(slot)];
       roots.emplace(slotRootIds + ++slotRootSerial, std::move(root));
@@ -1213,8 +1349,8 @@ struct RequestStorage {
     switch (operation) {
     case S::Erase: {
       require(value / stride < paths.size() && type && aux &&
-              erased.size() < maxBytes / sizeof(Erased) &&
               erased.size() < p[StepLimit]);
+      take(sizeof(Erased));
       p[Answer] = erasedTag | (erased.size() * stride) | offset(value);
       erased.push_back({value, type, aux});
       return Success;
@@ -1269,14 +1405,14 @@ struct RequestStorage {
     case S::AllocateOwner: {
       if (!charge(1))
         return fail(F::ResourceLimit, ValueBudget);
-      if (allocations >= limits.allocations || units >= limits.heapUnits ||
-          !type || type > maxBytes - nativeBytes)
+      if (allocations >= limits.allocations || units >= limits.heapUnits)
         return fail(F::ResourceLimit, HeapBudget);
+      require(type && type < objectLimit);
       auto size = (type + sizeof(Word) - 1) / sizeof(Word);
-      Owned entry{std::vector<Word>(size), 1, 0};
-      Word ptr = reinterpret_cast<uintptr_t>(entry.data.data());
+      take(size * sizeof(Word));
+      Owned entry{OwnerStorage(size), 1, 0};
+      Word ptr = entry.data.address();
       require(owners.emplace(ptr, std::move(entry)).second);
-      nativeBytes += size * sizeof(Word);
       ++allocations;
       ++units;
       p[Answer] = ptr;
@@ -1308,7 +1444,7 @@ struct RequestStorage {
         return Success;
       --it;
       auto &entry = it->second;
-      if (value - it->first >= entry.data.size() * sizeof(Word))
+      if (value - it->first >= entry.data.size())
         return Success;
       require(entry.units);
       // An object still under construction is measured whole when its
@@ -1343,10 +1479,13 @@ struct RequestStorage {
           it != rootIds.end() && !roots.at(it->second).live)
         return fail(F::NonConstantReference);
       units -= entry.units;
-      forgetWholes(value, entry.data.size() * sizeof(Word));
-      // Retain the bounded backing memory until this request ends so a
-      // later allocation can never share an identity with a retired owner.
+      forgetWholes(value, entry.data.size());
+      // The storage keeps its addresses until this request ends, so a later
+      // allocation can never share an identity with a retired owner. What a
+      // small one keeps is bounded by the allocation count.
       entry.units = 0;
+      entry.data.retire();
+      nativeBytes -= entry.data.size();
       if (auto it = rootIds.find(rootKey(0, 0, value)); it != rootIds.end()) {
         forget(it->second);
         roots.erase(it->second);
@@ -1476,10 +1615,9 @@ struct RequestStorage {
       const auto found = roots.find(root);
       const bool stale =
           found == roots.end() || found->second.generation != generation;
-      auto [it, added] =
-          stale ? std::pair{identities.end(), true}
-                : identities.try_emplace(std::tuple{root, value, kind},
-                                         serial + 1);
+      auto [it, added] = stale ? std::pair{identities.end(), true}
+                               : identities.try_emplace(
+                                     std::tuple{root, value, kind}, serial + 1);
       if (!stale && !added)
         if (auto cell = cells.find(it->second);
             cell == cells.end() || !chargesAlike(cell->second.length, aux) ||
@@ -1541,9 +1679,10 @@ struct RequestStorage {
       const Word members = aux >> 32;
       const bool charges = aux & macro_abi::advanceCharges;
       const bool forming = aux & macro_abi::advanceForming;
-      const Word mode = aux & UINT32_MAX &
-                        ~(macro_abi::advanceCharges | macro_abi::advanceForming |
-                          macro_abi::advanceNegative);
+      const Word mode =
+          aux & UINT32_MAX &
+          ~(macro_abi::advanceCharges | macro_abi::advanceForming |
+            macro_abi::advanceNegative);
       require(mode < 4 || mode == 4 || mode == 6);
       require(!forming || (mode >= 4 && !charges && !members));
       require(!members || mode >= 4);
@@ -1552,7 +1691,8 @@ struct RequestStorage {
           p[Steps] -= std::min(members, p[Steps]);
         return fail(failure);
       };
-      if (!value || (!(mode & 2) && type > INT64_MAX) || type == (Word(1) << 63))
+      if (!value || (!(mode & 2) && type > INT64_MAX) ||
+          type == (Word(1) << 63))
         return failed(mode & 4 ? F::NonConstantReference : F::InvalidOperands);
       auto delta = std::bit_cast<int64_t>(type);
       if (mode & 1)
@@ -1691,7 +1831,7 @@ struct RequestStorage {
         // the same element kind holds.
         const auto whole = [](const Cell *cell, const Root *root) {
           return !cell || (!cell->interior && root->base == cell->address &&
-                           root->size && root->size <= maxBytes);
+                           root->size && root->size < objectLimit);
         };
         if (record)
           require(whole(source, sourceRoot) && whole(target, targetRoot) &&
@@ -1716,11 +1856,10 @@ struct RequestStorage {
           // From a whole local into a heap slot.
           const auto words = std::max<Word>(
               1, (sourceRoot->size + sizeof(Word) - 1) / sizeof(Word));
-          require(words <= (maxBytes - nativeBytes) / sizeof(Word));
-          nativeBytes += words * sizeof(Word);
+          take(words * sizeof(Word));
           auto &slot = to->slots[offset(value)];
           slot.emplace();
-          slot->record.resize(words);
+          slot->record = Words(words);
           std::memcpy(reinterpret_cast<void *>(slot->address()),
                       reinterpret_cast<const void *>(source->address),
                       sourceRoot->size);
@@ -1956,12 +2095,11 @@ struct RequestStorage {
           return fail(F::ResourceLimit, ValueBudget);
         slot.emplace();
         if (operation == S::ConstructObject) {
-          require((type & recordTag) && size <= maxBytes);
+          require((type & recordTag) && size < objectLimit);
           const auto words =
               std::max<Word>(1, (size + sizeof(Word) - 1) / sizeof(Word));
-          require(words <= (maxBytes - nativeBytes) / sizeof(Word));
-          nativeBytes += words * sizeof(Word);
-          slot->record.resize(words);
+          take(words * sizeof(Word));
+          slot->record = Words(words);
           p[Answer] = slot->address();
         } else
           slot->scalar = aux;
@@ -2262,7 +2400,8 @@ struct RequestStorage {
                                 ? heapRoot(value, p[StepLimit])
                                 : 0) {
           const Word size = type & ~macro_abi::vacatedPart;
-          roots.at(id).moved.push_back({value, value + std::max<Word>(size, 1)});
+          roots.at(id).moved.push_back(
+              {value, value + std::max<Word>(size, 1)});
         }
         return Success;
       }
@@ -2292,10 +2431,10 @@ struct RequestStorage {
       // A retire is a member read's second check, with its count.
       require(!retire || (path && !write && !array && retired));
       const Word size =
-          type & ~(macro_abi::movedWrite | macro_abi::enclosingArray |
-                   macro_abi::movedChargesPath | macro_abi::movedRetire |
-                   (macro_abi::movedRetireCountMask
-                    << macro_abi::movedRetireShift));
+          type &
+          ~(macro_abi::movedWrite | macro_abi::enclosingArray |
+            macro_abi::movedChargesPath | macro_abi::movedRetire |
+            (macro_abi::movedRetireCountMask << macro_abi::movedRetireShift));
       // A retire (after the member read's checks): one charge, the
       // referent's own path (a cell's; none for a region slot's or a heap
       // object's) with the count. A budget short of it stops before any of
@@ -2483,11 +2622,11 @@ struct RequestStorage {
       // its bit is free there.
       const bool whole = forming && (aux & macro_abi::resolveFormingWhole);
       require(!designates || (operation == S::Resolve && (aux & 1)));
-      require(!forming || (operation == S::Resolve && (aux & 1) &&
-                           !charges && !(aux & UINT32_MAX &
-                                         ~(macro_abi::resolveForming |
-                                           macro_abi::resolveDesignator |
-                                           macro_abi::resolveFormingWhole | 1))));
+      require(!forming ||
+              (operation == S::Resolve && (aux & 1) && !charges &&
+               !(aux & UINT32_MAX &
+                 ~(macro_abi::resolveForming | macro_abi::resolveDesignator |
+                   macro_abi::resolveFormingWhole | 1))));
       require(!whole || (!designates && !(aux >> 32)));
       require(!charges || operation == S::Resolve);
       // A deferred path: a member read's resolve, whose CheckMoved charges
@@ -2531,9 +2670,10 @@ struct RequestStorage {
       }
       // The accessed byte size (below): a replaced object's extent.
       const Word size =
-          (aux & (UINT32_MAX ^ macro_abi::resolveDesignator ^
-                  macro_abi::resolveCharges ^ macro_abi::resolveForming ^
-                  macro_abi::resolveNegative) &
+          (aux &
+           (UINT32_MAX ^ macro_abi::resolveDesignator ^
+            macro_abi::resolveCharges ^ macro_abi::resolveForming ^
+            macro_abi::resolveNegative) &
            ~(whole ? macro_abi::resolveFormingWhole : 0)) >>
           1;
       if (base(value) >= stride) {
@@ -2625,8 +2765,7 @@ struct RequestStorage {
       if (it == cells.end() || it->second.depth > depth ||
           (operation == S::ResolveWrite && it->second.immutable) ||
           it->second.type != type ||
-          (operation != S::ResolveCleanup && !forming &&
-           !held(it->second))) {
+          (operation != S::ResolveCleanup && !forming && !held(it->second))) {
         // An ended referent in a live frame with a negative index below
         // it: the evaluator fails at the index (macro_abi::resolveNegative).
         const bool negative =
@@ -2696,16 +2835,17 @@ struct RequestStorage {
           p[Answer] = value;
           return Success;
         }
-        const auto e = selected ? PlainElement{selected->cell, selected->index,
-                                               it->second.count,
-                                               it->second.width}
-                                : formed->second;
+        const auto e = selected
+                           ? PlainElement{selected->cell, selected->index,
+                                          it->second.count, it->second.width}
+                           : formed->second;
         const auto plain = projectArray(e.array);
         if (plain && !*plain)
           return fail(F::ResourceLimit, AddressBudget);
         if (plain) {
-          p[Answer] = selected ? plainElement(e.array, e.index, e.count, e.width)
-                               : value;
+          p[Answer] = selected
+                          ? plainElement(e.array, e.index, e.count, e.width)
+                          : value;
           return Success;
         }
         shape(e.array, e.count, e.width);
@@ -2738,11 +2878,9 @@ struct RequestStorage {
       require(value && table);
       const Word size = table[0], align = table[1];
       require(align && !(align & (align - 1)) && align <= 64);
-      // Bounded by the evaluator's own heap limit long before this; past it
-      // the request ends as a limit, never as a crash.
-      if (size > (Word{1} << 30) - holderBytes)
-        return fail(F::ResourceLimit, HeapBudget);
-      holderBytes += size;
+      // One copy of each constant, whose bytes are all in the image, which
+      // is itself at most maxBytes.
+      take(size);
       auto &memory = holderMemory.emplace_back(
           std::make_unique<std::byte[]>(size + align));
       auto base = reinterpret_cast<uintptr_t>(memory.get());
@@ -2858,9 +2996,12 @@ struct Invocation {
   std::string binding;
   bool invalid = false;
   RequestStorage locals{};
+  // The bytes of the derivation so far (maxDerivation).
   Word transferred = 0;
   // The host check that failed while serving the image, if any.
   std::string failedCheck;
+  // The native limit the request would have passed, if any.
+  std::string limit;
   Edge query(Edge e) {
     require(exchange && e.before > graph.steps &&
             e.before <= graph.q.input.steps &&
@@ -2948,7 +3089,8 @@ struct Invocation {
               p[Steps] <= p[StepLimit] && p[StepLimit] == g.q.input.steps);
       if (!p[ServiceSite])
         return s->locals.invoke(p);
-      require(edges.size() < maxEdges);
+      withinDerivation(edges.size() < maxEdges, "number", edges.size() + 1,
+                       maxEdges);
       const auto &site = g.site(p[ServiceSite]);
       auto sig = procedural::serviceSignature(site.kind);
       for (unsigned i = 0; i < site.arity; ++i)
@@ -2964,10 +3106,12 @@ struct Invocation {
           p[Second] = static_cast<Word>(failure);
           if (failure != ConstantEvaluationFailure::None)
             bytes.clear();
-          require(bytes.size() <= maxBytes - s->transferred);
-          s->transferred += bytes.size();
         }
       }
+      const Word sending = s->transferred + 64 + bytes.size();
+      withinDerivation(sending <= maxDerivation,
+                       "take this many bytes to send:", sending, maxDerivation);
+      s->transferred = sending;
       auto e = external(g, p[ServiceSite])
                    ? s->query({p[ServiceSite], p[First], p[Second], p[Third],
                                p[Steps], 0, 0})
@@ -2987,6 +3131,16 @@ struct Invocation {
         p[TextSize] = answer.size();
       }
       return Success;
+    } catch (const NativeLimit &e) {
+      s->invalid = true;
+      s->limit = e.what();
+      return Invalid;
+    } catch (const std::bad_alloc &) {
+      // The system refused memory. The request ends here, as for its own
+      // objects (memoryRefused).
+      s->invalid = true;
+      s->limit = "the system refused memory for its bookkeeping";
+      return Invalid;
     } catch (const std::exception &e) {
       s->invalid = true;
       s->failedCheck = e.what();
@@ -3021,8 +3175,60 @@ Response finishServed(Graph &graph, Response &out, Invocation &ctx) {
   out.storage = *graph.used;
   return out;
 }
+// The entry's stack: room for every frame a request may count
+// (macro_abi::stackLimit), then for the entry itself and the host service the
+// deepest body calls. Such a service is checking code of the compiler, whose
+// deepest recursion is the parser's over syntax-depth nested groups; it is
+// not counted, and serviceStack is far more than it uses (procedural_limits
+// tests both). The same size for every request and host. Pages cost memory
+// only where touched. The guard page below is a net: reaching it is a defect,
+// reported as a worker that died.
+constexpr std::size_t serviceStack = std::size_t{64} << 20;
+struct EntryCall {
+  Entry entry;
+  Packet &packet;
+  Invocation &context;
+  bool fill;
+  std::uint32_t status = Invalid;
+};
+// Fills stack below the caller with a pattern, so an image that read stack it
+// did not write would see the pattern, not zeros (validation mode only).
+[[gnu::noinline]] void scribbleStack() {
+  volatile unsigned char area[256 * 1024];
+  for (auto &byte : area)
+    byte = 0xa5;
+}
+void *runEntry(void *raw) {
+  auto &call = *static_cast<EntryCall *>(raw);
+  if (call.fill)
+    scribbleStack();
+  Invocation::active = &call.context;
+  call.status = call.entry(call.packet.data(), call.packet.size());
+  Invocation::active = nullptr;
+  return nullptr;
+}
+// Whether the entry ran: false when the system gave no stack.
+bool onEntryStack(EntryCall &call) {
+#if defined(__APPLE__) || defined(__linux__)
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes))
+    return false;
+  pthread_t thread;
+  const bool started =
+      !pthread_attr_setstacksize(&attributes, stackLimit + serviceStack) &&
+      !pthread_create(&thread, &attributes, runEntry, &call);
+  pthread_attr_destroy(&attributes);
+  if (started)
+    require(!pthread_join(thread, nullptr));
+  return started;
+#else
+  runEntry(&call);
+  return true;
+#endif
+}
 } // namespace
-Response execute(const Request &q, Entry entry, const Exchange &exchange) {
+Response execute(const Request &q, Entry entry, const Exchange &exchange,
+                 bool fillStack) {
   Graph graph(q);
   Response out;
   auto &p = out.packet;
@@ -3055,9 +3261,9 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
   Invocation ctx{graph, out, exchange, 0, {}};
   require(!Invocation::active && entry);
   const auto initial = p;
-  Invocation::active = &ctx;
-  out.status = entry(p.data(), p.size());
-  Invocation::active = nullptr;
+  EntryCall call{entry, p, ctx, fillStack};
+  const bool ran = onEntryStack(call);
+  out.status = call.status;
   // An entry that refused before taking the host's block leaves it named.
   if (scratch && p[Scratch] == reinterpret_cast<uintptr_t>(scratch.get()))
     p[Scratch] = 0;
@@ -3071,6 +3277,23 @@ Response execute(const Request &q, Entry entry, const Exchange &exchange) {
     invalid.error = std::string(invalidHostResponse) + ": " + check;
     return invalid;
   };
+  // A native limit: the same reply on every host and worker, never a result.
+  const auto limited = [&](const std::string &limit) {
+    Response refused;
+    refused.packet = initial;
+    refused.status = Invalid;
+    refused.error = std::string(nativeLimitResponse) + limit;
+    return refused;
+  };
+  if (!ran)
+    return limited("the system refused its native stack");
+  if (!ctx.limit.empty())
+    return limited(ctx.limit);
+  if (out.status == Failed && !ctx.invalid && p[StackBytes] & stackExhausted)
+    return limited("its nested calls need " +
+                   std::to_string(p[StackBytes] ^ stackExhausted) +
+                   " bytes of stack; the native engine allows at most " +
+                   std::to_string(stackLimit));
   if (ctx.invalid)
     return served(ctx.failedCheck);
   if (p[Scratch])

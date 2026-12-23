@@ -1072,8 +1072,11 @@ runs. The worker accounts for live aggregate nodes and text bytes, including
 changes through mutable borrows. Moves and swaps transfer the allocation
 identity. Cleanup visits the live pointee before retiring its allocation.
 Retired addresses remain reserved within the bounded request and cannot
-alias a later allocation. A failed constructor or destructor ends the
-request and discards its private storage without publishing a result.
+alias a later allocation: a small object's memory is kept, and an object of
+64 KiB or more has a mapping of its own, whose memory goes back when the object
+ends while its address range stays reserved and inaccessible. A failed
+constructor or destructor ends the request and discards its private storage
+without publishing a result.
 
 A fixed-array element pointer names an array cell and a logical index.
 The worker interns these pairs within the request. Equality, subtraction
@@ -1257,7 +1260,7 @@ A request binds the wire and service versions, host, producer symbol,
 linked bytes, fresh identity, generation, limits, charged input and
 service table. The syntax archive carries spelling, text ranges, origins
 and lookup identities together. The response binds to the entire request.
-It carries a bounded derivation graph (at most 131072 edges), live failure
+It carries a bounded derivation graph (at most 262144 edges), live failure
 frames, charges, observation count and the last service receipt. Each edge references only
 earlier nodes and permitted sites. The parent validates the derivation
 against its own input in a scratch arena, including syntax work and the
@@ -1269,6 +1272,67 @@ and a final cancellation and generation check can the shared budget and
 sealed result or diagnostic be published. Malformed data and worker
 termination abort the request. The driver polls for cancellation and
 bounds worker lifetime to 30 seconds. Each new request starts fresh.
+
+#### Native limits
+
+A macro meets the interpreter's limits first: steps, call depth, 1,024
+allocations, 65,536 value nodes and the syntax limits. Native execution has
+five limits of its own. Each is a fixed number, the same on every host, and
+none is charged to a budget or changes one. A program past one of them
+completes in the interpreter, so the diagnostic gives the limit and the size
+that passed it and names `GTI_MACRO_ENGINE=interpreter`. It is never saved.
+
+| Limit | Constant | Decided |
+| --- | --- | --- |
+| One value, local, owned object or vector element: less than 8 MiB (8,388,608 bytes) | `objectLimit` | before any of the macro is lowered (`checkProceduralSizes`) |
+| The frames of the calls in progress: 1 GiB together | `stackLimit` | by a count, before the call that would pass it runs |
+| Live objects: 1 GiB together (owned objects, constant allocations' records, constants' copies, and the host's tables of element pointers and erased references) | `memoryLimit` | by a count, before the allocation |
+| Calls of the syntax, macro input and text services: 262,144 | `maxEdges` | by a count, before the call |
+| The bytes of those calls: 31 MiB, at 64 bytes each and the text the macro built and passed to them | `maxDerivation` | by a count, before the call |
+
+The first is reported as a macro the engine does not support, the others as a
+macro it could not run. Reaching one is deterministic: it depends on the macro,
+its input and the compiler, never on the host.
+
+The first limit is a choice, not something the machine imposes: it is the size
+at which a Rust procedural macro, whose locals share one 8 MiB stack, stops
+working, and a copy of a larger value costs much native code or time. It counts
+a whole object in the host layout, wherever it is: a local, a temporary, an
+argument, an owned object, a vector's element. An array, a class or a payload
+enum counts with all it holds, the unused variants included. A vector is not
+one value: its elements are. A constant that is only read in place is not
+counted: it stays in the image. Of objects just under the limit, 128 fit in the
+live objects' limit; all 1,024 allocations fit there at up to 1 MiB each.
+
+The last two bound the derivation in the reply, which must fit in one frame;
+the number of calls is a property of the reply's format, not of native code,
+and is temporary. The interpreter has no such count. It stops a macro that
+makes a syntax value in each round at 65,536 nodes or tokens (the default
+`syntax-nodes` and `syntax-tokens`), long before native does, so only a macro
+that asks more than 262,144 questions of values it already has (`size`, `kind`,
+`adjacent`, `text`) differs. Text the macro builds costs a step for each byte
+in both engines, so 31 MiB of it needs nearly the whole default step budget.
+
+`constexpr-depth` bounds the calls, not the size of their frames, so frames are
+counted. Each body's frame gets a byte count from its module as it is emitted,
+before code generation: its stack slots, twice the values that are used in
+another block or after a call, the arguments of its largest call, 1 KiB, and
+the generated helpers it calls (`boundProceduralFrames`). After its depth check
+a body adds the count to `StackBytes` in the packet, or refuses to run, and it
+gives the count back when it completes. The count is the same on every host for
+one compiler version, and may change between versions. It is an upper bound of
+the machine frame: code generation compares every real frame with it
+(`warn-stack-size`) and ends the emission if one is larger. The worker runs
+each request on a thread of its own whose stack is `stackLimit` and 64 MiB for
+the entry and host services, committed only where touched, so no admitted
+program can reach its end. The deepest host service, the parser over nested
+groups, uses 0.7 MiB. The guard page below the stack is only a net. Reaching it
+is a compiler defect and ends as a worker that died. The largest count in
+Agency, Glazier and std is 262,696 bytes, for a machine frame of 186,608.
+
+If the system refuses the stack or memory for an object below the limits, the
+service fails, the macro's code stops there, and the engine reports that it
+could not run the macro on this host. That is no limit and is not saved either.
 
 This is a restricted compiler profile, not an OS sandbox for arbitrary
 native libraries. The system compiler, linker, compiler installation and
@@ -1599,8 +1663,9 @@ reached the caller. The retry is reported on standard error, and a retry that
 succeeds as a resident defect. Compare mode and `GTI_COMPILER_VALIDATION`
 never retry. A reply that decoded is the request's outcome; if it was not a
 completed request the worker is retired. Under validation the worker's
-allocator fills new and freed memory and the worker fills stack below the
-entry before each request.
+allocator fills new and freed memory, the worker fills stack below the
+entry before each request, and every owned object has its own mapping, so an
+access to one that has ended faults.
 
 An entry's scratch (`scratchSize()` words: entry state, call arguments,
 addressed constants and two words per filled constant) is a zeroed array on

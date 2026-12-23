@@ -820,6 +820,7 @@ add_library(
   "src/compiler/llvm/parameter_packs.cpp"
   "src/compiler/llvm/body.cpp"
   "src/compiler/llvm/procedural.cpp"
+  "src/compiler/llvm/procedural_limits.cpp"
   "src/compiler/llvm/compiled_mir.cpp"
   "src/compiler/llvm/places.cpp"
   "src/compiler/llvm/placement.cpp"

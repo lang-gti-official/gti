@@ -8,13 +8,13 @@
 #include "gti/backend.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
+#include <fstream>
+#include <iostream>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/Target/TargetMachine.h>
-#include <fstream>
-#include <tuple>
 #include <set>
-#include <iostream>
+#include <tuple>
 
 namespace {
 using namespace lang;
@@ -932,10 +932,10 @@ constexpr int h() { return s_obj(0) + s_ctor(0) + s_default(0) + s_int(0) + s_in
     for (const auto &block : fn.body.blocks)
       for (const auto &op : block.instructions)
         if (op.intrinsic == IntrinsicKind::AllocateUniqueOwner)
-          sites.push_back({fn.id, block.id, op.id, plan.refusal(op) &&
-                                                       *plan.refusal(op) ==
-                                                           Failure::
-                                                               UnsupportedExpression});
+          sites.push_back(
+              {fn.id, block.id, op.id,
+               plan.refusal(op) &&
+                   *plan.refusal(op) == Failure::UnsupportedExpression});
   unsigned refused = 0, ran = 0;
   std::set<std::tuple<HirFunctionInstanceId, MirBlockId, MirInstructionId>>
       failed;
@@ -1008,13 +1008,16 @@ GTI_UNIT_TEST(procedural_host_admission) {
 namespace {
 // Resolve's access word carries a whole referent's byte size below its flag
 // bits: a referent of resolveSizeLimit bytes is refused where it is lowered
-// (a borrow of *p, procedural.cpp, and a whole read, body.cpp), one byte
-// smaller is lowered. Only emitted, never run. (A whole copy below the
-// limit is not emitted here: LLVM legalizes the aggregate bytewise.)
+// (a borrow of *p, procedural.cpp), one byte smaller is lowered. A whole
+// read moves a value, which objectLimit refuses at a smaller size, before
+// the unit is lowered. Only emitted, never run.
 GTI_UNIT_TEST(procedural_resolve_size) {
   static_assert(macro_abi::resolveSizeFits(macro_abi::resolveSizeLimit - 1) &&
-                !macro_abi::resolveSizeFits(macro_abi::resolveSizeLimit));
-  const auto lowers = [](std::uint64_t size, std::string_view access) {
+                !macro_abi::resolveSizeFits(macro_abi::resolveSizeLimit) &&
+                macro_abi::resolveSizeFits(macro_abi::objectLimit));
+  const auto lowers = [](std::uint64_t size, std::string_view access,
+                         std::string_view refusal =
+                             "procedural access too large") {
     const auto unit = macroUnit(
         "export class Big { public: mut uint8_t[" + std::to_string(size) +
         "] a = {}; };\n"
@@ -1024,7 +1027,7 @@ GTI_UNIT_TEST(procedural_resolve_size) {
     try {
       (void)ProceduralObject::emit(ProceduralLowering::macro(unit));
     } catch (const BackendUnsupportedError &e) {
-      require(std::string_view(e.what()) == "procedural access too large",
+      require(std::string_view(e.what()) == refusal,
               std::string("unexpected refusal: ") + e.what());
       return false;
     }
@@ -1034,8 +1037,10 @@ GTI_UNIT_TEST(procedural_resolve_size) {
           "borrow refused below the limit");
   require(!lowers(macro_abi::resolveSizeLimit, "return rd(*p);"),
           "borrow lowered at the limit");
-  require(!lowers(macro_abi::resolveSizeLimit, "Big b = *p; return 1;"),
-          "whole read lowered at the limit");
+  require(!lowers(macro_abi::objectLimit, "Big b = *p; return 1;",
+                  "'h' uses a value of 8388608 bytes; the native engine allows "
+                  "less than 8388608"),
+          "whole read lowered at the object limit");
   return 0;
 }
 } // namespace

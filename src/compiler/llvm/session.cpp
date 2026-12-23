@@ -376,7 +376,9 @@ public:
     llvm::DiagnosticPrinterRawOStream printer(stream);
     info.print(printer);
     messages.push_back(std::move(text));
-    failed |= info.getSeverity() == llvm::DS_Error;
+    // Only procedural bodies ask for a frame bound (procedural_limits.cpp).
+    failed |= info.getSeverity() == llvm::DS_Error ||
+              info.getKind() == llvm::DK_StackSize;
     return true;
   }
 

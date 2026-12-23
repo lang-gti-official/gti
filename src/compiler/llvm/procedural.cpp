@@ -710,6 +710,7 @@ void ProceduralWork::enter(const FunctionAbi &abi,
                                  ir.GetInsertBlock()->getParent()));
   }
   budget.enter(body.entry);
+  budget.reserveFrame();
   // The evaluator refuses some bodies as it enters them, before any
   // argument (ProceduralLowering::refusesEntry).
   if (plan.refusesEntry(address)) {
@@ -2834,6 +2835,7 @@ void emitEntry(Session &session) {
                        ir.CreateConstGEP1_64(ir.getInt64Ty(), slots, i));
     }
     req.set(NativeLayout, 0);
+    req.set(StackBytes, 0);
     req.write(Scratch, ir.CreatePtrToInt(slots, ir.getInt64Ty()));
   }
   auto *call = ir.CreateCall(helper, {result, req.base, arg});
@@ -2944,15 +2946,15 @@ bool storedAtOnce(const llvm::LoadInst &load) {
 // size is either expanded in line or, if large, made by the loop above. So are
 // zero fills and whole objects loaded only to be stored. LLVM has no memmove
 // that it must expand in line, so the loop makes those of every size.
-void expandCopies(llvm::Module &module) {
+void expandCopies(llvm::Function &function) {
+  auto &module = *function.getParent();
   const auto &layout = module.getDataLayout();
   std::vector<llvm::Instruction *> work;
-  for (auto &function : module)
-    for (auto &block : function)
-      for (auto &op : block)
-        if (llvm::isa<llvm::MemCpyInst, llvm::MemMoveInst, llvm::StoreInst,
-                      llvm::LoadInst>(op))
-          work.push_back(&op);
+  for (auto &block : function)
+    for (auto &op : block)
+      if (llvm::isa<llvm::MemCpyInst, llvm::MemMoveInst, llvm::StoreInst,
+                    llvm::LoadInst>(op))
+        work.push_back(&op);
   // Whole-object stores and then their loads, erased once `work` is done.
   std::vector<llvm::Instruction *> moved;
   llvm::IRBuilder<> ir(module.getContext());
@@ -3124,8 +3126,17 @@ std::string proceduralImageDefectReport(std::string_view macro,
 ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
                                         std::string *ir) {
   native_llvm::Session session(plan);
+  native_llvm::checkProceduralSizes(session);
   native_llvm::lowerProceduralProgram(session);
+  // Before the frames are counted: a large object that waits for its store
+  // takes a stack slot, and the loops are calls.
+  for (auto &function : session.module())
+    expandCopies(function);
+  native_llvm::boundProceduralFrames(session);
   native_llvm::emitEntry(session);
+  // The entry runs on the stack the host adds to the limit, so it is not
+  // counted.
+  expandCopies(*session.module().getFunction(plan.symbol()));
   for (const auto &global : session.module().globals())
     if (!plan.isMacro() || !global.isConstant() ||
         !global.hasPrivateLinkage() || !global.hasInitializer() ||
@@ -3136,7 +3147,6 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
       throw BackendUnsupportedError("unexpected procedural module data");
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
-  expandCopies(session.module());
   requireInline(session.module());
   // Of the module as it is emitted. Session::emitObject runs LLVM's verifier on
   // it as well, for macros in every mode.

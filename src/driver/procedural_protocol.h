@@ -17,8 +17,13 @@ struct ProceduralTransport {
 } // namespace lang
 namespace lang::driver::worker {
 using Word = uint64_t;
+// maxEdges: the service calls of one request. A power of two, so that 20 bits
+// number every value they make (Graph), and as many as fit in a frame at 64
+// bytes each with room for the packet and text.
 inline constexpr Word protocol = 6, maxBytes = 32 * 1024 * 1024,
-                      maxEdges = 131072;
+                      maxEdges = Word{1} << 18;
+static_assert(2 * maxEdges < (Word{1} << 20) &&
+              maxEdges * 64 < maxBytes / 2 + 1);
 using Packet = std::vector<Word>;
 using ServiceDescriptor = ProceduralLowering::ServiceSite;
 // A failed check throws an error naming it by its source position.
@@ -27,6 +32,10 @@ void require(bool, std::source_location = std::source_location::current());
 // failed while serving the image (Response status Invalid).
 inline constexpr std::string_view invalidHostResponse =
     "invalid procedural host response";
+// Before the text of a native limit the request would have passed, or of
+// memory the system refused it (also status Invalid): the macro has no native
+// result. Reported as ProceduralHostUnavailable, never stored.
+inline constexpr std::string_view nativeLimitResponse = "native limit: ";
 std::string digest(std::string_view);
 struct Request {
   Word id, generation, depth;
@@ -111,7 +120,10 @@ void delayResidentCompilationForTest(unsigned milliseconds);
 void configureResidentForTest(int mode, unsigned workers, unsigned libraries,
                               std::uint64_t bytes = std::uint64_t(256) << 20);
 using Exchange = std::function<std::string(std::string_view)>;
-Response execute(const Request &, macro_abi::Entry, const Exchange & = {});
+// Runs the entry on a stack of its own. fillStack: first fill part of it with
+// a pattern (validation).
+Response execute(const Request &, macro_abi::Entry, const Exchange & = {},
+                 bool fillStack = false);
 
 class InputBroker {
   struct State;

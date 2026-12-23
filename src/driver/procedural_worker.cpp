@@ -431,14 +431,6 @@ void serve() {
   io.write(response.encode(digest(raw)));
 }
 
-// Fills stack below the caller with a pattern, so a resident image that read
-// stack it did not write would see the previous bytes changed, not zeros
-// (validation mode only).
-[[gnu::noinline]] void scribbleStack() {
-  volatile unsigned char area[256 * 1024];
-  for (auto &byte : area)
-    byte = 0xa5;
-}
 // A resident worker: serves many requests, one at a time, for its parent
 // compiler only, until the parent closes the channel or exits. Frames:
 //   L <digest> <symbol> <path>  load the image at path (made by the parent,
@@ -535,13 +527,14 @@ void serveResident() {
       const auto it = loaded.find(q.image);
       // The request's own entry, as a one-shot worker looks it up.
       require(it != loaded.end() && it->second.symbol == q.symbol);
-      if (validatingServices())
-        scribbleStack();
       const auto start = Clock::now();
-      auto response = execute(q, it->second.entry, [&](std::string_view query) {
-        io.write(query);
-        return io.read();
-      });
+      auto response = execute(
+          q, it->second.entry,
+          [&](std::string_view query) {
+            io.write(query);
+            return io.read();
+          },
+          validatingServices());
       io.write(std::to_string(micros(start)));
       io.write(response.encode(digest(body)));
     } else if (frame[0] == 'U') {
