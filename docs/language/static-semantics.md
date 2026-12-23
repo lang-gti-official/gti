@@ -728,8 +728,12 @@ explicit `IntegerType(value)` syntax and the checked range/truncation rule in
 `float(value)` and `double(value)` accept integers or either floating width;
 converting to `float` is the required explicit narrowing operation.
 
-`char` remains a distinct nonnumeric unsigned eight-bit code-unit type. Two
-explicit lossless conversions bridge text and byte-oriented code:
+`char` remains a distinct nonnumeric unsigned eight-bit code-unit type.
+Two `char` operands support `==`, `!=`, `<`, `<=`, `>` and `>=`. Ordering compares
+unsigned code-unit values from 0 through 255, including in constant expressions.
+This satisfies `std::totally_ordered<char>`. Mixed character and numeric
+comparisons require explicit conversion. Character arithmetic remains invalid.
+Two explicit lossless conversions bridge text and byte-oriented code:
 `uint8_t(character)` extracts the code-unit bits and `char(byte)` constructs the
 same code unit from one `uint8_t`. Neither direction requires a range check.
 Explicit `char(expression)` also accepts other integer types when the operand

@@ -8100,11 +8100,12 @@
       "required_instantiations": [
         "available conditional equality members on user generic classes and nested pairs",
         "missing element equality does not satisfy the structural comparison contract",
-        "ordinary scalar and owning-string total ordering"
+        "unsigned character, numeric and owning-string total ordering"
       ],
       "evidence": [
         "stdlib/prelude.gti",
         "tests/ui/operators/conditional_members",
+        "tests/ui/operators/char_ordering.gti",
         "tests/fixtures/conditional_member_operators.gti",
         "tests/fixtures/string_ordering.gti"
       ]
