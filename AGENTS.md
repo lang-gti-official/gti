@@ -10,8 +10,10 @@ and use independent engineering judgment. Make major internal redesigns
 when the outcome and evidence justify them. Escalate genuine product decisions
 and authorization boundaries.
 
-Treat current compiler limitations as prerequisites to investigate and
-resolve. Carry changes through the necessary phases and production consumers.
+Implement each prerequisite for the requested outcome in the system that
+owns it. Never defer it or build a parallel solution solely because it is
+marked “planned”. Carry changes through the necessary phases and production
+consumers.
 Use coherent checkpoints for review and continue until the outcome works in
 practice. Verify ordinary hard cases, interacting features, failure and
 fallback paths. Demonstrate successful use in the intended workflow and

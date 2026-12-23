@@ -15,8 +15,12 @@ Name the work to skip and who consumes the result.
 
 Trace the existing writer, reader and validity check. If a change spans systems,
 name the fact passed between them and its owner. Explain why an existing
-mechanism cannot serve before adding another. Distinguish planned capabilities
-from what the current importer accepts.
+mechanism cannot serve before adding another.
+
+When a planned capability is needed, implement it in the owning system.
+For example, if the LSP needs standalone dependency metadata, implement
+`.gtimeta` using the shared `.gtilib` metadata schema. Avoid a separate LSP
+format. Verify what the importer can consume before claiming support.
 
 For implementation changes, compare a warm build with a clean build. Show one
 edit that preserves work and one that invalidates it. Check diagnostics,
