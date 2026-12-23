@@ -1,0 +1,34 @@
+// A guard survives the whole assignment expression, then releases the cell.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+struct Item {
+  mut int value = 0;
+  mut std::string path{};
+  Item() = default;
+};
+
+struct Pane {
+  mut Item item{};
+  Pane() = default;
+};
+
+int inspect(std::ref_cell<Pane>& cell) {
+  return cell.try_borrow() ? 0 : 42;
+}
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<Pane>>(Pane());
+  cell->borrow_mut()->item.value = inspect(*cell);
+  if (cell->borrow()->item.value != 42) { return 1; }
+  std::string path{"folder"};
+  cell->borrow_mut()->item.path = std::string(path.view());
+  if (cell->borrow()->item.path != "folder") { return 2; }
+  for (mut int i = 0; i < 3; i++) {
+    cell->borrow_mut()->item.value = i;
+  }
+  if (cell->borrow()->item.value != 2) { return 3; }
+  return 0;
+}
