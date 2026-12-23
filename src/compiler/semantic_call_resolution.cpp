@@ -6160,14 +6160,6 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
     return true;
   }
 
-  if (member != nullptr && member->access().kind == TokenKind::ARROW &&
-      function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
-      temporaryCarrierArrow(*member)) {
-    // The result would borrow the temporary, which no result loan can carry.
-    reportMutableReceiverFailure(member->object(), paren, function, "Method");
-    return false;
-  }
-
   if (member != nullptr && receiverMode == CallReceiverMode::Value) {
     const ExpressionInfo *receiver =
         semanticModel.findExpression(*member->object());
@@ -7222,6 +7214,7 @@ auto SemanticVisitor::Impl::resolveOperator(
     }
     const bool allowFreshTemporary =
         kind == OverloadedOperator::Call || kind == OverloadedOperator::Arrow ||
+        kind == OverloadedOperator::Dereference ||
         candidate.receiverMutability == ReceiverMutability::ReadOnly;
     const CallReceiverMode receiverMode =
         receiverState

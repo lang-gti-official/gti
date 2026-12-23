@@ -2578,6 +2578,15 @@ it in a hidden slot. Verification checks the exact producer, materialization
 and drop before accepting the reference. A local loan found through the
 guard does not by itself identify a range cursor.
 
+Temporary `operator->` and `operator*` projections use this same tracked
+call-result chain. A further accessor such as `at()` can lend a reference to a
+member or element while retaining the exact materialized guard and its stored
+dependency. Descendant reference and view loans end before full-expression
+guard cleanup, on successful execution and failure paths. The ordinary escape,
+access and overlap checks also apply when a mutable dereference operator is
+selected for a fresh receiver; freshness supplies no permission upgrade to a
+read-only projected place.
+
 A read-only binding through a mutable owner's smart pointer retains a
 read-only call-result loan: semantics selects the read-only `operator->` or
 `operator*` step from the binding's use (static semantics, accessor pairs), so
