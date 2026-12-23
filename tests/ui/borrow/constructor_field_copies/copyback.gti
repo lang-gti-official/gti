@@ -1,3 +1,4 @@
+// A constructor copy retains its shared owners when stored back into the field.
 //@ run-pass
 class View<lifetime a> {
 public:

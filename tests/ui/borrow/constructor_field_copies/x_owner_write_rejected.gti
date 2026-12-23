@@ -1,3 +1,4 @@
+// A copied two-field carrier keeps its first external owner borrowed.
 //@ check-fail
 class Pair<lifetime a, lifetime b> {
 public:

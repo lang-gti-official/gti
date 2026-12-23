@@ -1,3 +1,4 @@
+// Copying a field does not duplicate mutable-reference access.
 //@ check-fail
 class View<lifetime a> {
 public:

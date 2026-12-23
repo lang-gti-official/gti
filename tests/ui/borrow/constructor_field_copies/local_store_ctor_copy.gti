@@ -1,3 +1,4 @@
+// A field copy cannot publish a constructor-local owner.
 //@ check-fail
 class View<lifetime a> {
 public:

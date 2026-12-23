@@ -1,3 +1,4 @@
+// A local owner stored on a backedge is unavailable to the next field copy.
 //@ check-fail
 class View<lifetime a> {
 public:

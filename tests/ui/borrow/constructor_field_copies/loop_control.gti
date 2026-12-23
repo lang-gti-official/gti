@@ -1,3 +1,4 @@
+// Field-copy facts follow continue, break and nested loop backedges.
 //@ run-pass
 class View<lifetime a> {
 public:

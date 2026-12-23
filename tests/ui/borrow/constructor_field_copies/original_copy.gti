@@ -1,3 +1,4 @@
+// A constructor may read a shared borrowed field through a local copy.
 //@ run-pass
 class View<lifetime a> {
 public:

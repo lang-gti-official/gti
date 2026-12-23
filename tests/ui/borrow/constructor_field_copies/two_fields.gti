@@ -1,3 +1,4 @@
+// A constructor field copy retains both reference fields of a caller carrier.
 //@ run-pass
 class Pair<lifetime a, lifetime b> {
 public:

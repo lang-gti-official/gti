@@ -1,3 +1,4 @@
+// A field copy retains both initializer and loop-backedge supplier groups.
 //@ run-pass
 class View<lifetime a> {
 public:

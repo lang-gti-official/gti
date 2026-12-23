@@ -1,3 +1,4 @@
+// A local owner on one incoming branch cannot escape through copyback.
 //@ check-fail
 class View<lifetime a> {
 public:
