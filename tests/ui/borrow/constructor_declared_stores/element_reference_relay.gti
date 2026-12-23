@@ -1,0 +1,66 @@
+// Rust accepts these: the element holds a reference to the constructor's
+// argument. GTI cannot yet tell which argument a borrow read through such an
+// element names, with one region or several, so it refuses the borrow.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int&<a> ref() { return this.value; }
+  int get() { return this.value; }
+};
+class One<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  One(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+class Two<lifetime a, lifetime b> {
+public:
+  mut std::vector<View<a>> lefts;
+  mut std::vector<View<b>> rights;
+  Two(int&<a> x, int&<b> y) {
+    this.lefts.push_back(View<a>(x));
+    this.rights.push_back(View<b>(y));
+  }
+};
+int&<a> one_ref<lifetime a>(int&<a> x) {
+  One<a> t{x};
+  View<a> v = t.items[0];
+  return v.ref();  //~ ERROR GTI-S2017
+  //~^ ERROR GTI-S2045 borrows through a container element
+}
+int&<a> left_ref<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  Two<a, b> t{x, y};
+  View<a> v = t.lefts[0];
+  return v.ref();  //~ ERROR GTI-S2045 borrows through a container element
+}
+int read_left<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  Two<a, b> t{x, y};
+  View<a> v = t.lefts[0];
+  int& r = v.ref();  //~ ERROR GTI-S2045 borrows through a container element
+  return r;
+}
+int in_place<lifetime a>(int&<a> x) {
+  One<a> t{x};
+  int& r = t.items[0].ref();  //~ ERROR GTI-S2045 borrows through a container element
+  return r;
+}
+int by_value<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  Two<a, b> t{x, y};
+  View<a> v = t.lefts[0];
+  return v.get() + t.rights[0].get();
+}
+int local_copy() {
+  int x = 7;
+  int y = 9;
+  Two<_, _> t{x, y};
+  View<_> v = t.lefts[0];
+  int& r = v.ref();  //~ ERROR GTI-S2045 borrows through a container element
+  return r;
+}
+int main() {
+  int x = 7;
+  int y = 9;
+  int& r = left_ref(x, y);
+  return r + read_left(x, y) + one_ref(x) + in_place(x) + by_value(x, y) + local_copy();
+}

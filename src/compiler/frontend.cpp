@@ -861,6 +861,29 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     else
       add(span, escapeMessage);
   };
+  // A result region names its suppliers: a region shared by several
+  // parameters names all of them, and each region of a result naming
+  // several supplies only its own parts. The flow MIR follows may be wider
+  // than the body's, as through a generic relay, so the owner is possible.
+  const auto addUnnamedResultSupplier = [&](SourceSpan span) {
+    add(span,
+        "Returned value may borrow an owner that its result's regions do not "
+        "name for that part of the result.",
+        "GTI-S2127");
+  };
+  // A result naming several regions claims one owner per part. When MIR
+  // cannot reconstruct the parts' owners, that claim has no evidence.
+  const auto addUnprovedResultPath = [&](SourceSpan span) {
+    const std::size_t before = check.diagnostics.size();
+    add(span,
+        "Cannot show which owner this return puts in each part of a result "
+        "whose regions name different suppliers for different parts.",
+        "GTI-S2127");
+    if (check.diagnostics.size() > before)
+      check.diagnostics.back().hints.emplace_back(
+          "Construct the result from its suppliers in the returned "
+          "expression, or give the parts one region.");
+  };
   // A return relays a formal the signature does not name as its supplier.
   const auto addSupplier = [&](SourceSpan span, MirBodyKind kind,
                                std::size_t owner) {
@@ -1125,6 +1148,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::StaticRetention ||
         error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
         error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
+        error.borrow.kind ==
+            MirBorrowRejectionKind::ContainedConstructorStore ||
+        error.borrow.kind ==
+            MirBorrowRejectionKind::ConstructorStoreElementBorrow ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
@@ -1196,6 +1223,34 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         addGuarded(*span);
         continue;
       }
+      if (span && error.borrow.kind ==
+                      MirBorrowRejectionKind::ConstructorStoreElementBorrow) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This borrows through a container element that a constructor "
+            "filled with borrowed references. The borrow checker cannot yet "
+            "tell which of the constructor's arguments it borrows.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Read the element's value, such as `items[0].get()`, instead "
+              "of a reference from it.");
+        continue;
+      }
+      if (span && error.borrow.kind ==
+                      MirBorrowRejectionKind::ContainedConstructorStore) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This puts an object into a container while it holds a borrow "
+            "that its constructor stored. The container would not keep that "
+            "borrow's owner unchanged.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Keep the object in a local outside the container while its "
+              "borrows are needed.");
+        continue;
+      }
       if (span) {
         const std::size_t before = check.diagnostics.size();
         add(*span,
@@ -1254,11 +1309,18 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     }
     // The provisional program proof reports an escape without a body source.
     if ((error.borrow.kind == MirBorrowRejectionKind::Escape ||
-         error.borrow.kind == MirBorrowRejectionKind::Supplier) &&
+         error.borrow.kind == MirBorrowRejectionKind::Supplier ||
+         error.borrow.kind == MirBorrowRejectionKind::UnprovedResultPath ||
+         error.borrow.kind == MirBorrowRejectionKind::UnnamedResultSupplier) &&
         !error.source)
       if (const auto span = escapeSpan(escapeSpan, error.body.kind,
                                        error.body.owner, error.block, true)) {
-        if (error.borrow.kind == MirBorrowRejectionKind::Supplier)
+        if (error.borrow.kind == MirBorrowRejectionKind::UnprovedResultPath)
+          addUnprovedResultPath(*span);
+        else if (error.borrow.kind ==
+                 MirBorrowRejectionKind::UnnamedResultSupplier)
+          addUnnamedResultSupplier(*span);
+        else if (error.borrow.kind == MirBorrowRejectionKind::Supplier)
           addSupplier(*span, error.body.kind, error.body.owner);
         else
           addExplainedEscape(*span, error.body.kind, error.body.owner,
@@ -1465,7 +1527,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     const auto span =
         error.borrow.kind == MirBorrowRejectionKind::Escape ||
-                error.borrow.kind == MirBorrowRejectionKind::Supplier
+                error.borrow.kind == MirBorrowRejectionKind::Supplier ||
+                error.borrow.kind ==
+                    MirBorrowRejectionKind::UnprovedResultPath ||
+                error.borrow.kind ==
+                    MirBorrowRejectionKind::UnnamedResultSupplier
             ? escapeSpan(escapeSpan, error.bodyKind, error.owner, error.block,
                          true)
             : std::nullopt;
@@ -1473,7 +1539,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       check.internal = true;
       continue;
     }
-    if (error.borrow.kind == MirBorrowRejectionKind::Supplier)
+    if (error.borrow.kind == MirBorrowRejectionKind::UnprovedResultPath)
+      addUnprovedResultPath(*span);
+    else if (error.borrow.kind == MirBorrowRejectionKind::UnnamedResultSupplier)
+      addUnnamedResultSupplier(*span);
+    else if (error.borrow.kind == MirBorrowRejectionKind::Supplier)
       addSupplier(*span, error.bodyKind, error.owner);
     else
       addExplainedEscape(*span, error.bodyKind, error.owner, error.borrow);

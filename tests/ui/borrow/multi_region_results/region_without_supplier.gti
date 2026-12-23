@@ -1,0 +1,17 @@
+// Each region of a result naming several needs a parameter that supplies it.
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+// Rust rejects the equivalent: `'a` does not outlive `'b`.
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<a> y) {  //~ ERROR GTI-S2127 region 'b'
+  return Pair<a, b>(x, y);  //~ ERROR GTI-S2127 borrows region 'a', which is not declared to outlive the region 'b'
+}
+int main() {
+  int x = 1;
+  int y = 2;
+  Pair<_, _> pair = make(x, y);
+  return 0;
+}

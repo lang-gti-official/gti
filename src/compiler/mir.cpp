@@ -4925,10 +4925,47 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                formal.type.referenceAccess ==
                                    AccessMode::ReadOnly;
                       });
+              // The referent behind a stored reference of a by-value carrier
+              // formal is the caller's storage that the formal's entry group
+              // names. A shared additional dependency on it needs no loan of
+              // this body's own, as a reference formal's referent needs none.
+              const bool independentCarrierReferent =
+                  authority == 0 && sourcePlace != nullptr &&
+                  dependency != loan.additionalDependencies.end() &&
+                  dependency->access == AccessMode::ReadOnly &&
+                  sourcePlace->root == MirPlaceRootKind::Binding &&
+                  sourcePlace->initiallyAvailable &&
+                  sourcePlace->projections.size() >= 2 &&
+                  sourcePlace->projections.back().kind ==
+                      MirProjectionKind::Dereference &&
+                  std::all_of(sourcePlace->projections.begin(),
+                              std::prev(sourcePlace->projections.end()),
+                              [](const auto &projection) {
+                                return projection.kind ==
+                                       MirProjectionKind::Field;
+                              }) &&
+                  std::any_of(
+                      body.loans.begin(), body.loans.end(),
+                      [&](const MirLoan &group) {
+                        const auto *origin = body.findPlace(group.source);
+                        return group.entry &&
+                               group.kind == MirLoanKind::Stored &&
+                               origin != nullptr &&
+                               origin->root == MirPlaceRootKind::Binding &&
+                               origin->binding == sourcePlace->binding &&
+                               origin->projections.empty() &&
+                               origin->initiallyAvailable &&
+                               origin->type.kind != SemanticType::Reference &&
+                               std::find(group.carriers.begin(),
+                                         group.carriers.end(),
+                                         sourcePlace->binding) !=
+                                   group.carriers.end();
+                      });
               if (loan.kind == MirLoanKind::Stored && !loan.entry &&
                   !loan.escapes && child != loan.source &&
                   ((authority != 0 && authority != loan.parent) ||
-                   independentOwnedInput || independentReadOnlyFormal))
+                   independentOwnedInput || independentReadOnlyFormal ||
+                   independentCarrierReferent))
                 return false;
               // A call result several inputs may own retains each further
               // input under that input's own authority, as a stored loan
@@ -4937,7 +4974,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               if (loan.kind == MirLoanKind::CallResult && !loan.entry &&
                   !loan.escapes && child != loan.source &&
                   ((authority != 0 && authority != loan.parent) ||
-                   independentOwnedInput || independentReadOnlyFormal))
+                   independentOwnedInput || independentReadOnlyFormal ||
+                   independentCarrierReferent))
                 return false;
               return std::none_of(
                   parentSources.begin(), parentSources.end(),
@@ -8905,6 +8943,28 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                      instruction.borrowArgument < instruction.operands.size()) {
             selectedOriginFromParent = operandFromParent(
                 instruction.operands[instruction.borrowArgument]);
+            // A result whose parts several arguments supply publishes its
+            // primary path through that path's own supplier, which need not
+            // be the summary's first borrowed argument (`flip(x, y)` storing
+            // `y` in its first part).
+            const auto &derived = body.loans[loan - 1];
+            if (!selectedOriginFromParent &&
+                instruction.kind == MirInstructionKind::Call &&
+                derived.kind == MirLoanKind::Stored)
+              for (const auto &field : instruction.borrowFields)
+                if (field.origin == BorrowOriginKind::Argument &&
+                    field.parameter != instruction.borrowArgument &&
+                    field.parameter < instruction.operands.size() &&
+                    field.resultFields == derived.designatedFields &&
+                    field.resultConditions == derived.conditions &&
+                    std::find(instruction.borrowArguments.begin(),
+                              instruction.borrowArguments.end(),
+                              field.parameter) !=
+                        instruction.borrowArguments.end() &&
+                    operandFromParent(instruction.operands[field.parameter])) {
+                  selectedOriginFromParent = true;
+                  break;
+                }
           }
           // Payload fields are independently bound to their exact ordered
           // argument facts by program verification. This body-local check

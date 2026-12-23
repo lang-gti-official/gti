@@ -1,0 +1,41 @@
+// Objects built through helper stores keep their constructor arguments borrowed.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Index<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Index() = default;
+  void add(int&<a> x) mut { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+class ViaMethod<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  ViaMethod(int&<a> x) { this.add(x); }
+  void add(int&<a> x) mut { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].get(); }
+};
+class ViaField<lifetime a> {
+public:
+  mut Index<a> inner;
+  ViaField(int&<a> x) { this.inner.add(x); }
+  int first() { return this.inner.first(); }
+};
+int via_method() {
+  mut int x = 41;
+  ViaMethod<_> built{x};
+  x = 1;  //~ ERROR GTI-S2017
+  return built.first();
+}
+int via_field() {
+  mut int x = 41;
+  ViaField<_> built{x};
+  x = 2;  //~ ERROR GTI-S2017
+  return built.first();
+}
+int main() { return via_method() + via_field(); }

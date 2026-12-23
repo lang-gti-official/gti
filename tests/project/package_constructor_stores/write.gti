@@ -1,0 +1,8 @@
+import indices;
+int main() {
+    int first = 40;
+    mut int second = 2;
+    indices::Index<_> index{first, second};
+    second = 7;
+    return index.sum();
+}

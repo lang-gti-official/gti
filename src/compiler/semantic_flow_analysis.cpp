@@ -4277,6 +4277,8 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   // its own diagnostic.
   if (diagnostics.size() == diagnosticsBefore)
     checkAssignmentResultUse(expr, result);
+  if (diagnostics.size() == diagnosticsBefore)
+    validateWrittenRegionFlow(expr);
   const auto *construction = semanticModel.findConstruction(expr);
   const bool directInitialization =
       construction != nullptr && construction->directInitialization;

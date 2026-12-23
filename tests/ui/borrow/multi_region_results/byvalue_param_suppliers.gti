@@ -1,0 +1,35 @@
+// A by-value multi-region parameter supplies each part from its own field.
+//@ run-pass
+//@ exit-code: 0
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+  int&<a> get_first() { return this.first; }
+  int&<b> get_second() { return this.second; }
+};
+Pair<a, b> fields<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  return Pair<a, b>(q.first, q.second);
+}
+Pair<a, b> getters<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  return Pair<a, b>(q.get_first(), q.get_second());
+}
+Pair<a, b> mixed<lifetime a, lifetime b>(Pair<a, b> q, int&<a> z) {
+  return Pair<a, b>(z, q.get_second());
+}
+Pair<b, a> flipped<lifetime a, lifetime b>(Pair<a, b> q) {
+  return Pair<b, a>(q.get_second(), q.first);
+}
+int main() {
+  int v0 = 10;
+  int v1 = 200;
+  int v2 = 3000;
+  Pair<_, _> p = fields(Pair<_, _>(v0, v1), v2);
+  Pair<_, _> g = getters(Pair<_, _>(v0, v1), v2);
+  Pair<_, _> m = mixed(Pair<_, _>(v0, v1), v2);
+  Pair<_, _> f = flipped(Pair<_, _>(v0, v1));
+  return p.sum() + g.sum() + m.sum() + f.sum() == 210 + 210 + 3200 + 210 ? 0
+                                                                          : 1;
+}

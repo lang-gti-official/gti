@@ -1,0 +1,25 @@
+// An object holding a borrow its constructor stored cannot be allocated:
+// neither owner records the borrow, so the argument could change or end
+// while the allocation still refers to it.
+import std.memory;
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Idx<lifetime a> {
+public:
+  mut std::vector<View<a>> items;
+  Idx() = default;
+  Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+  int first() { return this.items.size() == 0u64 ? 0 : this.items[0].get(); }
+};
+int main() {
+  mut int x = 1;
+  std::unique_ptr<Idx<_>> p = std::make_unique<Idx<_>>(x);  //~ ERROR GTI-S2045
+  std::shared_ptr<Idx<_>> q = std::make_shared<Idx<_>>(x);  //~ ERROR GTI-S2045
+  x = 2;
+  return p->first() + q->first();
+}

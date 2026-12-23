@@ -922,6 +922,8 @@ struct HirConstructorInstance {
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
+  // Input 0 is the object under construction.
+  std::vector<DeclaredStore> declaredStores;
   std::vector<HirConstructorInitializer> initializers;
   std::vector<HirValueId> initializerValues;
   HirBody body;
