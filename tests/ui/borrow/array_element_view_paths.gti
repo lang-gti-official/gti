@@ -1,0 +1,40 @@
+// Aggregate element stores retain new owners through direct and nested places.
+//@ run-pass
+import std.string;
+import std.string_view;
+struct Cells {
+  mut std::string_view[2] values;
+  Cells(std::string_view text) : values({text, text}) {}
+};
+struct Outer {
+  mut Cells cells;
+  Outer(std::string_view text) : cells(Cells(text)) {}
+};
+int direct_array() {
+  std::string first{"old"};
+  std::string second{"new value"};
+  mut std::string_view[2] values = {first.view(), first.view()};
+  values[1] = second.view();
+  return values[1] == "new value" && values[0] == "old" ? 0 : 1;
+}
+int nested_field() {
+  std::string first{"old"};
+  std::string second{"new value"};
+  mut Outer outer{first.view()};
+  outer.cells.values[1] = second.view();
+  return outer.cells.values[1] == "new value" && outer.cells.values[0] == "old" ? 0 : 3;
+}
+int branches(bool choose) {
+  std::string first{"old"};
+  std::string second{"new value"};
+  std::string third{"third"};
+  mut Cells cells{first.view()};
+  if (choose) cells.values[1] = second.view();
+  else cells.values[1] = third.view();
+  for (mut int i = 0; i < 2; i++) cells.values[0] = second.view();
+  return cells.values[1].size() == (choose ? 9u64 : 5u64) && cells.values[0] == "new value" ? 0 : 4;
+}
+int main() {
+  if (direct_array() != 0 || nested_field() != 0) return 1;
+  return branches(true) + branches(false);
+}

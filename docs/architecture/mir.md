@@ -3830,6 +3830,20 @@ future work for very long bodies.
 
 ### Body-local lifetime validity
 
+A store through fields and fixed-array elements of an owned local retains
+the written value's stored groups in that local. Projected writes widen the
+owner's retained groups: untouched elements, sibling fields and existing copies
+keep their dependencies. Indexed-path retention requires an owned binding; an
+indexed write through a reference or raw pointer does not acquire that proof.
+Field-only alias mappings keep their existing local-target requirements. An
+indexed store never replaces the retention obligations of the entire aggregate.
+
+For a directly owned passive text slot, a failed fixed-array bounds guard
+precedes the store. When those guards are the assignment's only failures and
+its SSA input is already evaluated, the failure edge keeps the pre-store
+contents for cleanup. Calls, raw effects, active cleanup and ownership
+transfers retain their conservative failure dependencies.
+
 MIR is the authority for lifetimes inside a body (RFC 0004). As part of the
 ownership and loan fixed-point it assigns a region to every loan and infers
 the outlives relationships between them from its own CFG, places, loans and

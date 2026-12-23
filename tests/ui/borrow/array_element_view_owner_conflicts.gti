@@ -1,0 +1,33 @@
+// Partial array stores retain new owners, untouched siblings and old copies.
+//@ check-fail
+import std.string;
+import std.string_view;
+struct Cells {
+  mut std::string_view[2] values;
+  Cells(std::string_view text) : values({text, text}) {}
+};
+int replacement_owner() {
+  std::string first{"old"};
+  mut std::string second{"new"};
+  mut Cells cells{first.view()};
+  cells.values[1] = second.view();
+  second.push_back('!'); //~ ERROR GTI-S2017
+  return int(cells.values[1].size());
+}
+int previous_copy() {
+  mut std::string first{"old"};
+  std::string second{"new"};
+  mut Cells cells{first.view()};
+  std::string_view old = cells.values[1];
+  cells.values[1] = second.view();
+  first.push_back('!'); //~ ERROR GTI-S2017
+  return int(old.size() + cells.values[0].size());
+}
+int unknown_index(std::size_t index) {
+  mut std::string first{"old"};
+  std::string second{"new"};
+  mut Cells cells{first.view()};
+  cells.values[index] = second.view();
+  first.push_back('!'); //~ ERROR GTI-S2017
+  return int(cells.values[0].size());
+}
