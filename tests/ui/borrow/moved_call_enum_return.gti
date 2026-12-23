@@ -1,0 +1,41 @@
+// A moved named call result preserves the same complete enum return map as a direct result.
+//@ run-pass
+import std.utility;
+class Cell {
+public:
+  mut int value = 3;
+  Cell() = default;
+  View view() { return View(this); }
+};
+class View {
+public:
+  Cell& cell;
+  View(Cell& cell) : cell(cell) {}
+  int get() { return this.cell.value; }
+};
+enum Maybe { none, some(View view) };
+Maybe direct(Cell& cell) { return Maybe::some(cell.view()); }
+Maybe named(Cell& cell) { auto view = cell.view(); return Maybe::some(std::move(view)); }
+Maybe typed(Cell& cell) { View view = cell.view(); return Maybe::some(std::move(view)); }
+Maybe twice(Cell& cell) {
+  auto first = cell.view();
+  auto second = std::move(first);
+  return Maybe::some(std::move(second));
+}
+Maybe choose(Cell& cell, bool some) {
+  if (!some) return Maybe::none;
+  auto view = cell.view();
+  return Maybe::some(std::move(view));
+}
+int read(Maybe& maybe) {
+  switch (maybe) {
+    case Maybe::none: return 0;
+    case Maybe::some(auto& view): return view.get();
+  }
+}
+int main() {
+  Cell cell{};
+  auto a = direct(cell); auto b = named(cell); auto c = typed(cell);
+  auto d = twice(cell); auto e = choose(cell, true); auto f = choose(cell, false);
+  return read(a) + read(b) + read(c) + read(d) + read(e) + read(f) == 15 ? 0 : 1;
+}

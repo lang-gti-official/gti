@@ -3320,6 +3320,10 @@ private:
   completeBorrowDependencySet(const Expr *expression) const;
 
   [[nodiscard]] std::optional<SemanticBorrowDependencySet>
+  retainedValueBorrowDependencySet(const SemanticType &type,
+                                   const ExprPtr &expression);
+
+  [[nodiscard]] std::optional<SemanticBorrowDependencySet>
   payloadBorrowDependencySet(const Call &call,
                              const EnumeratorRecord &enumerator);
   [[nodiscard]] std::optional<SemanticBorrowDependencySet>
