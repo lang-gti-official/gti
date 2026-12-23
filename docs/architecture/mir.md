@@ -7209,6 +7209,11 @@ temporary place alone does not prove its lifetime. Independent loan and
 lifecycle verification still rejects premature owner cleanup, mutation, moves,
 missing dependencies and escaping references. This extends admission without
 restoring semantic body-local loan identities removed by RFC 0004.
+For a fresh string-view call result, an earlier clear `containsBorrowedState` trait does
+not erase an actual `Stored` group published by its exact producer. The
+temporary argument retains that proven group through the same shell loan;
+the producer, type, source identity and full-expression obligation must still
+match. Class and lambda carriers keep their existing trait requirements.
 A separate `CallArgument` loan over the
 temporary's physical shell
 names that loan through `storedDependency`, not `parent`: the shell is not a

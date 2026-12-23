@@ -1,0 +1,10 @@
+// A scoped source owner must remain live when a later temporary argument is prepared.
+//@ check-fail
+import std.string;
+import std.string_view;
+int observe(std::string_view& value) { return int(value.size()); }
+int main() {
+  mut std::string_view[2] values = {"hello", "world"};
+  { std::string owner{"hello"}; values[0] = owner.view(); }
+  return observe(values[0].substr(0, 2)); //~ ERROR GTI-S2017
+}
