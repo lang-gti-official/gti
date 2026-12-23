@@ -1701,8 +1701,7 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
           return mirNominalParts(program, nominal);
         };
         std::vector<SemanticType> visiting;
-        return mir_detail::mirHoldsOpaqueBorrows(type, parts, visiting,
-                                                 &walks);
+        return mir_detail::mirHoldsOpaqueBorrows(type, parts, visiting, &walks);
       });
 }
 

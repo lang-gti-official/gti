@@ -1155,21 +1155,19 @@ private:
         const auto *target =
             program.findFunctionInstance(*instruction.functionTarget);
         if (!target || !target->declaredStores.empty() ||
-            std::none_of(instruction.operands.begin(),
-                         instruction.operands.end(),
-                         [&](const MirOperand &operand) {
-                           const auto *place = body.findPlace(operand.place);
-                           const SemanticType &type =
-                               operand.type.kind == SemanticType::Unknown &&
-                                       place
-                                   ? place->type
-                                   : operand.type;
-                           return type.kind == SemanticType::Reference &&
-                                  type.referenceAccess == AccessMode::Mutable &&
-                                  type.arguments.size() == 1 &&
-                                  type.arguments.front().kind ==
-                                      SemanticType::Class;
-                         }))
+            std::none_of(
+                instruction.operands.begin(), instruction.operands.end(),
+                [&](const MirOperand &operand) {
+                  const auto *place = body.findPlace(operand.place);
+                  const SemanticType &type =
+                      operand.type.kind == SemanticType::Unknown && place
+                          ? place->type
+                          : operand.type;
+                  return type.kind == SemanticType::Reference &&
+                         type.referenceAccess == AccessMode::Mutable &&
+                         type.arguments.size() == 1 &&
+                         type.arguments.front().kind == SemanticType::Class;
+                }))
           continue;
         // Inputs known to hold nothing give the override nothing to keep.
         if (const auto read = flow.reads.find(instruction.id);

@@ -58,10 +58,10 @@ struct MirOpaqueBorrowMemo {
 // interface, a compile-time descriptor or an empty tag keeps no value of its
 // type arguments.
 template <typename Parts>
-[[nodiscard]] bool
-mirHoldsOpaqueBorrows(const SemanticType &type, const Parts &parts,
-                      std::vector<SemanticType> &visiting,
-                      MirOpaqueBorrowMemo *memo = nullptr) {
+[[nodiscard]] bool mirHoldsOpaqueBorrows(const SemanticType &type,
+                                         const Parts &parts,
+                                         std::vector<SemanticType> &visiting,
+                                         MirOpaqueBorrowMemo *memo = nullptr) {
   if (memo != nullptr)
     if (const auto found = memo->answers.find(type);
         found != memo->answers.end())
@@ -103,8 +103,7 @@ mirHoldsOpaqueBorrows(const SemanticType &type, const Parts &parts,
   switch (type.kind) {
   case SemanticType::Array:
     return type.arguments.size() == 1 &&
-           mirHoldsOpaqueBorrows(type.arguments.front(), parts, visiting,
-                                 memo);
+           mirHoldsOpaqueBorrows(type.arguments.front(), parts, visiting, memo);
   case SemanticType::Class:
   case SemanticType::Enum: {
     const MirNominalParts &nominal = parts(type);
@@ -115,14 +114,13 @@ mirHoldsOpaqueBorrows(const SemanticType &type, const Parts &parts,
     bool result =
         std::any_of(type.arguments.begin(), type.arguments.end(), borrowed);
     if (!result) {
-      result =
-          std::any_of(nominal.owned.begin(), nominal.owned.end(),
-                      [&](const SemanticType &owned) {
-                        return owned.kind != SemanticType::Reference &&
-                               owned.kind != SemanticType::RawPointer &&
-                               mirHoldsOpaqueBorrows(owned, parts, visiting,
-                                                     memo);
-                      });
+      result = std::any_of(nominal.owned.begin(), nominal.owned.end(),
+                           [&](const SemanticType &owned) {
+                             return owned.kind != SemanticType::Reference &&
+                                    owned.kind != SemanticType::RawPointer &&
+                                    mirHoldsOpaqueBorrows(owned, parts,
+                                                          visiting, memo);
+                           });
     }
     visiting.pop_back();
     if (memo != nullptr && (result || memo->cuts == cuts))
@@ -185,8 +183,7 @@ private:
   // every instance for each made the opaque-borrow walk dominate lowering.
   // Instances are indexed by declaration on first use, and answers kept.
   [[nodiscard]] const MirNominalParts &parts(const SemanticType &type) {
-    if (const auto found = nominalParts.find(type);
-        found != nominalParts.end())
+    if (const auto found = nominalParts.find(type); found != nominalParts.end())
       return found->second;
     if (!indexed) {
       indexed = true;

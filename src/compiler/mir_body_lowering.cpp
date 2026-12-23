@@ -3666,13 +3666,12 @@ private:
   // reads nothing when its scope ends.
   [[nodiscard]] bool destroysBinding(const Scope &scope,
                                      HirBindingId binding) const {
-    return std::any_of(scope.drops.begin(), scope.drops.end(),
-                       [&](MirPlaceId dropped) {
-                         const auto *place = output.findPlace(dropped);
-                         return place != nullptr &&
-                                place->root == MirPlaceRootKind::Binding &&
-                                place->binding == binding;
-                       });
+    return std::any_of(
+        scope.drops.begin(), scope.drops.end(), [&](MirPlaceId dropped) {
+          const auto *place = output.findPlace(dropped);
+          return place != nullptr && place->root == MirPlaceRootKind::Binding &&
+                 place->binding == binding;
+        });
   }
 
   // A stored group can be shared by several carriers. Its last observing
@@ -11856,7 +11855,8 @@ private:
             value.borrowArgument < value.parameterTypes.size() &&
             value.parameterTypes[value.borrowArgument].kind ==
                 SemanticType::Reference)
-          if (const MirPlace *selected = output.findPlace(selectedArgument);
+          if (
+              const MirPlace *selected = output.findPlace(selectedArgument);
               selected != nullptr &&
               selected->root == MirPlaceRootKind::Binding &&
               selected->type.kind != SemanticType::Reference &&
@@ -13958,12 +13958,12 @@ private:
       if (unrepresentedReferent && value.borrowOrigin != BorrowOriginKind::None)
         rejectSource(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
       else if (!contents.groups.empty() &&
-          std::all_of(contents.groups.begin(), contents.groups.end(),
-                      [&](auto id) {
-                        const auto *held = output.findLoan(id);
-                        return held && held->kind == MirLoanKind::Stored &&
-                               !held->lifecycleBound;
-                      })) {
+               std::all_of(contents.groups.begin(), contents.groups.end(),
+                           [&](auto id) {
+                             const auto *held = output.findLoan(id);
+                             return held && held->kind == MirLoanKind::Stored &&
+                                    !held->lifecycleBound;
+                           })) {
         if (value.borrowOrigin == BorrowOriginKind::None)
           copiedValueContents.insert_or_assign(value.id, std::move(contents));
         else
@@ -13979,8 +13979,7 @@ private:
         value.dispatch == CallDispatch::Static &&
         value.borrowOrigin != BorrowOriginKind::None &&
         storedAndOpaqueBorrows(value.info.type) &&
-        value.info.category == ValueCategory::Value &&
-        hasRetainedCallInput())
+        value.info.category == ValueCategory::Value && hasRetainedCallInput())
       if (const auto *target =
               retainingProgram->findFunctionInstance(*value.functionTarget);
           target && target->returnType.kind != SemanticType::Reference &&
