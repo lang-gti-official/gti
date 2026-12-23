@@ -4433,8 +4433,15 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
       ir.CreateRet(ir.getTrue());
     }
   }
-  if (session.program().embeddingPlan())
-    emitEmbedding(session, failures, *function({MirBodyKind::Module, 0}));
+  if (session.program().embeddingPlan()) {
+    // Data-only modules have storage but no executable initializer.
+    const MirBodyAddress init{MirBodyKind::Module, 0};
+    const auto *body = session.program().findBody(init);
+    emitEmbedding(session, failures,
+                  body && body->role == LoweredBodyRole::DataOnly
+                      ? nullptr
+                      : function(init));
+  }
   emitAsyncReport();
   emitCompiledMir(session, globals);
 }
