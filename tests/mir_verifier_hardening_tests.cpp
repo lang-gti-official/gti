@@ -2,6 +2,7 @@
 // forges one verified program the way its issue describes and requires
 // verification to reject it, so no backend admits the malformed MIR.
 #include "../src/compiler/mir_carrier_flow.h"
+#include "../src/compiler/mir_storage_effects.h"
 #include "mir_test_fixture.h"
 
 #include <functional>
@@ -209,6 +210,16 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
   if (!frontend.canGenerateCode())
     return;
   std::size_t loopCopies = 0;
+  std::size_t copybacks = 0;
+  std::size_t unknownCopies = 0;
+  std::size_t formalExpiredCopies = 0;
+  const auto copyFailure = [](const lang::MirVerificationResult &checked) {
+    return std::any_of(
+        checked.errors.begin(), checked.errors.end(), [](const auto &error) {
+          return error.message == "constructor field copy lacks complete "
+                                  "available shared contents";
+        });
+  };
   for (const auto &constructor : frontend.mir.constructorInstances()) {
     const auto flow =
         lang::deriveMirCarrierFlow(constructor.body, &frontend.mir);
@@ -221,21 +232,97 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
             read->second->size() < 2)
           continue;
         ++loopCopies;
+        const auto ended = flow.unavailableReads.find(copy.id);
+        if (ended != flow.unavailableReads.end() && ended->second &&
+            !ended->second->empty()) {
+          for (const auto id : *ended->second) {
+            const auto *loan = constructor.body.findLoan(id);
+            const auto *source =
+                loan ? constructor.body.findPlace(loan->source) : nullptr;
+            const auto formal = std::find_if(
+                constructor.body.places.begin(), constructor.body.places.end(),
+                [&](const auto &place) {
+                  return source &&
+                         place.root == lang::MirPlaceRootKind::Binding &&
+                         place.binding == source->binding &&
+                         place.projections.empty() &&
+                         place.initiallyAvailable &&
+                         place.type.kind == lang::SemanticType::Reference &&
+                         place.type.referenceAccess ==
+                             lang::AccessMode::ReadOnly;
+                });
+            expect(loan && source && formal != constructor.body.places.end() &&
+                       loan->access == lang::AccessMode::ReadOnly &&
+                       !loan->escapes && loan->additionalDependencies.empty(),
+                   "#1213 positive ended group has an exact readonly formal "
+                   "referent");
+            if (formal == constructor.body.places.end())
+              continue;
+            ++formalExpiredCopies;
+            auto exclusive = frontend.mir;
+            auto &exclusiveBody =
+                writable(*exclusive.findConstructorInstance(constructor.id))
+                    .body;
+            exclusiveBody.places[formal->id - 1].type.referenceAccess =
+                lang::AccessMode::Mutable;
+            const auto exclusiveFlow =
+                lang::deriveMirCarrierFlow(exclusiveBody, &exclusive);
+            expect(exclusiveFlow.unavailableReads.at(copy.id) &&
+                       std::find(
+                           exclusiveFlow.unavailableReads.at(copy.id)->begin(),
+                           exclusiveFlow.unavailableReads.at(copy.id)->end(),
+                           id) !=
+                           exclusiveFlow.unavailableReads.at(copy.id)->end(),
+                   "#1213 mutable-formal mutation preserves the "
+                   "unavailable-read precondition");
+            expect(copyFailure(lang::verifyMirPersistentStorageLoanFlow(
+                       exclusiveBody, constructor.id, {}, nullptr, nullptr, {},
+                       &exclusive)),
+                   "#1213 mutable formal cannot use the readonly referent "
+                   "exception");
+          }
+        }
         // Both the initializer and the store on the loop backedge must reach
         // the SSA copy, its binding, and a subsequent store. A prefix-only
         // owner list would incorrectly lose the latter group.
-        bool binding = false, copyback = false;
+        bool binding = false;
         for (const auto &consumerBlock : constructor.body.blocks)
           for (const auto &consumer : consumerBlock.instructions) {
-            const auto inputs = flow.storeInputs.find(consumer.id);
-            if (inputs == flow.storeInputs.end() || !inputs->second ||
-                *inputs->second != *read->second)
+            if (consumer.kind != lang::MirInstructionKind::Initialize ||
+                !consumer.destination || consumer.operands.size() != 1 ||
+                consumer.operands.front().kind != lang::MirOperandKind::Value ||
+                consumer.operands.front().value != copy.result)
               continue;
-            binding |= consumer.kind == lang::MirInstructionKind::Initialize;
-            copyback |= consumer.kind == lang::MirInstructionKind::Assign;
+            const auto inputs = flow.storeInputs.find(consumer.id);
+            binding = inputs != flow.storeInputs.end() && inputs->second &&
+                      *inputs->second == *read->second;
+            for (const auto &readBlock : constructor.body.blocks)
+              for (const auto &reload : readBlock.instructions) {
+                if (reload.kind != lang::MirInstructionKind::Load ||
+                    !reload.result || reload.operands.size() != 1 ||
+                    reload.operands.front().kind !=
+                        lang::MirOperandKind::Copy ||
+                    reload.operands.front().place != consumer.destination)
+                  continue;
+                for (const auto &storeBlock : constructor.body.blocks)
+                  for (const auto &store : storeBlock.instructions) {
+                    if (store.kind != lang::MirInstructionKind::Assign ||
+                        store.operands.size() != 1 ||
+                        store.operands.front().kind !=
+                            lang::MirOperandKind::Value ||
+                        store.operands.front().value != reload.result)
+                      continue;
+                    const auto stored = flow.storeInputs.find(store.id);
+                    expect(stored != flow.storeInputs.end() && stored->second &&
+                               *stored->second == *read->second,
+                           "#1213 exact copied-binding reload preserves all "
+                           "store inputs");
+                    ++copybacks;
+                  }
+              }
           }
-        expect(binding && copyback,
-               "#1213 all incoming groups reach the copied binding and store");
+        expect(binding,
+               "#1213 exact Load SSA result initializes its copied binding");
         const auto rejectedLoan = [&](lang::MirLoanId id, const auto &change) {
           auto malformed = frontend.mir;
           auto &body =
@@ -267,6 +354,7 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
           auto &body =
               writable(*malformed.findConstructorInstance(constructor.id)).body;
           bool changed = false;
+          bool lateProducer = false;
           for (auto &producerBlock : body.blocks)
             for (auto &producer : producerBlock.instructions)
               if (producer.loan == id &&
@@ -275,16 +363,140 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
                    producer.kind == lang::MirInstructionKind::Borrow)) {
                 producer.loan.reset();
                 changed = true;
+                lateProducer |=
+                    producer.kind == lang::MirInstructionKind::Construct;
+                if (producer.kind == lang::MirInstructionKind::Construct)
+                  producer.constructorTarget.reset();
               }
           expect(changed, "#1213 each incoming group has an actual producer");
           if (changed)
             expect(
                 !lang::verifyMirProgram(malformed).valid(),
                 "#1213 omitting a late producer group cannot certify a copy");
+          if (lateProducer) {
+            // Keep every original loan producer. Redirect the actual late
+            // field store to a distinct, typed unresolved-call SSA value.
+            // This tests unknown contents, not missing-loan inventory.
+            auto unknownProgram = frontend.mir;
+            auto &unknownBody =
+                writable(
+                    *unknownProgram.findConstructorInstance(constructor.id))
+                    .body;
+            lang::MirInstructionId next = 1;
+            std::optional<lang::MirValueId> lateValue;
+            lang::ExpressionInfo info;
+            for (const auto &candidateBlock : unknownBody.blocks)
+              for (const auto &candidate : candidateBlock.instructions) {
+                next = std::max(next, candidate.id + 1);
+                if (candidate.kind == lang::MirInstructionKind::Construct &&
+                    candidate.loan == id) {
+                  lateValue = candidate.result;
+                  info = candidate.info;
+                }
+              }
+            const auto value =
+                static_cast<lang::MirValueId>(unknownBody.values.size() + 1);
+            bool redirected = false;
+            for (auto &candidateBlock : unknownBody.blocks) {
+              for (auto it = candidateBlock.instructions.begin();
+                   it != candidateBlock.instructions.end(); ++it) {
+                if (it->kind != lang::MirInstructionKind::Assign ||
+                    it->operands.size() != 1 ||
+                    it->operands.front().kind != lang::MirOperandKind::Value ||
+                    it->operands.front().value != lateValue)
+                  continue;
+                it->operands.front().value = value;
+                lang::MirInstruction unresolved{
+                    .id = next,
+                    .kind = lang::MirInstructionKind::Call,
+                    .result = value,
+                    .info = info};
+                candidateBlock.instructions.insert(it, std::move(unresolved));
+                unknownBody.values.push_back(
+                    {.id = value,
+                     .info = info,
+                     .definitionBlock = candidateBlock.id,
+                     .definition = next});
+                redirected = true;
+                break;
+              }
+              if (redirected)
+                break;
+            }
+            expect(redirected && lang::rebuildMirValueUses(unknownBody),
+                   "#1213 unknown store has its own indexed SSA producer");
+            const auto unknown =
+                lang::deriveMirCarrierFlow(unknownBody, &unknownProgram);
+            const auto current = unknown.reads.find(copy.id);
+            expect(current != unknown.reads.end() && !current->second,
+                   "#1213 an unknown backedge store yields an unknown "
+                   "current read");
+            if (current != unknown.reads.end() && !current->second) {
+              ++unknownCopies;
+              // The whole-program call contract separately rejects the
+              // unresolved target. Exercise the owning contents gate directly.
+              const auto checked = lang::verifyMirPersistentStorageLoanFlow(
+                  unknownBody, constructor.id, {}, nullptr, nullptr, {},
+                  &unknownProgram);
+              expect(copyFailure(checked),
+                     "#1213 unknown full-CFG contents hit the exact copy gate");
+              expect(!lang::verifyMirProgram(unknownProgram).valid(),
+                     "#1213 unresolved-call store also fails whole-program "
+                     "verification");
+            }
+          }
         }
       }
   }
   expect(loopCopies != 0, "#1213 fixture observes a full-CFG multi-group copy");
+  expect(copybacks != 0, "#1213 fixture copies the exact local value back");
+  expect(unknownCopies != 0, "#1213 unknown backedge gate is exercised");
+  expect(formalExpiredCopies != 0,
+         "#1213 readonly-formal ended-group exception is exercised");
+
+  const auto latePath =
+      std::filesystem::path(__FILE__).parent_path() /
+      "ui/borrow/constructor_field_copies/loop_local_backedge.gti";
+  std::ifstream lateInput(latePath);
+  const std::string lateSource{std::istreambuf_iterator<char>(lateInput), {}};
+  const auto expired =
+      analyzeWithStandardLibrary(latePath.string(), lateSource);
+  expect(!expired.canGenerateCode(),
+         "#1213 a late local-owner store is refused");
+  std::size_t expiredCopies = 0;
+  for (const auto &constructor : expired.mir.constructorInstances()) {
+    const auto flow =
+        lang::deriveMirCarrierFlow(constructor.body, &expired.mir);
+    for (const auto &block : constructor.body.blocks)
+      for (const auto &copy : block.instructions) {
+        if (!lang::mirConstructorFieldCopy(constructor.body, copy))
+          continue;
+        const auto read = flow.reads.find(copy.id);
+        const auto dead = flow.unavailableReads.find(copy.id);
+        if (read == flow.reads.end() || !read->second ||
+            dead == flow.unavailableReads.end() || !dead->second ||
+            dead->second->empty())
+          continue;
+        const bool nonformal = std::any_of(
+            dead->second->begin(), dead->second->end(), [&](auto id) {
+              const auto *loan = constructor.body.findLoan(id);
+              const auto *source =
+                  loan ? constructor.body.findPlace(loan->source) : nullptr;
+              return source &&
+                     source->root == lang::MirPlaceRootKind::Binding &&
+                     !source->initiallyAvailable;
+            });
+        if (!nonformal)
+          continue;
+        ++expiredCopies;
+        expect(copyFailure(lang::verifyMirPersistentStorageLoanFlow(
+                   constructor.body, constructor.id, {}, nullptr, nullptr, {},
+                   &expired.mir)),
+               "#1213 an unavailable local supplier hits the exact copy gate");
+      }
+  }
+  expect(expiredCopies != 0,
+         "#1213 source backedge produces a known expired nonformal supplier");
 
   const auto fields =
       analyzeWithStandardLibrary("constructor-copy-fields.gti", R"(
