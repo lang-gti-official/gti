@@ -3,6 +3,7 @@
 #include "gti/mir.h"
 #include "gti/mir_lowering.h"
 
+#include <algorithm>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -43,6 +44,28 @@ mirJoinedView(const MirPlace &place,
          load->operands.size() == 1 &&
          load->operands.front().kind == MirOperandKind::Copy &&
          load->operands.front().place == place.id;
+}
+
+// A passive class value copied from an owned constructor field. This shape
+// alone grants no authority: the completed CFG must prove what the read holds.
+[[nodiscard]] inline bool mirConstructorFieldCopy(const MirBody &body,
+                                                  const MirInstruction &load) {
+  if (body.kind != MirBodyKind::Constructor || load.tombstone ||
+      load.kind != MirInstructionKind::Load || !load.result ||
+      load.operands.size() != 1 ||
+      load.operands.front().kind != MirOperandKind::Copy ||
+      load.info.type.kind != SemanticType::Class ||
+      !load.info.traits.copyable || !load.info.traits.containsBorrowedState)
+    return false;
+  const auto *place = body.findPlace(load.operands.front().place);
+  return place && place->root == MirPlaceRootKind::This &&
+         !place->projections.empty() && place->type == load.info.type &&
+         load.operands.front().type == place->type &&
+         std::all_of(place->projections.begin(), place->projections.end(),
+                     [](const auto &projection) {
+                       return projection.kind == MirProjectionKind::Field ||
+                              projection.kind == MirProjectionKind::Base;
+                     });
 }
 
 // The owner that one reference field of a group's carrier refers to, when the

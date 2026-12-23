@@ -1,0 +1,32 @@
+//@ run-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class C<lifetime a> {
+public:
+  mut View<a> item;
+  mut int seen = 0;
+  C(int&<a> x) : item(View<a>(x)) {
+    mut int sum = 0;
+    for (mut int i = 0; i < 3; ++i) {
+      View<a> copy = this.item;
+      sum += copy.get();
+      this.item = View<a>(x);
+      if (i == 0) { continue; }
+      if (i == 1) { break; }
+    }
+    for (mut int j = 0; j < 2; ++j) {
+      for (mut int k = 0; k < 2; ++k) {
+        View<a> copy = this.item;
+        sum += copy.get();
+        this.item = View<a>(x);
+      }
+    }
+    this.seen = sum;
+  }
+  int copied() { View<a> v = this.item; return v.get(); }
+};
+int main() { int x = 3; C<_> c{x}; return c.seen == 18 && c.item.get() == 3 ? 0 : 1; }

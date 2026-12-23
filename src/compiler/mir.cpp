@@ -6994,6 +6994,48 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           instruction.kind == MirInstructionKind::Drop ||
           instruction.kind == MirInstructionKind::CleanupBeforeAssign;
       const auto contents = carried.reads.find(instruction.id);
+      if (mirConstructorFieldCopy(body, instruction)) {
+        const auto expired = carried.unavailableReads.find(instruction.id);
+        const auto shared = [&](MirLoanId id) {
+          const auto *held = body.findLoan(id);
+          const auto *source = held ? body.findPlace(held->source) : nullptr;
+          return held && held->kind == MirLoanKind::Stored && !held->parent &&
+                 !held->storedDependency && !held->twoPhase &&
+                 !held->lifecycleBound && !held->exclusiveSource &&
+                 held->access == AccessMode::ReadOnly &&
+                 held->conditions.empty() &&
+                 (!held->entry ||
+                  (source && source->root == MirPlaceRootKind::Binding &&
+                   source->initiallyAvailable)) &&
+                 std::all_of(held->additionalDependencies.begin(),
+                             held->additionalDependencies.end(),
+                             [](const auto &dependency) {
+                               return !dependency.parent &&
+                                      dependency.access ==
+                                          AccessMode::ReadOnly &&
+                                      dependency.conditions.empty();
+                             });
+        };
+        if (!carried.effectsComplete || contents == carried.reads.end() ||
+            !contents->second || contents->second->empty() ||
+            expired == carried.unavailableReads.end() || !expired->second ||
+            // A loop-local access group can end while its readonly formal's
+            // referent remains live. Reuse the existing whole-call proof for
+            // each such group, never for publication or an unknown set.
+            std::any_of(
+                expired->second->begin(), expired->second->end(),
+                [&](MirLoanId id) { return !mirReferentFormal(body, id); }) ||
+            !std::all_of(contents->second->begin(), contents->second->end(),
+                         shared)) {
+          auto rejected = failure(
+              body, owner,
+              "constructor field copy lacks complete available shared contents",
+              block.id, instruction.id);
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::ExpiredDependency};
+          return rejected;
+        }
+      }
       const bool observingCleanup =
           mirCleanupObservesContents(program, body, instruction) ||
           (cleanup && contents != carried.reads.end() && contents->second &&
