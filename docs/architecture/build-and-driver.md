@@ -4620,16 +4620,23 @@ functions with conflicting internal loans on the source path, including
 their transitive callers.
 If a summary makes borrow checking reject the caller, the program is judged by
 the package's sources instead, which say which part of the storage is used.
-An artifact build can first lower those source bodies from its current semantic
-analysis. Concrete instance discovery must complete every body it needs
-through ordinary late demand, and the source MIR must pass the full verifier.
-If demand cannot be completed or the source retry reports a diagnostic, the
-frontend repeats semantic analysis with complete body coverage. Builds using
-partial application records go directly to that complete retry.
+An artifact build can first lower source bodies from its current semantic
+analysis. When the MIR audit identifies every package function contributing
+the conflicting storage access and their source bodies are available, the
+frontend rechecks those functions while retaining unrelated bindings.
+Otherwise it retries all package sources. Concrete instance discovery must
+complete every body it needs through ordinary late demand, and the source
+MIR must pass the full verifier. Incomplete demand, a remaining rejection or
+a diagnostic triggers complete source analysis. With partial application
+records the frontend starts fresh semantic analysis for the selected bodies
+because the previous pass can omit code and assume earlier call targets.
+If checking needs all package sources, the driver discards the partial edit
+and checks the original inputs. Without package bindings the partial graph
+would lose the roots of edited functions that are never called.
 
-After a clean source retry, an incremental build can remember to try that
-route first on the next complete build. The hint only selects the order of
-analysis. It still checks the current source, and a failure or diagnostic
+Only a clean retry of all package sources can set the next-build preference.
+A selective retry retains other package bindings. The hint only selects the
+order of analysis. It still checks the current source, and a failure or diagnostic
 from the preferred route sends the request through the ordinary package-first
 path. Partial builds from application records use their own checked closure.
 The application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage

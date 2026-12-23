@@ -895,9 +895,40 @@ MirVerificationResult analyzePersistentStorageEffects(
       continue;
     using QueryKey = std::pair<MirInstructionId, std::vector<SymbolId>>;
     std::map<QueryKey, std::vector<MirPersistentStorageAccess>> cache;
+    std::optional<std::pair<MirBlockId, QueryKey>> lastQuery;
+    const auto walkInvocation = [&](const Invocation &root,
+                                    const QueryKey &queryKey,
+                                    const auto &visitTarget) {
+      bool unknown = false;
+      std::vector<bool> visited(nodes.size(), false);
+      std::vector<std::size_t> pending;
+      const auto visitInvocation = [&](const Invocation &invocation) {
+        if (invocation.initializerGuard != 0 &&
+            std::binary_search(queryKey.second.begin(), queryKey.second.end(),
+                               invocation.initializerGuard))
+          return;
+        unknown |= invocation.unknown;
+        for (const auto target : invocation.targets)
+          if (!visited[target] &&
+              (nodes[target].unknown || !nodes[target].summary.empty())) {
+            visited[target] = true;
+            pending.push_back(target);
+          }
+      };
+      visitInvocation(root);
+      while (!pending.empty()) {
+        const auto target = pending.back();
+        pending.pop_back();
+        visitTarget(nodes[target]);
+        for (const auto &invocation : nodes[target].invocations)
+          visitInvocation(invocation);
+      }
+      return unknown;
+    };
     const MirPersistentStorageEffectQuery query =
         [&](MirBlockId block, MirInstructionId instruction,
             std::span<const SymbolId> readySymbols) {
+          lastQuery.reset();
           // With no live persistent/unknown origin there is no ambient loan to
           // conflict with. Ordinary local/parameter/capture loans still use
           // the existing checker; callers validate their concrete arguments.
@@ -913,38 +944,19 @@ MirVerificationResult analyzePersistentStorageEffects(
           std::sort(ready.begin(), ready.end());
           ready.erase(std::unique(ready.begin(), ready.end()), ready.end());
           QueryKey queryKey{instruction, std::move(ready)};
+          if (findings)
+            lastQuery.emplace(block, queryKey);
           if (const auto found = cache.find(queryKey); found != cache.end())
             return found->second;
           std::vector<MirPersistentStorageAccess> accesses;
-          std::vector<bool> visited(nodes.size(), false);
-          std::vector<std::size_t> pending;
-          bool unknown = false;
-          const auto visitInvocation = [&](const Invocation &invocation) {
-            if (invocation.initializerGuard != 0 &&
-                std::binary_search(queryKey.second.begin(),
-                                   queryKey.second.end(),
-                                   invocation.initializerGuard))
-              return;
-            unknown |= invocation.unknown;
-            for (const auto target : invocation.targets)
-              if (!visited[target] &&
-                  (nodes[target].unknown || !nodes[target].summary.empty())) {
-                visited[target] = true;
-                pending.push_back(target);
-              }
-          };
           const auto root = roots.find(instruction);
           if (root == roots.end() || root->second->block != block)
             return accesses;
-          visitInvocation(*root->second);
-          while (!pending.empty()) {
-            const auto target = pending.back();
-            pending.pop_back();
-            for (const auto &access : nodes[target].direct)
-              mergeAccess(accesses, access);
-            for (const auto &invocation : nodes[target].invocations)
-              visitInvocation(invocation);
-          }
+          const bool unknown =
+              walkInvocation(*root->second, queryKey, [&](const Node &target) {
+                for (const auto &access : target.direct)
+                  mergeAccess(accesses, access);
+              });
           if (unknown)
             for (const auto symbol : persistent)
               mergeAccess(accesses,
@@ -1007,10 +1019,47 @@ MirVerificationResult analyzePersistentStorageEffects(
           visitInvocation(invocation);
       }
     };
+    const auto collectPackageSources = [&](MirBorrowAuditFinding &finding,
+                                           const MirVerificationError &error,
+                                           const Invocation &root) {
+      if (!lastQuery || lastQuery->first != error.block ||
+          lastQuery->second.first != error.instruction)
+        return;
+      const auto &queryKey = lastQuery->second;
+      const auto effects = cache.find(queryKey);
+      if (effects == cache.end() ||
+          std::ranges::none_of(effects->second, [&](const auto &effect) {
+            return effect.symbol == error.conflictingStorage &&
+                   (effect.access == AccessMode::Mutable) == error.borrow.write;
+          }))
+        return;
+      bool ambiguous = false;
+      const bool unknown =
+          walkInvocation(root, queryKey, [&](const Node &target) {
+            const auto address = target.address;
+            if (address.kind != MirBodyKind::Function ||
+                !program.checkedPackageDefinition(address.owner))
+              return;
+            const auto *fn = program.findFunctionInstance(address.owner);
+            if (!fn || fn->definitionKind != MirDefinitionKind::Declaration ||
+                target.body != &fn->body) {
+              ambiguous = true;
+              return;
+            }
+            if (target.unknown ||
+                std::ranges::any_of(target.direct, [&](const auto &effect) {
+                  return effect.symbol == error.conflictingStorage;
+                }))
+              finding.packageSourceCandidates.push_back(address);
+          });
+      finding.packageCandidateCoverageComplete =
+          !unknown && !ambiguous && !finding.packageSourceCandidates.empty();
+    };
     // The loan-flow engine stops at its first rejection. Retire each rejected
     // invocation and re-run until the body is accepted or the rejection is not
-    // an invocation's.
-    for (std::size_t attempt = 0; attempt <= hidden.size() + 1; ++attempt) {
+    // an invocation's. Every continuing iteration erases one hidden site.
+    for (;;) {
+      lastQuery.reset();
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
           &program, &carrierAnalysis);
@@ -1031,8 +1080,10 @@ MirVerificationResult analyzePersistentStorageEffects(
       if (rejected == hidden.end())
         break;
       if (const auto root = roots.find(rejected->instruction);
-          root != roots.end())
+          root != roots.end()) {
         explain(findings->back(), *node.body, *root->second);
+        collectPackageSources(findings->back(), error, *root->second);
+      }
       roots.erase(rejected->instruction);
       hidden.erase(rejected);
     }

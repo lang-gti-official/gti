@@ -28,6 +28,7 @@
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -2784,6 +2785,26 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                           ? TrustedBodyAnalysis::Complete
                                           : options.trustedBodies;
   bool bindPackages = !result.preferredPackageSources;
+  std::unordered_set<const FunctionDecl *> packageSources;
+  const char *trace = std::getenv("GTI_TRACE_PACKAGE_SOURCE_RETRY");
+  const bool tracePackageRetry = trace && std::string_view(trace) == "1";
+  const auto useCompletePackageSources = [&] {
+    result.retriedPackageSources =
+        std::ranges::none_of(units, recordsApplication);
+    bindPackages = false;
+    packageSources.clear();
+    if (tracePackageRetry)
+      std::fprintf(stderr, "gti package source retry: complete\n");
+  };
+  const auto confirmFailedSelectedPackages = [&] {
+    if (!bindPackages || packageSources.empty() ||
+        (options.cancellation &&
+         options.cancellation->load(std::memory_order_relaxed)))
+      return false;
+    useCompletePackageSources();
+    trustedBodies = TrustedBodyAnalysis::Complete;
+    return true;
+  };
   const auto applyAuditPolicy = [&] {
     if (!options.reportLibraryAuditFindings)
       dropTrustedAuditFindings(result.diagnostics, result.sourceGraph);
@@ -2791,6 +2812,14 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       result.semanticValid = false;
   };
   for (std::size_t attempt = 0;; ++attempt) {
+    // Dropping package binding also drops the roots for edited functions.
+    // A partial graph could then skip uncalled bodies in diagnostic MIR.
+    // Decline this replacement so the driver retries the original inputs.
+    if (!bindPackages && std::ranges::any_of(units, recordsApplication)) {
+      result.diagnosticDemandProofMissing = true;
+      result.mirValid = false;
+      return result;
+    }
     if (prediction)
       prediction->verified = false;
     result.diagnostics.resize(preSemanticDiagnostics);
@@ -2925,8 +2954,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
               std::chrono::steady_clock::now() - semanticStart)
               .count());
     }
-    if (prediction && !result.semanticValid)
+    if (prediction && !result.semanticValid) {
+      if (confirmFailedSelectedPackages())
+        continue;
       return result;
+    }
     if (result.sourceValid && result.semanticValid &&
         options.program.testSuite && (!testDiscoveryComplete || prediction) &&
         !options.completionOffset) {
@@ -2961,8 +2993,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             !semantic.model().executableEntryDiagnostic(
                 entry->id, entry->path.string(), true) ||
             semantic.model().executableEntryDiagnostic(entry->id,
-                                                       entry->path.string()))
+                                                       entry->path.string())) {
+          if (confirmFailedSelectedPackages())
+            continue;
           return result;
+        }
         prediction->verified = true;
       } else if (result.semanticValid && !result.testCases.empty() &&
                  entry != nullptr) {
@@ -2983,6 +3018,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     }
     append(result.diagnostics, semantic.errors());
     if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
+      if (confirmFailedSelectedPackages())
+        continue;
       result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       return result;
     }
@@ -3033,6 +3070,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         continue;
       }
     }
+    if (!result.semanticValid && confirmFailedSelectedPackages())
+      continue;
     if (observer && !reportedTypeChecking && result.sourceValid &&
         result.syntaxValid && !options.completionOffset) {
       observer(DiagnosticStage::TypeChecking, result, semantic.model(),
@@ -3069,7 +3108,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       return result;
     }
 
-    bool retryingPackageSources = false;
+    bool retryingPackageSources = !packageSources.empty();
+    bool restartWithSelectedBodies = false;
     const auto resetLowering = [&] {
       result.semanticValid = true;
       result.mirBorrowRejected = false;
@@ -3089,8 +3129,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         lowerings.emplace(*options.mirVerificationCache, frontendCacheContext,
                           options.workMetrics);
       auto *reuse = lowerings ? &*lowerings : nullptr;
-      hir =
-          lowerHir(result, semantic, includeLibraryBodies, bindPackages, reuse);
+      hir = lowerHir(result, semantic, includeLibraryBodies, bindPackages,
+                     packageSources, reuse);
       if (retryingPackageSources && options.cancellation &&
           options.cancellation->load(std::memory_order_relaxed)) {
         resetLowering();
@@ -3158,7 +3198,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       if (canConfirm)
         primaryDiagnostics = result.diagnostics;
       const bool cleanSemantics = result.diagnostics.empty();
-      verifyLowering(entryPath, result, hir, semantic.model(), reuse);
+      std::unordered_set<const FunctionDecl *> candidates;
+      verifyLowering(entryPath, result, hir, semantic.model(), reuse,
+                     candidates);
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
@@ -3192,31 +3234,36 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             return !row.second.record->application &&
                    !row.second.storage.empty();
           })) {
-        result.retriedPackageSources =
-            std::ranges::none_of(units, recordsApplication);
-        bindPackages = false;
-        // Source HIR must demand and complete the deferred bodies, exactly
-        // as when an individual package entry cannot be bound. A partial
-        // application can separately omit code and assume previous targets;
-        // leave its retry to the complete semantic pass.
-        if (trustedBodies == TrustedBodyAnalysis::Reachable &&
-            includeLibraryBodies && hir.omittedInstanceBodies == 0 &&
-            cleanSemantics && !result.hadSuppressedDiagnostics &&
+        // Partial application records can omit bodies and assume previous
+        // call targets. Demand selected definitions in a fresh semantic
+        // analysis for these builds, never in their partial environment.
+        const bool reachable = trustedBodies == TrustedBodyAnalysis::Reachable;
+        const bool reuseSemantics =
+            reachable && includeLibraryBodies &&
+            hir.omittedInstanceBodies == 0 && cleanSemantics &&
+            !result.hadSuppressedDiagnostics &&
             options.rawPointerAudit == RawPointerAuditMode::Off &&
-            std::ranges::none_of(
-                result.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
-                  return unit.recordedBodies ||
-                         std::ranges::any_of(unit.packageEntries,
-                                             [](const auto &entry) {
-                                               return entry->application;
-                                             });
-                })) {
-          result.diagnostics.clear();
-          resetLowering();
-          retryingPackageSources = true;
-          continue;
+            std::ranges::none_of(units, recordsApplication);
+        if (reachable && !candidates.empty()) {
+          packageSources = std::move(candidates);
+          if (tracePackageRetry)
+            std::fprintf(stderr,
+                         "gti package source retry: selective bodies=%zu\n",
+                         packageSources.size());
+          if (!reuseSemantics) {
+            requiredBodies.insert(packageSources.begin(), packageSources.end());
+            restartWithSelectedBodies = true;
+            break;
+          }
+        } else {
+          useCompletePackageSources();
+          if (!reuseSemantics)
+            break;
         }
-        break;
+        result.diagnostics.clear();
+        resetLowering();
+        retryingPackageSources = true;
+        continue;
       }
       if (application && result.canGenerateCode() &&
           result.diagnostics.empty() && !result.hadSuppressedDiagnostics &&
@@ -3240,6 +3287,14 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       return result;
     }
+    if (restartWithSelectedBodies) {
+      resetLowering();
+      continue;
+    }
+    // A failed selective retry, including late demand and diagnostic limits,
+    // requires fresh complete source verification before reporting a failure.
+    if (!packageSources.empty())
+      useCompletePackageSources();
     // Re-enter the existing bounded demand loop if lowering discovered a
     // primary body it could not check with this semantic environment.
     const std::size_t previousCount = requiredBodies.size();
@@ -3259,11 +3314,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   }
 }
 
-HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
-                                     SemanticVisitor &semantic,
-                                     bool includeLibraryBodies,
-                                     bool bindPackages,
-                                     LoweringReuse *reuse) const {
+HirLoweringResult Frontend::lowerHir(
+    const FrontendResult &result, SemanticVisitor &semantic,
+    bool includeLibraryBodies, bool bindPackages,
+    const std::unordered_set<const FunctionDecl *> &packageSources,
+    LoweringReuse *reuse) const {
   if (options.workMetrics != nullptr)
     ++options.workMetrics->hirPasses;
   const auto hirStart = std::chrono::steady_clock::now();
@@ -3322,6 +3377,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     if (options.lowerReachableOnly && includeLibraryBodies &&
         !options.lowerEntryUnitOnly && bindPackages)
       scope.packageGraph = &result.sourceGraph;
+    scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
@@ -3440,10 +3496,10 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
   return hir;
 }
 
-void Frontend::verifyLowering(const std::filesystem::path &entryPath,
-                              FrontendResult &result, HirLoweringResult &hir,
-                              const SemanticModel &model,
-                              LoweringReuse *reuse) const {
+void Frontend::verifyLowering(
+    const std::filesystem::path &entryPath, FrontendResult &result,
+    HirLoweringResult &hir, const SemanticModel &model, LoweringReuse *reuse,
+    std::unordered_set<const FunctionDecl *> &retrySources) const {
   result.hirValid = hir.valid();
   if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
       trace && std::string_view(trace) == "1") {
@@ -3611,12 +3667,35 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       check.diagnostics = std::move(tasks);
       return;
     }
-    auto storage =
-        mirPersistentStorageDiagnostics(program, source, entryPath.string());
+    std::vector<MirBodyAddress> candidates;
+    auto storage = mirPersistentStorageDiagnostics(
+        program, source, entryPath.string(), candidates);
     if (storage.empty())
       return;
     check.internal = false;
     check.diagnostics = std::move(storage);
+    // Map transient MIR identities while this exact diagnostic or executable
+    // HIR still exists. Retain only body-bearing declarations of this program.
+    for (const auto address : candidates) {
+      const auto *instance = source.findFunctionInstance(address.owner);
+      const auto entry = source.packageEntries().find(address.owner);
+      const auto *unit = instance
+                             ? result.sourceGraph.findUnit(instance->sourceUnit)
+                             : nullptr;
+      if (address.kind != MirBodyKind::Function || !instance ||
+          instance->linkage != LanguageLinkage::Gti || !instance->source ||
+          !instance->source->body() || instance->source->name().generated ||
+          !unit || unit->compiledScalarInterface ||
+          result.sourceGraph.isCompilerTrusted(unit->id) ||
+          instance->source->name().source.text() != unit->path.native() ||
+          entry == source.packageEntries().end() || !entry->second.record ||
+          entry->second.record->application ||
+          entry->second.record->toolchain) {
+        retrySources.clear();
+        return;
+      }
+      retrySources.insert(instance->source);
+    }
   };
   // A value that a class author keeps from being held across an `await`
   // (GTI-S2141) is judged on the same program, once its MIR is valid.
