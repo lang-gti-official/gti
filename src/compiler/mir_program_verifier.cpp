@@ -18438,10 +18438,12 @@ projectCompleteBorrowPayloadSet(const MirProgram &program,
                      });
 }
 
-[[nodiscard]] CompleteBorrowFact
-constructedCompleteBorrowFact(const MirProgram &program, const MirBody &body,
-                              const MirInstruction &instruction,
-                              std::span<const CompleteBorrowFact> inputs) {
+[[nodiscard]] CompleteBorrowFact constructedCompleteBorrowFact(
+    const MirProgram &program, const MirBody &body,
+    const MirInstruction &instruction,
+    std::span<const CompleteBorrowFact> inputs,
+    const std::unordered_map<HirBindingId, std::vector<MirLoanId>>
+        &bindingLoans) {
   if (instruction.kind != MirInstructionKind::Compute ||
       instruction.operation != MirOperation::PayloadConstruct ||
       !instruction.enumVariant)
@@ -18497,17 +18499,64 @@ constructedCompleteBorrowFact(const MirProgram &program, const MirBody &body,
     if (!inputs[index] ||
         !completeBorrowSetHasTypedShape(program, type, *inputs[index]))
       return std::nullopt;
+    const auto &input = stage->operands.front();
+    const auto *call = input.kind == MirOperandKind::Value
+                           ? definitionFor(body, input.value)
+                           : nullptr;
+    const MirLoan *namedEnumGroup = nullptr;
+    if (type.kind == SemanticType::Enum &&
+        stage->callInputKind == HirCallInputKind::Value && call &&
+        call->kind == MirInstructionKind::Move && call->result == input.value &&
+        call->hirValue == stage->hirValue && call->info.type == type &&
+        call->operands.size() == 1 &&
+        call->operands.front().kind == MirOperandKind::Move &&
+        !inputs[index]->dependencies.empty()) {
+      const auto *moved = body.findPlace(call->operands.front().place);
+      if (moved && moved->root == MirPlaceRootKind::Binding &&
+          moved->projections.empty() && moved->type == type) {
+        bool unique = true;
+        if (const auto found = bindingLoans.find(moved->binding);
+            found != bindingLoans.end())
+          for (const auto id : found->second) {
+            const auto *group = body.findLoan(id);
+            if (!group || group->kind != MirLoanKind::Stored || group->entry ||
+                group->escapes)
+              continue;
+            if (namedEnumGroup || group->storedDependency ||
+                group->storedField) {
+              unique = false;
+              break;
+            }
+            namedEnumGroup = group;
+          }
+        if (namedEnumGroup && unique) {
+          std::vector<MirLoanDependency> held{
+              {.source = namedEnumGroup->source,
+               .parent = namedEnumGroup->parent,
+               .designatedFields = namedEnumGroup->designatedFields,
+               .access = namedEnumGroup->access,
+               .conditions = namedEnumGroup->conditions}};
+          held.insert(held.end(),
+                      namedEnumGroup->additionalDependencies.begin(),
+                      namedEnumGroup->additionalDependencies.end());
+          if (held != inputs[index]->dependencies)
+            namedEnumGroup = nullptr;
+        } else
+          namedEnumGroup = nullptr;
+      }
+    }
     for (auto dependency : inputs[index]->dependencies) {
       // Moving a constructed carrier into the payload forwards its external
       // ancestry; the payload does not borrow the consumed carrier's group.
       // Neither does it borrow a call result's.
-      const auto &input = stage->operands.front();
-      const auto *call = input.kind == MirOperandKind::Value
-                             ? definitionFor(body, input.value)
-                             : nullptr;
-      if (stage->callInputKind == HirCallInputKind::MoveValue ||
-          (call && call->kind == MirInstructionKind::Call && call->loan &&
-           *call->loan == dependency.parent))
+      // A named enum's live Stored group is its checked authority. Recover it
+      // only from an exact match to the independently reconstructed contents;
+      // the payload prefixes below still apply every field and tag guard.
+      if (namedEnumGroup)
+        dependency.parent = namedEnumGroup->id;
+      else if (stage->callInputKind == HirCallInputKind::MoveValue ||
+               (call && call->kind == MirInstructionKind::Call && call->loan &&
+                *call->loan == dependency.parent))
         if (const MirLoan *group = body.findLoan(dependency.parent);
             group != nullptr && group->kind == MirLoanKind::Stored &&
             !group->entry)
@@ -19787,8 +19836,8 @@ enum class CompleteBorrowEvidence {
       inputs.reserve(instruction.operands.size());
       for (const auto &operand : instruction.operands)
         inputs.push_back(fromOperand(state, operand));
-      result =
-          constructedCompleteBorrowFact(program, body, instruction, inputs);
+      result = constructedCompleteBorrowFact(program, body, instruction, inputs,
+                                             bindingLoans);
     } else if (instruction.kind == MirInstructionKind::Construct &&
                instruction.constructorTarget &&
                callSummary(*instruction.constructorTarget, true)) {

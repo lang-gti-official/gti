@@ -1,0 +1,14 @@
+// Moving the named enum into another payload consumes that named value.
+import std.utility;
+enum Inner { some(int& value) };
+enum Outer { wrapped(Inner value) };
+Inner one(int& value) { return Inner::some(value); }
+int read(Inner inner) {
+  switch (inner) { case Inner::some(auto& value): return value; }
+}
+int main() {
+  int owner = 3;
+  auto inner = one(owner);
+  auto outer = Outer::wrapped(std::move(inner));
+  return read(inner); //~ ERROR GTI-S2018
+}

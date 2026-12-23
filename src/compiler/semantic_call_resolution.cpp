@@ -6448,6 +6448,36 @@ auto SemanticVisitor::Impl::argumentResultUses(
   return uses;
 }
 
+auto SemanticVisitor::Impl::constructorArgumentResultUses(
+    const SemanticType &type, std::size_t argumentCount) const
+    -> std::vector<std::optional<ResultUseStep>> {
+  const SemanticType selected = selectExactClassSpecialization(type);
+  const ClassInfo *owner = classInfo(selected);
+  if (owner == nullptr || argumentCount == 0)
+    return {};
+  const GenericSubstitution substitution = classSubstitution(selected);
+  std::vector<std::vector<SemanticType>> targets(argumentCount);
+  for (const ConstructorInfo &constructor : owner->constructors) {
+    if (argumentCount < constructor.requiredParameterCount ||
+        (argumentCount > constructor.parameterTypes.size() &&
+         !(constructor.parameterPack && !constructor.parameterTypes.empty())))
+      continue;
+    for (std::size_t index = 0; index < argumentCount; ++index) {
+      const SemanticType &parameter =
+          constructor.parameterPack &&
+                  index + 1 >= constructor.parameterTypes.size()
+              ? constructor.parameterTypes.back()
+              : constructor.parameterTypes[index];
+      targets[index].push_back(substituteType(parameter, substitution));
+    }
+  }
+  std::vector<std::optional<ResultUseStep>> uses(argumentCount);
+  for (std::size_t index = 0; index < argumentCount; ++index)
+    if (!targets[index].empty())
+      uses[index] = bindResultUseStep(std::move(targets[index]));
+  return uses;
+}
+
 auto SemanticVisitor::Impl::symbolicMemberReturnType(
     const SemanticType &receiver, std::string_view member,
     bool includeConsuming) const -> std::optional<SemanticType> {

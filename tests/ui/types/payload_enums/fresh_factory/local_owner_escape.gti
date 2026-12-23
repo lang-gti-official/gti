@@ -1,0 +1,16 @@
+// A live first supplier cannot rescue a local second supplier in a returned payload.
+import std.utility;
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Pair<a, b>(x, y); }
+Choice<a, a> escape<lifetime a>(int&<a> external) {
+  int local = 2;
+  return Choice<a, a>::some(make(external, local)); //~ ERROR GTI-S2045
+}
+int main() { int external = 40; auto value = escape(external); return 0; }
