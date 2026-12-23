@@ -191,13 +191,13 @@ const std::vector<Program> &programs() {
        nullptr,
        false,
        {"bulk", "nested"},
-       {"bounded-limit", "mir-steps", "argument-exact"}},
+       {"bounded-limit", "mir-steps"}},
       {"macro",
        kMacroMain,
        kMacroLibrary,
        true,
        {"nested"},
-       {"mir-steps", "procedural-steps", "argument-exact", "bounded-limit"}},
+       {"mir-steps", "procedural-steps", "bounded-limit"}},
       {"released",
        kReleasedMain,
        kReleasedLibrary,
@@ -414,6 +414,8 @@ std::string checkText(const Program &program, const Analysis &analysis,
     return {};
   if (!analysis.failed)
     return "a failed evaluation produced no error";
+  if (end.failure == kResourceLimit && end.message == "argument-exact")
+    return "a step limit was reported as an argument type mismatch";
   const auto found = table.find(end.message);
   if (found == table.end())
     return "message id " + end.message + " is not in the evaluator's table";
