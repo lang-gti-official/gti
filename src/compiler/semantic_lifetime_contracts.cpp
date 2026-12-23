@@ -1657,6 +1657,22 @@ auto SemanticVisitor::Impl::bodyRegionNames(const Declaration &syntax) const
   return named;
 }
 
+auto SemanticVisitor::Impl::lambdaRegionScope() const
+    -> std::optional<LambdaRegionScope> {
+  if (lambdaDepth == 0 || !currentLambdaReturn ||
+      currentLambdaReturn->declaration == nullptr ||
+      currentFunctionDeclaration == nullptr ||
+      currentLambdaReturn->declaration->infersReturnType())
+    return std::nullopt;
+  const LambdaRegionScope scope{*currentLambdaReturn->declaration,
+                                *currentFunctionDeclaration};
+  const auto region = resultRegion(scope.returnType());
+  if (!region || region->kind != TokenKind::IDENTIFIER ||
+      !contains(bodyRegionNames(scope), region->lexeme))
+    return std::nullopt;
+  return scope;
+}
+
 auto SemanticVisitor::Impl::calledLambda(const Call &call) -> const Lambda * {
   const Expr *callee = call.callee().get();
   while (const auto *group = exprAs<Grouping>(callee))
@@ -1698,7 +1714,8 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   }
   // A constructor only ever checks a demand: the region a field stores.
   std::optional<Token> declared;
-  if constexpr (std::is_same_v<Declaration, FunctionDecl>)
+  if constexpr (std::is_same_v<Declaration, FunctionDecl> ||
+                std::is_same_v<Declaration, LambdaRegionScope>)
     declared = resultRegion(syntax.returnType());
   std::string target;
   // Only a function's own region needs every supplier traced: a carrier's,
@@ -2916,6 +2933,12 @@ template void SemanticVisitor::Impl::validateConstructedFlow(
     std::vector<const Expr *>, bool);
 template void SemanticVisitor::Impl::validateConstructedFlow(
     const ConstructorDecl &, const Expr *, const TypeRef &, bool,
+    std::vector<const Expr *>, bool);
+template bool SemanticVisitor::Impl::validateRegionFlow(
+    const LambdaRegionScope &, const Expr *, std::vector<const Expr *>,
+    const RegionDemand *);
+template void SemanticVisitor::Impl::validateConstructedFlow(
+    const LambdaRegionScope &, const Expr *, const TypeRef &, bool,
     std::vector<const Expr *>, bool);
 
 auto SemanticVisitor::Impl::validateBoundRegions(

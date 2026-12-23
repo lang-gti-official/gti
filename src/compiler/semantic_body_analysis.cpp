@@ -6614,9 +6614,13 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       recordMutableBindingUse(stmt.value());
     }
     forceProgramStorageBoundaryAccess(stmt.value());
+    const auto lambdaScope = lambdaRegionScope();
     const bool regionValid =
-        lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
-        validateReturnedCallRegion(*currentFunctionDeclaration, stmt.value());
+        lambdaScope
+            ? validateReturnedCallRegion(*lambdaScope, stmt.value())
+            : lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
+                  validateReturnedCallRegion(*currentFunctionDeclaration,
+                                             stmt.value());
     validateReferenceReturn(currentReturnType, valueType, stmt.value(),
                             regionValid);
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&

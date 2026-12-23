@@ -541,7 +541,10 @@ where it is returned:
   `T&`: `gid(View(own_of(p)))` for `T gid<T>(T t)`, and
   `gid<View<a>>(View(own_of(p)))`, whose explicit type argument names `a`;
 - through a local carrier, which holds its initializer and, when mutable,
-  every value assigned to it before the use.
+  every value assigned to it before the use;
+- inside a lambda whose written result names a region of the function it is
+  written in, as a function's result is checked:
+  `[](Pair<a>& q) -> int&<a> { return own_of(q); }` is rejected.
 
 An element an owning container's subscript returns lives in the container's
 storage too: `int&<a> f(std::vector<Box2<a>>& v) { return v[0u64].own; }`

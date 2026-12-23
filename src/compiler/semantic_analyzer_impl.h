@@ -3479,8 +3479,32 @@ private:
     bool bound = false;
     std::optional<Token> calleeRegion;
   };
+  // A lambda whose written result names a region of the function it is
+  // written in: its own parameters supply the result, while the enclosing
+  // function's region parameters and requires clause name and relate the
+  // regions.
+  struct LambdaRegionScope {
+    const Lambda &lambda;
+    const FunctionDecl &enclosing;
+    [[nodiscard]] const std::vector<Parameter> &parameters() const {
+      return lambda.parameters();
+    }
+    [[nodiscard]] const TypeRef &returnType() const {
+      return lambda.returnType();
+    }
+    [[nodiscard]] std::vector<GenericParameter> lifetimeParameters() const {
+      return enclosing.lifetimeParameters();
+    }
+    [[nodiscard]] const std::optional<RequiresClause> &requiresClause() const {
+      return enclosing.requiresClause();
+    }
+  };
+  // The lambda whose body is being analyzed, when its written result names
+  // a region of the enclosing function.
+  [[nodiscard]] std::optional<LambdaRegionScope> lambdaRegionScope() const;
   // `Declaration` is the FunctionDecl or ConstructorDecl whose parameters
-  // and requires clause name the regions (explicitly instantiated for both).
+  // and requires clause name the regions, or a LambdaRegionScope
+  // (explicitly instantiated for each).
   template <class Declaration>
   bool validateReturnedCallRegion(const Declaration &syntax,
                                   const ExprPtr &value,
