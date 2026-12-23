@@ -1,0 +1,15 @@
+// The caller-owned supplier stays borrowed while the returned enum payload is used.
+//@ check-fail
+import std.utility;
+class Cell { public: mut int value = 3; Cell() = default; View view() { return View(this); } };
+class View { public: Cell& cell; View(Cell& cell) : cell(cell) {} int get() { return this.cell.value; } };
+enum Maybe { none, some(View view) };
+Maybe named(Cell& cell) { auto view = cell.view(); return Maybe::some(std::move(view)); }
+int main() {
+  mut Cell cell{}; auto maybe = named(cell);
+  cell.value = 4; //~ ERROR GTI-S2017
+  switch (maybe) {
+    case Maybe::none: return 0;
+    case Maybe::some(auto& view): return view.get();
+  }
+}

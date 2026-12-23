@@ -1,0 +1,9 @@
+// Retaining the transfer's external dependencies never revives the moved source carrier.
+//@ check-fail
+import std.utility;
+class Cell { public: int value = 3; Cell() = default; View view() { return View(this); } };
+class View { public: Cell& cell; View(Cell& cell) : cell(cell) {} int get() { return this.cell.value; } };
+int main() {
+  Cell cell{}; auto view = cell.view(); auto moved = std::move(view);
+  return view.get() + moved.get(); //~ ERROR GTI-S2018
+}

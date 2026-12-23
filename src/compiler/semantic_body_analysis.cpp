@@ -8330,8 +8330,9 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
-      const auto complete = completeBorrowDependencySet(initializer);
-      if (complete && !complete->possibleAlternatives.empty())
+      const auto complete =
+          retainedValueBorrowDependencySet(declaredType, initializer);
+      if (complete)
         target->completeBorrowSet = complete;
     }
   }
@@ -8792,12 +8793,10 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
                      .after = ValueState::Available});
         }
         reinitializePlace(placeForSymbol(*target));
-        const auto complete = completeBorrowDependencySet(expr.value());
         target->completeBorrowSet =
             target->type.kind != SemanticType::Reference &&
-                    targetType == valueType && complete &&
-                    !complete->possibleAlternatives.empty()
-                ? complete
+                    targetType == valueType
+                ? retainedValueBorrowDependencySet(targetType, expr.value())
                 : std::nullopt;
       }
     }
@@ -19106,9 +19105,9 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
     target->rawPointerFields = rawFields;
     if (local && target->type.kind != SemanticType::Reference &&
         inferredType == initializerType) {
-      const auto complete =
-          completeBorrowDependencySet(declaration.initializer());
-      if (complete && !complete->possibleAlternatives.empty())
+      const auto complete = retainedValueBorrowDependencySet(
+          inferredType, declaration.initializer());
+      if (complete)
         target->completeBorrowSet = complete;
     }
   }

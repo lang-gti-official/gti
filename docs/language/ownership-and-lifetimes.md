@@ -3335,6 +3335,14 @@ declaration or missing dependency metadata does not establish an empty proof.
 A shared-reference enum may be copied when its other fields permit copying. An exclusive-reference field makes
 the complete enum move-only, including when nested in another enum.
 
+A named local class with unconditional checked-reference fields retains its
+initializer's complete field-to-owner map when every stored reference path and
+access mode is known. Moving that local into an enum payload preserves the
+same external owners as constructing the payload directly from the call.
+Whole-value assignment replaces the map; field writes, mutable calls and
+uncertain control flow invalidate it. A partial map or local owner cannot
+prove a caller-owned return.
+
 A source class can retain that conditional dependency set in a field. The
 current structural slice requires every retained dependency and alternative
 guard to share one exact field prefix; selecting the field removes that prefix
