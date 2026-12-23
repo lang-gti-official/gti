@@ -19803,6 +19803,10 @@ private:
         sourceOperand = {.kind = MirOperandKind::Loan,
                          .loan = parent,
                          .type = value->info.type};
+        if (const auto held = mir_detail::byValueFormalStoredFieldAlias(
+                output, output.loans[loan - 1]);
+            held && held->entry->id == parent)
+          sourceOperand.place = held->referent;
       } else {
         sourceOperand = {.kind = bindingReferenceAccess(binding) ==
                                          AccessMode::Mutable
@@ -24081,14 +24085,33 @@ private:
                              MirProjectionKind::Dereference)) ||
                        root->root == MirPlaceRootKind::Temporary);
             }
-            return summarized && parent != nullptr &&
-                   parent->kind == MirLoanKind::Parameter && parent->entry &&
+            return summarized && parent != nullptr && parent->entry &&
+                   parent->kind == MirLoanKind::Parameter &&
                    std::find(parent->carriers.begin(), parent->carriers.end(),
                              *summarized) != parent->carriers.end();
           };
+          auto storedFieldAlias = mir_detail::byValueFormalStoredFieldAlias(
+              output, output.loans[borrow.loan - 1]);
+          if (storedFieldAlias) {
+            const MirPlace &supplier =
+                *output.findPlace(storedFieldAlias->entry->source);
+            const auto listedSupplier = [&](std::size_t position) {
+              const auto formal = mir_detail::returnOriginFormal(
+                  function->parameterTypes, function->parameterBindings,
+                  position);
+              return formal && formal->binding == supplier.binding;
+            };
+            if (!sourceIsReturnOriginFormal(supplier) &&
+                !(function != nullptr &&
+                  function->returnBorrowOrigin == BorrowOriginKind::Argument &&
+                  std::ranges::any_of(function->returnBorrowParameters,
+                                      listedSupplier)))
+              storedFieldAlias.reset();
+          }
           if ((output.loans[borrow.loan - 1].kind == MirLoanKind::CallResult ||
                output.loans[borrow.loan - 1].kind == MirLoanKind::Stored ||
                output.loans[borrow.loan - 1].referenceSelection ||
+               storedFieldAlias ||
                callerOwnedReferenceChild(output.loans[borrow.loan - 1])) &&
               output.loans[borrow.loan - 1].producedBy != 0) {
             // A returned reference binding may alias the producing call's
@@ -24104,12 +24127,14 @@ private:
             // its producing borrow reading a parent the Return loan lacks.
             const MirLoan source = output.loans[borrow.loan - 1];
             const HirValue *returned = findValue(*statement.value);
-            MirPlaceId publicationSource = source.source;
+            MirPlaceId publicationSource =
+                storedFieldAlias ? storedFieldAlias->referent : source.source;
             std::unordered_set<MirLoanId> seenParents;
             const MirLoan *ancestor = output.findLoan(source.parent);
             const bool nestedReference =
-                source.kind == MirLoanKind::Local && source.parent != 0 &&
-                !source.referenceSelection && callerOwnedReferenceChild(source);
+                !storedFieldAlias && source.kind == MirLoanKind::Local &&
+                source.parent != 0 && !source.referenceSelection &&
+                callerOwnedReferenceChild(source);
             while (nestedReference && ancestor != nullptr &&
                    seenParents.insert(ancestor->id).second &&
                    (ancestor->kind == MirLoanKind::Local ||

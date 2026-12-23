@@ -606,6 +606,80 @@ referenceInitializerCall(const MirProgram &program,
   return call;
 }
 
+std::optional<MirStoredFieldAlias>
+byValueFormalStoredFieldAlias(const MirBody &body, const MirLoan &alias) {
+  const MirLoan *local = &alias;
+  const MirLoan *parent = nullptr;
+  for (std::size_t remaining = body.loans.size(); remaining != 0; --remaining) {
+    if (local->kind != MirLoanKind::Local || local->entry || local->escapes ||
+        local->twoPhase || local->referenceSelection ||
+        local->producedBy == 0 || !local->additionalDependencies.empty() ||
+        !local->designatedFields.empty() || !local->conditions.empty())
+      return std::nullopt;
+    parent = body.findLoan(local->parent);
+    if (parent == nullptr || parent->kind != MirLoanKind::Local)
+      break;
+    const MirPlace *child = body.findPlace(local->source);
+    const MirPlace *source = body.findPlace(parent->source);
+    if (child == nullptr || source == nullptr || child->type != source->type ||
+        (child->id != source->id &&
+         (child->root != MirPlaceRootKind::Loan || child->loan != parent->id ||
+          !child->projections.empty())) ||
+        local->storedDependency != parent->storedDependency)
+      return std::nullopt;
+    local = parent;
+  }
+  const MirLoan *entry =
+      parent != nullptr ? parent : body.findLoan(local->storedDependency);
+  const MirPlace *formal =
+      entry == nullptr ? nullptr : body.findPlace(entry->source);
+  const MirPlace *field = body.findPlace(local->source);
+  if (entry == nullptr || entry->kind != MirLoanKind::Stored || !entry->entry ||
+      entry->escapes || entry->parent != 0 || formal == nullptr ||
+      field == nullptr || formal->root != MirPlaceRootKind::Binding ||
+      !formal->initiallyAvailable || !formal->projections.empty() ||
+      formal->type.kind != SemanticType::Class ||
+      std::ranges::find(entry->carriers, formal->binding) ==
+          entry->carriers.end() ||
+      field->root != MirPlaceRootKind::Binding ||
+      field->binding != formal->binding || field->symbol != formal->symbol ||
+      field->projections.size() < 2 ||
+      field->projections.back().kind != MirProjectionKind::Dereference ||
+      (parent == nullptr && !field->traits.containsBorrowedState))
+    return std::nullopt;
+
+  const auto plain = [](const MirPlaceProjection &projection) {
+    return projection.index == 0 && !projection.constantIndex &&
+           projection.selection == 0;
+  };
+  const auto path =
+      std::span(field->projections).first(field->projections.size() - 1);
+  if (!plain(field->projections.back()) ||
+      !std::ranges::all_of(path, [&](const auto &projection) {
+        return plain(projection) &&
+               projection.kind == MirProjectionKind::Field &&
+               projection.field != 0;
+      }))
+    return std::nullopt;
+
+  const auto matchesPath = [&](const std::vector<SymbolId> &fields) {
+    return std::ranges::equal(path, fields,
+                              [](const auto &part, SymbolId expected) {
+                                return part.field == expected;
+                              });
+  };
+  const bool designated =
+      (entry->conditions.empty() && matchesPath(entry->designatedFields)) ||
+      std::ranges::any_of(
+          entry->additionalDependencies, [&](const auto &dependency) {
+            return dependency.source == 0 && dependency.conditions.empty() &&
+                   matchesPath(dependency.designatedFields);
+          });
+  if (!designated)
+    return std::nullopt;
+  return MirStoredFieldAlias{.entry = entry, .referent = field->id};
+}
+
 bool storedGroupReachesProjections(
     const MirLoan &group, const std::vector<MirPlaceProjection> &projections) {
   if (group.kind != MirLoanKind::Stored || !group.entry ||
