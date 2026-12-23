@@ -35,6 +35,32 @@ gti build|check|run|test|install|clean|metadata project mode
                          -> native toolchain when required
 ```
 
+## Four reuse systems
+
+Classify reuse by the question it answers. Extend the existing owner before
+introducing another store or a second set of invalidation rules.
+
+| System | Question | Owner and scope |
+| --- | --- | --- |
+| [Separate compilation](#compiled-packages-with-a-source-interface) | What can another target import and link? | A library producer publishes a `.gtilib` (Rust `.rlib` role) with compiler metadata and any compiled objects. Its private build cache stays local. |
+| Metadata-only compilation | What does a consumer need to check code without linking? | [Checking](#read-only-compiled-library-checking) can use a compatible bundle today. A standalone `.gtimeta` (Rust `.rmeta` role) would expose the same metadata without objects. GTI does not emit it yet. |
+| [Incremental compilation](#rebuilding-edited-functions) | Which work survives an edit within this target? | The compiler can reuse function records, query results and [code generation units](#llvm-code-generation-units). These private caches are disposable. |
+| [Build orchestration and caching](#whole-program-project-cache) | Which targets need rebuilding or relinking? | The driver checks input freshness, schedules dependencies and restores matching outputs. |
+
+### Rules for reuse
+
+- Give each fact one definition in its owning compiler phase. Source analysis,
+  library imports, incremental records and LSP snapshots must agree on its
+  meaning. Share the metadata schema across library and metadata-only builds.
+- Validate inputs, compatibility and required verification evidence before
+  skipping work. A package may still require source analysis. Recompute when
+  evidence is missing or reject an unusable import if no fallback exists.
+  Preserve borrow, lifetime and cleanup checks.
+- Track what each consumer observed. If a private Glazier edit changes no
+  facts Notes used, relinking should suffice. A changed borrow contract
+  requires rechecking affected callers. Inlining and constant evaluation can
+  depend on the body even when the signature stays the same.
+
 ## Target Boundaries
 
 Terminal status and diagnostic colour is CLI-only, not a manifest or build-cache
@@ -1392,7 +1418,34 @@ implementations, so it covers the recorded one. A removed last
 implementation is indistinguishable from a hidden one and stays assumed. An
 edited fragment still cannot introduce a new implementation. A hidden
 borrow-free implementation can still have an active destructor, so a partial
-program treats dynamic cleanup as unknown. Every complete build also records, whatever its entry depends on, what
+program treats dynamic cleanup as unknown.
+
+A complete application record can retain a bounded HIR demand graph for its
+executable and diagnostic roots. The graph records repeated demands before
+instance deduplication, persistent instance identities, class and enum shapes,
+and owners whose source body cannot be established. On an edited build that
+needs the recorded diagnostic implementations, the driver checks the unchanged
+source and dependency inputs, compares every observed real root with its
+recorded demands, and substitutes only the freshly checked body closures.
+The executable and diagnostic shape sets must each agree with the complete
+build. A signature-only function bound to the same application's verified
+record retains its old dependencies only when that function was already
+executable and has no separate diagnostic demands. A generated default
+constructor is attributed to its verified class-owned initializer schedule;
+its owner, base and field-initializer demands remain in the graph. An
+unauthenticated root, unresolved owner, changed shape, or unavailable proof
+causes a full rebuild.
+The independent pointer, storage, retention and adapter checks still apply.
+The graph is not itself permission to skip a borrow check.
+
+For source-input procedural macros, the record stores the opening braces that
+the loader selected from resolved imports. Edit detection lexes both the
+producer and the current source with their respective loader selections.
+Selected grammar changes in untouched code, malformed captures and macro
+arguments outside an edited body force a complete build. The edited body's
+macro input is checked again by the ordinary frontend.
+
+Every complete build also records, whatever its entry depends on, what
 indirect calls and adapters reach without naming it: by persistent identity,
 each function whose address the program takes, each function a native
 callback or thread task adapter runs and each dependency lambda a pointer or
@@ -3514,15 +3567,20 @@ The current key includes:
   and a missing asset cannot reuse the last successful executable;
 - the files procedural macros read through `std.macro` (RFC 0018) in this
   target's previous build, each as its package root, package-relative path and
-  current state: its content digest, or that the case-exact path is absent.
+  current state, either the SHA-256 of the observed bytes or an explicit
+  absence for the case-exact path.
   Such files are not known before semantic analysis, so after each successful
   compile the driver records the set the build observed in
-  `macro-inputs-v1/<output identity>` under the cache root. A build whose
+  `macro-inputs-v2/<output identity>` under the cache root. A build whose
   observed set differs from the one its keys covered publishes nothing under
   those keys (the whole-program entry, the compiled-object entry and the
   verified-unit queries) and records the new set; the next build is keyed by
-  it. A content edit therefore misses at once, while a change in which files
-  are read costs one extra compile before the result is cached. Targets whose
+  it. For a standalone object followed by a native relink the driver can
+  immediately publish under a corrected key. It retains the original source
+  and policy fingerprint and appends the successful compilation's actual
+  observations, including absent paths. Whole-program and verified-unit
+  entries still wait for a build whose observations match its initial keys.
+  Targets whose
   macros read nothing add nothing to the key. The checked-library cache sees
   the same reads through `BuildInputs`, and an expansion that read files is
   never stored in the cross-run expansion cache;
@@ -3850,7 +3908,8 @@ directories, an ordinary LLVM executable can reuse its whole-program GTI
 object on a later project build. The driver always recompiles the native
 sources and relinks with the current system libraries. The managed
 `compile-object-v2` record binds the compiler and LLVM identity, frontend
-policy, target and source graph to a checksummed, ordered object list. The
+policy, target, source graph and macro file observations to a checksummed,
+ordered object list. The
 reader validates the expected object count, binary lengths and payload digest
 before replay; malformed or truncated records are rebuilt. Only diagnostic-free
 builds can populate this record. Test catalogs, embedding companions, compiled
@@ -4557,17 +4616,19 @@ covers what the code can reach. A summary may say that the function can access
 any storage, as one that calls unknown code does; the caller then assumes so.
 If a summary makes borrow checking reject the caller, the program is judged by
 the package's sources instead, which say which part of the storage is used.
-For a persistent-storage invocation, the MIR audit can identify the bound
-package functions that contributed the conflicting symbol. When their current
-source bodies and the complete contributing set are known, the frontend first
-rechecks those bodies while retaining unrelated package bindings. The ordinary
-MIR check must then accept the resulting projected effects. Unknown targets,
-missing source, a remaining rejection or any other selected-source failure
-take the complete package-source retry. A successful selective retry does not set the next-build preference
-hint because other package bindings were retained.
-After a clean complete-source retry, an incremental build can remember to try
-that route first on the next complete build. The hint only selects the order
-of analysis. It still checks the current source, and a failure or diagnostic
+An artifact build can first lower source bodies from its current semantic
+analysis. When the MIR audit identifies every package function contributing
+the conflicting storage access and their source bodies are available, the
+frontend rechecks those functions while retaining unrelated bindings.
+Otherwise it retries all package sources. Concrete instance discovery must
+complete every body it needs through ordinary late demand, and the source
+MIR must pass the full verifier. Incomplete demand, a remaining rejection or
+a diagnostic triggers complete source analysis. Partial application records
+go directly to that complete retry.
+
+Only a clean retry of all package sources can set the next-build preference.
+A selective retry retains other package bindings. The hint only selects the
+order of analysis. It still checks the current source, and a failure or diagnostic
 from the preferred route sends the request through the ordinary package-first
 path. Partial builds from application records use their own checked closure.
 The application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage

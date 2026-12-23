@@ -1173,6 +1173,14 @@ call input: the dependent source, already recorded, is the exact owner whose
 content it certifies. So `this.backend.inspect(this.entries[i].field)` does not
 conflict with the mutable receiver `this.backend`. Reached any other way, the
 entry still protects the whole formal.
+
+For a field borrowed through a single accessor result backed solely by this
+owned-content witness, the projected place already records the owner and
+accessor identity. The overlap check retains that projection without adding
+the unprojected container again. Sibling fields of the same result can
+therefore be passed together. An overlapping field, the whole container,
+or paths through different accessor results still conflict with a write.
+Independent stored dependencies retain their own checks.
 Reference-returning helpers preserve the physical view address and its stored
 owner separately, including when their result is immediately used to construct
 a cursor or another source-defined adapter. A retained adapter keeps the exact
@@ -2540,6 +2548,15 @@ semantic parent: none for a local owner, the entry loan of a reference
 parameter such as `std::unique_ptr<Dir>&`. A Local loan on the projected
 place would leave the call's owner unborrowed, and one on the semantic origin
 could not name the address; `referenceAddressRetainsLoan` rejects both.
+When the projection already carries a stored dependency through a guard,
+the fresh accessor chain can supply the address only if its root retains
+that exact dependency. The binding keeps the accessor loan, so the guard
+remains borrowed while the projected range is live.
+
+A range whose body always exits still has a structural increment and may
+have failure cleanup there. Lifecycle ordering checks use reachable loan
+ends. An unreachable end cannot witness the end of a live carrier, and an
+unreachable return cannot establish its transfer.
 
 A carrier construction that stores such a returned reference also retains
 the exact call-result loan as its parent, whether its input is the direct
@@ -2666,7 +2683,15 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   callee keeps its text input only where one of its own unknown-effect
   instructions reads it (`keepsTextInput`), through static callees and
   through virtual calls, whose overrides keep only what the named method
-  declares. Assumed writes take text inputs' loans, and a callee whose
+  declares. An unknown read cannot involve a by-value text input before
+  its first possible use. The check follows binding and loan accesses,
+  including the current operation and incoming paths through failure edges
+  and loop back edges. Known entry dependencies always count. Once the
+  input may have been used, unknown reads remain conservative.
+  For a static call forwarding text, an argument prepared before that
+  first use is independent when only loads and argument staging intervene
+  from first use to invocation. Later writes could change a staged referent.
+  Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
   When checking an override's static helper, an incomplete source mapping
   with no known retaining writes can still have a complete, empty set of
@@ -4816,6 +4841,12 @@ call of a summarized function, closure or constructor performs those accesses
 on the targets its arguments, receiver or closure can carry and returns those
 targets, so the summaries are a fixed point over the call graph. A closure
 keeps its captures' targets, and a call input keeps its place's targets.
+
+Effect, persistent storage and capture analyses collect function pointer
+targets lazily once per traversal of immutable MIR. They include the assumed
+targets from omitted application code and ignore tombstones. Each invocation
+still checks target summaries and unresolved boundaries. No target list
+survives the traversal or crosses an edit.
 
 `auditMirPersistentStorageBorrows` (`mir_storage_effects.cpp`) shares the
 persistent-storage effect closure of `verifyMirPersistentStorageEffects`: each
@@ -7588,7 +7619,12 @@ drop identity: the consumer's prepared slot is initialized only after the
 producer succeeds. A fresh class constructor used as
 a prepared by-value argument has the same requirement, including when the class has no active
 cleanup. Fixed source expressions before a pack expansion use the same
-evaluation context as ordinary arguments. The verifier independently derives
+evaluation context as ordinary arguments. A fixed closure input uses its
+ordinary copy or move stage, including cleanup of captured owners. When
+one trailing pack binding represents zero or multiple concrete parameter
+slots, the verifier checks its exact suffix before reconstructing entry
+dependencies for the fixed prefix, including enum alternatives.
+The verifier independently derives
 that context from the exact indexed `CallInput`; earlier prepared owners remain
 live until invocation and are unwound if construction fails. Other constructor
 destinations retain their own publication contracts. Scalar values

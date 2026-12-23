@@ -67,8 +67,8 @@ struct MacroHostInput {
   std::filesystem::path root;
   std::string path;
   MacroObservation::Kind kind = MacroObservation::Kind::Absent;
-  // sourceTextDigest of the file's bytes; zero for an absence.
-  std::uint64_t digest = 0;
+  // Lowercase SHA-256 of the consumed bytes, empty for an absence.
+  std::string digest;
 
   bool operator==(const MacroHostInput &) const = default;
   auto operator<=>(const MacroHostInput &) const = default;

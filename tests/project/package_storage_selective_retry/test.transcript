@@ -4,6 +4,9 @@ env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run --incremental --verbose
 ? 16
 stderr: gti package source retry: selective bodies=4
+// The fifth function has no conflicting access and stays bound.
+stderr: imported 1 checked package instances before body lowering
+stderr: demandFallbacks=0
 !stderr: gti package source retry: complete
 // Keep the package and application caches. Only the application body changes.
 $ sh -c "sed 's/return observed + live;/return observed + live + 1;/' src/main.gti > edit && mv edit src/main.gti"

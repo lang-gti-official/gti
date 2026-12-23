@@ -4,7 +4,7 @@
 #include "gti/source_graph.h"
 #include "gti/source_owner.h"
 
-#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
 
 #include <algorithm>
@@ -17,6 +17,11 @@
 
 namespace lang {
 namespace {
+
+auto hostFileDigest(std::string_view bytes) {
+  return llvm::SHA256::hash(
+      llvm::arrayRefFromStringRef(llvm::StringRef(bytes)));
+}
 
 std::shared_ptr<const MacroPackage>
 describe(const SourceOwnerDescriptor &owner) {
@@ -205,12 +210,12 @@ MacroInputSnapshot::readLocked(const MacroPackage &package,
   const auto remember = [&](MacroFileRead result) {
     return reads_.emplace(key, std::move(result)).first->second;
   };
-  const auto record = [&](MacroObservation::Kind kind, std::uint64_t digest) {
+  const auto record = [&](MacroObservation::Kind kind, std::string digest) {
     const auto [entry, inserted] =
         hostInputs_.insert({.root = package.root,
                             .path = std::string(path),
                             .kind = kind,
-                            .digest = digest});
+                            .digest = std::move(digest)});
     if (recorded && inserted)
       recorded->push_back(*entry);
   };
@@ -219,7 +224,7 @@ MacroInputSnapshot::readLocked(const MacroPackage &package,
                      .error = package.unreadable});
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
-    record(MacroObservation::Kind::Absent, 0);
+    record(MacroObservation::Kind::Absent, {});
     return remember({.status = MacroFileRead::Status::Absent,
                      .hostPath = std::move(probe.hostPath)});
   }
@@ -241,9 +246,8 @@ MacroInputSnapshot::readLocked(const MacroPackage &package,
                      .error = std::move(probe.error)});
   bytesRead_ += bytes->size();
   const auto digest = sourceTextDigest(*bytes);
-  const auto sha256 = llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
-      reinterpret_cast<const std::uint8_t *>(bytes->data()), bytes->size()));
-  record(MacroObservation::Kind::File, digest);
+  const auto sha256 = hostFileDigest(*bytes);
+  record(MacroObservation::Kind::File, llvm::toHex(sha256, /*LowerCase=*/true));
   return remember(
       {.status = MacroFileRead::Status::Found,
        .contents = std::make_shared<const std::string>(std::move(*bytes)),
@@ -342,14 +346,15 @@ currentMacroHostInput(const std::filesystem::path &root,
   const auto bytes = readProbed(probe, path);
   if (!bytes)
     return std::nullopt;
-  return MacroHostInput{.root = root,
-                        .path = std::string(path),
-                        .kind = MacroObservation::Kind::File,
-                        .digest = sourceTextDigest(*bytes)};
+  return MacroHostInput{
+      .root = root,
+      .path = std::string(path),
+      .kind = MacroObservation::Kind::File,
+      .digest = llvm::toHex(hostFileDigest(*bytes), /*LowerCase=*/true)};
 }
 
 namespace {
-constexpr std::string_view hostInputsFormat = "gti-macro-inputs-v1";
+constexpr std::string_view hostInputsFormat = "gti-macro-inputs-v2";
 } // namespace
 
 std::string renderMacroHostInputs(const std::vector<MacroHostInput> &inputs) {
@@ -357,8 +362,9 @@ std::string renderMacroHostInputs(const std::vector<MacroHostInput> &inputs) {
   text << hostInputsFormat << '\n';
   for (const auto &input : inputs) {
     text << (input.kind == MacroObservation::Kind::File ? "file " : "absent ")
-         << input.digest << ' ' << std::quoted(input.root.generic_string())
-         << ' ' << std::quoted(input.path) << '\n';
+         << std::quoted(input.digest) << ' '
+         << std::quoted(input.root.generic_string()) << ' '
+         << std::quoted(input.path) << '\n';
   }
   return text.str();
 }
@@ -375,12 +381,20 @@ parseMacroHostInputs(std::string_view text) {
     MacroHostInput entry;
     std::string root;
     if ((kind != "file" && kind != "absent") ||
-        !(input >> entry.digest >> std::quoted(root) >>
+        !(input >> std::quoted(entry.digest) >> std::quoted(root) >>
           std::quoted(entry.path)) ||
         !macroPathError(entry.path).empty() || root.empty())
       return std::nullopt;
     entry.kind = kind == "file" ? MacroObservation::Kind::File
                                 : MacroObservation::Kind::Absent;
+    if (entry.kind == MacroObservation::Kind::File) {
+      if (entry.digest.size() != 64 ||
+          entry.digest.find_first_not_of("0123456789abcdef") !=
+              std::string::npos)
+        return std::nullopt;
+    } else if (!entry.digest.empty()) {
+      return std::nullopt;
+    }
     entry.root = root;
     if (!result.empty() && !(result.back() < entry))
       return std::nullopt;

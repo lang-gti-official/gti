@@ -12,6 +12,7 @@
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
 
+#include <map>
 #include <unordered_set>
 
 namespace lang {
@@ -44,6 +45,7 @@ public:
         packageConstructors(scope.packageConstructors),
         recordWrittenUses(scope.recordWrittenUses),
         executableRootsOnly(scope.executableRootsOnly),
+        recordDemands(scope.recordDemands),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -184,6 +186,9 @@ public:
       output.program.valid_ = false;
       return std::move(output);
     }
+    if (recordDemands && reachablePrefixRequested && !entryDeclarations &&
+        !borrowCheckedDeclarations && !omitLibraryOnlyBodies)
+      output.demands.emplace();
     // For a reachable prefix, discover everything reachable from the program
     // roots first. Every instance is appended to its table when first
     // enqueued and is complete once processed, so the tables at this point
@@ -202,18 +207,28 @@ public:
         seedDeclaration(declarations[index], std::nullopt);
       }
     } else if (reachablePrefixRequested) {
-      seedProgramRoots(source.declarations());
+      {
+        const DemandScope demand(*this, HirDemandTrace::Root::Kind::Program);
+        seedProgramRoots(source.declarations());
+      }
       if (packageGraph)
         for (const auto &unit : packageGraph->sourceUnits())
           for (const auto &entries : unit.packageEntries)
-            if (unit.entry && entries->application)
+            if (unit.entry && entries->application) {
+              incompleteDemands = true;
               seedEditedFunctions(source.declarations(), *entries);
+            }
     } else {
       seedDeclarations(source.declarations(), std::nullopt);
     }
-    prepareModuleStorage(true);
+    {
+      const DemandScope demand(*this,
+                               HirDemandTrace::Root::Kind::ModuleStorage);
+      prepareModuleStorage(true);
+    }
     processPendingInstances();
     const InstanceCounts reachable = instanceCounts();
+    demandPhase = HirDemandTrace::Phase::Diagnostic;
     // Every other declaration in scope is still lowered: concrete semantic
     // analysis of its instances is what reports their diagnostics.
     if (reachablePrefixRequested && !entryDeclarations) {
@@ -222,7 +237,7 @@ public:
         for (const auto &[first, count] : *completeDeclarations) {
           const std::size_t end = std::min(declarations.size(), first + count);
           for (std::size_t index = first; index < end; ++index) {
-            seedDeclaration(declarations[index], std::nullopt);
+            seedDemandDeclaration(declarations[index]);
           }
         }
       } else {
@@ -232,12 +247,13 @@ public:
             const std::size_t end =
                 std::min(declarations.size(), first + count);
             for (std::size_t index = first; index < end; ++index)
-              seedDeclaration(declarations[index], std::nullopt);
+              seedDemandDeclaration(declarations[index]);
           }
           processPendingInstances();
           borrowCheckedCounts = instanceCounts();
         }
-        seedDeclarations(source.declarations(), std::nullopt);
+        for (const auto &declaration : source.declarations())
+          seedDemandDeclaration(declaration);
       }
       processPendingInstances();
     }
@@ -262,10 +278,97 @@ public:
       if (verifyHirProgramPlans(*baseModel, prefix).valid())
         output.borrowChecked = std::move(prefix);
     }
+    finishDemands(reachable);
     return std::move(output);
   }
 
 private:
+  using DemandKind = HirDemandTrace::Kind;
+  using DemandRoot = HirDemandTrace::Root;
+  using DemandNode = HirDemandTrace::Node;
+  static constexpr std::size_t maxDemandRows = 250000;
+  static constexpr std::size_t maxDemandSourceBytes = 2 * 1024 * 1024;
+
+  class DemandScope {
+  public:
+    DemandScope(Impl &impl, DemandKind kind, std::size_t id)
+        : impl(impl), previous(impl.demandParent) {
+      if (impl.output.demands)
+        impl.demandParent = DemandNode{kind, id};
+    }
+    DemandScope(Impl &impl, DemandRoot::Kind kind,
+                const std::optional<SourceSpan> &source = {})
+        : impl(impl), previous(impl.demandParent) {
+      if (!impl.output.demands)
+        return;
+      auto &trace = *impl.output.demands;
+      if (source)
+        impl.demandSourceBytes +=
+            std::min<std::size_t>(source->source.size(), maxDemandSourceBytes);
+      if (trace.roots.size() + trace.edges.size() >= maxDemandRows ||
+          impl.demandSourceBytes >= maxDemandSourceBytes) {
+        impl.output.demands.reset();
+        return;
+      }
+      trace.roots.push_back({kind, source, impl.demandPhase});
+      impl.demandParent = DemandNode{DemandKind::Root, trace.roots.size()};
+    }
+    ~DemandScope() { impl.demandParent = previous; }
+    DemandScope(const DemandScope &) = delete;
+    DemandScope &operator=(const DemandScope &) = delete;
+
+  private:
+    Impl &impl;
+    std::optional<DemandNode> previous;
+  };
+
+  std::size_t demand(DemandKind kind, std::size_t id) {
+    if (output.demands && id != 0) {
+      auto &trace = *output.demands;
+      if (!demandParent ||
+          trace.roots.size() + trace.edges.size() >= maxDemandRows) {
+        output.demands.reset();
+      } else {
+        trace.edges.push_back({*demandParent, {kind, id}, demandPhase});
+      }
+    }
+    return id;
+  }
+
+  void demandType(const SemanticType &type) {
+    if (!output.demands)
+      return;
+    if (type.kind == SemanticType::Class) {
+      const auto concrete = baseModel->resolveExactClassSpecialization(type);
+      if (const auto id = instanceIndex.findClass(
+              concrete.classId, concrete.arguments, concrete.valueArguments))
+        (void)demand(DemandKind::Class, *id);
+    } else if (type.kind == SemanticType::Enum) {
+      const auto &enums = output.program.enums;
+      const auto it = std::ranges::find(enums, type, &HirEnum::type);
+      if (it != enums.end())
+        (void)demand(DemandKind::Enum, it - enums.begin() + 1);
+    }
+    for (const auto &argument : type.arguments)
+      demandType(argument);
+  }
+
+  void seedDemandDeclaration(const StmtPtr &statement) {
+    if (!output.demands || demandParent) {
+      seedDeclaration(statement, std::nullopt);
+      return;
+    }
+    if (!statement || !statement->extent() ||
+        statement->extent()->source.empty()) {
+      output.demands.reset();
+      seedDeclaration(statement, std::nullopt);
+      return;
+    }
+    const DemandScope root(*this, DemandRoot::Kind::Declaration,
+                           statement->extent());
+    seedDeclaration(statement, std::nullopt);
+  }
+
   void
   initializeConstant(const SemanticModel &semantics,
                      SemanticInstanceProvider &provider,
@@ -352,6 +455,10 @@ private:
     editedDeclaration = nullptr;
     replacementBody = nullptr;
     output = {};
+    demandPhase = HirDemandTrace::Phase::Executable;
+    demandParent.reset();
+    demandSourceBytes = 0;
+    incompleteDemands = false;
     output.program.nativeObjectLayout_ = semantics.requiresNativeObjectLayout();
     output.program.executionProfile_ = target.executionProfile;
     output.program.sourceDebugProfile_ = baseModel->sourceDebugProfile();
@@ -372,6 +479,7 @@ private:
     lifecycleValid = semantics.verifySourceDebug().empty();
     processedClasses = 0;
     processedFunctions = 0;
+    scannedVirtualContractFunctions = 0;
     processedConstructors = 0;
     processedDestructors = 0;
     discoveryDepth = 0;
@@ -560,7 +668,7 @@ private:
               resolvedType.valueArguments);
           existing &&
           (!site || output.program.classes[*existing - 1].instantiationSite)) {
-        return *existing;
+        return demand(DemandKind::Class, *existing);
       }
     }
     for (const SemanticType &argument : resolvedType.arguments) {
@@ -591,7 +699,7 @@ private:
             nextDiscovery(site, instance.source->name()).origin;
         instance.instantiationSite = std::move(site);
       }
-      return *existing;
+      return demand(DemandKind::Class, *existing);
     }
     const ClassTypeInfo *declaration =
         baseModel->findClassType(resolvedType.classId);
@@ -730,7 +838,7 @@ private:
       // before following the parent, whose fields can refer back to the child.
       (void)enqueueClass(SemanticType::classType(declaration->enclosingClass));
     }
-    return id;
+    return demand(DemandKind::Class, id);
   }
 
   [[nodiscard]] HirFunctionInstanceId
@@ -798,7 +906,7 @@ private:
             declaration.id, freeFunction ? noTypeArguments : classTypeArguments,
             freeFunction ? noValueArguments : classValueArguments,
             functionTypeArguments, functionValueArguments)) {
-      return *existing;
+      return demand(DemandKind::Function, *existing);
     }
 
     std::optional<HirClassInstanceId> owner;
@@ -941,7 +1049,7 @@ private:
         output.program.functions[id - 1].typeArguments,
         output.program.functions[id - 1].returnType,
         output.program.functions[id - 1].parameterTypes);
-    return id;
+    return demand(DemandKind::Function, id);
   }
 
   [[nodiscard]] HirNativeCallbackAdapterId
@@ -1054,7 +1162,7 @@ private:
         instance.borrowParameters = construction.borrowArguments;
         instance.borrowAccess = construction.borrowAccess;
       }
-      return instance.id;
+      return demand(DemandKind::Constructor, instance.id);
     }
     const HirConstructorInstanceId id = output.program.constructors.size() + 1;
     const Token &declarationToken = construction.declaration == nullptr
@@ -1110,7 +1218,7 @@ private:
     seedInstanceSignatureClasses(
         output.program.constructors[id - 1].typeArguments, SemanticType::Void,
         output.program.constructors[id - 1].parameterTypes);
-    return id;
+    return demand(DemandKind::Constructor, id);
   }
 
   [[nodiscard]] std::optional<HirDestructorInstanceId>
@@ -1133,7 +1241,7 @@ private:
     }
     if (const std::optional<std::size_t> existing =
             instanceIndex.findDestructor(owner)) {
-      return *existing;
+      return demand(DemandKind::Destructor, *existing);
     }
     const HirDestructorInstanceId id = output.program.destructors.size() + 1;
     const bool generic = !classType->genericParameters.empty();
@@ -1152,7 +1260,7 @@ private:
          .source = lifecycle->declaredDestructor->declaration,
          .owner = owner});
     instanceIndex.recordDestructor(owner, id);
-    return id;
+    return demand(DemandKind::Destructor, id);
   }
 
   // Declarations are emitted even when their generic owner has no executable
@@ -1202,8 +1310,11 @@ private:
   }
 
   void enqueueEnum(const SemanticType &type) {
-    if (std::any_of(output.program.enums.begin(), output.program.enums.end(),
-                    [&](const HirEnum &item) { return item.type == type; })) {
+    const auto existing =
+        std::ranges::find(output.program.enums, type, &HirEnum::type);
+    if (existing != output.program.enums.end()) {
+      (void)demand(DemandKind::Enum,
+                   existing - output.program.enums.begin() + 1);
       return;
     }
     std::optional<EnumTypeInfo> info = instanceProvider->enumTypeFor(type);
@@ -1245,6 +1356,9 @@ private:
     // Publish the identity before discovering contained types: finite owning
     // recursion may revisit this enum through a concrete class's fields.
     output.program.enums.push_back(std::move(lowered));
+    const auto id = output.program.enums.size();
+    (void)demand(DemandKind::Enum, id);
+    const DemandScope demandScope(*this, DemandKind::Enum, id);
     for (const EnumeratorInfo &enumerator : info->enumerators) {
       for (const SemanticType &payload : enumerator.payloadTypes) {
         (void)enqueueClass(payload);
@@ -1278,6 +1392,135 @@ private:
             .constructors = program.constructors.size(),
             .destructors = program.destructors.size(),
             .lambdas = program.lambdas.size()};
+  }
+
+  void finishDemands(const InstanceCounts &reachable) {
+    if (!output.demands)
+      return;
+    auto &trace = *output.demands;
+    const auto covers = [&](HirDemandTrace::Phase phase,
+                            const InstanceCounts &counts) {
+      std::map<DemandNode, std::vector<DemandNode>> adjacency;
+      for (const auto &edge : trace.edges)
+        if (phase == HirDemandTrace::Phase::Diagnostic || edge.phase == phase)
+          adjacency[edge.from].push_back(edge.to);
+      std::vector<DemandNode> pending;
+      for (std::size_t i = 0; i < trace.roots.size(); ++i)
+        if (phase == HirDemandTrace::Phase::Diagnostic ||
+            trace.roots[i].phase == phase)
+          pending.push_back({DemandKind::Root, i + 1});
+      std::set<DemandNode> reached;
+      while (!pending.empty()) {
+        const auto node = pending.back();
+        pending.pop_back();
+        if (!reached.insert(node).second)
+          continue;
+        const auto edges = adjacency.find(node);
+        if (edges != adjacency.end())
+          pending.insert(pending.end(), edges->second.begin(),
+                         edges->second.end());
+      }
+      const auto exact = [&](DemandKind kind, std::size_t size) {
+        const auto first = reached.lower_bound({kind, 0});
+        const auto last = reached.upper_bound({kind, maxDemandRows});
+        std::size_t expected = 0;
+        for (auto node = first; node != last; ++node)
+          if (node->id != ++expected)
+            return false;
+        return expected == size;
+      };
+      return exact(DemandKind::Class, counts.classes) &&
+             exact(DemandKind::Function, counts.functions) &&
+             exact(DemandKind::Constructor, counts.constructors) &&
+             exact(DemandKind::Destructor, counts.destructors) &&
+             exact(DemandKind::Lambda, counts.lambdas) &&
+             exact(DemandKind::Enum, counts.enums);
+    };
+    const auto written = [](const Token &token) {
+      return !token.generated && token.expansion == 0 &&
+             !token.source.text().empty();
+    };
+    const auto &program = output.program;
+    const auto recordUnresolved = [&](DemandKind kind, const auto &rows,
+                                      const auto &hasOwner) {
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (!hasOwner(rows[i])) {
+          if (trace.roots.size() + trace.edges.size() +
+                  trace.unresolvedOwners.size() >=
+              maxDemandRows)
+            return false;
+          trace.unresolvedOwners.push_back({kind, i + 1});
+        }
+      }
+      return true;
+    };
+    if (!recordUnresolved(DemandKind::Class, program.classes,
+                          [&](const auto &row) {
+                            return row.source && written(row.source->name());
+                          }) ||
+        !recordUnresolved(DemandKind::Function, program.functions,
+                          [&](const auto &row) {
+                            return !row.bodyOmitted && row.source &&
+                                   written(row.source->name());
+                          }) ||
+        !recordUnresolved(DemandKind::Constructor, program.constructors,
+                          [&](const auto &row) {
+                            return sourceOwnedGeneratedDefaultConstructor(
+                                       program, row) ||
+                                   (!row.bodyOmitted && row.source &&
+                                    written(row.source->name()));
+                          }) ||
+        !recordUnresolved(DemandKind::Destructor, program.destructors,
+                          [&](const auto &row) {
+                            return !row.bodyOmitted && row.source &&
+                                   written(row.source->name());
+                          }) ||
+        !recordUnresolved(DemandKind::Lambda, program.lambdas,
+                          [&](const auto &row) {
+                            return row.source && written(row.source->bracket());
+                          }) ||
+        !recordUnresolved(DemandKind::Enum, program.enums,
+                          [&](const auto &row) {
+                            return row.source && written(row.source->name());
+                          })) {
+      output.demands.reset();
+      return;
+    }
+    // Adapter metadata has no class discovery of its own. Native and task
+    // targets go through enqueueFunction or the recorded task lambda edge.
+    // This covers type demand only; adapter effects are verified separately.
+    trace.closed =
+        output.valid() &&
+        (reachable == instanceCounts() || output.reachable.has_value()) &&
+        covers(HirDemandTrace::Phase::Executable, reachable) &&
+        covers(HirDemandTrace::Phase::Diagnostic, instanceCounts());
+    const auto gap = [&](const SemanticSourceUnitSeal &unit) {
+      if (unit.role != SourceUnitRole::Application)
+        return false;
+      if (unit.compiledScalarInterface)
+        return true;
+      return unit.declarationCount && completeDeclarations &&
+             std::ranges::none_of(*completeDeclarations, [&](auto range) {
+               const auto [start, count] = range;
+               if (unit.declarationStart < start)
+                 return false;
+               const auto offset = unit.declarationStart - start;
+               return offset <= count &&
+                      unit.declarationCount <= count - offset;
+             });
+    };
+    const auto boundPackage = [](const auto &entries) {
+      return std::ranges::any_of(entries, [](const auto &row) {
+        return !row.second.record || !row.second.record->toolchain;
+      });
+    };
+    trace.complete = trace.closed && !incompleteDemands &&
+                     output.omittedInstanceBodies == 0 &&
+                     !std::ranges::any_of(
+                         baseModel->analysisSeal().sourceGraph.units, gap) &&
+                     !boundPackage(program.packageEntries()) &&
+                     !boundPackage(program.packageConstructors()) &&
+                     !boundPackage(program.packageDestructors());
   }
 
   // Instance identities are table positions, so truncating every table keeps
@@ -1926,6 +2169,7 @@ private:
            !errorLimitReached(output.diagnostics, errorLimit) &&
            (processedClasses < output.program.classes.size() ||
             processedFunctions < output.program.functions.size() ||
+            scannedVirtualContractFunctions < output.program.functions.size() ||
             processedConstructors < output.program.constructors.size() ||
             processedDestructors < output.program.destructors.size())) {
       while (!discoveryLimitReached &&
@@ -2108,12 +2352,18 @@ private:
   // relying on a separate base-typed call to discover the interface member.
   void enqueueVirtualContractRoots() {
     const std::size_t functionCount = output.program.functions.size();
-    for (std::size_t index = 0; index < functionCount; ++index) {
+    // Function rows and their virtual roots are immutable after insertion.
+    // Later diagnostic discovery may append rows, but must not reattribute
+    // an already discovered executable contract to the diagnostic phase.
+    const std::size_t first = scannedVirtualContractFunctions;
+    scannedVirtualContractFunctions = functionCount;
+    for (std::size_t index = first; index < functionCount; ++index) {
       const HirFunctionInstance override = output.program.functions[index];
       if (!override.owner || !override.virtualMethod || override.pureVirtual ||
           !override.overrideMethod || override.virtualRoots.empty()) {
         continue;
       }
+      const DemandScope demandScope(*this, DemandKind::Function, override.id);
       for (const FunctionId rootId : override.virtualRoots) {
         const FunctionInfo *root = baseModel->findFunction(rootId);
         const ClassTypeInfo *rootOwner =
@@ -2200,6 +2450,10 @@ private:
   }
 
   void processClass(std::size_t index) {
+    const DemandScope demandScope(*this, DemandKind::Class, index + 1);
+    if (output.demands)
+      for (const auto &type : output.program.classes[index].typeArguments)
+        demandType(type);
     lambdaTargets.clear();
     const HirClassInstance snapshot = output.program.classes[index];
     const ClassTypeInfo *declaration =
@@ -2723,19 +2977,28 @@ private:
       } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
         const FunctionInfo *info = baseModel->findFunction(*function);
         if (info && editedSince(entries, *function) &&
-            !function->isConsteval() && info->genericParameters.empty())
+            !function->isConsteval() && info->genericParameters.empty()) {
+          const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
+                                 statement->extent());
           (void)enqueueFunction(*info, {}, {}, {}, {}, info->returnType,
                                 info->parameterTypes);
+        }
       } else if (const auto *constructor =
                      stmtAs<ConstructorDecl>(statement.get())) {
         const ConstructorInfo *info = baseModel->findConstructor(*constructor);
-        if (info && editedSince(entries, *constructor))
+        if (info && editedSince(entries, *constructor)) {
+          const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
+                                 statement->extent());
           seedPackageConstructor(*constructor, *info);
+        }
       } else if (const auto *destructor =
                      stmtAs<DestructorDecl>(statement.get())) {
         const DestructorInfo *info = baseModel->findDestructor(*destructor);
-        if (info && editedSince(entries, *destructor))
+        if (info && editedSince(entries, *destructor)) {
+          const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
+                                 statement->extent());
           (void)enqueueClass(SemanticType::classType(info->owner));
+        }
       }
     }
   }
@@ -2853,6 +3116,17 @@ private:
   }
 
   void processFunction(std::size_t index) {
+    const DemandScope demandScope(*this, DemandKind::Function, index + 1);
+    if (output.demands) {
+      const auto &instance = output.program.functions[index];
+      if (instance.owner)
+        (void)demand(DemandKind::Class, *instance.owner);
+      demandType(instance.returnType);
+      for (const auto &type : instance.parameterTypes)
+        demandType(type);
+      for (const auto &type : instance.typeArguments)
+        demandType(type);
+    }
     struct Count {
       bool restored = false;
       ~Count() {
@@ -3105,8 +3379,11 @@ private:
       block = reflected.get();
       output.program.sourceStatementOwners_.push_back(std::move(reflected));
     }
-    if (reuse && block && block == bodyDeclaration->body().get() &&
-        !constantExpression && !constantClosure && !editedDeclaration &&
+    // A restored lowered body has no recorded discovery edges. The trace
+    // request must observe lowering of this body even with reuse configured.
+    if (!output.demands && reuse && block &&
+        block == bodyDeclaration->body().get() && !constantExpression &&
+        !constantClosure && !editedDeclaration &&
         snapshot.source == bodyDeclaration && !snapshot.owner) {
       count.restored = reuse->restoreHir(
           snapshot, *model, body, nextValueId, nextStatementId,
@@ -3272,6 +3549,15 @@ private:
   }
 
   void processConstructor(std::size_t index) {
+    const DemandScope demandScope(*this, DemandKind::Constructor, index + 1);
+    if (output.demands) {
+      const auto &instance = output.program.constructors[index];
+      (void)demand(DemandKind::Class, instance.owner);
+      for (const auto &type : instance.parameterTypes)
+        demandType(type);
+      for (const auto &type : instance.typeArguments)
+        demandType(type);
+    }
     if (bindPackageConstructor(index))
       return;
     const HirConstructorInstance snapshot = output.program.constructors[index];
@@ -3626,6 +3912,9 @@ private:
   }
 
   void processDestructor(std::size_t index) {
+    const DemandScope demandScope(*this, DemandKind::Destructor, index + 1);
+    if (output.demands)
+      (void)demand(DemandKind::Class, output.program.destructors[index].owner);
     if (bindPackageDestructor(index))
       return;
     const HirDestructorInstance snapshot = output.program.destructors[index];
@@ -5154,12 +5443,14 @@ private:
     auto &written = lambdaTargets[info->id];
     for (const auto &[candidate, id] : written)
       if (candidate == type)
-        return id;
+        return demand(DemandKind::Lambda, id);
 
     const HirLambdaId id = output.program.lambdas.size() + 1;
     written.emplace_back(type, id);
     programLambdaTargets[info->id].emplace_back(type, id);
     output.program.lambdas.push_back({.id = id});
+    (void)demand(DemandKind::Lambda, id);
+    const DemandScope demandScope(*this, DemandKind::Lambda, id);
 
     (void)enqueueClass(info->returnType);
     for (const SemanticType &parameterType : info->parameterTypes) {
@@ -8117,6 +8408,8 @@ private:
               }
             } else if (entry.lambda != 0 && entry.function == 0) {
               lambdaTarget = lambdaTargetFor(taskType);
+              if (lambdaTarget)
+                (void)demand(DemandKind::Lambda, *lambdaTarget);
             }
             if (functionTarget.has_value() == lambdaTarget.has_value()) {
               lifecycleValid = false;
@@ -8181,6 +8474,8 @@ private:
           } else if (entry.lambda != 0 && entry.function == 0 &&
                      taskType.hasLambdaShape()) {
             lambdaTarget = lambdaTargetFor(taskType);
+            if (lambdaTarget)
+              (void)demand(DemandKind::Lambda, *lambdaTarget);
           }
           if (functionTarget.has_value() == lambdaTarget.has_value()) {
             lifecycleValid = false;
@@ -9040,6 +9335,11 @@ private:
   bool packageConstructors = false;
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
+  bool recordDemands = false;
+  HirDemandTrace::Phase demandPhase = HirDemandTrace::Phase::Executable;
+  std::optional<DemandNode> demandParent;
+  std::size_t demandSourceBytes = 0;
+  bool incompleteDemands = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
   std::optional<std::map<std::string, SymbolId>> packageRoots;
   std::optional<std::map<std::string, SymbolId>> applicationRoots;
@@ -9084,6 +9384,7 @@ private:
   std::size_t processedClasses = 0;
   HirInstanceIndex instanceIndex;
   std::size_t processedFunctions = 0;
+  std::size_t scannedVirtualContractFunctions = 0;
   std::size_t processedConstructors = 0;
   std::size_t processedDestructors = 0;
   SemanticType currentReceiverType = SemanticType::Unknown;

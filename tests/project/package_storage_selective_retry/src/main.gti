@@ -6,6 +6,7 @@ int main() {
     observed += numbers::read_right_plus_one();
     observed += numbers::read_right_plus_two();
     observed += numbers::read_right_plus_three();
+    observed = numbers::identity(observed);
     live += 1;
     return observed + live;
 }

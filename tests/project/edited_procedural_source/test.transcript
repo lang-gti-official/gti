@@ -1,0 +1,11 @@
+// A source-input macro with raw GSX prose remains a body-only edit.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 4
+$ python3 edit.py
+$ gti run --verbose
+? 5
+stderr: compiled only
+stderr: gti edit compare:
+$ gti run --no-cache
+? 5

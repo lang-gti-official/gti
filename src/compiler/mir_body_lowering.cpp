@@ -12132,6 +12132,15 @@ private:
             return std::nullopt;
           return HirCallInputKind::Value;
         }
+        case SemanticType::Lambda:
+          // Fixed arguments preceding an expansion still use ordinary
+          // closure staging. Borrowed captures need explicit HIR evidence.
+          if (input.info.type != parameter ||
+              (input.info.traits.containsBorrowedState &&
+               (input.kind != HirValueKind::Lambda ||
+                input.captureBorrowDependencies.empty())))
+            return std::nullopt;
+          [[fallthrough]];
         case SemanticType::Class:
           if (input.info.category == ValueCategory::Place &&
               input.info.traits.copyable) {
@@ -15230,7 +15239,8 @@ private:
   // projected call rather than by the bound value itself.
   [[nodiscard]] bool projectedCallResultChain(MirLoanId selected,
                                               MirLoanId ancestor,
-                                              AccessMode access) const {
+                                              AccessMode access,
+                                              MirLoanId stored) const {
     if (selected == 0 || selected == ancestor)
       return false;
     std::unordered_set<MirLoanId> visited;
@@ -15242,6 +15252,10 @@ private:
           candidate->producedBy == 0 || !loanIsActive(scopes, link) ||
           (access != AccessMode::ReadOnly &&
            candidate->access != AccessMode::Mutable))
+        return false;
+      // A guard projection can already carry a Stored loan. Its accessor
+      // chain must retain that exact dependency at the physical root.
+      if (stored && !candidate->parent && candidate->storedDependency != stored)
         return false;
       link = candidate->parent;
     }
@@ -19288,7 +19302,9 @@ private:
       // chain keeps every link up to it live.
       const auto retainProjectedCallResult =
           [&](MirLoanId ancestor) -> std::optional<MirOperand> {
-        if (existing != 0)
+        if (existing != 0 &&
+            (ancestor != 0 ||
+             output.loans[existing - 1].kind != MirLoanKind::Stored))
           return std::nullopt;
         const MirPlace *projected = output.findPlace(placeForValue(valueId));
         if (projected == nullptr || projected->root != MirPlaceRootKind::Loan ||
@@ -19303,7 +19319,8 @@ private:
         const MirLoan *selected = output.findLoan(projected->loan);
         if (selected == nullptr ||
             !projectedCallResultChain(selected->id, ancestor,
-                                      bindingReferenceAccess(binding)))
+                                      bindingReferenceAccess(binding),
+                                      existing))
           return std::nullopt;
         bindCarrier(selected->id, binding);
         return MirOperand{.kind = MirOperandKind::Loan,
