@@ -59,7 +59,7 @@ def compile(**settings):
     # The stores hold only their records: no image file of a load.
     for store in stores:
         for path in store.rglob("*") if store.exists() else ():
-            assert path.is_file() and re.fullmatch(r"[0-9a-f]{64}|project-.*|\.lock", path.name), path
+            assert path.is_file() and re.fullmatch(r"[0-9a-f]{64}|project-.*|\.usage-v1", path.name), path
     return log
 
 

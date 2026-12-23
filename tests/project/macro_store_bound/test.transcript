@@ -1,0 +1,2 @@
+// A store bound that evicts at every publication changes no value, step count or message, and a bad bound is an error.
+$ python3 check.py "$GTI"
