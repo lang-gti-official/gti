@@ -199,6 +199,9 @@ void check(bool ok, std::source_location at = std::source_location::current()) {
 struct Space {
   std::string name;
   std::array<fs::path, 3> stores;
+  // Another namespace, on the stores' volume, which the working directory may
+  // not share: files can be renamed and linked between the two.
+  fs::path elsewhere;
   pid_t owner = getpid();
   Space() {
     std::array<unsigned char, 32> random{};
@@ -211,6 +214,9 @@ struct Space {
     stores = {home / ".gti-macro-producers-v1" / name,
               home / ".gti-macro-libraries-v1" / name,
               home / ".gti-macro-expansions-v1" / name};
+    auto other = name;
+    other[0] = other[0] == 'a' ? 'b' : 'a';
+    elsewhere = stores[1].parent_path() / other;
     cleanup = [this] { remove(); };
   }
   Space(const Space &) = delete;
@@ -227,6 +233,8 @@ struct Space {
         fs::permissions(store, fs::perms::owner_all, ignored);
       fs::remove_all(store, ignored);
     }
+    std::error_code ignored;
+    fs::remove_all(elsewhere, ignored);
   }
   fs::path usage() const { return stores[2] / ".usage-v1"; }
   // What the records take, seen from outside the store's own code.
@@ -341,14 +349,11 @@ GTI_UNIT_TEST(procedural_store_bound_foreign) {
   const Space space;
   check(save(0) && save(1, Record::Producer));
   // A second namespace keeps a record far older than any here.
-  auto other = space.name;
-  other[0] = other[0] == 'a' ? 'b' : 'a';
-  const auto elsewhere = space.stores[1].parent_path() / other;
+  const auto &elsewhere = space.elsewhere;
   check(fs::create_directory(elsewhere));
   fs::permissions(elsewhere, fs::perms::owner_all);
-  const auto outside = fs::absolute("procedural-store-outside");
-  fs::remove_all(outside);
-  fs::create_directories(outside);
+  const auto outside = elsewhere / "outside";
+  fs::create_directory(outside);
   const std::string content(3 * block, 'f');
   const auto put = [&](const fs::path &file) {
     std::ofstream(file) << content;
@@ -384,7 +389,6 @@ GTI_UNIT_TEST(procedural_store_bound_foreign) {
   for (const auto &file : foreign)
     check(fs::is_regular_file(file) && fs::file_size(file) == content.size());
   check(fs::is_symlink(library / id(50)) && fs::is_fifo(library / id(53)));
-  fs::remove_all(elsewhere);
 
   // A store that became a link is not entered.
   fs::rename(library, outside / "library");
@@ -396,14 +400,14 @@ GTI_UNIT_TEST(procedural_store_bound_foreign) {
   check(before == std::distance(fs::directory_iterator(outside / "library"),
                                 fs::directory_iterator{}));
   fs::remove(library);
-  fs::remove_all(outside);
   return 0;
 }
 
 // The total is a hint. Without a usable one the records are listed again.
 GTI_UNIT_TEST(procedural_store_bound_usage) {
   const Space space;
-  const auto outside = fs::absolute("procedural-store-usage");
+  check(fs::create_directory(space.elsewhere));
+  const auto outside = space.elsewhere / "usage";
   saved::byteLimit = 4 * block;
   saved::storeStep = counting;
   const auto file = space.usage();
@@ -466,7 +470,6 @@ GTI_UNIT_TEST(procedural_store_bound_usage) {
     check(save(next++) && scans == was + 1 && space.taken() <= 4 * block);
   }
   check(fs::is_directory(file));
-  fs::remove(outside);
   return 0;
 }
 
