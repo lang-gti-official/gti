@@ -212,21 +212,23 @@ def limits():
     # of just under 8 MiB in each call, the last call that fits and the first
     # that does not; then one frame above the whole limit.
     fits(frames("wide", OBJECT // 4 - 2, 40, 3))
-    for where in (frames("wide", OBJECT // 4 - 2, 40, 4), frames("single", OBJECT // 4 - 2, 130, 1)):
+    for where in (frames("wide", OBJECT // 4 - 2, 40, 4), frames("single", OBJECT // 4 - 2, 160, 1)):
         needed = int(re.search(STACK, "\n".join(run(where, "aot")[2]), re.M)[1])
         assert needed > (1 << 30) + (80 << 20), needed
         passes(where, STOPPED + STACK, needed)
-    # The call depth wins where one call passes both limits.
-    where, seen = frames("both", OBJECT // 4 - 2, 40, 4), []
+    # The call depth wins where one call passes both limits. The fourth `deep`
+    # is the sixth call, after the macro and its helper: a limit of 5 stops it
+    # and so does its frame. With 6 the frame comes first, for the interpreter
+    # goes on to the calls below.
+    where = frames("both", OBJECT // 4 - 2, 40, 4)
     for depth in range(3, 9):
         options = [f"--constexpr-depth={depth}"]
         expected, actual = run(where, "interpreter", options=options), run(where, "aot", options=options)
-        seen.append(expected[0])
-        if expected[0]:
-            assert actual == expected and "call depth" in "\n".join(actual[2]), (depth, expected, actual)
+        if depth <= 5:
+            assert expected[0] == 65 and actual == expected and "call depth" in "\n".join(actual[2]), (
+                depth, expected, actual)
         else:
             assert re.search(STOPPED + STACK, "\n".join(actual[2]), re.M), (depth, actual)
-    assert seen[0] and not seen[-1], seen
     # Calls of the services: these, and the two that make the result.
     fits(program("calls", 8, "local", 1, (1 << 18) - 2))
     passes(program("calls", 8, "local", 1, (1 << 18) - 1), STOPPED + CALLS, (1 << 18) + 1)
