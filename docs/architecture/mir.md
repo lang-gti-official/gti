@@ -4052,6 +4052,14 @@ several after a join root the result at the local itself. Lowering publishes
 the same source: a text result borrowed from a joined view whose groups are all
 root loans of one owner borrows that owner, so it survives rebinding the local
 or the end of its scope, while any other joined set stays rooted at the local.
+For a hidden conditional text slot copied by value into a text-returning call,
+the verifier identifies the exact load and staging input through same-type
+identity operations. Known nonempty retained groups and known empty expired
+facts must agree at both reads. It compares every retained owner with the
+result loan, including when one arm is ownerless and the other has one owner;
+the descriptor slot itself is not that owner. This lane requires unguarded
+primary and additional dependencies; it does not prove enum guard preservation.
+Unknown or expired contents do not establish this identity.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the
