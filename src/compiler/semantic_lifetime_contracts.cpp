@@ -1991,8 +1991,16 @@ auto SemanticVisitor::Impl::validateRegionFlow(
   // A constructor only ever checks a demand: the region a field stores.
   std::optional<Token> declared;
   if constexpr (std::is_same_v<Declaration, FunctionDecl> ||
-                std::is_same_v<Declaration, LambdaRegionScope>)
-    declared = resultRegion(syntax.returnType());
+                std::is_same_v<Declaration, LambdaRegionScope>) {
+    // A reference result whose own region is elided borrows what elision
+    // selects; a region its referent's type carries, as in
+    // `Both<a, b>& firstof(std::vector<Both<a, b>>& v)`, belongs to what
+    // the referent stores (RFC 0003 M6), not to the returned place.
+    const TypeRef &result = syntax.returnType();
+    if (demand == nullptr && result.reference && !result.referenceLifetime)
+      return true;
+    declared = resultRegion(result);
+  }
   std::string target;
   // Only a function's own region needs every supplier traced: a carrier's,
   // a stored field's or a method's class region checks the suppliers the
