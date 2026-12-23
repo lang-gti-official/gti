@@ -24,10 +24,9 @@ int main() {
   inner.push_back(Plain(owner[0]));
   mut std::vector<std::vector<Plain>> outer{};
   Put put{};
-  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{put};
+  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{put};  //~ ERROR GTI-S2017
   call(outer, std::move(inner));
   owner.clear();
   owner.shrink_to_fit();
   return outer[0u64][0u64].get() - 41;
 }
-//~? ERROR GTI-S2017

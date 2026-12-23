@@ -17,10 +17,9 @@ int main() {
   inner.push_back(Plain(owner[0]));
   mut std::vector<Plain> kept{};
   auto exchange = [](mut std::vector<Plain>& a, mut std::vector<Plain>& b) -> void { std::swap(a, b); };
-  std::function_ref<void(mut std::vector<Plain>&, mut std::vector<Plain>&)> call{exchange};
+  std::function_ref<void(mut std::vector<Plain>&, mut std::vector<Plain>&)> call{exchange};  //~ ERROR GTI-S2017
   call(kept, inner);
   owner.clear();
   owner.shrink_to_fit();
   return kept[0u64].get() - 41;
 }
-//~? ERROR GTI-S2017
