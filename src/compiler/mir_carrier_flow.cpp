@@ -4881,7 +4881,41 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               callee->body.kind == MirBodyKind::Constructor) {
             targets = cachedTargets(callee, id, context.activeConstructorStores,
                                     context.constructorTargets, context);
-            if (!targets)
+            // A record argument passed whole whose storage names no borrow,
+            // as a by-value `RH<std::string_view>` holding a `T&`, may still
+            // hold one this flow does not model: its stores cannot be placed
+            // either, so they stay unknown.
+            const auto unmodelledArgument = [&] {
+              for (std::size_t index = 0; index < instruction.operands.size() &&
+                                          index < callee->parameterTypes.size();
+                   ++index) {
+                const auto &formal = callee->parameterTypes[index];
+                if (formal.kind != SemanticType::Class ||
+                    holdsNoBorrow(context, formal) ||
+                    mirOwnerlessTextOnlyType(*program, formal))
+                  continue;
+                const auto *record = findMirClassByType(
+                    *program, formal, MirClassTypeMatch::First);
+                if (record == nullptr ||
+                    record->compilerCapability !=
+                        CompilerCapabilityTypeKind::None)
+                  continue;
+                const auto storage =
+                    operandStorage(body, state, instruction.operands[index]);
+                if (!storage || std::all_of(storage->roots.begin(),
+                                            storage->roots.end(),
+                                            [&](const Root &root) {
+                                              const auto held =
+                                                  state.roots.find(root);
+                                              return held != state.roots.end() &&
+                                                     held->second &&
+                                                     held->second->empty();
+                                            }))
+                  return true;
+              }
+              return false;
+            };
+            if (!targets && !unmodelledArgument())
               targets = unknownStores(*callee, false);
           }
           if (targets) {
@@ -8125,6 +8159,15 @@ bool mirTextOnlyType(const SemanticType &type) {
                      [](const SemanticType &argument) {
                        return mirTextOnlyType(argument);
                      });
+}
+
+bool mirOwnerlessTextOnlyType(const MirProgram &program,
+                              const SemanticType &type) {
+  // Text is the only borrow such a value may carry: every field, base and
+  // argument, walked through the program, holds no reference, pointer-like
+  // borrow or capture. An unresolved class fails closed.
+  return mirTextOnlyType(type) &&
+         !mayStoreBorrow(program, type, true, false, true);
 }
 
 bool mirTypeMayHoldBorrow(const MirProgram &program, const SemanticType &type) {

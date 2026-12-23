@@ -85,6 +85,10 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 // Text, or a container or array whose type arguments are only text and
 // scalars: storage the ownerless-text rules still cover (L-OWN-02 phase 4).
 [[nodiscard]] bool mirTextOnlyType(const SemanticType &type);
+// Whether a value of this type carries text and no other borrow: text or an
+// aggregate of text and passive values with no reference, pointer or capture.
+[[nodiscard]] bool mirOwnerlessTextOnlyType(const MirProgram &program,
+                                            const SemanticType &type);
 [[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
                                         const SemanticType &type);
 // A concrete polymorphic payload is checked by its stored fields and bases,

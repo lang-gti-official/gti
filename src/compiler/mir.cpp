@@ -4528,10 +4528,34 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       return false;
     if (loan->kind == MirLoanKind::Stored && loan->entry) {
       const auto *source = body.findPlace(loan->source);
-      // Text a parameter carries is a call-site fact: each construction
-      // keeps the text's owner borrowed itself (GTI-S2030).
+      // Text a parameter holds itself is a call-site fact: each
+      // construction keeps the text's owner borrowed (GTI-S2030). Text
+      // reached through a reference the parameter holds, as `*h.r` for an
+      // `RH<std::string_view>` with a `T& r` field, borrows that storage,
+      // and so does a value that may hold any other borrow.
+      const auto ownText = [&] {
+        if (program == nullptr ||
+            !mirOwnerlessTextOnlyType(*program, source->type))
+          return false;
+        if (std::any_of(source->projections.begin(), source->projections.end(),
+                        [](const MirPlaceProjection &projection) {
+                          return projection.kind ==
+                                     MirProjectionKind::Dereference ||
+                                 projection.kind ==
+                                     MirProjectionKind::RawDereference;
+                        }))
+          return false;
+        // The parameter as a whole must carry nothing else either.
+        return std::all_of(
+            body.places.begin(), body.places.end(), [&](const MirPlace &place) {
+              return place.root != MirPlaceRootKind::Binding ||
+                     place.binding != source->binding ||
+                     !place.projections.empty() ||
+                     mirOwnerlessTextOnlyType(*program, place.type);
+            });
+      };
       return source != nullptr && source->root == MirPlaceRootKind::Binding &&
-             !mirTextOnlyType(source->type) && !tiedFormal(source->binding);
+             !ownText() && !tiedFormal(source->binding);
     }
     const auto derived = [&](MirLoanId parent) {
       return parent != 0 && parent < loan->id && self(self, parent, depth - 1);
