@@ -1,0 +1,19 @@
+// Checking the target must fail before evaluating the failing RHS.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: empty_owner_access
+import std.ref_cell;
+
+struct Item {
+  mut int value = 0;
+  Item() = default;
+};
+
+int divide(int by) { return 1 / by; }
+
+int main() {
+  std::ref_cell<Item> cell{Item()};
+  auto reader = cell.borrow();
+  cell.try_borrow_mut()->value = divide(reader->value);
+  return reader->value;
+}

@@ -8699,6 +8699,13 @@ private:
       return nullptr;
     }
     if (isCallLike(*value)) {
+      // A fresh guard is already a distinct receiver. Its checked access
+      // must succeed before the RHS runs, just as for a compound store.
+      // The full-expression temporary owns its dependencies until cleanup.
+      if (value->callPlan && value->callPlan->receiver &&
+          value->callPlan->receiver->kind ==
+              HirCallInputKind::MutableTemporaryBorrow)
+        return nullptr;
       return value->functionTarget &&
                      value->borrowOrigin != BorrowOriginKind::None
                  ? value
