@@ -546,6 +546,10 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         allowReplay && !proceduralWork->stagingDepth &&
         !definition.name().generated && !definition.name().expansion &&
         (!effects || effects->invalidInstances.empty());
+    // Only an outermost invocation (depth 1) with a budget of its own (no
+    // stagingDepth) looks in a table of an earlier build or of a package, or
+    // adds to one. An inner invocation shares its outer one's step budget; it
+    // can only repeat a result of this analysis (local above).
     const bool eligible = reusable && portable && macroExpansionDepth == 1;
     // Inside a compiled library the producer has checked this exact
     // invocation. Require both source files to be owned by the same table.
@@ -867,6 +871,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           .retainedBytes = retainedBytes,
           .nativeObjectLayout = context.proceduralNativeLayout,
           .hasWarnings = diagnostics.size() != warningsBefore};
+      // Fewer diagnostics than before is a change too (hasWarnings), with no
+      // warnings to copy. Both readers below then keep nothing: a saved row
+      // needs !hasWarnings and a local entry needs the warnings themselves.
       if (allowReplay && diagnostics.size() > warningsBefore &&
           fitsLocally(retainedBytes))
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,

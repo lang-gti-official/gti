@@ -1,0 +1,2 @@
+// A replayed native expansion fits exactly the step limits that running it fits.
+$ python3 check.py "$GTI" limits

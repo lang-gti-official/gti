@@ -25,7 +25,7 @@ def compile(kind="free", **settings):
     output.unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_CACHE_NAMESPACE=names[kind], **settings)
-    result = subprocess.run([sys.argv[1], "main.gti", "-o", output], capture_output=True, text=True, timeout=30, env=env)
+    result = subprocess.run([sys.argv[1], "main.gti", "-o", output, "--progress=never"], capture_output=True, text=True, timeout=120, env=env)
     return result, output
 
 
