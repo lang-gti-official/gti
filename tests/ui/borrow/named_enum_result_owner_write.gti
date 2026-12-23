@@ -1,0 +1,13 @@
+// The nested result still prevents writes to its external owner.
+import std.utility;
+enum Inner { some(int& value) };
+enum Outer { wrapped(Inner value) };
+Inner one(int& value) { return Inner::some(value); }
+Outer nested(int& value) { auto inner = one(value); return Outer::wrapped(std::move(inner)); }
+int observe(Outer outer);
+int main() {
+  mut int owner = 3;
+  auto outer = nested(owner);
+  owner = 9; //~ ERROR GTI-S2017
+  return observe(outer);
+}
