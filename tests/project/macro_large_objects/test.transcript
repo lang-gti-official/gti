@@ -1,0 +1,2 @@
+// Native code for a large object is no larger than for a small one, and moves it like the interpreter.
+$ python3 check.py "$GTI"

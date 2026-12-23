@@ -2855,22 +2855,164 @@ namespace lang {
 namespace {
 // llvm.memcpy may call the C library, by size and target. Every copy here has
 // a fixed size, so ask for the form that is always expanded in place.
-void inlineCopies(llvm::Module &module) {
-  std::vector<llvm::MemCpyInst *> copies;
+// From this size a copy or a zero fill runs in one internal loop. Written out
+// in line, its code and the time to generate it grow with the object's size.
+constexpr uint64_t loopBytes = 256;
+// gti.copy(target, source, size) or, without `copy`, gti.clear(target, null,
+// size). A copy may stand for a load and a store of one value, which any two
+// addresses allow: a payload can move to another variant's field of the same
+// enum. So, like memmove, it runs downwards when the target lies above the
+// source. It also copies padding, as memcpy does. No service reads padding, and
+// no reply holds an object's bytes.
+llvm::Function *bulkLoop(llvm::Module &module, bool copy) {
+  const llvm::StringRef name = copy ? "gti.copy" : "gti.clear";
+  if (auto *found = module.getFunction(name))
+    return found;
+  auto &context = module.getContext();
+  llvm::IRBuilder<> ir(context);
+  auto *function = llvm::Function::Create(
+      llvm::FunctionType::get(ir.getVoidTy(),
+                              {ir.getPtrTy(), ir.getPtrTy(), ir.getInt64Ty()},
+                              false),
+      llvm::GlobalValue::InternalLinkage, name, module);
+  auto *target = function->getArg(0), *source = function->getArg(1),
+       *size = function->getArg(2);
+  const auto block = [&](const char *label) {
+    return llvm::BasicBlock::Create(context, label, function);
+  };
+  const auto move = [&](llvm::Value *at, unsigned step) {
+    auto *unit = ir.getIntNTy(step * 8);
+    llvm::Value *value = llvm::ConstantInt::get(unit, 0);
+    if (copy)
+      value = ir.CreateAlignedLoad(
+          unit, ir.CreateGEP(ir.getInt8Ty(), source, at), llvm::Align(1));
+    ir.CreateAlignedStore(value, ir.CreateGEP(ir.getInt8Ty(), target, at),
+                          llvm::Align(1));
+  };
+  // Moves units of `step` bytes while `more`, from offset `from` on (upwards)
+  // or below it (downwards). Returns the offset it stops at.
+  const auto run = [&](llvm::Value *from, unsigned step, bool up) {
+    auto *before = ir.GetInsertBlock();
+    auto *test = block("test"), *body = block("body"), *done = block("done");
+    ir.CreateBr(test);
+    ir.SetInsertPoint(test);
+    auto *at = ir.CreatePHI(ir.getInt64Ty(), 2);
+    at->addIncoming(from, before);
+    auto *width = ir.getInt64(step);
+    auto *next = up ? ir.CreateAdd(at, width) : ir.CreateSub(at, width);
+    ir.CreateCondBr(up ? ir.CreateICmpULE(next, size)
+                       : ir.CreateICmpUGE(at, width),
+                    body, done);
+    ir.SetInsertPoint(body);
+    move(up ? static_cast<llvm::Value *>(at) : next, step);
+    ir.CreateBr(test);
+    at->addIncoming(next, body);
+    ir.SetInsertPoint(done);
+    return at;
+  };
+  ir.SetInsertPoint(block("entry"));
+  if (copy) {
+    auto *up = block("up"), *down = block("down");
+    ir.CreateCondBr(ir.CreateICmpULE(target, source), up, down);
+    // Whole words first in either direction, then the bytes that are left.
+    ir.SetInsertPoint(down);
+    run(run(size, 8, false), 1, false);
+    ir.CreateRetVoid();
+    ir.SetInsertPoint(up);
+  }
+  run(run(ir.getInt64(0), 8, true), 1, true);
+  ir.CreateRetVoid();
+  return function;
+}
+// Whether an object is loaded only to be stored.
+bool onlyStored(const llvm::LoadInst &load) {
+  return load.isSimple() && !load.use_empty() &&
+         llvm::all_of(load.users(), [&](const llvm::User *user) {
+           const auto *store = llvm::dyn_cast<llvm::StoreInst>(user);
+           return store && store->isSimple() &&
+                  store->getValueOperand() == &load;
+         });
+}
+// Whether its first store follows with nothing written between, so that the
+// store can read the object where the load did.
+bool storedAtOnce(const llvm::LoadInst &load) {
+  for (const auto *next = load.getNextNode(); next; next = next->getNextNode())
+    if (next->mayWriteToMemory())
+      return load.hasOneUse() && *load.user_begin() == next;
+  return false;
+}
+// The image may not call memcpy or memset, so every copy of a fixed size is
+// either expanded in line or, if large, made by the loop above. So are zero
+// fills and whole objects loaded only to be stored.
+void expandCopies(llvm::Module &module) {
+  const auto &layout = module.getDataLayout();
+  std::vector<llvm::Instruction *> work;
   for (auto &function : module)
     for (auto &block : function)
       for (auto &op : block)
-        if (auto *copy = llvm::dyn_cast<llvm::MemCpyInst>(&op);
-            copy && !copy->isForceInlined() &&
-            llvm::isa<llvm::ConstantInt>(copy->getLength()))
-          copies.push_back(copy);
-  for (auto *copy : copies) {
-    llvm::IRBuilder<> ir(copy);
-    ir.CreateMemCpyInline(copy->getRawDest(), copy->getDestAlign(),
-                          copy->getRawSource(), copy->getSourceAlign(),
-                          copy->getLength(), copy->isVolatile());
-    copy->eraseFromParent();
+        if (llvm::isa<llvm::MemCpyInst, llvm::StoreInst, llvm::LoadInst>(op))
+          work.push_back(&op);
+  // Whole-object stores and then their loads, erased once `work` is done.
+  std::vector<llvm::Instruction *> moved;
+  llvm::IRBuilder<> ir(module.getContext());
+  const auto loop = [&](llvm::Value *target, llvm::Value *source,
+                        uint64_t size) {
+    ir.CreateCall(
+        bulkLoop(module, source != nullptr),
+        {target,
+         source ? source : llvm::ConstantPointerNull::get(ir.getPtrTy()),
+         ir.getInt64(size)});
+  };
+  for (auto *op : work) {
+    ir.SetInsertPoint(op);
+    if (auto *copy = llvm::dyn_cast<llvm::MemCpyInst>(op)) {
+      const auto *length = llvm::dyn_cast<llvm::ConstantInt>(copy->getLength());
+      if (!length)
+        continue;
+      if (length->getZExtValue() >= loopBytes && !copy->isVolatile())
+        loop(copy->getRawDest(), copy->getRawSource(), length->getZExtValue());
+      else if (!copy->isForceInlined())
+        ir.CreateMemCpyInline(copy->getRawDest(), copy->getDestAlign(),
+                              copy->getRawSource(), copy->getSourceAlign(),
+                              copy->getLength(), copy->isVolatile());
+      else
+        continue;
+      copy->eraseFromParent();
+      continue;
+    }
+    auto *type = llvm::getLoadStoreType(op);
+    if (!type->isAggregateType() || layout.getTypeStoreSize(type) < loopBytes)
+      continue;
+    const uint64_t size = layout.getTypeStoreSize(type);
+    if (auto *store = llvm::dyn_cast<llvm::StoreInst>(op)) {
+      const auto *value =
+          llvm::dyn_cast<llvm::Constant>(store->getValueOperand());
+      if (!value || !value->isNullValue() || !store->isSimple())
+        continue;
+      loop(store->getPointerOperand(), nullptr, size);
+      store->eraseFromParent();
+    } else if (auto *load = llvm::cast<llvm::LoadInst>(op); onlyStored(*load)) {
+      // The value is the object as it was at the load, also if a store comes
+      // later: then it waits in a slot of its own.
+      auto *source = load->getPointerOperand();
+      if (!storedAtOnce(*load)) {
+        auto &entry = load->getFunction()->getEntryBlock();
+        llvm::IRBuilder<> top(&entry, entry.getFirstInsertionPt());
+        auto *slot = top.CreateAlloca(type, nullptr, "moved");
+        slot->setAlignment(layout.getPrefTypeAlign(type));
+        loop(slot, source, size);
+        source = slot;
+      }
+      for (auto *user : load->users()) {
+        ir.SetInsertPoint(llvm::cast<llvm::StoreInst>(user));
+        loop(llvm::getPointerOperand(user), source, size);
+        moved.push_back(llvm::cast<llvm::StoreInst>(user));
+      }
+      moved.push_back(load);
+    }
   }
+  for (auto *op : moved)
+    op->eraseFromParent();
 }
 // A procedural host image imports nothing, so code generation may use only
 // what every supported target expands inline. Anything else is refused on
@@ -2989,12 +3131,14 @@ ProceduralObject ProceduralObject::emit(const ProceduralLowering &plan,
           !global.getValueType()->isArrayTy() ||
           !global.getValueType()->getArrayElementType()->isIntegerTy(8))))
       throw BackendUnsupportedError("unexpected procedural module data");
-  if (plan.isMacro())
-    checkMacroImage(session.module());
   if (!session.module().alias_empty())
     throw BackendUnsupportedError("unexpected procedural module storage");
-  inlineCopies(session.module());
+  expandCopies(session.module());
   requireInline(session.module());
+  // Of the module as it is emitted. Session::emitObject runs LLVM's verifier on
+  // it as well, for macros in every mode.
+  if (plan.isMacro())
+    checkMacroImage(session.module());
   auto artifact = session.emitObject(ir);
   if (artifact.objects.size() != 1)
     throw std::logic_error("expected one procedural host object");

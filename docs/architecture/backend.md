@@ -971,9 +971,11 @@ symbols. The driver links it in a private temporary directory with a fixed
 host command and an empty environment, so variables such as `SDKROOT` and
 `LD_RUN_PATH` cannot change an image. Darwin requires the system umbrella even with no imports.
 Emission therefore admits only operations every supported target expands
-inline: integer arithmetic to 64 bits, fixed-size copies (all of them made
-`memcpy.inline`) and float conversions
-whose range check compares the value itself. `llvm.trunc`, `frem` and wide
+inline: integer arithmetic to 64 bits, fixed-size copies and float conversions
+whose range check compares the value itself. A copy below 256 bytes is made
+`memcpy.inline`. Larger copies, zero fills and whole objects that are loaded only
+to be stored run in one internal loop, so the code and the time to compile it do
+not grow with an object's size. `llvm.trunc`, `frem` and wide
 division are library calls on some target, so they are refused on every host.
 Before loading, the worker checks the image as the system loader will read
 it. A Mach-O image's chained fixups import nothing, and the older dyld-info
