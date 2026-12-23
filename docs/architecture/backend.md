@@ -1510,7 +1510,9 @@ The caller's cancellation check may end its analysis by throwing. Inside the
 engine it only answers: the request gives back its worker, table entry and
 files, and then what the check threw goes on. A cancelled request kills the
 worker it was using, stops waiting for another request's worker or
-compilation, and saves neither a library nor an expansion. A request waits for
+compilation, and saves neither a library nor an expansion. A producer
+proof is saved when staging ends, before the macro runs, so it can outlive a
+later cancellation: it is a verified fact about the source, not a result. A request waits for
 another's compilation for as long as that one lives, whatever the clock says.
 However the compiling request ends, by a failure, an exception of any type or a
 crash the server recovers from, its waiters are released: they share its image

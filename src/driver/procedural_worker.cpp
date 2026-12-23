@@ -105,6 +105,9 @@ const MacroProofAccess proofAccess{
     },
     []() {
       using Reach = MacroProofAccess::Reach;
+      // Sealing a proof is work too: none is made that write() would drop.
+      if (!savingAllowed)
+        return Reach::None;
       return ProjectRecords::ownOnly()             ? Reach::Shared
              : ProjectRecords::directory().empty() ? Reach::None
                                                    : Reach::Project;
