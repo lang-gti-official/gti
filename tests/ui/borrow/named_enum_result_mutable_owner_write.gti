@@ -1,0 +1,14 @@
+// A nested mutable-reference result keeps its owner exclusively borrowed.
+import std.utility;
+enum Inner { some(mut int& value) };
+enum Outer { wrapped(Inner value) };
+Inner one(mut int& value) { return Inner::some(value); }
+Outer nested(mut int& value) { auto inner = one(value); return Outer::wrapped(std::move(inner)); }
+void observe(Outer value);
+int main() {
+  mut int owner = 3;
+  auto outer = nested(owner);
+  owner = 9; //~ ERROR GTI-S2017
+  observe(std::move(outer));
+  return 0;
+}

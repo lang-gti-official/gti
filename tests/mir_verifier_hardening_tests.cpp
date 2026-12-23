@@ -3,6 +3,7 @@
 // verification to reject it, so no backend admits the malformed MIR.
 #include "mir_test_fixture.h"
 
+#include <cstdlib>
 #include <functional>
 
 namespace {
@@ -579,9 +580,201 @@ int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
   expect(false, "#1221 the fixture has both same-typed stored field addresses");
 }
 
+void checkNamedEnumPayloadOrigins() {
+  const auto frontend = analyzeWithStandardLibrary("named-enum-payload.gti", R"(
+import std.utility;
+enum Inner<lifetime a> { none, pair(int&<a> first, int&<a> second) };
+enum Outer<lifetime a> { none, wrapped(Inner<a> value) };
+Inner<a> two<lifetime a>(int&<a> first, int&<a> second) {
+  return Inner<a>::pair(first, second);
+}
+Outer<a> nested<lifetime a>(int&<a> first, int&<a> second) {
+  auto inner = two(first, second);
+  return Outer<a>::wrapped(std::move(inner));
+}
+int main() { int first = 3; int second = 7; auto outer = nested(first, second); return 0; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1272 a named two-owner enum moves into a nested payload");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::HirFunctionInstanceId owner = 0;
+  lang::MirInstructionId move = 0;
+  lang::MirInstructionId stage = 0;
+  lang::MirLoanId named = 0;
+  lang::MirLoanId result = 0;
+  lang::MirValueId payload = 0;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto *info = frontend.semantics.findFunction(function.declaration);
+    if (!info || info->qualifiedName != "nested")
+      continue;
+    owner = function.id;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.kind == lang::MirInstructionKind::Move)
+          move = instruction.id;
+        if (instruction.kind == lang::MirInstructionKind::CallInput &&
+            instruction.info.type.kind == lang::SemanticType::Enum)
+          stage = instruction.id;
+        if (instruction.operation == lang::MirOperation::PayloadConstruct) {
+          result = instruction.loan.value_or(0);
+          payload = instruction.result.value_or(0);
+        }
+      }
+    for (const auto &loan : function.body.loans)
+      if (loan.kind == lang::MirLoanKind::Stored && !loan.entry &&
+          !loan.carriers.empty())
+        named = loan.id;
+  }
+  expect(owner && move && stage && named && result && payload,
+         "#1272 fixture has the exact named Move and payload group");
+  if (!owner || !move || !stage || !named || !result || !payload)
+    return;
+  const auto instruction =
+      [](lang::MirBody &body,
+         lang::MirInstructionId id) -> lang::MirInstruction & {
+    for (auto &block : body.blocks)
+      for (auto &candidate : block.instructions)
+        if (candidate.id == id)
+          return candidate;
+    std::abort();
+  };
+  const auto reject = [&](auto mutate, const char *message) {
+    auto malformed = frontend.mir;
+    auto &body = writable(malformed.findFunctionInstance(owner)->body);
+    mutate(body);
+    expect(lang::rebuildMirValueUses(body),
+           "#1272 a forged origin keeps a coherent value-use index");
+    expect(!lang::verifyMirProgram(malformed).valid(), message);
+  };
+  reject([&](auto &body) { writable(*body.findLoan(named)).carriers.clear(); },
+         "#1272 missing named carrier identity is rejected");
+  reject(
+      [&](auto &body) {
+        auto duplicate = *body.findLoan(named);
+        duplicate.id = body.loans.size() + 1;
+        body.loans.push_back(std::move(duplicate));
+      },
+      "#1272 ambiguous retained groups are rejected");
+  reject(
+      [&](auto &body) {
+        auto &group = writable(*body.findLoan(named));
+        group.source = group.additionalDependencies.front().source;
+      },
+      "#1272 the primary owner must match reconstructed contents");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.clear();
+      },
+      "#1272 an omitted secondary owner is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.front().parent =
+            0;
+      },
+      "#1272 a substituted secondary authority is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named)).additionalDependencies.front().access =
+            lang::AccessMode::Mutable;
+      },
+      "#1272 a secondary permission upgrade is rejected");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(named))
+            .additionalDependencies.front()
+            .conditions.clear();
+      },
+      "#1272 a missing secondary tag condition is rejected");
+  reject(
+      [&](auto &body) { writable(*body.findLoan(named)).storedDependency = 1; },
+      "#1272 a hidden retained dependency is rejected");
+  reject([&](auto &body) { writable(*body.findLoan(named)).storedField = 1; },
+         "#1272 a stored-field group is not a named whole-enum group");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(result)).additionalDependencies.clear();
+        writable(*body.findValue(payload))
+            .borrowDependencies->dependencies.resize(1);
+      },
+      "#1272 the outer payload cannot omit its secondary owner");
+  reject(
+      [&](auto &body) {
+        writable(*body.findLoan(result)).conditions.front().variant = 0;
+        writable(*body.findValue(payload))
+            .borrowDependencies->dependencies.front()
+            .conditions.front()
+            .variant = 0;
+      },
+      "#1272 the exact outer active alternative is retained");
+  reject(
+      [&](auto &body) {
+        auto &fields = writable(*body.findLoan(result)).designatedFields;
+        fields.erase(fields.begin());
+        auto &annotated = writable(*body.findValue(payload))
+                              .borrowDependencies->dependencies.front()
+                              .designatedFields;
+        annotated.erase(annotated.begin());
+      },
+      "#1272 the outer payload field prefix cannot disappear");
+  reject([&](auto &body) { ++instruction(body, move).hirValue; },
+         "#1272 the stage must identify its exact Move producer");
+  reject(
+      [&](auto &body) {
+        auto projected =
+            *body.findPlace(instruction(body, move).operands.front().place);
+        projected.id = body.places.size() + 1;
+        projected.projections.push_back(
+            {.kind = lang::MirProjectionKind::Field,
+             .field = body.findLoan(named)->designatedFields.front()});
+        body.places.push_back(std::move(projected));
+        instruction(body, move).operands.front().place = body.places.back().id;
+      },
+      "#1272 a projected place cannot substitute for the whole named enum");
+  reject(
+      [&](auto &body) {
+        lang::MirValue missing;
+        missing.id = body.values.size() + 1;
+        missing.sourceValue = instruction(body, stage).hirValue;
+        missing.info = instruction(body, stage).info;
+        body.values.push_back(missing);
+        instruction(body, stage).operands.front().value = missing.id;
+      },
+      "#1272 unknown staged contents cannot be replaced by retained claims");
+  reject(
+      [&](auto &body) {
+        instruction(body, stage).callInputKind =
+            lang::HirCallInputKind::MoveValue;
+      },
+      "#1272 owned transfer staging cannot borrow the passive named exception");
+  reject(
+      [&](auto &body) {
+        lang::MirInstructionId next = 1;
+        for (const auto &block : body.blocks)
+          for (const auto &item : block.instructions)
+            next = std::max(next, item.id + 1);
+        for (auto &block : body.blocks) {
+          const auto at =
+              std::find_if(block.instructions.begin(), block.instructions.end(),
+                           [&](const auto &item) { return item.id == move; });
+          if (at == block.instructions.end())
+            continue;
+          lang::MirInstruction end;
+          end.id = next;
+          end.kind = lang::MirInstructionKind::EndBorrow;
+          end.loan = named;
+          block.instructions.insert(at, end);
+          break;
+        }
+      },
+      "#1272 historical matching claims cannot revive an ended source group");
+}
+
 } // namespace
 
 int main() {
+  checkNamedEnumPayloadOrigins();
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();
   checkTextReferenceOwners();

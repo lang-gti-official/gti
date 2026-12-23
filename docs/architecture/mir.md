@@ -1292,6 +1292,17 @@ and immediate producer-loan retirement preserve the entire conditional
 dependency group. The native enum value already carries the selected reference
 payload. Publication emits no separate pointer and never reads an inactive
 alternative to reconstruct provenance.
+A passive enum moved from a whole named binding into another payload may
+retain that binding's local `Stored` authority. Complete-set reconstruction
+recognizes the exact value-stage/`Move` chain and recovers one retained group
+only when all its owners, parents, permissions, field paths and conditions
+match the independently reconstructed input contents. The existing binding
+index bounds this lookup. Field and variant prefixes are then applied by the
+ordinary typed payload mapping. Missing or ambiguous witnesses grant no new
+authority, and ordinary loan activity and retirement checks remain required.
+Owned transfer stages and fresh class results keep their existing proofs.
+Source stored-reference selection still requires its separate complete
+external-dependency and active-carrier proof.
 When another alternative owns cleanup, constructor staging may use the enum's
 private inactive native state: it has no active payload and therefore no borrow
 or cleanup to observe. Containing classes qualify only through recursive exact

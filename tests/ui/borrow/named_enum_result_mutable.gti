@@ -1,0 +1,19 @@
+// A moved named mutable-reference enum releases its authority after consumption.
+//@ run-pass
+import std.utility;
+enum Inner { some(mut int& value) };
+enum Outer { wrapped(Inner value) };
+Inner one(mut int& value) { return Inner::some(value); }
+Outer nested(mut int& value) {
+  auto inner = one(value);
+  return Outer::wrapped(std::move(inner));
+}
+int observe(Outer outer) {
+  switch (outer) { case Outer::wrapped: return 1; }
+}
+int main() {
+  mut int owner = 3;
+  { auto outer = nested(owner); if (observe(std::move(outer)) != 1) return 1; }
+  owner = 11;
+  return owner - 11;
+}
