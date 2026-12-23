@@ -570,6 +570,22 @@ public:
   const VerifiedMacroUnit &unit() const { return *unit_; }
   ProceduralLowering(const ProceduralLowering &) = default;
   ProceduralLowering &operator=(const ProceduralLowering &) = delete;
+  // A copy that holds no unit, kept by a cache of prepared plans so that the
+  // cache never keeps a unit alive. Only attached() may be called on it.
+  [[nodiscard]] ProceduralLowering detached() const {
+    ProceduralLowering copy(*this);
+    copy.unit_.reset();
+    return copy;
+  }
+  // A copy for a holder of the unit this plan was made from: equal in every
+  // member to a plan made fresh from that unit, as long as this one is
+  // unused.
+  [[nodiscard]] ProceduralLowering
+  attached(std::shared_ptr<const VerifiedMacroUnit> unit) const {
+    ProceduralLowering copy(*this);
+    copy.unit_ = std::move(unit);
+    return copy;
+  }
   const MirProgram &mir() const;
   const TargetInfo &host() const;
   HirFunctionInstanceId root() const { return root_; }
@@ -596,9 +612,29 @@ public:
                                      : uint64_t(found - costTypes_.begin()) + 1;
   }
 
+  // The unit's class instance of this type, the first in program order, as a
+  // scan of classInstances() finds it; nullptr if none or not a class.
+  const MirClassInstance *classRecord(const SemanticType &) const;
+  // A fact about a type that depends on the unit alone, kept once found so
+  // that a type's walk is made once (procedural_lowering.cpp).
+  enum class TypeFact : unsigned char { Supported, Storage };
+  std::optional<bool> knownFact(const SemanticType &, TypeFact) const;
+  void noteFact(const SemanticType &, TypeFact, bool) const;
+
 private:
   ProceduralLowering(std::shared_ptr<const VerifiedMacroUnit>,
                      HirFunctionInstanceId, bool);
+  struct KnownType {
+    SemanticType type;
+    signed char facts[2] = {-1, -1};
+  };
+  // Keyed by kind and class or enum id; equal types share a key.
+  mutable std::map<std::pair<unsigned, std::uint64_t>, std::vector<KnownType>>
+      knownTypes_;
+  // classInstances() positions by class id, in program order; built on
+  // first use.
+  mutable std::multimap<std::uint64_t, std::size_t> classIndex_;
+  mutable bool classIndexed_ = false;
   size_t arguments_ = 0;
   std::map<SymbolId, size_t> storage_;
   std::map<SymbolId, std::vector<SymbolId>> addressHolders_;
