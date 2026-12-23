@@ -196,9 +196,9 @@ def passes(where, text, value, *options):
 
 def limits():
     # One value: a payload enum's tag and its largest variant.
-    fits(program("value", OBJECT // 4 - 2, "local", 1))
-    passes(program("value", OBJECT // 4 - 1, "local", 1),
-           VALUE, OBJECT)
+    for place in ("local", "owner", "vector", "field"):
+        fits(program("value", OBJECT // 4 - 2, place, 1))
+        passes(program("value", OBJECT // 4 - 1, place, 1), VALUE, OBJECT)
     # The stack, with the largest frame there is, up to the last call that
     # fits; then with the smallest, to the deepest call depth a compiler takes.
     where = program("stack", OBJECT // 4 - 2, "deep", 127)
