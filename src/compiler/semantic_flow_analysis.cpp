@@ -4211,6 +4211,10 @@ auto SemanticVisitor::Impl::checkAssignmentResultUse(const Expr &expr,
 auto SemanticVisitor::Impl::analyze(const Expr &expr,
                                     OccurrenceRole requestedRoles)
     -> SemanticType {
+  // A flat operator chain is parsed iteratively but its AST still has a
+  // recursive analysis path. Its depth must not depend on the host stack.
+  if (nativeStackNearlyExhausted())
+    return onFreshNativeStack([&] { return analyze(expr, requestedRoles); });
   if (!requestSession.recoveryCauses.empty())
     requestSession.recoveryCauses.erase(&expr);
   struct RestoreDeferredArgumentFlow {
