@@ -565,6 +565,8 @@ class SnapshotTree:
         self.root = Path(root)
         self.fd = os.open(self.root.anchor, self.flags)
         self.directories = {}
+        self.cached_parent = None
+        self.cached_key = None
         try:
             # Also pin the canonical root's ancestors, instead of following an
             # absolute pathname whose intermediate component could be swapped.
@@ -578,13 +580,30 @@ class SnapshotTree:
             raise
 
     def close(self):
-        os.close(self.fd)
+        try:
+            if self.cached_parent is not None:
+                os.close(self.cached_parent)
+                self.cached_parent = None
+                self.cached_key = None
+        finally:
+            os.close(self.fd)
 
     @contextlib.contextmanager
     def parent(self, name):
         parts = PurePosixPath(name).parts
         if not parts or PurePosixPath(name).is_absolute() or any(p in (".", "..") for p in parts):
             raise RunnerError(f"invalid snapshot path: {name}")
+        key = parts[:-1]
+        if key == self.cached_key:
+            # One pinned lexical parent is enough for sorted Git entries.
+            # A renamed namespace can only expose its original contents here;
+            # final fresh-root traversal still checks every recorded path.
+            current = os.dup(self.cached_parent)
+            try:
+                yield current, parts[-1]
+            finally:
+                os.close(current)
+            return
         current = os.dup(self.fd)
         try:
             if snapshot_stamp(os.fstat(current)) != self.directories[()]:
@@ -606,6 +625,10 @@ class SnapshotTree:
                     raise
                 os.close(current)
                 current = child
+            cached = os.dup(current)
+            if self.cached_parent is not None:
+                os.close(self.cached_parent)
+            self.cached_parent, self.cached_key = cached, key
             yield current, parts[-1]
         finally:
             os.close(current)

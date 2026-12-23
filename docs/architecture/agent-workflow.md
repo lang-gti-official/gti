@@ -579,6 +579,9 @@ sources. Snapshot reads pin the root and traverse every directory relative to
 checked descriptors without following symlinks. A regular file is read only
 after its descriptor matches the recorded device, inode, type, size, mode and
 timestamps; reads stop at the recorded size plus one byte to detect growth.
+One checked lexical parent descriptor is reused for adjacent entries; eviction
+closes it, while expected directory identities remain available for final
+namespace checks. Descriptor use stays bounded independently of tree depth.
 The root, directories, files, symlink targets and tracked deletions are
 revalidated after creating the Git bundle. Unsupported nofollow primitives
 fail closed. This detects identity and metadata changes, rather than promising

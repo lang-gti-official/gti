@@ -409,6 +409,94 @@ class RemoteRunner(unittest.TestCase):
                 self.assertEqual(fired, [True])
                 leaf.write_bytes(b"original\n")
 
+    def test_snapshot_reused_parent_reads_only_pinned_contents(self):
+        directory = self.repo / "zz"
+        directory.mkdir()
+        (directory / "value").write_bytes(b"inside\n")
+        runner.git(self.repo, "add", "zz/value")
+        runner.git(self.repo, "commit", "-m", "pinned parent")
+        outside, saved = self.directory / "outside", self.directory / "saved"
+        outside.mkdir()
+        (outside / "value").write_bytes(b"outside\n")
+        original_read, original_git = runner.SnapshotTree.read, runner.git
+        for replacement in ("symlink", "directory"):
+            with self.subTest(replacement=replacement):
+                data, bundles = [], []
+
+                def read(tree, name, stamp):
+                    if name != "zz/value":
+                        return original_read(tree, name, stamp)
+                    tree.inspect(name)  # ensure the lexical parent is cached
+                    directory.rename(saved)
+                    if replacement == "symlink":
+                        directory.symlink_to(outside, target_is_directory=True)
+                    else:
+                        outside.rename(directory)
+                    try:
+                        result = original_read(tree, name, stamp)
+                        data.append(result)
+                        return result
+                    finally:
+                        if replacement == "symlink":
+                            directory.unlink()
+                        else:
+                            directory.rename(outside)
+                        saved.rename(directory)
+
+                def git(repo, *args):
+                    if args[:2] == ("bundle", "create"):
+                        bundles.append(True)
+                    return original_git(repo, *args)
+
+                with mock.patch.object(runner.SnapshotTree, "read", read), \
+                        mock.patch.object(runner, "git", side_effect=git):
+                    with self.assertRaises(runner.RunnerError):
+                        self.snapshot_of()
+                self.assertEqual(data, [b"inside\n"])
+                self.assertEqual(bundles, [True])  # final namespace check rejects
+
+    def test_snapshot_parent_eviction_revisit_and_descriptor_bound(self):
+        for index in range(40):
+            directory = self.repo / f"dir{index}/nested"
+            directory.mkdir(parents=True)
+            (directory / "value").write_bytes(b"inside\n")
+        original_open, original_dup, original_close = os.open, os.dup, os.close
+        active, peaks = set(), []
+
+        def record(fd):
+            self.assertNotIn(fd, active)
+            active.add(fd)
+            peaks.append(len(active))
+            return fd
+
+        def opening(*args, **kwargs):
+            return record(original_open(*args, **kwargs))
+
+        def duplicate(fd):
+            return record(original_dup(fd))
+
+        def close(fd):
+            active.discard(fd)
+            return original_close(fd)
+
+        with mock.patch.object(runner.os, "open", side_effect=opening) as patched, \
+                mock.patch.object(runner.os, "supports_dir_fd", os.supports_dir_fd | {patched}), \
+                mock.patch.object(runner.os, "dup", side_effect=duplicate), \
+                mock.patch.object(runner.os, "close", side_effect=close):
+            with contextlib.closing(runner.SnapshotTree(self.repo)) as tree:
+                for index in [*range(40), 0, 39, 0]:
+                    previous = tree.cached_parent
+                    name = f"dir{index}/nested/value"
+                    stamp = runner.snapshot_stamp(tree.inspect(name)[0])
+                    self.assertEqual(tree.read(name, stamp), b"inside\n")
+                    if previous is not None and previous != tree.cached_parent:
+                        with self.assertRaises(OSError):
+                            os.fstat(previous)
+            self.assertFalse(active)
+            self.snapshot_of()  # includes original+fresh-root final traversal
+            self.assertFalse(active)
+        self.assertLessEqual(max(peaks), 6)
+
     def test_snapshot_final_revalidation_and_descriptor_cleanup(self):
         original_open, original_dup, original_fstat, original_git = os.open, os.dup, os.fstat, runner.git
         original_fdopen = os.fdopen
