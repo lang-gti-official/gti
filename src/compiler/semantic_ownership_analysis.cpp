@@ -7247,11 +7247,57 @@ auto SemanticVisitor::Impl::holdsOpaqueBorrows(const SemanticType &type) const
   return holdsOpaqueBorrows(type, visiting);
 }
 
+// A nominal type's answer is remembered in the sealed catalog, as its traits
+// are. A positive answer is always complete. A negative one is complete
+// unless the walk was cut short at a type already being walked, whose answer
+// the walk around it then supplies.
 auto SemanticVisitor::Impl::holdsOpaqueBorrows(
     const SemanticType &type, std::vector<SemanticType> &visiting,
     std::optional<AccessMode> access) const -> bool {
-  if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
+  using Facts = SemanticCatalog::TypeFacts;
+  const auto fact = !access ? &Facts::opaqueBorrows
+                    : *access == AccessMode::Mutable
+                        ? &Facts::opaqueMutableBorrows
+                        : &Facts::opaqueReadBorrows;
+  const bool remembered =
+      catalog.typeFacts &&
+      (type.kind == SemanticType::Class || type.kind == SemanticType::Enum) &&
+      closedType(type);
+  if (remembered)
+    if (const auto found = catalog.typeFacts->find(type);
+        found != catalog.typeFacts->end() && found->second.*fact) {
+      for (const SemanticType &enumeration : found->second.enums)
+        (void)enumTypeFor(enumeration);
+      return *(found->second.*fact);
+    }
+  if (std::find(visiting.begin(), visiting.end(), type) != visiting.end()) {
+    ++opaqueBorrowCycleCuts;
     return false;
+  }
+  if (!remembered)
+    return computeHoldsOpaqueBorrows(type, visiting, access);
+  const auto cuts = opaqueBorrowCycleCuts;
+  std::vector<SemanticType> asked;
+  auto *enclosing = std::exchange(enumsAsked, &asked);
+  const bool result = computeHoldsOpaqueBorrows(type, visiting, access);
+  enumsAsked = enclosing;
+  const bool complete = result || cuts == opaqueBorrowCycleCuts;
+  auto *row = complete ? &(*catalog.typeFacts)[type] : nullptr;
+  if (row)
+    row->*fact = result;
+  for (auto &enumeration : asked) {
+    if (enumsAsked &&
+        std::ranges::find(*enumsAsked, enumeration) == enumsAsked->end())
+      enumsAsked->push_back(enumeration);
+    if (row && std::ranges::find(row->enums, enumeration) == row->enums.end())
+      row->enums.push_back(std::move(enumeration));
+  }
+  return result;
+}
+
+auto SemanticVisitor::Impl::computeHoldsOpaqueBorrows(
+    const SemanticType &type, std::vector<SemanticType> &visiting,
+    std::optional<AccessMode> access) const -> bool {
   // Whether borrowed state of this type holds a borrow of `access`.
   const auto carrierBorrows = [&](const SemanticType &carrier) {
     if (!access)
