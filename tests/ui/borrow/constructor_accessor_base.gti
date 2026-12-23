@@ -1,0 +1,23 @@
+// A shared base-constructor argument permits another read of the same receiver.
+//@ check-pass
+struct Shelf {
+  mut int value = 3;
+  Shelf() = default;
+  int& get() { return this.value; }
+  mut int& get() mut { return this.value; }
+  int read() { return this.value; }
+};
+class Base {
+public:
+  int e;
+  Base(int& e, int n) : e(e + n) {}
+};
+class Derived : public Base {
+public:
+  Derived(mut Shelf& shelf) : Base(shelf.get(), shelf.read()) {}
+};
+int main() {
+  mut Shelf shelf{};
+  Derived base{shelf};
+  return base.e;
+}

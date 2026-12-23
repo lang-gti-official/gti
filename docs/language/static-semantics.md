@@ -1118,7 +1118,7 @@ borrows the receiver as shared. A use is read-only when the result, or a field
 or fixed-array element reached from it, is only read:
 
 - it initializes a read-only reference, including a read-only reference
-  parameter or return;
+  parameter of a function or constructor, or a read-only reference return;
 - it is copied into a value of its own type, or converted between built-in
   types, as a by-value variable, parameter or return;
 - it is a condition, an operand of `!`, `&&` or `||`, or an operand of a
@@ -1136,6 +1136,11 @@ mutating members, and uses the compiler does not classify. While a read-only
 result is live, other reads of the same receiver remain valid, and a mutable
 use conflicts with it as with any shared borrow. The rule is structural: a
 user-defined class, `std::vector` and `expected` behave the same way.
+Constructor arguments follow this rule in both brace and parenthesized
+construction, including through a type alias. Before overload selection, all
+constructor candidates accepting the argument count must agree that the
+parameter at that position only reads the result; disagreement keeps the
+mutable preference.
 
 A concrete self-contained class or struct value produced directly by an
 ordinary constructor or by-value GTI function call is a fresh temporary

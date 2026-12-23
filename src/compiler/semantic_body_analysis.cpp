@@ -9411,8 +9411,9 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
       return;
     }
 
-    ContextualCallArguments argumentAnalysis =
-        analyzeContextualCallArguments(expr.arguments());
+    ContextualCallArguments argumentAnalysis = analyzeContextualCallArguments(
+        expr.arguments(),
+        constructorArgumentResultUses(alias->type, expr.arguments().size()));
     std::vector<SemanticType> &argumentTypes = argumentAnalysis.types;
     if (alias->type.kind == SemanticType::Class) {
       // An alias constructs exactly as its class's own name does.
@@ -9499,16 +9500,24 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   // An argument is used as the parameters at its position declare. Only an
   // argument that can be an accessor's result needs them.
   std::vector<std::optional<ResultUseStep>> argumentUses;
-  if ((calleeType == SemanticType::Function ||
-       calleeType.kind == SemanticType::Lambda ||
-       calleeType.kind == SemanticType::FunctionItem ||
-       calleeType.kind == SemanticType::NativeFunction) &&
-      std::any_of(expr.arguments().begin(), expr.arguments().end(),
-                  [&](const ExprPtr &argument) {
-                    return consultsResultUse(argument.get()) ||
-                           (calleeType == SemanticType::Function &&
-                            isDesignatedArgument(argument));
-                  }))
+  std::optional<ResolvedClassArguments> constructorArguments;
+  if (calleeType.kind == SemanticType::TypeName) {
+    constructorArguments = resolveClassArguments(
+        calleeType.classId, expr.typeArguments(), expr.paren());
+    argumentUses = constructorArgumentResultUses(
+        SemanticType::classType(calleeType.classId, constructorArguments->types,
+                                constructorArguments->values),
+        expr.arguments().size());
+  } else if ((calleeType == SemanticType::Function ||
+              calleeType.kind == SemanticType::Lambda ||
+              calleeType.kind == SemanticType::FunctionItem ||
+              calleeType.kind == SemanticType::NativeFunction) &&
+             std::any_of(expr.arguments().begin(), expr.arguments().end(),
+                         [&](const ExprPtr &argument) {
+                           return consultsResultUse(argument.get()) ||
+                                  (calleeType == SemanticType::Function &&
+                                   isDesignatedArgument(argument));
+                         }))
     argumentUses = argumentResultUses(
         expr, calleeType,
         calleeType != SemanticType::Function ? std::nullopt
@@ -9694,8 +9703,7 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   }
 
   if (calleeType.kind == SemanticType::TypeName) {
-    const ResolvedClassArguments genericArguments = resolveClassArguments(
-        calleeType.classId, expr.typeArguments(), expr.paren());
+    const ResolvedClassArguments &genericArguments = *constructorArguments;
     // A computed compiler type (`std::meta::field_type<T, I>`) may denote a
     // scalar once its arguments are concrete; the call is then the explicit
     // conversion that scalar's own name would spell.
@@ -10792,7 +10800,9 @@ auto SemanticVisitor::Impl::analyzeTypeParameterCall(
     // Retaining both would publish a callable intrinsic and a constructor
     // selection for one expression, with incompatible HIR/MIR contracts.
     semanticModel.suppressInheritedCall(expr);
-    auto arguments = analyzeContextualCallArguments(expr.arguments());
+    auto arguments = analyzeContextualCallArguments(
+        expr.arguments(),
+        constructorArgumentResultUses(targetType, expr.arguments().size()));
     if (expr.arguments().size() == 1 &&
         analyzeExplicitConversion(expr, expr.arguments().front(),
                                   arguments.types.front(), targetType,
@@ -11577,11 +11587,22 @@ auto SemanticVisitor::Impl::visitDirectInitializerExpr(
   }
   std::vector<SemanticType> argumentTypes;
   argumentTypes.reserve(expr.arguments().size());
+  const auto argumentUses =
+      contextualInitializerType
+          ? constructorArgumentResultUses(*contextualInitializerType,
+                                          expr.arguments().size())
+          : std::vector<std::optional<ResultUseStep>>{};
   bool deferredCallableTail = false;
-  for (const ExprPtr &argument : expr.arguments()) {
+  for (std::size_t index = 0; index < expr.arguments().size(); ++index) {
+    const ExprPtr &argument = expr.arguments()[index];
     deferredCallableTail = deferredCallableTail ||
                            isDesignatedArgument(argument) ||
                            isContextualCallableResultArgument(argument);
+    std::optional<ResultUseScope> argumentUse;
+    if (index < argumentUses.size() && argumentUses[index])
+      argumentUse.emplace(*this, argument.get(),
+                          std::vector{*argumentUses[index]},
+                          ResultUseAccess::Unknown);
     argumentTypes.emplace_back(deferredCallableTail ? SemanticType::Unknown
                                                     : analyze(argument));
   }

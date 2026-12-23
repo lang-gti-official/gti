@@ -1,0 +1,62 @@
+// Constructor parameters classify accessor results before selecting receiver access.
+//@ run-pass
+import std.vector;
+
+struct Keep<lifetime a> {
+  int&<a> e;
+  Keep(int&<a> e) : e(e) {}
+};
+
+struct Shelf {
+  mut int shared = 3;
+  mut int exclusive = 9;
+  Shelf() = default;
+  int& get() { return this.shared; }
+  mut int& get() mut { return this.exclusive; }
+  int& operator[](std::size_t i) { return this.shared; }
+  mut int& operator[](std::size_t i) mut { return this.exclusive; }
+  int& operator*() { return this.shared; }
+  mut int& operator*() mut { return this.exclusive; }
+  int read() { return this.shared; }
+};
+
+using Alias = Keep;
+
+struct Copy {
+  int e;
+  Copy(int e, int unused = 0) : e(e) {}
+};
+
+struct GenericCopy {
+  int e;
+  GenericCopy<T>(int& e, T unused) : e(e) {}
+};
+
+struct Box<T, lifetime a> {
+  T&<a> e;
+  Box(T&<a> e) : e(e) {}
+};
+
+int from_vector(mut std::vector<int>& v) {
+  Keep k{v[0u64]};
+  int n = int(v.size());
+  return k.e + n;
+}
+
+int main() {
+  mut Shelf shelf{}; //~ WARN GTI-S2096
+  Keep brace{shelf[0u64]};
+  Keep<_> paren = Keep(shelf.get());
+  Alias alias{*shelf};
+  Keep<_> alias_call = Alias(shelf.get());
+  Copy copied{shelf.get()};
+  GenericCopy generic{shelf.get(), 0};
+  Box<int, _> explicit_type = Box<int>(shelf.get());
+  int read = shelf.read();
+  if (brace.e != 3 || paren.e != 3 || alias.e != 3 || alias_call.e != 3 ||
+      copied.e != 3 || generic.e != 3 || explicit_type.e != 3 || read != 3)
+    return 1;
+  mut std::vector<int> v{};
+  v.push_back(3);
+  return from_vector(v) == 4 ? 0 : 2;
+}
